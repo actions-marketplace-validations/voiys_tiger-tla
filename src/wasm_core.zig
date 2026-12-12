@@ -18,14 +18,37 @@ else
 
 const buffer_max: usize = 16 * 1024 * 1024;
 
+pub const rc_rejected: i32 = 1;
 pub const rc_ok: i32 = 0;
 pub const rc_invalid: i32 = -1;
 pub const rc_oom: i32 = -2;
 pub const rc_unsupported: i32 = -3;
+pub const rc_busy: i32 = -4;
 
 pub const WasmModuleReq = struct {
     name: []const u8,
     source: []const u8,
+};
+
+pub const WasmPrepareReqV1 = struct {
+    version: u32 = 1,
+    root: WasmModuleReq,
+    modules: []const WasmModuleReq = &.{},
+    config: ?[]const u8 = null,
+};
+
+pub const WasmModelRunReqV1 = struct {
+    version: u32 = 1,
+    op: []const u8,
+    ndjson: ?[]const u8 = null,
+    check_deadlock: bool = true,
+    max_states: u64 = 0,
+    max_bytes: u64 = 0,
+    max_hidden_steps: u32 = 0,
+    require_all_actions: bool = false,
+    require_all_fields: bool = false,
+    check_invariants: bool = true,
+    check_constraints: bool = true,
 };
 
 pub const WasmRequestV1 = struct {
@@ -148,12 +171,161 @@ fn run_trace(req: *const WasmRequestV1, ws: api.Workspace) api.Error![]u8 {
     return try api.formatTraceJson(allocator, &res);
 }
 
+/// Prepares a reusable model handle inside WASM linear memory.
+/// Returns `rc_ok` (0) with `*out_handle` populated, `rc_rejected` (1) with diagnostic JSON in
+/// `out_desc[0..2]` (caller frees via `wasm_free`), or `< 0` on invocation error.
+export fn wasm_prepare_v1(
+    req_ptr: ?[*]const u8,
+    req_len: usize,
+    out_handle_ptr: ?*u32,
+    out_desc_ptr: ?[*]u32,
+) i32 {
+    if (out_desc_ptr) |od| {
+        od[0] = 0;
+        od[1] = 0;
+    }
+    const out_handle = out_handle_ptr orelse return rc_invalid;
+    out_handle.* = 0;
+    const req_bytes = req_ptr orelse return rc_invalid;
+    if (req_len == 0 or req_len > buffer_max) return rc_invalid;
+    var parsed = std.json.parseFromSlice(
+        WasmPrepareReqV1,
+        allocator,
+        req_bytes[0..req_len],
+        .{ .allocate = .alloc_always, .ignore_unknown_fields = false },
+    ) catch |err| return if (err == error.OutOfMemory) rc_oom else rc_invalid;
+    defer parsed.deinit();
+    return prepare_request(&parsed.value, out_handle, out_desc_ptr);
+}
+
+fn prepare_request(
+    req: *const WasmPrepareReqV1,
+    out_handle: *u32,
+    out_desc_ptr: ?[*]u32,
+) i32 {
+    assert(out_handle.* == 0);
+    if (req.version != 1) return rc_invalid;
+    if (req.modules.len > api.max_workspace_modules) return rc_invalid;
+    const mods = allocator.alloc(api.Source, req.modules.len) catch return rc_oom;
+    defer allocator.free(mods);
+    for (req.modules, mods) |m, *dst| dst.* = .{ .name = m.name, .bytes = m.source };
+    const ws: api.Workspace = .{
+        .root = .{ .name = req.root.name, .bytes = req.root.source },
+        .modules = mods,
+        .config = req.config,
+    };
+    const prep = api.prepare(allocator, ws) catch |err| return map_err(err);
+    switch (prep) {
+        .ready => |model| {
+            const addr = @intFromPtr(model);
+            if (addr == 0 or addr > std.math.maxInt(u32)) {
+                model.deinit();
+                return rc_unsupported;
+            }
+            out_handle.* = @intCast(addr);
+            assert(out_handle.* != 0);
+            return rc_ok;
+        },
+        .rejected => |diag_in| {
+            var diag = diag_in;
+            defer diag.deinit();
+            if (out_desc_ptr) |od| {
+                const json_bytes = api.formatDiagnosticJson(allocator, &diag) catch return rc_oom;
+                const pub_rc = publish_desc(json_bytes, od);
+                if (pub_rc != rc_ok) return pub_rc;
+            }
+            return rc_rejected;
+        },
+    }
+}
+
+/// Runs `"check"` or `"trace"` against a prepared handle returned by `wasm_prepare_v1`.
+export fn wasm_model_run_v1(
+    handle_u32: u32,
+    req_ptr: ?[*]const u8,
+    req_len: usize,
+    out_desc_ptr: ?[*]u32,
+) i32 {
+    const out_desc = out_desc_ptr orelse return rc_invalid;
+    out_desc[0] = 0;
+    out_desc[1] = 0;
+    if (handle_u32 == 0) return rc_invalid;
+    const req_bytes = req_ptr orelse return rc_invalid;
+    if (req_len == 0 or req_len > buffer_max) return rc_invalid;
+    var parsed = std.json.parseFromSlice(
+        WasmModelRunReqV1,
+        allocator,
+        req_bytes[0..req_len],
+        .{ .allocate = .alloc_always, .ignore_unknown_fields = false },
+    ) catch |err| return if (err == error.OutOfMemory) rc_oom else rc_invalid;
+    defer parsed.deinit();
+    const model: *api.Model = @ptrFromInt(@as(usize, handle_u32));
+    return run_model_request(model, &parsed.value, out_desc);
+}
+
+fn run_model_request(model: *api.Model, req: *const WasmModelRunReqV1, out_desc: [*]u32) i32 {
+    assert(out_desc[0] == 0 and out_desc[1] == 0);
+    if (req.version != 1) return rc_invalid;
+    const json_bytes = if (std.mem.eql(u8, req.op, "check"))
+        run_model_check(model, req)
+    else if (std.mem.eql(u8, req.op, "trace"))
+        run_model_trace(model, req)
+    else
+        return rc_invalid;
+    const bytes = json_bytes catch |err| return map_err(err);
+    assert(bytes.len > 0);
+    return publish_desc(bytes, out_desc);
+}
+
+fn run_model_check(model: *api.Model, req: *const WasmModelRunReqV1) api.Error![]u8 {
+    assert(req.version == 1);
+    assert(std.mem.eql(u8, req.op, "check"));
+    const opts: api.CheckOptions = .{
+        .check_deadlock = req.check_deadlock,
+        .limits = .{
+            .max_states = if (req.max_states == 0) null else req.max_states,
+            .max_bytes = if (req.max_bytes == 0) null else req.max_bytes,
+        },
+    };
+    var res = try model.check(opts);
+    defer res.deinit();
+    return try api.formatCheckJson(allocator, &res);
+}
+
+fn run_model_trace(model: *api.Model, req: *const WasmModelRunReqV1) api.Error![]u8 {
+    assert(req.version == 1);
+    assert(std.mem.eql(u8, req.op, "trace"));
+    const ndjson = req.ndjson orelse return error.InvalidOption;
+    if (req.max_states != 0) return error.Unsupported;
+    const opts: api.TraceOptions = .{
+        .max_hidden_steps = req.max_hidden_steps,
+        .require_all_actions = req.require_all_actions,
+        .require_all_fields = req.require_all_fields,
+        .check_invariants = req.check_invariants,
+        .check_constraints = req.check_constraints,
+        .max_bytes = if (req.max_bytes == 0) null else req.max_bytes,
+    };
+    var res = try model.validateTrace(ndjson, opts);
+    defer res.deinit();
+    return try api.formatTraceJson(allocator, &res);
+}
+
+/// Frees a prepared model handle returned by `wasm_prepare_v1` (`0` is a no-op).
+export fn wasm_model_free_v1(handle_u32: u32) void {
+    assert(api.abi_version == 1);
+    if (handle_u32 == 0) return;
+    const model: *api.Model = @ptrFromInt(@as(usize, handle_u32));
+    model.deinit();
+    assert(handle_u32 != 0);
+}
+
 fn map_err(err: api.Error) i32 {
-    comptime assert(rc_invalid < 0 and rc_oom < 0 and rc_unsupported < 0);
+    comptime assert(rc_invalid < 0 and rc_oom < 0 and rc_unsupported < 0 and rc_busy < 0);
     const code: i32 = switch (err) {
         error.OutOfMemory => rc_oom,
         error.Unsupported => rc_unsupported,
         error.InvalidOption => rc_invalid,
+        error.Busy => rc_busy,
     };
     assert(code < 0);
     return code;

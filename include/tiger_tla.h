@@ -39,10 +39,12 @@ extern "C" {
 
 #define TIGER_TLA_ABI_VERSION_1 1u
 
+#define TIGER_TLA_V1_REJECTED     1
 #define TIGER_TLA_V1_OK           0
 #define TIGER_TLA_V1_INVALID     -1
 #define TIGER_TLA_V1_OOM         -2
 #define TIGER_TLA_V1_UNSUPPORTED -3
+#define TIGER_TLA_V1_BUSY        -4
 
 #define TIGER_TLA_V1_NO_DEADLOCK         0x01u
 #define TIGER_TLA_V1_REQUIRE_ALL_ACTIONS 0x02u
@@ -51,6 +53,8 @@ extern "C" {
 #define TIGER_TLA_V1_SKIP_CONSTRAINTS    0x10u
 
 typedef struct tiger_tla_result_v1 tiger_tla_result_v1;
+typedef struct tiger_tla_model_v1 tiger_tla_model_v1;
+typedef struct tiger_tla_control_v1 tiger_tla_control_v1;
 
 typedef struct {
     const uint8_t *ptr;
@@ -101,6 +105,41 @@ TIGER_TLA_API int32_t tiger_tla_result_json_v1(
 );
 
 TIGER_TLA_API void tiger_tla_result_free_v1(tiger_tla_result_v1 *result);
+
+/* Prepared reusable model handles (one active call per model; independent models may run
+ * concurrently across host threads).
+ * Returns:
+ *   TIGER_TLA_V1_OK (0):       *out_model != NULL, *out_diag = NULL (if out_diag != NULL).
+ *   TIGER_TLA_V1_REJECTED (1): *out_model = NULL,  *out_diag != NULL (if out_diag != NULL).
+ *   < 0:                       *out_model = NULL,  *out_diag = NULL. */
+TIGER_TLA_API int32_t tiger_tla_prepare_v1(
+    const tiger_tla_workspace_v1 *workspace,
+    tiger_tla_model_v1 **out_model,
+    tiger_tla_result_v1 **out_diag
+);
+
+TIGER_TLA_API int32_t tiger_tla_model_check_v1(
+    tiger_tla_model_v1 *model,
+    const tiger_tla_options_v1 *options,
+    const tiger_tla_control_v1 *control,
+    tiger_tla_result_v1 **out
+);
+
+TIGER_TLA_API int32_t tiger_tla_model_validate_trace_v1(
+    tiger_tla_model_v1 *model,
+    const tiger_tla_options_v1 *options,
+    const tiger_tla_control_v1 *control,
+    tiger_tla_bytes_v1 ndjson,
+    tiger_tla_result_v1 **out
+);
+
+TIGER_TLA_API void tiger_tla_model_free_v1(tiger_tla_model_v1 *model);
+
+/* Cooperative cancellation control handles (`cancel` is safe from another host thread). */
+TIGER_TLA_API int32_t tiger_tla_control_create_v1(tiger_tla_control_v1 **out_control);
+TIGER_TLA_API void    tiger_tla_control_cancel_v1(tiger_tla_control_v1 *control);
+TIGER_TLA_API void    tiger_tla_control_reset_v1(tiger_tla_control_v1 *control);
+TIGER_TLA_API void    tiger_tla_control_free_v1(tiger_tla_control_v1 *control);
 
 /* ====================================================================
  * Legacy v0 batch ABI (preserved byte-for-byte for compatibility)

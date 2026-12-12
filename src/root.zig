@@ -33,3 +33,4 @@ pub const check = api.check;
 pub const validateTrace = api.validateTrace;
 pub const formatCheckJson = json_v1.format_check_json;
 pub const formatTraceJson = json_v1.format_trace_json;
+pub const formatDiagnosticJson = json_v1.format_diagnostic_json;

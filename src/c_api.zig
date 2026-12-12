@@ -363,10 +363,12 @@ export fn tiger_tla_validate_trace(
 
 // ==================================================================== Versioned C ABI v1
 
+pub const v1_rejected: i32 = 1;
 pub const v1_ok: i32 = 0;
 pub const v1_invalid: i32 = -1;
 pub const v1_oom: i32 = -2;
 pub const v1_unsupported: i32 = -3;
+pub const v1_busy: i32 = -4;
 
 pub const v1_flag_no_deadlock: u32 = 0x01;
 pub const v1_flag_require_all_actions: u32 = 0x02;
@@ -406,11 +408,30 @@ pub const TigerTlaWorkspaceV1 = extern struct {
 };
 
 pub const TigerTlaResultV1 = opaque {};
+pub const TigerTlaModelV1 = opaque {};
+pub const TigerTlaControlV1 = opaque {};
 
 const ResultHandleV1 = struct {
     gpa: std.mem.Allocator,
     json_bytes: []u8,
 };
+
+const ControlHandleV1 = struct {
+    gpa: std.mem.Allocator,
+    ctrl: api.Control = .{},
+};
+
+fn map_api_error_v1(err: api.Error) i32 {
+    comptime assert(v1_invalid < 0 and v1_busy < 0);
+    const code: i32 = switch (err) {
+        error.OutOfMemory => v1_oom,
+        error.Unsupported => v1_unsupported,
+        error.InvalidOption => v1_invalid,
+        error.Busy => v1_busy,
+    };
+    assert(code < 0);
+    return code;
+}
 
 comptime {
     assert(@sizeOf(TigerTlaOptionsV1) == 32);
@@ -552,11 +573,7 @@ export fn tiger_tla_check_v1(
         .check_deadlock = (opt.flags & v1_flag_no_deadlock) == 0,
         .limits = .{ .max_states = if (opt.max_states == 0) null else opt.max_states },
     };
-    var res = api.check(gpa, parsed.ws, check_opts) catch |err| return switch (err) {
-        error.OutOfMemory => v1_oom,
-        error.Unsupported => v1_unsupported,
-        error.InvalidOption => v1_invalid,
-    };
+    var res = api.check(gpa, parsed.ws, check_opts) catch |err| return map_api_error_v1(err);
     defer res.deinit();
     const json_bytes = api.formatCheckJson(gpa, &res) catch return v1_oom;
     return publish_json_handle(gpa, json_bytes, out);
@@ -590,11 +607,7 @@ export fn tiger_tla_validate_trace_v1(
         .check_constraints = (opt.flags & v1_flag_skip_constraints) == 0,
     };
     var res = api.validateTrace(gpa, parsed.ws, ndjson_slice, trace_opts) catch |err| {
-        return switch (err) {
-            error.OutOfMemory => v1_oom,
-            error.Unsupported => v1_unsupported,
-            error.InvalidOption => v1_invalid,
-        };
+        return map_api_error_v1(err);
     };
     defer res.deinit();
     const json_bytes = api.formatTraceJson(gpa, &res) catch return v1_oom;
@@ -623,6 +636,153 @@ export fn tiger_tla_result_free_v1(result: ?*TigerTlaResultV1) void {
     const gpa = handle.gpa;
     gpa.free(handle.json_bytes);
     gpa.destroy(handle);
+}
+
+fn control_ref(control: ?*const TigerTlaControlV1) ?*const api.Control {
+    comptime assert(@alignOf(ControlHandleV1) >= 1);
+    const c = control orelse return null;
+    const handle: *const ControlHandleV1 = @ptrCast(@alignCast(c));
+    assert(@intFromPtr(handle) != 0);
+    return &handle.ctrl;
+}
+
+export fn tiger_tla_prepare_v1(
+    workspace: ?*const TigerTlaWorkspaceV1,
+    out_model_ptr: ?*?*TigerTlaModelV1,
+    out_diag_ptr: ?*?*TigerTlaResultV1,
+) i32 {
+    if (out_diag_ptr) |od| od.* = null;
+    const out_model = out_model_ptr orelse return v1_invalid;
+    out_model.* = null;
+    const gpa = c_allocator();
+    var parsed = switch (parse_workspace_v1(gpa, workspace)) {
+        .ok => |p| p,
+        .err => |code| return code,
+    };
+    defer parsed.deinit(gpa);
+    const prep = api.prepare(gpa, parsed.ws) catch |err| return map_api_error_v1(err);
+    switch (prep) {
+        .ready => |model| {
+            assert(@intFromPtr(model) != 0);
+            out_model.* = @ptrCast(model);
+            return v1_ok;
+        },
+        .rejected => |diag_in| {
+            var diag = diag_in;
+            defer diag.deinit();
+            if (out_diag_ptr) |od| {
+                const json_bytes = api.formatDiagnosticJson(gpa, &diag) catch return v1_oom;
+                const pub_rc = publish_json_handle(gpa, json_bytes, od);
+                if (pub_rc != v1_ok) return pub_rc;
+            }
+            return v1_rejected;
+        },
+    }
+}
+
+export fn tiger_tla_model_check_v1(
+    model_ptr: ?*TigerTlaModelV1,
+    options: ?*const TigerTlaOptionsV1,
+    control: ?*const TigerTlaControlV1,
+    out_ptr: ?*?*TigerTlaResultV1,
+) i32 {
+    const out = out_ptr orelse return v1_invalid;
+    out.* = null;
+    const raw_model = model_ptr orelse return v1_invalid;
+    const opt = switch (validate_options_v1(options, v1_check_flags_mask)) {
+        .ok => |o| o,
+        .err => |code| return code,
+    };
+    if (opt.max_hidden_steps != 0) return v1_invalid;
+    const model: *api.Model = @ptrCast(raw_model);
+    const check_opts: api.CheckOptions = .{
+        .check_deadlock = (opt.flags & v1_flag_no_deadlock) == 0,
+        .limits = .{ .max_states = if (opt.max_states == 0) null else opt.max_states },
+        .control = control_ref(control),
+    };
+    var res = model.check(check_opts) catch |err| return map_api_error_v1(err);
+    defer res.deinit();
+    const gpa = c_allocator();
+    const json_bytes = api.formatCheckJson(gpa, &res) catch return v1_oom;
+    return publish_json_handle(gpa, json_bytes, out);
+}
+
+export fn tiger_tla_model_validate_trace_v1(
+    model_ptr: ?*TigerTlaModelV1,
+    options: ?*const TigerTlaOptionsV1,
+    control: ?*const TigerTlaControlV1,
+    ndjson: TigerTlaBytesV1,
+    out_ptr: ?*?*TigerTlaResultV1,
+) i32 {
+    const out = out_ptr orelse return v1_invalid;
+    out.* = null;
+    const raw_model = model_ptr orelse return v1_invalid;
+    const opt = switch (validate_options_v1(options, v1_trace_flags_mask)) {
+        .ok => |o| o,
+        .err => |code| return code,
+    };
+    if (opt.max_states != 0) return v1_unsupported;
+    const ndjson_slice = bytes_slice(ndjson, false) orelse return v1_invalid;
+    const model: *api.Model = @ptrCast(raw_model);
+    const trace_opts: api.TraceOptions = .{
+        .max_hidden_steps = opt.max_hidden_steps,
+        .require_all_actions = (opt.flags & v1_flag_require_all_actions) != 0,
+        .require_all_fields = (opt.flags & v1_flag_require_all_fields) != 0,
+        .check_invariants = (opt.flags & v1_flag_skip_invariants) == 0,
+        .check_constraints = (opt.flags & v1_flag_skip_constraints) == 0,
+        .control = control_ref(control),
+    };
+    var res = model.validateTrace(ndjson_slice, trace_opts) catch |err| {
+        return map_api_error_v1(err);
+    };
+    defer res.deinit();
+    const gpa = c_allocator();
+    const json_bytes = api.formatTraceJson(gpa, &res) catch return v1_oom;
+    return publish_json_handle(gpa, json_bytes, out);
+}
+
+export fn tiger_tla_model_free_v1(model_ptr: ?*TigerTlaModelV1) void {
+    const raw = model_ptr orelse return;
+    assert(@intFromPtr(raw) != 0);
+    const model: *api.Model = @ptrCast(raw);
+    model.deinit();
+    assert(@intFromPtr(raw) != 0);
+}
+
+export fn tiger_tla_control_create_v1(out_ptr: ?*?*TigerTlaControlV1) i32 {
+    const out = out_ptr orelse return v1_invalid;
+    out.* = null;
+    const gpa = c_allocator();
+    const handle = gpa.create(ControlHandleV1) catch return v1_oom;
+    handle.* = .{ .gpa = gpa, .ctrl = .{} };
+    assert(!handle.ctrl.isCancelled());
+    out.* = @ptrCast(handle);
+    return v1_ok;
+}
+
+export fn tiger_tla_control_cancel_v1(control: ?*TigerTlaControlV1) void {
+    const c = control orelse return;
+    const handle: *ControlHandleV1 = @ptrCast(@alignCast(c));
+    assert(@intFromPtr(handle) != 0);
+    handle.ctrl.cancel();
+    assert(handle.ctrl.isCancelled());
+}
+
+export fn tiger_tla_control_reset_v1(control: ?*TigerTlaControlV1) void {
+    const c = control orelse return;
+    const handle: *ControlHandleV1 = @ptrCast(@alignCast(c));
+    assert(@intFromPtr(handle) != 0);
+    handle.ctrl.reset();
+    assert(!handle.ctrl.isCancelled());
+}
+
+export fn tiger_tla_control_free_v1(control: ?*TigerTlaControlV1) void {
+    const c = control orelse return;
+    const handle: *ControlHandleV1 = @ptrCast(@alignCast(c));
+    assert(@intFromPtr(handle) != 0);
+    const gpa = handle.gpa;
+    gpa.destroy(handle);
+    assert(@sizeOf(ControlHandleV1) > 0);
 }
 
 // ---- tests ----
@@ -926,4 +1086,96 @@ test "c_api v1: multi-module check, full counterexample trace, trace diffs, and 
     const tr_slice = tr_view.ptr.?[0..tr_view.len];
     try testing.expect(std.mem.indexOf(u8, tr_slice, "\"status\":\"diverged\"") != null);
     try testing.expect(std.mem.indexOf(u8, tr_slice, "\"diffs\":[{") != null);
+}
+
+test "c_api v1: prepared model reuse, rejection diagnostics, and control cancel/reset" {
+    tiger_tla_model_free_v1(null);
+    tiger_tla_control_free_v1(null);
+    tiger_tla_control_cancel_v1(null);
+    tiger_tla_control_reset_v1(null);
+
+    // Rejected workspace returns v1_rejected with structured diagnostic JSON.
+    const bad_ws: TigerTlaWorkspaceV1 = .{
+        .root = .{
+            .name = .{ .ptr = "Bad", .len = 3 },
+            .source = .{ .ptr = "not valid tla", .len = 13 },
+        },
+        .config = .{ .ptr = "INIT Init\n", .len = 10 },
+    };
+    var bad_model: ?*TigerTlaModelV1 = null;
+    var bad_diag: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(v1_rejected, tiger_tla_prepare_v1(&bad_ws, &bad_model, &bad_diag));
+    try testing.expectEqual(@as(?*TigerTlaModelV1, null), bad_model);
+    try testing.expect(bad_diag != null);
+    defer tiger_tla_result_free_v1(bad_diag);
+    var dv: TigerTlaBytesV1 = .{};
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(bad_diag, &dv));
+    try testing.expect(std.mem.indexOf(u8, dv.ptr.?[0..dv.len], "\"kind\":\"prepare\"") != null);
+
+    // Prepare valid multi-module model, reuse across traces + check + cancel + reset.
+    const helper = "---- MODULE PrepBase ----\nEXTENDS Naturals\nLim == 3\n====\n";
+    const main_mod =
+        \\---- MODULE PrepMain ----
+        \\EXTENDS Naturals, PrepBase
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < Lim /\ x' = x + 1
+        \\Safe == x <= Lim
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\n";
+    const mods = [_]TigerTlaModuleV1{.{
+        .name = .{ .ptr = "PrepBase", .len = 8 },
+        .source = .{ .ptr = helper, .len = helper.len },
+    }};
+    const ws: TigerTlaWorkspaceV1 = .{
+        .root = .{
+            .name = .{ .ptr = "PrepMain", .len = 8 },
+            .source = .{ .ptr = main_mod, .len = main_mod.len },
+        },
+        .config = .{ .ptr = cfg, .len = cfg.len },
+        .modules = &mods,
+        .module_count = mods.len,
+    };
+    var model: ?*TigerTlaModelV1 = null;
+    var diag: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(v1_ok, tiger_tla_prepare_v1(&ws, &model, &diag));
+    try testing.expect(model != null and diag == null);
+    defer tiger_tla_model_free_v1(model);
+
+    var ctrl: ?*TigerTlaControlV1 = null;
+    try testing.expectEqual(v1_ok, tiger_tla_control_create_v1(&ctrl));
+    defer tiger_tla_control_free_v1(ctrl);
+
+    tiger_tla_control_cancel_v1(ctrl);
+    var c_res: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(v1_ok, tiger_tla_model_check_v1(model, null, ctrl, &c_res));
+    defer tiger_tla_result_free_v1(c_res);
+    var cv: TigerTlaBytesV1 = .{};
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(c_res, &cv));
+    const c_json = cv.ptr.?[0..cv.len];
+    try testing.expect(std.mem.indexOf(u8, c_json, "\"status\":\"cancelled\"") != null);
+
+    tiger_tla_control_reset_v1(ctrl);
+    var ok_res: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(v1_ok, tiger_tla_model_check_v1(model, null, ctrl, &ok_res));
+    defer tiger_tla_result_free_v1(ok_res);
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(ok_res, &cv));
+    try testing.expect(std.mem.indexOf(u8, cv.ptr.?[0..cv.len], "\"status\":\"ok\"") != null);
+
+    const good_tr = "{\"x\":0}\n{\"x\":1}\n{\"x\":2}\n";
+    var tr_res: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(
+        v1_ok,
+        tiger_tla_model_validate_trace_v1(
+            model,
+            null,
+            ctrl,
+            .{ .ptr = good_tr, .len = good_tr.len },
+            &tr_res,
+        ),
+    );
+    defer tiger_tla_result_free_v1(tr_res);
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(tr_res, &cv));
+    try testing.expect(std.mem.indexOf(u8, cv.ptr.?[0..cv.len], "\"states_matched\":3") != null);
 }

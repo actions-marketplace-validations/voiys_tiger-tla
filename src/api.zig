@@ -20,6 +20,7 @@ pub const Error = error{
     OutOfMemory,
     Unsupported,
     InvalidOption,
+    Busy,
 };
 
 pub const Source = struct {
@@ -266,7 +267,7 @@ pub const Model = opaque {
     pub fn check(self: *Model, opts: CheckOptions) Error!CheckResult {
         try validate_check_options(opts);
         const h = self.impl();
-        assert(!h.active.swap(true, .acq_rel));
+        if (h.active.swap(true, .acq_rel)) return error.Busy;
         defer h.active.store(false, .release);
         const raw_opts: types.CheckOptions = .{
             .workers = opts.workers,
@@ -286,7 +287,7 @@ pub const Model = opaque {
     ) Error!TraceResult {
         try validate_trace_options(opts);
         const h = self.impl();
-        assert(!h.active.swap(true, .acq_rel));
+        if (h.active.swap(true, .acq_rel)) return error.Busy;
         defer h.active.store(false, .release);
         const raw_opts: trace_mod.TraceOptions = .{
             .max_hidden_steps = opts.max_hidden_steps,
@@ -698,4 +699,114 @@ test "api: max_states and cancel fail closed as inconclusive, max_bytes fails lo
     defer t_res.deinit();
     try testing.expectEqual(TraceStatus.cancelled, t_res.status);
     try testing.expect(t_res.exit_code != 0);
+}
+
+test "api: failing allocator injection leaves zero leaks and prepared model stays reusable" {
+    const base_gpa = testing.allocator;
+    const tla =
+        \\---- MODULE OomSpec ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 3 /\ x' = x + 1
+        \\Safe == x <= 3
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\n";
+    const ws: Workspace = .{ .root = .{ .name = "OomSpec", .bytes = tla }, .config = cfg };
+
+    // Inject OOM at early allocations during `prepare`.
+    var fail_at: usize = 0;
+    while (fail_at < 24) : (fail_at += 1) {
+        var fa = testing.FailingAllocator.init(base_gpa, .{ .fail_index = fail_at });
+        if (prepare(fa.allocator(), ws)) |pr| {
+            switch (pr) {
+                .ready => |m| m.deinit(),
+                .rejected => |d| {
+                    var diag = d;
+                    diag.deinit();
+                },
+            }
+        } else |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+        }
+    }
+
+    // Prepare with a failing allocator whose budget triggers mid-trace, then verify reuse works.
+    var fa = testing.FailingAllocator.init(base_gpa, .{ .fail_index = std.math.maxInt(usize) });
+    const model = switch (try prepare(fa.allocator(), ws)) {
+        .ready => |m| m,
+        .rejected => |d| {
+            var diag = d;
+            diag.deinit();
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer model.deinit();
+
+    const baseline = fa.alloc_index;
+    fa.fail_index = baseline + 3;
+    try testing.expectError(
+        error.OutOfMemory,
+        model.validateTrace("{\"x\":0}\n{\"x\":1}\n{\"x\":2}\n", .{}),
+    );
+    fa.fail_index = std.math.maxInt(usize);
+    var recovered = try model.validateTrace("{\"x\":0}\n{\"x\":1}\n{\"x\":2}\n", .{});
+    defer recovered.deinit();
+    try testing.expectEqual(TraceStatus.ok, recovered.status);
+    try testing.expectEqual(@as(u32, 3), recovered.states_matched);
+}
+
+test "api: independent prepared models run concurrently across host threads" {
+    if (@import("builtin").single_threaded) return error.SkipZigTest;
+    const WorkerCtx = struct {
+        ws: Workspace,
+        failed: std.atomic.Value(bool) = .init(false),
+
+        fn run(ctx: *@This()) void {
+            const gpa = std.heap.smp_allocator;
+            const model = switch (prepare(gpa, ctx.ws) catch {
+                ctx.failed.store(true, .release);
+                return;
+            }) {
+                .ready => |m| m,
+                .rejected => |d| {
+                    var diag = d;
+                    diag.deinit();
+                    ctx.failed.store(true, .release);
+                    return;
+                },
+            };
+            defer model.deinit();
+            var i: u32 = 0;
+            while (i < 40) : (i += 1) {
+                var r = model.validateTrace("{\"x\":0}\n{\"x\":1}\n", .{}) catch {
+                    ctx.failed.store(true, .release);
+                    return;
+                };
+                defer r.deinit();
+                if (r.status != .ok or r.states_matched != 2) {
+                    ctx.failed.store(true, .release);
+                    return;
+                }
+            }
+        }
+    };
+    const tla =
+        \\---- MODULE ParSpec ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 3 /\ x' = x + 1
+        \\Safe == x <= 3
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\n";
+    var ctx: WorkerCtx = .{
+        .ws = .{ .root = .{ .name = "ParSpec", .bytes = tla }, .config = cfg },
+    };
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, WorkerCtx.run, .{&ctx});
+    for (threads) |t| t.join();
+    try testing.expect(!ctx.failed.load(.acquire));
 }

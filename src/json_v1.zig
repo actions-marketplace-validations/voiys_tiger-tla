@@ -45,6 +45,15 @@ const CheckPayloadJson = struct {
     diagnostic: ?DiagJson,
 };
 
+const DiagPayloadJson = struct {
+    schema_version: u32,
+    kind: []const u8,
+    status: []const u8,
+    exit_code: u8,
+    message: []const u8,
+    diagnostic: DiagJson,
+};
+
 const TracePayloadJson = struct {
     schema_version: u32,
     kind: []const u8,
@@ -145,6 +154,24 @@ pub fn format_trace_json(gpa: Allocator, res: *const api.TraceResult) error{OutO
         .covered_fields = res.covered_fields,
         .missing_fields = res.missing_fields,
         .diagnostic = diag_view(res.diagnostic),
+    };
+    return std.json.Stringify.valueAlloc(gpa, payload, .{});
+}
+
+/// Serializes a preparation `api.Diagnostic` into canonical v1 JSON owned by `gpa`.
+pub fn format_diagnostic_json(
+    gpa: Allocator,
+    diag: *const api.Diagnostic,
+) error{OutOfMemory}![]u8 {
+    assert(diag.status != .ok);
+    assert(diag.exit_code != 0);
+    const payload: DiagPayloadJson = .{
+        .schema_version = schema_version,
+        .kind = "prepare",
+        .status = diag.status.label(),
+        .exit_code = diag.exit_code,
+        .message = diag.message,
+        .diagnostic = diag_view(diag.*).?,
     };
     return std.json.Stringify.valueAlloc(gpa, payload, .{});
 }
