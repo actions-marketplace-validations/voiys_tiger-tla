@@ -350,7 +350,7 @@ fn parse_session_opts(req_ptr: ?[*]const u8, req_len: usize) union(enum) {
     defer parsed.deinit();
     const r = parsed.value;
     if (r.version != 1) return .{ .err = rc_invalid };
-    if (r.max_states != 0 or r.max_bytes != 0) return .{ .err = rc_unsupported };
+    if (r.max_states != 0) return .{ .err = rc_unsupported };
     assert(r.version == 1);
     return .{ .ok = .{
         .max_hidden_steps = r.max_hidden_steps,
@@ -358,6 +358,7 @@ fn parse_session_opts(req_ptr: ?[*]const u8, req_len: usize) union(enum) {
         .require_all_fields = r.require_all_fields,
         .check_invariants = r.check_invariants,
         .check_constraints = r.check_constraints,
+        .max_bytes = if (r.max_bytes == 0) null else r.max_bytes,
     } };
 }
 

@@ -53,7 +53,7 @@ int main(void) {
         .module_count = 1,
     };
 
-    /* 1. Reject invalid struct_size and unsupported max_bytes. */
+    /* 1. Reject invalid struct_size and enforce max_bytes fail-closed as memory_limit. */
     tiger_tla_result_v1 *res = (tiger_tla_result_v1 *)0x1;
     tiger_tla_options_v1 bad_opt = { .struct_size = 4 };
     if (tiger_tla_check_v1(&ws, &bad_opt, &res) != TIGER_TLA_V1_INVALID) die("bad struct_size");
@@ -61,10 +61,18 @@ int main(void) {
 
     tiger_tla_options_v1 mb_opt = {
         .struct_size = (uint32_t)sizeof(tiger_tla_options_v1),
-        .max_bytes = 4096,
+        .max_bytes = 64,
     };
-    if (tiger_tla_check_v1(&ws, &mb_opt, &res) != TIGER_TLA_V1_UNSUPPORTED) die("max_bytes");
-    if (res != NULL) die("out not cleared on unsupported");
+    if (tiger_tla_check_v1(&ws, &mb_opt, &res) != TIGER_TLA_V1_OK || res == NULL) {
+        die("max_bytes check");
+    }
+    tiger_tla_bytes_v1 mb_view = { 0, 0 };
+    if (tiger_tla_result_json_v1(res, &mb_view) != TIGER_TLA_V1_OK ||
+        !contains_n(mb_view.ptr, mb_view.len, "\"status\":\"memory_limit\"")) {
+        die("max_bytes memory_limit status");
+    }
+    tiger_tla_result_free_v1(res);
+    res = NULL;
 
     /* 2. Multi-module check with full counterexample trace in JSON v1. */
     if (tiger_tla_check_v1(&ws, NULL, &res) != TIGER_TLA_V1_OK || res == NULL) {

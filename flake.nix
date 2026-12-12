@@ -58,6 +58,9 @@
               ln -s ttla "$out/bin/tiger-tla"
               install -Dm644 lib/libtiger_tla.a "$out/lib/libtiger_tla.a"
               install -Dm644 include/tiger_tla.h "$out/include/tiger_tla.h"
+              if [ -f include/tiger_tla.hpp ]; then
+                install -Dm644 include/tiger_tla.hpp "$out/include/tiger_tla.hpp"
+              fi
               if [ -f lib/pkgconfig/tiger_tla.pc ]; then
                 install -Dm644 lib/pkgconfig/tiger_tla.pc "$out/lib/pkgconfig/tiger_tla.pc"
               fi
@@ -94,6 +97,9 @@
               runHook preInstall
               install -Dm644 lib/libtiger_tla.a "$out/lib/libtiger_tla.a"
               install -Dm644 include/tiger_tla.h "$out/include/tiger_tla.h"
+              if [ -f include/tiger_tla.hpp ]; then
+                install -Dm644 include/tiger_tla.hpp "$out/include/tiger_tla.hpp"
+              fi
               if [ -f lib/pkgconfig/tiger_tla.pc ]; then
                 install -Dm644 lib/pkgconfig/tiger_tla.pc "$out/lib/pkgconfig/tiger_tla.pc"
               fi

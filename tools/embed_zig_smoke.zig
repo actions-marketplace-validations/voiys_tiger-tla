@@ -122,11 +122,11 @@ fn run_checks(gpa: std.mem.Allocator) !void {
         return error.BadJson;
     }
 
-    // Fail-closed limits and cancellation.
-    if (ttla.check(gpa, ws, .{ .limits = .{ .max_bytes = 1024 } })) |_| {
-        return error.ExpectedUnsupported;
-    } else |err| {
-        if (err != error.Unsupported) return error.ExpectedUnsupported;
+    // Fail-closed limits (max_bytes, max_states) and cancellation.
+    var mem_lim = try ttla.check(gpa, ws, .{ .limits = .{ .max_bytes = 64 } });
+    defer mem_lim.deinit();
+    if (mem_lim.status != .memory_limit or mem_lim.exit_code == 0) {
+        return error.ExpectedMemoryLimit;
     }
     var lim = try ttla.check(gpa, ws, .{ .limits = .{ .max_states = 2 } });
     defer lim.deinit();

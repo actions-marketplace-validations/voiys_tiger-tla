@@ -79,7 +79,10 @@ def main() -> int:
     end
     bin.install_symlink "ttla" => "tiger-tla"
     lib.install "lib/libtiger_tla.a" if File.exist?("lib/libtiger_tla.a")
+    lib.install Dir["lib/libtiger_tla*.dylib", "lib/libtiger_tla*.so*"]
+    (lib/"pkgconfig").install "lib/pkgconfig/tiger_tla.pc" if File.exist?("lib/pkgconfig/tiger_tla.pc")
     include.install "include/tiger_tla.h" if File.exist?("include/tiger_tla.h")
+    include.install "include/tiger_tla.hpp" if File.exist?("include/tiger_tla.hpp")
   end
 
   test do

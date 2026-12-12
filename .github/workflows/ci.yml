@@ -136,3 +136,30 @@ jobs:
             core.wasm_model_free_v1(handle);
             console.log("WASM core live check + prepared trace + online session OK");
           '
+      - name: Verify JS/TS ESM wrapper (tiger-tla-core.mjs) end-to-end
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { loadTigerTla, RC_BUSY } from "./zig-out/bin/tiger-tla-core.mjs";
+            const ttla = await loadTigerTla(fs.readFileSync("zig-out/bin/tiger-tla-core.wasm"));
+            const ws = {
+              root: { name: "M", source: "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x\x27 = x + 1\nSafe == x <= 3\n====\n" },
+              config: "INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\n",
+            };
+            const mem = ttla.check(ws, { maxBytes: 64 });
+            if (mem.status !== "memory_limit") process.exit(1);
+            const model = ttla.prepare(ws);
+            const sess = model.startTraceSession();
+            try { model.check(); process.exit(1); } catch (e) { if (e.code !== RC_BUSY) process.exit(1); }
+            if (sess.push({ x: 0 }).status !== "ok") process.exit(1);
+            if (sess.push({ x: 1 }).step !== 2) process.exit(1);
+            if (sess.finish().states_matched !== 2) process.exit(1);
+            sess.reset();
+            sess.push({ x: 0 });
+            const div = sess.push({ x: 99 });
+            if (div.status !== "diverged" || !div.diffs.length) process.exit(1);
+            sess.close();
+            if (model.check().distinct !== 4) process.exit(1);
+            model.close();
+            console.log("tiger-tla-core.mjs wrapper OK");
+          '

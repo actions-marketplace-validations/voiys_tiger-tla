@@ -36,7 +36,7 @@ pub const Workspace = struct {
 
 pub const Limits = struct {
     max_states: ?u64 = null,
-    /// Not yet enforced across all engines; setting a non-null value fails loud with `Unsupported`.
+    /// Per-run dynamic allocation byte cap (returns `.memory_limit` fail-closed when exceeded).
     max_bytes: ?u64 = null,
 };
 
@@ -82,7 +82,7 @@ pub const TraceOptions = struct {
     diff_trace: bool = true,
     state_limit: u32 = 100_000,
     hidden_state_limit: u32 = 100_000,
-    /// Not yet enforced; setting a non-null value fails loud with `Unsupported`.
+    /// Per-run dynamic allocation byte cap (returns `.memory_limit` fail-closed when exceeded).
     max_bytes: ?u64 = null,
     control: ?*const Control = null,
 };
@@ -100,6 +100,7 @@ pub const CheckStatus = enum(u8) {
     config_error,
     runtime_error,
     state_limit,
+    memory_limit,
     cancelled,
 
     pub fn label(self: CheckStatus) []const u8 {
@@ -116,6 +117,7 @@ pub const CheckStatus = enum(u8) {
             .config_error => "config_error",
             .runtime_error => "runtime_error",
             .state_limit => "state_limit",
+            .memory_limit => "memory_limit",
             .cancelled => "cancelled",
         };
         assert(s.len > 0);
@@ -131,6 +133,7 @@ pub const TraceStatus = enum(u8) {
     parse_error,
     spec_error,
     runtime_error,
+    memory_limit,
     cancelled,
 
     pub fn label(self: TraceStatus) []const u8 {
@@ -141,6 +144,7 @@ pub const TraceStatus = enum(u8) {
             .parse_error => "parse_error",
             .spec_error => "spec_error",
             .runtime_error => "runtime_error",
+            .memory_limit => "memory_limit",
             .cancelled => "cancelled",
         };
         assert(s.len > 0);
@@ -267,8 +271,172 @@ pub const PrepareResult = union(enum) {
     rejected: Diagnostic,
 };
 
+const BudgetAllocator = struct {
+    child: Allocator,
+    live: std.atomic.Value(usize) = .init(0),
+    limit: std.atomic.Value(usize) = .init(std.math.maxInt(usize)),
+    exceeded: std.atomic.Value(bool) = .init(false),
+
+    fn allocator(self: *BudgetAllocator) Allocator {
+        assert(@intFromPtr(self) != 0);
+        assert(@intFromPtr(&vtable) != 0);
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    fn begin_cap(self: *BudgetAllocator, max_bytes: ?u64) void {
+        assert(@intFromPtr(self) != 0);
+        self.exceeded.store(false, .release);
+        if (max_bytes) |cap_u64| {
+            assert(cap_u64 >= 1);
+            const cap: usize = std.math.cast(usize, cap_u64) orelse std.math.maxInt(usize);
+            const base = self.live.load(.acquire);
+            self.limit.store(base +| cap, .release);
+        } else {
+            self.limit.store(std.math.maxInt(usize), .release);
+        }
+    }
+
+    fn set_abs_limit(self: *BudgetAllocator, abs_limit: usize) void {
+        assert(@intFromPtr(self) != 0);
+        self.exceeded.store(false, .release);
+        self.limit.store(abs_limit, .release);
+        assert(self.limit.load(.acquire) == abs_limit);
+    }
+
+    fn end_cap(self: *BudgetAllocator) void {
+        assert(@intFromPtr(self) != 0);
+        self.limit.store(std.math.maxInt(usize), .release);
+        assert(self.limit.load(.acquire) == std.math.maxInt(usize));
+    }
+
+    fn was_exceeded(self: *const BudgetAllocator) bool {
+        assert(@intFromPtr(self) != 0);
+        const v = self.exceeded.load(.acquire);
+        assert(v == true or v == false);
+        return v;
+    }
+
+    fn try_reserve(self: *BudgetAllocator, delta: usize) bool {
+        assert(@intFromPtr(self) != 0);
+        if (delta == 0) return true;
+        const lim = self.limit.load(.acquire);
+        var cur = self.live.load(.monotonic);
+        while (true) {
+            const next = std.math.add(usize, cur, delta) catch {
+                self.exceeded.store(true, .release);
+                return false;
+            };
+            if (next > lim) {
+                self.exceeded.store(true, .release);
+                return false;
+            }
+            if (self.live.cmpxchgWeak(cur, next, .acq_rel, .monotonic)) |actual| {
+                cur = actual;
+            } else {
+                assert(next <= lim);
+                return true;
+            }
+        }
+    }
+
+    fn release_bytes(self: *BudgetAllocator, delta: usize) void {
+        assert(@intFromPtr(self) != 0);
+        if (delta == 0) return;
+        const prev = self.live.fetchSub(delta, .acq_rel);
+        assert(prev >= delta);
+    }
+
+    const vtable: Allocator.VTable = .{
+        .alloc = alloc_fn,
+        .resize = resize_fn,
+        .remap = remap_fn,
+        .free = free_fn,
+    };
+
+    fn alloc_fn(
+        ctx: *anyopaque,
+        len: usize,
+        alignment: std.mem.Alignment,
+        ret_addr: usize,
+    ) ?[*]u8 {
+        const self: *BudgetAllocator = @ptrCast(@alignCast(ctx));
+        assert(@intFromPtr(self) != 0);
+        if (!self.try_reserve(len)) return null;
+        const ptr = self.child.rawAlloc(len, alignment, ret_addr) orelse {
+            self.release_bytes(len);
+            return null;
+        };
+        assert(@intFromPtr(ptr) != 0);
+        return ptr;
+    }
+
+    fn resize_fn(
+        ctx: *anyopaque,
+        memory: []u8,
+        alignment: std.mem.Alignment,
+        new_len: usize,
+        ret_addr: usize,
+    ) bool {
+        const self: *BudgetAllocator = @ptrCast(@alignCast(ctx));
+        assert(@intFromPtr(self) != 0);
+        if (new_len > memory.len) {
+            const grow = new_len - memory.len;
+            if (!self.try_reserve(grow)) return false;
+            if (!self.child.rawResize(memory, alignment, new_len, ret_addr)) {
+                self.release_bytes(grow);
+                return false;
+            }
+            assert(new_len > memory.len);
+            return true;
+        }
+        if (!self.child.rawResize(memory, alignment, new_len, ret_addr)) return false;
+        self.release_bytes(memory.len - new_len);
+        assert(new_len <= memory.len);
+        return true;
+    }
+
+    fn remap_fn(
+        ctx: *anyopaque,
+        memory: []u8,
+        alignment: std.mem.Alignment,
+        new_len: usize,
+        ret_addr: usize,
+    ) ?[*]u8 {
+        const self: *BudgetAllocator = @ptrCast(@alignCast(ctx));
+        assert(@intFromPtr(self) != 0);
+        if (new_len > memory.len) {
+            const grow = new_len - memory.len;
+            if (!self.try_reserve(grow)) return null;
+            const ptr = self.child.rawRemap(memory, alignment, new_len, ret_addr) orelse {
+                self.release_bytes(grow);
+                return null;
+            };
+            assert(@intFromPtr(ptr) != 0);
+            return ptr;
+        }
+        const ptr = self.child.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
+        self.release_bytes(memory.len - new_len);
+        assert(@intFromPtr(ptr) != 0);
+        return ptr;
+    }
+
+    fn free_fn(
+        ctx: *anyopaque,
+        memory: []u8,
+        alignment: std.mem.Alignment,
+        ret_addr: usize,
+    ) void {
+        const self: *BudgetAllocator = @ptrCast(@alignCast(ctx));
+        assert(@intFromPtr(self) != 0);
+        self.child.rawFree(memory, alignment, ret_addr);
+        self.release_bytes(memory.len);
+        assert(@intFromPtr(self) != 0);
+    }
+};
+
 const ModelHandle = struct {
     gpa: Allocator,
+    budget: BudgetAllocator,
     prepared: *pipeline.PreparedModel,
     active: std.atomic.Value(bool) = .init(false),
 };
@@ -277,6 +445,7 @@ const SessionHandle = struct {
     gpa: Allocator,
     model: *ModelHandle,
     session: *trace_mod.Session,
+    abs_limit: usize = std.math.maxInt(usize),
     busy: std.atomic.Value(bool) = .init(false),
 };
 
@@ -312,7 +481,12 @@ pub const TraceSession = opaque {
         const sh = self.impl();
         if (sh.busy.swap(true, .acq_rel)) return error.Busy;
         defer sh.busy.store(false, .release);
-        const outcome = try sh.session.push(obs_json);
+        const outcome = sh.session.push(obs_json) catch |err| {
+            if (err == error.OutOfMemory and sh.model.budget.was_exceeded()) {
+                return try memory_limit_step_result(sh.gpa);
+            }
+            return err;
+        };
         switch (outcome) {
             .ok => |info| {
                 assert(info.candidates >= 1);
@@ -329,7 +503,7 @@ pub const TraceSession = opaque {
             },
             .failed => |raw_in| {
                 var raw = raw_in;
-                defer raw.deinit(sh.gpa);
+                defer raw.deinit(sh.model.budget.allocator());
                 var adopted = try adopt_trace_result(sh.gpa, &raw);
                 errdefer adopted.deinit();
                 assert(adopted.status != .ok);
@@ -351,8 +525,13 @@ pub const TraceSession = opaque {
         const sh = self.impl();
         if (sh.busy.swap(true, .acq_rel)) return error.Busy;
         defer sh.busy.store(false, .release);
-        var raw = try sh.session.finish();
-        defer raw.deinit(sh.gpa);
+        var raw = sh.session.finish() catch |err| {
+            if (err == error.OutOfMemory and sh.model.budget.was_exceeded()) {
+                return try memory_limit_trace_result(sh.gpa);
+            }
+            return err;
+        };
+        defer raw.deinit(sh.model.budget.allocator());
         return try adopt_trace_result(sh.gpa, &raw);
     }
 
@@ -362,8 +541,10 @@ pub const TraceSession = opaque {
         const sh = self.impl();
         if (sh.busy.swap(true, .acq_rel)) return error.Busy;
         defer sh.busy.store(false, .release);
+        sh.model.budget.end_cap();
         sh.session.reset();
         sh.model.prepared.restore_trace_session();
+        sh.model.budget.set_abs_limit(sh.abs_limit);
         assert(sh.model.active.load(.acquire));
     }
 
@@ -373,6 +554,7 @@ pub const TraceSession = opaque {
         assert(!sh.busy.load(.acquire));
         const gpa = sh.gpa;
         const model = sh.model;
+        model.budget.end_cap();
         sh.session.destroy();
         model.prepared.restore_trace_session();
         model.active.store(false, .release);
@@ -395,14 +577,23 @@ pub const Model = opaque {
         const h = self.impl();
         if (h.active.swap(true, .acq_rel)) return error.Busy;
         defer h.active.store(false, .release);
+        h.budget.begin_cap(opts.limits.max_bytes);
+        defer h.budget.end_cap();
         const raw_opts: types.CheckOptions = .{
             .workers = opts.workers,
             .check_deadlock = opts.check_deadlock,
             .max_states = opts.limits.max_states orelse 0,
+            .tier_mode = if (opts.limits.max_bytes != null) .force_general else .auto,
             .cancel_flag = if (opts.control) |c| &c.cancelled else null,
         };
-        var raw = try h.prepared.check_prepared(h.gpa, raw_opts);
-        defer raw.deinit(h.gpa);
+        const b_gpa = h.budget.allocator();
+        var raw = h.prepared.check_prepared(b_gpa, raw_opts) catch |err| {
+            if (err == error.OutOfMemory and h.budget.was_exceeded()) {
+                return try memory_limit_check_result(h.gpa);
+            }
+            return err;
+        };
+        defer raw.deinit(b_gpa);
         return try adopt_check_result(h.gpa, &raw);
     }
 
@@ -415,9 +606,17 @@ pub const Model = opaque {
         const h = self.impl();
         if (h.active.swap(true, .acq_rel)) return error.Busy;
         defer h.active.store(false, .release);
+        h.budget.begin_cap(opts.max_bytes);
+        defer h.budget.end_cap();
+        const b_gpa = h.budget.allocator();
         const raw_opts = raw_trace_options(opts);
-        var raw = try h.prepared.validate_trace_prepared(h.gpa, ndjson, raw_opts);
-        defer raw.deinit(h.gpa);
+        var raw = h.prepared.validate_trace_prepared(b_gpa, ndjson, raw_opts) catch |err| {
+            if (err == error.OutOfMemory and h.budget.was_exceeded()) {
+                return try memory_limit_trace_result(h.gpa);
+            }
+            return err;
+        };
+        defer raw.deinit(b_gpa);
         return try adopt_trace_result(h.gpa, &raw);
     }
 
@@ -428,14 +627,24 @@ pub const Model = opaque {
         const h = self.impl();
         if (h.active.swap(true, .acq_rel)) return error.Busy;
         errdefer {
+            h.budget.end_cap();
             h.prepared.restore_trace_session();
             h.active.store(false, .release);
         }
         const env = h.prepared.begin_trace_session();
-        const sess = try trace_mod.Session.create(h.gpa, env, raw_trace_options(opts));
+        const sess = try trace_mod.Session.create(
+            h.budget.allocator(),
+            env,
+            raw_trace_options(opts),
+        );
         errdefer sess.destroy();
         const sh = try h.gpa.create(SessionHandle);
-        sh.* = .{ .gpa = h.gpa, .model = h, .session = sess };
+        const abs_lim: usize = if (opts.max_bytes) |cap_u64| blk: {
+            const cap: usize = std.math.cast(usize, cap_u64) orelse std.math.maxInt(usize);
+            break :blk h.budget.live.load(.acquire) +| cap;
+        } else std.math.maxInt(usize);
+        sh.* = .{ .gpa = h.gpa, .model = h, .session = sess, .abs_limit = abs_lim };
+        h.budget.set_abs_limit(abs_lim);
         assert(@intFromPtr(sh) != 0);
         return @ptrCast(sh);
     }
@@ -444,7 +653,9 @@ pub const Model = opaque {
         const h = self.impl();
         assert(!h.active.load(.acquire));
         const gpa = h.gpa;
-        h.prepared.destroy(gpa);
+        h.budget.end_cap();
+        h.prepared.destroy(h.budget.allocator());
+        assert(h.budget.live.load(.acquire) == 0);
         gpa.destroy(h);
     }
 };
@@ -457,10 +668,18 @@ pub fn prepare(gpa: Allocator, ws: Workspace) Error!PrepareResult {
     for (ws.modules, vmods) |src, *dst| {
         dst.* = .{ .name = src.name, .bytes = src.bytes };
     }
+    const handle = try gpa.create(ModelHandle);
+    errdefer gpa.destroy(handle);
+    handle.* = .{
+        .gpa = gpa,
+        .budget = .{ .child = gpa },
+        .prepared = undefined,
+    };
+    const b_gpa = handle.budget.allocator();
     var pdiag: ?pipeline.PrepareDiag = null;
-    errdefer if (pdiag) |*d| d.deinit(gpa);
+    errdefer if (pdiag) |*d| d.deinit(b_gpa);
     const prepared_opt = try pipeline.PreparedModel.create_from_workspace(
-        gpa,
+        b_gpa,
         ws.root.name,
         ws.root.bytes,
         vmods,
@@ -469,11 +688,14 @@ pub fn prepare(gpa: Allocator, ws: Workspace) Error!PrepareResult {
     );
     const prepared = prepared_opt orelse {
         assert(pdiag != null);
-        return .{ .rejected = convert_diag(gpa, &pdiag.?) };
+        const diag = try clone_diag(gpa, &pdiag.?);
+        pdiag.?.deinit(b_gpa);
+        pdiag = null;
+        assert(handle.budget.live.load(.acquire) == 0);
+        gpa.destroy(handle);
+        return .{ .rejected = diag };
     };
-    errdefer prepared.destroy(gpa);
-    const handle = try gpa.create(ModelHandle);
-    handle.* = .{ .gpa = gpa, .prepared = prepared };
+    handle.prepared = prepared;
     assert(@intFromPtr(handle) != 0);
     return .{ .ready = @ptrCast(handle) };
 }
@@ -510,14 +732,15 @@ pub fn validateTrace(
 fn validate_check_options(opts: CheckOptions) Error!void {
     comptime assert(abi_version >= 1);
     if (opts.workers == 0 or opts.workers > 1024) return error.InvalidOption;
-    if (opts.limits.max_bytes != null) return error.Unsupported;
+    if (opts.limits.max_states == 0) return error.InvalidOption;
+    if (opts.limits.max_bytes == 0) return error.InvalidOption;
     if (opts.workers > 1 and !pipeline.supports_threads) return error.Unsupported;
     assert(opts.workers >= 1);
 }
 
 fn validate_trace_options(opts: TraceOptions) Error!void {
     comptime assert(abi_version >= 1);
-    if (opts.max_bytes != null) return error.Unsupported;
+    if (opts.max_bytes == 0) return error.InvalidOption;
     if (opts.state_limit == 0 or opts.hidden_state_limit == 0) return error.InvalidOption;
     if (opts.max_hidden_steps > 1024) return error.InvalidOption;
     assert(opts.state_limit >= 1);
@@ -556,7 +779,7 @@ fn map_check_status(raw: *const types.CheckResult) CheckStatus {
     return mapped;
 }
 
-fn convert_diag(gpa: Allocator, pd: *pipeline.PrepareDiag) Diagnostic {
+fn clone_diag(gpa: Allocator, pd: *const pipeline.PrepareDiag) Error!Diagnostic {
     assert(pd.status != .ok);
     assert(pd.exit_code != 0);
     const st: CheckStatus = switch (pd.status) {
@@ -564,18 +787,57 @@ fn convert_diag(gpa: Allocator, pd: *pipeline.PrepareDiag) Diagnostic {
         .config_error => .config_error,
         else => .runtime_error,
     };
-    const out: Diagnostic = .{
+    const mod_copy: ?[]u8 = if (pd.module_name) |m| try gpa.dupe(u8, m) else null;
+    errdefer if (mod_copy) |m| gpa.free(m);
+    const msg_copy = try gpa.dupe(u8, pd.message);
+    return .{
         .gpa = gpa,
         .status = st,
         .exit_code = pd.exit_code,
         .code = diag_code_for(st),
-        .module = pd.module_name,
+        .module = mod_copy,
         .line = pd.line,
         .column = pd.column,
-        .message = pd.message,
+        .message = msg_copy,
     };
-    pd.* = undefined;
-    return out;
+}
+
+fn memory_limit_check_result(gpa: Allocator) Error!CheckResult {
+    const msg = try gpa.dupe(u8, "Search stopped: max_bytes memory limit reached.");
+    assert(msg.len > 0);
+    assert(CheckStatus.memory_limit != .ok);
+    return .{
+        .gpa = gpa,
+        .status = .memory_limit,
+        .exit_code = 24,
+        .message = msg,
+    };
+}
+
+fn memory_limit_trace_result(gpa: Allocator) Error!TraceResult {
+    const msg = try gpa.dupe(u8, "Trace validation stopped: max_bytes memory limit reached.");
+    assert(msg.len > 0);
+    assert(TraceStatus.memory_limit != .ok);
+    return .{
+        .gpa = gpa,
+        .status = .memory_limit,
+        .exit_code = 24,
+        .message = msg,
+    };
+}
+
+fn memory_limit_step_result(gpa: Allocator) Error!StepResult {
+    const fail = try memory_limit_trace_result(gpa);
+    assert(fail.status == .memory_limit);
+    assert(fail.exit_code == 24);
+    return .{
+        .gpa = gpa,
+        .status = .memory_limit,
+        .exit_code = 24,
+        .step = 0,
+        .candidates = 0,
+        .failure = fail,
+    };
 }
 
 fn check_result_from_diag(gpa: Allocator, diag_in: Diagnostic) Error!CheckResult {
@@ -799,7 +1061,7 @@ test "api: virtual workspace prepare, repeated trace reuse, and result outlives 
     try testing.expectEqual(@as(u64, 4), saved_chk.distinct);
 }
 
-test "api: max_states and cancel fail closed as inconclusive, max_bytes fails loud" {
+test "api: max_states, max_bytes, and cancel fail closed as inconclusive" {
     const gpa = testing.allocator;
     const tla =
         \\---- MODULE Counter ----
@@ -814,22 +1076,60 @@ test "api: max_states and cancel fail closed as inconclusive, max_bytes fails lo
     const ws: Workspace = .{ .root = .{ .name = "Counter", .bytes = tla }, .config = cfg };
 
     try testing.expectError(
-        error.Unsupported,
-        check(gpa, ws, .{ .limits = .{ .max_bytes = 1024 } }),
+        error.InvalidOption,
+        check(gpa, ws, .{ .limits = .{ .max_bytes = 0 } }),
     );
-    var lim = try check(gpa, ws, .{ .limits = .{ .max_states = 5 } });
+    try testing.expectError(
+        error.InvalidOption,
+        check(gpa, ws, .{ .limits = .{ .max_states = 0 } }),
+    );
+
+    // Enforced max_bytes fails closed with .memory_limit and leaves prepared Model reusable.
+    const model = switch (try prepare(gpa, ws)) {
+        .ready => |m| m,
+        .rejected => |d| {
+            var diag = d;
+            diag.deinit();
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer model.deinit();
+    var mem_chk = try model.check(.{ .limits = .{ .max_bytes = 64 } });
+    defer mem_chk.deinit();
+    try testing.expectEqual(CheckStatus.memory_limit, mem_chk.status);
+    try testing.expectEqual(@as(u8, 24), mem_chk.exit_code);
+
+    var mem_tr = try model.validateTrace("{\"x\":0}\n{\"x\":1}\n", .{ .max_bytes = 64 });
+    defer mem_tr.deinit();
+    try testing.expectEqual(TraceStatus.memory_limit, mem_tr.status);
+    try testing.expectEqual(@as(u8, 24), mem_tr.exit_code);
+
+    const mem_sess = try model.startTraceSession(.{ .max_bytes = 32 });
+    var mem_step = try mem_sess.push("{\"x\":0}");
+    try testing.expectEqual(TraceStatus.memory_limit, mem_step.status);
+    try testing.expectEqual(@as(u8, 24), mem_step.exit_code);
+    mem_step.deinit();
+    mem_sess.deinit();
+
+    // Prepared model stays healthy and reusable after hitting memory_limit.
+    var ok_after = try model.check(.{});
+    defer ok_after.deinit();
+    try testing.expectEqual(CheckStatus.ok, ok_after.status);
+    try testing.expectEqual(@as(u64, 101), ok_after.distinct);
+
+    var lim = try model.check(.{ .limits = .{ .max_states = 5 } });
     defer lim.deinit();
     try testing.expectEqual(CheckStatus.state_limit, lim.status);
     try testing.expect(lim.exit_code != 0);
 
     var ctrl: Control = .{};
     ctrl.cancel();
-    var c_res = try check(gpa, ws, .{ .control = &ctrl });
+    var c_res = try model.check(.{ .control = &ctrl });
     defer c_res.deinit();
     try testing.expectEqual(CheckStatus.cancelled, c_res.status);
     try testing.expect(c_res.exit_code != 0);
 
-    var t_res = try validateTrace(gpa, ws, "{\"x\":0}\n{\"x\":1}\n", .{ .control = &ctrl });
+    var t_res = try model.validateTrace("{\"x\":0}\n{\"x\":1}\n", .{ .control = &ctrl });
     defer t_res.deinit();
     try testing.expectEqual(TraceStatus.cancelled, t_res.status);
     try testing.expect(t_res.exit_code != 0);

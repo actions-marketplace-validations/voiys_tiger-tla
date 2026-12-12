@@ -524,7 +524,6 @@ fn validate_options_v1(
         return .{ .err = v1_invalid };
     }
     if ((opt.flags & ~allowed_flags) != 0) return .{ .err = v1_invalid };
-    if (opt.max_bytes != 0) return .{ .err = v1_unsupported };
     if (opt.max_hidden_steps > trace_hidden_steps_max) return .{ .err = v1_invalid };
     assert(opt.reserved == 0);
     return .{ .ok = opt.* };
@@ -572,7 +571,10 @@ export fn tiger_tla_check_v1(
     defer parsed.deinit(gpa);
     const check_opts: api.CheckOptions = .{
         .check_deadlock = (opt.flags & v1_flag_no_deadlock) == 0,
-        .limits = .{ .max_states = if (opt.max_states == 0) null else opt.max_states },
+        .limits = .{
+            .max_states = if (opt.max_states == 0) null else opt.max_states,
+            .max_bytes = if (opt.max_bytes == 0) null else opt.max_bytes,
+        },
     };
     var res = api.check(gpa, parsed.ws, check_opts) catch |err| return map_api_error_v1(err);
     defer res.deinit();
@@ -600,13 +602,7 @@ export fn tiger_tla_validate_trace_v1(
         .err => |code| return code,
     };
     defer parsed.deinit(gpa);
-    const trace_opts: api.TraceOptions = .{
-        .max_hidden_steps = opt.max_hidden_steps,
-        .require_all_actions = (opt.flags & v1_flag_require_all_actions) != 0,
-        .require_all_fields = (opt.flags & v1_flag_require_all_fields) != 0,
-        .check_invariants = (opt.flags & v1_flag_skip_invariants) == 0,
-        .check_constraints = (opt.flags & v1_flag_skip_constraints) == 0,
-    };
+    const trace_opts = trace_options_v1(opt, null);
     var res = api.validateTrace(gpa, parsed.ws, ndjson_slice, trace_opts) catch |err| {
         return map_api_error_v1(err);
     };
@@ -698,7 +694,10 @@ export fn tiger_tla_model_check_v1(
     const model: *api.Model = @ptrCast(raw_model);
     const check_opts: api.CheckOptions = .{
         .check_deadlock = (opt.flags & v1_flag_no_deadlock) == 0,
-        .limits = .{ .max_states = if (opt.max_states == 0) null else opt.max_states },
+        .limits = .{
+            .max_states = if (opt.max_states == 0) null else opt.max_states,
+            .max_bytes = if (opt.max_bytes == 0) null else opt.max_bytes,
+        },
         .control = control_ref(control),
     };
     var res = model.check(check_opts) catch |err| return map_api_error_v1(err);
@@ -725,14 +724,7 @@ export fn tiger_tla_model_validate_trace_v1(
     if (opt.max_states != 0) return v1_unsupported;
     const ndjson_slice = bytes_slice(ndjson, false) orelse return v1_invalid;
     const model: *api.Model = @ptrCast(raw_model);
-    const trace_opts: api.TraceOptions = .{
-        .max_hidden_steps = opt.max_hidden_steps,
-        .require_all_actions = (opt.flags & v1_flag_require_all_actions) != 0,
-        .require_all_fields = (opt.flags & v1_flag_require_all_fields) != 0,
-        .check_invariants = (opt.flags & v1_flag_skip_invariants) == 0,
-        .check_constraints = (opt.flags & v1_flag_skip_constraints) == 0,
-        .control = control_ref(control),
-    };
+    const trace_opts = trace_options_v1(opt, control);
     var res = model.validateTrace(ndjson_slice, trace_opts) catch |err| {
         return map_api_error_v1(err);
     };
@@ -786,6 +778,7 @@ fn trace_options_v1(opt: TigerTlaOptionsV1, control: ?*const TigerTlaControlV1) 
         .require_all_fields = (opt.flags & v1_flag_require_all_fields) != 0,
         .check_invariants = (opt.flags & v1_flag_skip_invariants) == 0,
         .check_constraints = (opt.flags & v1_flag_skip_constraints) == 0,
+        .max_bytes = if (opt.max_bytes == 0) null else opt.max_bytes,
         .control = control_ref(control),
     };
 }
@@ -1139,15 +1132,20 @@ test "c_api v1: multi-module check, full counterexample trace, trace diffs, and 
         .module_count = mods.len,
     };
 
-    // Reject bad struct_size and unsupported max_bytes, clearing *out.
+    // Reject bad struct_size (clearing *out), and enforce max_bytes as fail-closed memory_limit.
     var res_handle: ?*TigerTlaResultV1 = null;
     var bad_opt: TigerTlaOptionsV1 = .{ .struct_size = 4 };
     try testing.expectEqual(v1_invalid, tiger_tla_check_v1(&ws, &bad_opt, &res_handle));
     try testing.expectEqual(@as(?*TigerTlaResultV1, null), res_handle);
 
-    var mb_opt: TigerTlaOptionsV1 = .{ .max_bytes = 4096 };
-    try testing.expectEqual(v1_unsupported, tiger_tla_check_v1(&ws, &mb_opt, &res_handle));
-    try testing.expectEqual(@as(?*TigerTlaResultV1, null), res_handle);
+    var mb_handle: ?*TigerTlaResultV1 = null;
+    var mb_opt: TigerTlaOptionsV1 = .{ .max_bytes = 64 };
+    try testing.expectEqual(v1_ok, tiger_tla_check_v1(&ws, &mb_opt, &mb_handle));
+    defer tiger_tla_result_free_v1(mb_handle);
+    var mb_view: TigerTlaBytesV1 = .{};
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(mb_handle, &mb_view));
+    const mb_json = mb_view.ptr.?[0..mb_view.len];
+    try testing.expect(std.mem.indexOf(u8, mb_json, "\"status\":\"memory_limit\"") != null);
 
     // Check returns full counterexample trace inside JSON v1.
     try testing.expectEqual(v1_ok, tiger_tla_check_v1(&ws, null, &res_handle));
