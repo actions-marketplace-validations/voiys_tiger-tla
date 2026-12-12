@@ -193,7 +193,12 @@ jobs:
             const res = JSON.parse(Buffer.from(new Uint8Array(core.memory.buffer, outPtr, outLen)).toString("utf8"));
             core.wasm_free(outPtr, outLen);
             if (res.status !== "ok" || res.distinct !== 1) process.exit(1);
-            console.log("WASM release artifacts verified: 0 imports, live wasm_run_v1 OK.");
+            if (typeof core.wasm_session_create_v1 !== "function" ||
+                typeof core.wasm_session_push_v1 !== "function" ||
+                typeof core.wasm_session_finish_v1 !== "function" ||
+                typeof core.wasm_session_reset_v1 !== "function" ||
+                typeof core.wasm_session_free_v1 !== "function") process.exit(1);
+            console.log("WASM release artifacts verified: 0 imports, live wasm_run_v1 + session exports OK.");
           '
 
       - name: Package tar.gz (Unix / SDK / WASM)

@@ -105,7 +105,34 @@ jobs:
             const tr = callJson(core.wasm_model_run_v1, [handle], {
               version: 1, op: "trace", ndjson: "{\"x\":0}\n{\"x\":1}\n",
             });
-            core.wasm_model_free_v1(handle);
             if (tr.status !== "ok" || tr.states_matched !== 2) process.exit(1);
-            console.log("WASM core live check + prepared trace OK");
+            const sPtr = core.wasm_alloc(4);
+            if (core.wasm_session_create_v1(handle, 0, 0, sPtr) !== 0) process.exit(1);
+            const sess = new Uint32Array(core.memory.buffer, sPtr, 1)[0];
+            core.wasm_free(sPtr, 4);
+            function pushObs(obs) {
+              const b = Buffer.from(obs, "utf8");
+              const p = core.wasm_alloc(b.length);
+              const d = core.wasm_alloc(8);
+              new Uint8Array(core.memory.buffer, p, b.length).set(b);
+              const rc = core.wasm_session_push_v1(sess, p, b.length, d);
+              core.wasm_free(p, b.length);
+              const dv = new Uint32Array(core.memory.buffer, d, 2);
+              const rp = dv[0], rl = dv[1];
+              core.wasm_free(d, 8);
+              if (rc !== 0) throw new Error("push rc=" + rc);
+              const t = Buffer.from(new Uint8Array(core.memory.buffer, rp, rl)).toString("utf8");
+              core.wasm_free(rp, rl);
+              return JSON.parse(t);
+            }
+            const st1 = pushObs("{\"x\":0}");
+            const st2 = pushObs("{\"x\":1}");
+            if (st1.kind !== "step" || st1.status !== "ok" || st2.step !== 2) process.exit(1);
+            if (core.wasm_session_reset_v1(sess) !== 0) process.exit(1);
+            const st3 = pushObs("{\"x\":0}");
+            const st4 = pushObs("{\"x\":9}");
+            if (st3.status !== "ok" || st4.status !== "diverged" || !st4.diffs.length) process.exit(1);
+            core.wasm_session_free_v1(sess);
+            core.wasm_model_free_v1(handle);
+            console.log("WASM core live check + prepared trace + online session OK");
           '

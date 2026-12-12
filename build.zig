@@ -443,6 +443,31 @@ fn add_embed_targets(
         "Run the 10,000-trace embedding benchmark (-- --ttla /path/to/ttla)",
     );
     bench_step.dependOn(&run_bench.step);
+
+    const dst_exe = b.addExecutable(.{
+        .name = "dst_sim_demo",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/dst_sim_demo.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "tiger_tla", .module = pub_mod },
+            },
+        }),
+    });
+    const run_dst_smoke = b.addRunArtifact(dst_exe);
+    run_dst_smoke.addArgs(&.{ "--seeds", "25", "--steps", "8" });
+    embed_step.dependOn(&run_dst_smoke.step);
+
+    const install_dst = b.addInstallArtifact(dst_exe, .{});
+    const run_dst = b.addRunArtifact(dst_exe);
+    run_dst.step.dependOn(&install_dst.step);
+    if (b.args) |args| run_dst.addArgs(args);
+    const dst_step = b.step(
+        "dst-demo",
+        "Run the live online TraceSession DST simulator demo (-- --seeds N --steps K)",
+    );
+    dst_step.dependOn(&run_dst.step);
 }
 
 fn add_wasm_targets(b: *std.Build, wasm_optimize: std.builtin.OptimizeMode) void {

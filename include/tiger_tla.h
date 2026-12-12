@@ -55,6 +55,7 @@ extern "C" {
 typedef struct tiger_tla_result_v1 tiger_tla_result_v1;
 typedef struct tiger_tla_model_v1 tiger_tla_model_v1;
 typedef struct tiger_tla_control_v1 tiger_tla_control_v1;
+typedef struct tiger_tla_session_v1 tiger_tla_session_v1;
 
 typedef struct {
     const uint8_t *ptr;
@@ -140,6 +141,34 @@ TIGER_TLA_API int32_t tiger_tla_control_create_v1(tiger_tla_control_v1 **out_con
 TIGER_TLA_API void    tiger_tla_control_cancel_v1(tiger_tla_control_v1 *control);
 TIGER_TLA_API void    tiger_tla_control_reset_v1(tiger_tla_control_v1 *control);
 TIGER_TLA_API void    tiger_tla_control_free_v1(tiger_tla_control_v1 *control);
+
+/* Incremental online trace-validation sessions.
+ * A live session holds an exclusive lease on its parent `model` until `tiger_tla_session_free_v1`
+ * (concurrent calls on `model` return `TIGER_TLA_V1_BUSY`).
+ *   - `push` validates one JSON observation object and returns JSON v1 (`kind: "step"`).
+ *   - `finish` evaluates coverage gates and returns JSON v1 (`kind: "trace"`).
+ *   - `reset` clears session state while retaining buffer capacity for the next execution. */
+TIGER_TLA_API int32_t tiger_tla_session_create_v1(
+    tiger_tla_model_v1 *model,
+    const tiger_tla_options_v1 *options,
+    const tiger_tla_control_v1 *control,
+    tiger_tla_session_v1 **out_session
+);
+
+TIGER_TLA_API int32_t tiger_tla_session_push_v1(
+    tiger_tla_session_v1 *session,
+    tiger_tla_bytes_v1 obs_json,
+    tiger_tla_result_v1 **out_result
+);
+
+TIGER_TLA_API int32_t tiger_tla_session_finish_v1(
+    tiger_tla_session_v1 *session,
+    tiger_tla_result_v1 **out_result
+);
+
+TIGER_TLA_API int32_t tiger_tla_session_reset_v1(tiger_tla_session_v1 *session);
+
+TIGER_TLA_API void tiger_tla_session_free_v1(tiger_tla_session_v1 *session);
 
 /* ====================================================================
  * Legacy v0 batch ABI (preserved byte-for-byte for compatibility)

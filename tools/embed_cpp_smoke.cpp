@@ -17,10 +17,14 @@ struct ModelDeleter {
 struct ControlDeleter {
     void operator()(tiger_tla_control_v1 *p) const noexcept { tiger_tla_control_free_v1(p); }
 };
+struct SessionDeleter {
+    void operator()(tiger_tla_session_v1 *p) const noexcept { tiger_tla_session_free_v1(p); }
+};
 
 using ResultPtr = std::unique_ptr<tiger_tla_result_v1, ResultDeleter>;
 using ModelPtr = std::unique_ptr<tiger_tla_model_v1, ModelDeleter>;
 using ControlPtr = std::unique_ptr<tiger_tla_control_v1, ControlDeleter>;
+using SessionPtr = std::unique_ptr<tiger_tla_session_v1, SessionDeleter>;
 
 tiger_tla_bytes_v1 as_bytes(std::string_view sv) noexcept {
     return tiger_tla_bytes_v1{
@@ -92,6 +96,36 @@ int main() {
     if (tr_sv.find("\"status\":\"ok\"") == std::string_view::npos ||
         tr_sv.find("\"states_matched\":3") == std::string_view::npos) {
         die("trace json content");
+    }
+
+    tiger_tla_session_v1 *raw_sess = nullptr;
+    if (tiger_tla_session_create_v1(model.get(), nullptr, ctrl.get(), &raw_sess) !=
+            TIGER_TLA_V1_OK ||
+        !raw_sess) {
+        die("session_create_v1");
+    }
+    {
+        SessionPtr sess(raw_sess);
+        for (std::string_view obs : {"{\"x\":0}", "{\"x\":1}", "{\"x\":2}"}) {
+            raw_res = nullptr;
+            if (tiger_tla_session_push_v1(sess.get(), as_bytes(obs), &raw_res) != TIGER_TLA_V1_OK) {
+                die("session_push_v1");
+            }
+            ResultPtr step_res(raw_res);
+            if (tiger_tla_result_json_v1(step_res.get(), &view) != TIGER_TLA_V1_OK) {
+                die("step json");
+            }
+            std::string_view sv(reinterpret_cast<const char *>(view.ptr), view.len);
+            if (sv.find("\"status\":\"ok\"") == std::string_view::npos) die("step status");
+        }
+        raw_res = nullptr;
+        if (tiger_tla_session_finish_v1(sess.get(), &raw_res) != TIGER_TLA_V1_OK) {
+            die("session_finish_v1");
+        }
+        ResultPtr fin_res(raw_res);
+        if (tiger_tla_result_json_v1(fin_res.get(), &view) != TIGER_TLA_V1_OK) die("fin json");
+        std::string_view fsv(reinterpret_cast<const char *>(view.ptr), view.len);
+        if (fsv.find("\"states_matched\":3") == std::string_view::npos) die("fin content");
     }
 
     std::printf("embed_cpp_smoke PASS\n");

@@ -204,6 +204,228 @@ pub fn validate_model_ndjson(
     return res;
 }
 
+pub const SessionState = enum(u8) {
+    ready,
+    active,
+    failed,
+    finished,
+};
+
+pub const StepInfo = struct {
+    step: u32,
+    candidates: u32,
+    hidden_steps_used: u32,
+    stutter_count: u32,
+};
+
+pub const StepOutcome = union(enum) {
+    ok: StepInfo,
+    failed: TraceResult,
+};
+
+/// Incremental online trace-validation session over an already-frozen `ModelEnv`.
+/// Heap-allocated so internal `JsonDoc` pointers stay pinned across pushes and resets.
+pub const Session = struct {
+    gpa: Allocator,
+    doc: JsonDoc = .{},
+    eng: Engine,
+    state: SessionState = .ready,
+
+    pub fn create(gpa: Allocator, env: *ModelEnv, opts: TraceOptions) Error!*Session {
+        assert(env.frozen);
+        assert(opts.state_limit >= 1);
+        const s = try gpa.create(Session);
+        errdefer gpa.destroy(s);
+        s.* = .{
+            .gpa = gpa,
+            .doc = .{},
+            .eng = undefined,
+            .state = .ready,
+        };
+        s.eng = Engine.init(gpa, env, &s.doc, opts);
+        errdefer s.eng.deinit();
+        try s.eng.field_seen.appendNTimes(gpa, false, s.eng.n);
+        assert(s.eng.field_seen.items.len == s.eng.n);
+        return s;
+    }
+
+    pub fn destroy(self: *Session) void {
+        assert(self.eng.field_seen.items.len == self.eng.n);
+        assert(self.eng.rows.items.len == self.eng.nodes.items.len * self.eng.n);
+        const gpa = self.gpa;
+        self.eng.deinit();
+        self.doc.deinit(gpa);
+        gpa.destroy(self);
+    }
+
+    /// Infallibly clears all session state (retaining buffer capacities) for the next execution.
+    pub fn reset(self: *Session) void {
+        assert(self.eng.field_seen.items.len == self.eng.n);
+        self.doc.clear_retaining_capacity();
+        self.eng.reset_retaining_capacity();
+        self.state = .ready;
+        assert(self.eng.obs.items.len == 0 and self.eng.frontier.items.len == 0);
+    }
+
+    /// Pushes one JSON observation object and advances the consistent candidate frontier.
+    /// Once a push fails (diverged, invariant, parse error, cancelled, or OOM), the session stays
+    /// in `.failed` until `reset()`.
+    pub fn push(self: *Session, obs_json: []const u8) Error!StepOutcome {
+        assert(self.eng.field_seen.items.len == self.eng.n);
+        if (try self.check_push_preconditions(obs_json)) |err_res| {
+            return .{ .failed = err_res };
+        }
+        errdefer self.state = .failed;
+        const step_no: u32 = @intCast(self.eng.obs.items.len + 1);
+        if (try self.ingest_single_obs(obs_json, step_no)) |err_res| {
+            self.state = .failed;
+            return .{ .failed = err_res };
+        }
+        const oi: u32 = step_no - 1;
+        assert(self.eng.obs.items.len == step_no);
+        if (oi == 0) {
+            if (try self.eng.check_assumes()) |err_res| {
+                self.state = .failed;
+                return .{ .failed = err_res };
+            }
+            if (try self.eng.load_initial()) |err_res| {
+                self.state = .failed;
+                return .{ .failed = err_res };
+            }
+        }
+        if (try self.eng.step_obs(oi)) |err_res| {
+            self.state = .failed;
+            return .{ .failed = err_res };
+        }
+        self.state = .active;
+        const best = self.eng.pick_best_node(self.eng.frontier.items);
+        const nd = self.eng.nodes.items[best];
+        assert(self.eng.frontier.items.len > 0);
+        return .{ .ok = .{
+            .step = step_no,
+            .candidates = @intCast(self.eng.frontier.items.len),
+            .hidden_steps_used = nd.hidden_total,
+            .stutter_count = nd.stutter_total,
+        } };
+    }
+
+    fn check_push_preconditions(self: *Session, obs_json: []const u8) Error!?TraceResult {
+        assert(self.eng.field_seen.items.len == self.eng.n);
+        if (self.state == .failed) {
+            return try make_error(
+                self.gpa,
+                .runtime_error,
+                exit_runtime_error,
+                0,
+                "Trace session is in a terminal failed state; call reset() first.",
+                .{},
+            );
+        }
+        if (self.state == .finished) {
+            return try make_error(
+                self.gpa,
+                .runtime_error,
+                exit_runtime_error,
+                0,
+                "Trace session has already finished; call reset() first.",
+                .{},
+            );
+        }
+        if (self.eng.is_cancelled()) {
+            self.state = .failed;
+            return try self.eng.make_cancelled(@intCast(self.eng.obs.items.len));
+        }
+        const trimmed = std.mem.trim(u8, obs_json, " \t\r\n");
+        const step_no: u32 = @intCast(self.eng.obs.items.len + 1);
+        assert(step_no >= 1);
+        if (trimmed.len == 0) {
+            self.state = .failed;
+            var r = try make_error(
+                self.gpa,
+                .parse_error,
+                exit_parse_error,
+                step_no,
+                "Empty observation passed to session push at step {d}.",
+                .{step_no},
+            );
+            r.lines_processed = @intCast(self.eng.obs.items.len);
+            return r;
+        }
+        return null;
+    }
+
+    fn ingest_single_obs(self: *Session, obs_json: []const u8, step_no: u32) Error!?TraceResult {
+        assert(step_no == self.eng.obs.items.len + 1);
+        assert(obs_json.len > 0);
+        self.doc.clear_retaining_capacity();
+        self.doc.src = obs_json;
+        var jp: JsonParser = .{
+            .gpa = self.gpa,
+            .doc = &self.doc,
+            .src = obs_json,
+            .pos = 0,
+            .end = obs_json.len,
+            .line = step_no,
+        };
+        defer jp.deinit();
+        const root = jp.parse_line_value(0, obs_json.len, step_no) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            var r = try make_error(
+                self.gpa,
+                .parse_error,
+                exit_parse_error,
+                step_no,
+                "NDJSON parse error at step {d}: {s}",
+                .{ step_no, jp.err_msg },
+            );
+            r.lines_processed = @intCast(self.eng.obs.items.len);
+            return r;
+        };
+        return self.eng.ingest_obs(root, step_no);
+    }
+
+    /// Finalizes the session, evaluating coverage gates (`require_all_actions`,
+    /// `require_all_fields`, `max_stutters`). Rejects empty, failed, or already-finished sessions.
+    pub fn finish(self: *Session) Error!TraceResult {
+        assert(self.eng.field_seen.items.len == self.eng.n);
+        switch (self.state) {
+            .ready => {
+                self.state = .failed;
+                return make_error(
+                    self.gpa,
+                    .parse_error,
+                    exit_parse_error,
+                    0,
+                    "Trace session finished with zero observations.",
+                    .{},
+                );
+            },
+            .failed => return make_error(
+                self.gpa,
+                .runtime_error,
+                exit_runtime_error,
+                0,
+                "Cannot finish a failed trace session; call reset() first.",
+                .{},
+            ),
+            .finished => return make_error(
+                self.gpa,
+                .runtime_error,
+                exit_runtime_error,
+                0,
+                "Trace session has already finished; call reset() first.",
+                .{},
+            ),
+            .active => {},
+        }
+        errdefer self.state = .failed;
+        assert(self.eng.frontier.items.len > 0);
+        const res = try self.eng.finish_ok();
+        self.state = .finished;
+        return res;
+    }
+};
+
 pub fn format_result(gpa: Allocator, res: *const TraceResult, opts: TraceOptions) Error![]u8 {
     assert((res.exit_code == 0) == (res.status == .ok));
     assert(res.states_matched <= res.lines_processed or res.lines_processed == 0);
@@ -504,6 +726,15 @@ const JsonDoc = struct {
         self.kids.deinit(gpa);
         self.text.deinit(gpa);
         self.* = .{};
+    }
+
+    fn clear_retaining_capacity(self: *JsonDoc) void {
+        assert(self.kids.items.len <= std.math.maxInt(u32));
+        assert(self.text.items.len <= std.math.maxInt(u32));
+        self.src = "";
+        self.nodes.clearRetainingCapacity();
+        self.kids.clearRetainingCapacity();
+        self.text.clearRetainingCapacity();
     }
 
     fn node(self: *const JsonDoc, id: u32) JsonNode {
@@ -1492,6 +1723,26 @@ const Engine = struct {
         self.succ_acts.deinit(self.gpa);
         self.params_buf.deinit(self.gpa);
         self.matcher.deinit();
+    }
+
+    fn reset_retaining_capacity(self: *Engine) void {
+        assert(self.field_seen.items.len == self.n);
+        assert(self.rows.items.len == self.nodes.items.len * self.n);
+        self.obs.clearRetainingCapacity();
+        self.obs_vals.clearRetainingCapacity();
+        @memset(self.field_seen.items, false);
+        self.rows.clearRetainingCapacity();
+        self.nodes.clearRetainingCapacity();
+        self.frontier.clearRetainingCapacity();
+        self.next.clearRetainingCapacity();
+        self.matched.clearRetainingCapacity();
+        self.layer_a.clearRetainingCapacity();
+        self.layer_b.clearRetainingCapacity();
+        self.visited.clearRetainingCapacity();
+        self.cur.clearRetainingCapacity();
+        self.succ_rows.clearRetainingCapacity();
+        self.succ_acts.clearRetainingCapacity();
+        self.params_buf.clearRetainingCapacity();
     }
 
     fn row(self: *const Engine, id: u32) []const ValueId {

@@ -243,6 +243,25 @@ pub const TraceResult = struct {
     }
 };
 
+pub const StepResult = struct {
+    gpa: Allocator,
+    status: TraceStatus,
+    exit_code: u8,
+    step: u32 = 0,
+    candidates: u32 = 0,
+    hidden_steps_used: u32 = 0,
+    stutter_count: u32 = 0,
+    /// Non-null only when `status != .ok`, carrying full diffs, prefix, and violation details.
+    failure: ?TraceResult = null,
+
+    pub fn deinit(self: *StepResult) void {
+        assert((self.exit_code == 0) == (self.status == .ok));
+        assert((self.failure == null) == (self.status == .ok));
+        if (self.failure) |*f| f.deinit();
+        self.* = undefined;
+    }
+};
+
 pub const PrepareResult = union(enum) {
     ready: *Model,
     rejected: Diagnostic,
@@ -252,6 +271,113 @@ const ModelHandle = struct {
     gpa: Allocator,
     prepared: *pipeline.PreparedModel,
     active: std.atomic.Value(bool) = .init(false),
+};
+
+const SessionHandle = struct {
+    gpa: Allocator,
+    model: *ModelHandle,
+    session: *trace_mod.Session,
+    busy: std.atomic.Value(bool) = .init(false),
+};
+
+fn raw_trace_options(opts: TraceOptions) trace_mod.TraceOptions {
+    assert(opts.state_limit >= 1);
+    assert(opts.hidden_state_limit >= 1);
+    return .{
+        .max_hidden_steps = opts.max_hidden_steps,
+        .require_all_actions = opts.require_all_actions,
+        .require_all_fields = opts.require_all_fields,
+        .max_stutters = opts.max_stutters,
+        .check_invariants = opts.check_invariants,
+        .check_constraints = opts.check_constraints,
+        .diff_trace = opts.diff_trace,
+        .state_limit = opts.state_limit,
+        .hidden_state_limit = opts.hidden_state_limit,
+        .cancel_flag = if (opts.control) |c| &c.cancelled else null,
+    };
+}
+
+/// Incremental online trace-validation oracle holding an exclusive lease on its parent `Model`.
+/// Push observations one-by-one as a simulator runs, call `finish()` for coverage gates, or call
+/// `reset()` to validate the next execution without re-preparing the spec.
+pub const TraceSession = opaque {
+    fn impl(self: *TraceSession) *SessionHandle {
+        assert(@intFromPtr(self) != 0);
+        const sh: *SessionHandle = @ptrCast(@alignCast(self));
+        assert(@intFromPtr(sh.session) != 0);
+        return sh;
+    }
+
+    pub fn push(self: *TraceSession, obs_json: []const u8) Error!StepResult {
+        const sh = self.impl();
+        if (sh.busy.swap(true, .acq_rel)) return error.Busy;
+        defer sh.busy.store(false, .release);
+        const outcome = try sh.session.push(obs_json);
+        switch (outcome) {
+            .ok => |info| {
+                assert(info.candidates >= 1);
+                return .{
+                    .gpa = sh.gpa,
+                    .status = .ok,
+                    .exit_code = 0,
+                    .step = info.step,
+                    .candidates = info.candidates,
+                    .hidden_steps_used = info.hidden_steps_used,
+                    .stutter_count = info.stutter_count,
+                    .failure = null,
+                };
+            },
+            .failed => |raw_in| {
+                var raw = raw_in;
+                defer raw.deinit(sh.gpa);
+                var adopted = try adopt_trace_result(sh.gpa, &raw);
+                errdefer adopted.deinit();
+                assert(adopted.status != .ok);
+                return .{
+                    .gpa = sh.gpa,
+                    .status = adopted.status,
+                    .exit_code = adopted.exit_code,
+                    .step = adopted.diverged_line,
+                    .candidates = 0,
+                    .hidden_steps_used = adopted.hidden_steps_used,
+                    .stutter_count = adopted.stutter_count,
+                    .failure = adopted,
+                };
+            },
+        }
+    }
+
+    pub fn finish(self: *TraceSession) Error!TraceResult {
+        const sh = self.impl();
+        if (sh.busy.swap(true, .acq_rel)) return error.Busy;
+        defer sh.busy.store(false, .release);
+        var raw = try sh.session.finish();
+        defer raw.deinit(sh.gpa);
+        return try adopt_trace_result(sh.gpa, &raw);
+    }
+
+    /// Infallibly resets session buffers and restores the parent model snapshot for the next run.
+    /// Returns `error.Busy` if another call is active on this session.
+    pub fn reset(self: *TraceSession) error{Busy}!void {
+        const sh = self.impl();
+        if (sh.busy.swap(true, .acq_rel)) return error.Busy;
+        defer sh.busy.store(false, .release);
+        sh.session.reset();
+        sh.model.prepared.restore_trace_session();
+        assert(sh.model.active.load(.acquire));
+    }
+
+    /// Destroys the session, restores the parent model snapshot, and releases the model lease.
+    pub fn deinit(self: *TraceSession) void {
+        const sh = self.impl();
+        assert(!sh.busy.load(.acquire));
+        const gpa = sh.gpa;
+        const model = sh.model;
+        sh.session.destroy();
+        model.prepared.restore_trace_session();
+        model.active.store(false, .release);
+        gpa.destroy(sh);
+    }
 };
 
 /// Opaque prepared model handle. One active operation per handle; independently prepared models
@@ -289,21 +415,29 @@ pub const Model = opaque {
         const h = self.impl();
         if (h.active.swap(true, .acq_rel)) return error.Busy;
         defer h.active.store(false, .release);
-        const raw_opts: trace_mod.TraceOptions = .{
-            .max_hidden_steps = opts.max_hidden_steps,
-            .require_all_actions = opts.require_all_actions,
-            .require_all_fields = opts.require_all_fields,
-            .max_stutters = opts.max_stutters,
-            .check_invariants = opts.check_invariants,
-            .check_constraints = opts.check_constraints,
-            .diff_trace = opts.diff_trace,
-            .state_limit = opts.state_limit,
-            .hidden_state_limit = opts.hidden_state_limit,
-            .cancel_flag = if (opts.control) |c| &c.cancelled else null,
-        };
+        const raw_opts = raw_trace_options(opts);
         var raw = try h.prepared.validate_trace_prepared(h.gpa, ndjson, raw_opts);
         defer raw.deinit(h.gpa);
         return try adopt_trace_result(h.gpa, &raw);
+    }
+
+    /// Starts an incremental online trace-validation session, holding an exclusive lease on this
+    /// `Model` until `TraceSession.deinit()` is called.
+    pub fn startTraceSession(self: *Model, opts: TraceOptions) Error!*TraceSession {
+        try validate_trace_options(opts);
+        const h = self.impl();
+        if (h.active.swap(true, .acq_rel)) return error.Busy;
+        errdefer {
+            h.prepared.restore_trace_session();
+            h.active.store(false, .release);
+        }
+        const env = h.prepared.begin_trace_session();
+        const sess = try trace_mod.Session.create(h.gpa, env, raw_trace_options(opts));
+        errdefer sess.destroy();
+        const sh = try h.gpa.create(SessionHandle);
+        sh.* = .{ .gpa = h.gpa, .model = h, .session = sess };
+        assert(@intFromPtr(sh) != 0);
+        return @ptrCast(sh);
     }
 
     pub fn deinit(self: *Model) void {
@@ -809,4 +943,160 @@ test "api: independent prepared models run concurrently across host threads" {
     for (&threads) |*t| t.* = try std.Thread.spawn(.{}, WorkerCtx.run, .{&ctx});
     for (threads) |t| t.join();
     try testing.expect(!ctx.failed.load(.acquire));
+}
+
+test "api: TraceSession incremental push, hidden bridge, lease Busy, terminal fail, and reset" {
+    const gpa = testing.allocator;
+    const tla =
+        \\---- MODULE OnlineSpec ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Inc == x < 3 /\ x' = x + 1
+        \\Reset == x = 3 /\ x' = 0
+        \\Next == Inc \/ Reset
+        \\Safe == x <= 3
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Safe\n";
+    const ws: Workspace = .{ .root = .{ .name = "OnlineSpec", .bytes = tla }, .config = cfg };
+    const model = switch (try prepare(gpa, ws)) {
+        .ready => |m| m,
+        .rejected => |d| {
+            var diag = d;
+            diag.deinit();
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer model.deinit();
+
+    const sess = try model.startTraceSession(.{
+        .max_hidden_steps = 1,
+        .require_all_actions = true,
+    });
+    // Exclusive lease rejects concurrent calls on parent model.
+    try testing.expectError(error.Busy, model.check(.{}));
+    try testing.expectError(error.Busy, model.validateTrace("{\"x\":0}\n", .{}));
+    try testing.expectError(error.Busy, model.startTraceSession(.{}));
+
+    // Finishing empty session fails closed (never ok).
+    var empty_fin = try sess.finish();
+    try testing.expectEqual(TraceStatus.parse_error, empty_fin.status);
+    empty_fin.deinit();
+
+    // Terminal state rejects subsequent pushes until reset().
+    var after_empty = try sess.push("{\"x\":0}");
+    try testing.expectEqual(TraceStatus.runtime_error, after_empty.status);
+    after_empty.deinit();
+
+    // Reset restores clean state; hidden-step trace exercising Inc only triggers coverage fail.
+    try sess.reset();
+    var s1 = try sess.push("{\"x\":0}");
+    try testing.expectEqual(TraceStatus.ok, s1.status);
+    try testing.expectEqual(@as(u32, 1), s1.step);
+    try testing.expectEqual(@as(u32, 1), s1.candidates);
+    s1.deinit();
+
+    var s2 = try sess.push("{\"x\":2}");
+    try testing.expectEqual(TraceStatus.ok, s2.status);
+    try testing.expectEqual(@as(u32, 1), s2.hidden_steps_used);
+    s2.deinit();
+
+    var cov_fin = try sess.finish();
+    try testing.expectEqual(TraceStatus.coverage_failed, cov_fin.status);
+    try testing.expect(cov_fin.missing_actions.len == 1);
+    cov_fin.deinit();
+
+    // Reset and run full cycle exercising both Inc and Reset, then diverge on next seed.
+    try sess.reset();
+    for ([_][]const u8{ "{\"x\":0}", "{\"x\":1}", "{\"x\":2}", "{\"x\":3}", "{\"x\":0}" }) |obs| {
+        var st = try sess.push(obs);
+        try testing.expectEqual(TraceStatus.ok, st.status);
+        st.deinit();
+    }
+    var ok_fin = try sess.finish();
+    try testing.expectEqual(TraceStatus.ok, ok_fin.status);
+    try testing.expectEqual(@as(u32, 5), ok_fin.states_matched);
+    ok_fin.deinit();
+
+    try sess.reset();
+    var d1 = try sess.push("{\"x\":0}");
+    try testing.expectEqual(TraceStatus.ok, d1.status);
+    d1.deinit();
+    var d2 = try sess.push("{\"x\":99}");
+    try testing.expectEqual(TraceStatus.diverged, d2.status);
+    try testing.expect(d2.failure != null and d2.failure.?.diffs.len > 0);
+    d2.deinit();
+    // Further push stays terminal failed.
+    var d3 = try sess.push("{\"x\":1}");
+    try testing.expectEqual(TraceStatus.runtime_error, d3.status);
+    d3.deinit();
+
+    // Closing session releases lease so parent model works again.
+    sess.deinit();
+    var chk = try model.check(.{});
+    defer chk.deinit();
+    try testing.expectEqual(CheckStatus.ok, chk.status);
+    try testing.expectEqual(@as(u64, 4), chk.distinct);
+}
+
+test "api: TraceSession OOM mid-push forces terminal failed state and recovers on reset" {
+    const base_gpa = testing.allocator;
+    const tla =
+        \\---- MODULE SessOom ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 4 /\ x' = x + 1
+        \\Safe == x <= 4
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\n";
+    const ws: Workspace = .{ .root = .{ .name = "SessOom", .bytes = tla }, .config = cfg };
+
+    var fa = testing.FailingAllocator.init(base_gpa, .{ .fail_index = std.math.maxInt(usize) });
+    const model = switch (try prepare(fa.allocator(), ws)) {
+        .ready => |m| m,
+        .rejected => |d| {
+            var diag = d;
+            diag.deinit();
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer model.deinit();
+
+    const sess = try model.startTraceSession(.{});
+    defer sess.deinit();
+
+    // Inject OOM across early allocations of a push; session must fail closed, then recover.
+    var offset: usize = 0;
+    while (offset < 12) : (offset += 1) {
+        try sess.reset();
+        const base_idx = fa.alloc_index;
+        fa.fail_index = base_idx + offset;
+        if (sess.push("{\"x\":0}")) |ok_step| {
+            var st = ok_step;
+            st.deinit();
+            fa.fail_index = std.math.maxInt(usize);
+        } else |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            fa.fail_index = std.math.maxInt(usize);
+            // Session must be in terminal failed state until reset().
+            var blocked = try sess.push("{\"x\":1}");
+            try testing.expectEqual(TraceStatus.runtime_error, blocked.status);
+            blocked.deinit();
+        }
+    }
+
+    // After resetting, full multi-step trace must succeed with zero leaks.
+    try sess.reset();
+    for ([_][]const u8{ "{\"x\":0}", "{\"x\":1}", "{\"x\":2}", "{\"x\":3}" }) |obs| {
+        var st = try sess.push(obs);
+        try testing.expectEqual(TraceStatus.ok, st.status);
+        st.deinit();
+    }
+    var fin = try sess.finish();
+    defer fin.deinit();
+    try testing.expectEqual(TraceStatus.ok, fin.status);
+    try testing.expectEqual(@as(u32, 4), fin.states_matched);
 }

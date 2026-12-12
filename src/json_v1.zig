@@ -54,6 +54,23 @@ const DiagPayloadJson = struct {
     diagnostic: DiagJson,
 };
 
+const StepPayloadJson = struct {
+    schema_version: u32,
+    kind: []const u8,
+    status: []const u8,
+    exit_code: u8,
+    step: u32,
+    candidates: u32,
+    hidden_steps_used: u32,
+    stutter_count: u32,
+    diverged_line: u32,
+    message: ?[]const u8,
+    violated_invariant: ?[]const u8,
+    matched_prefix: ?[]const u8,
+    diffs: []const api.VarDiff,
+    candidate_actions: []const []u8,
+};
+
 const TracePayloadJson = struct {
     schema_version: u32,
     kind: []const u8,
@@ -154,6 +171,30 @@ pub fn format_trace_json(gpa: Allocator, res: *const api.TraceResult) error{OutO
         .covered_fields = res.covered_fields,
         .missing_fields = res.missing_fields,
         .diagnostic = diag_view(res.diagnostic),
+    };
+    return std.json.Stringify.valueAlloc(gpa, payload, .{});
+}
+
+/// Serializes an incremental `api.StepResult` into canonical v1 JSON owned by `gpa`.
+pub fn format_step_json(gpa: Allocator, res: *const api.StepResult) error{OutOfMemory}![]u8 {
+    assert((res.exit_code == 0) == (res.status == .ok));
+    assert((res.failure == null) == (res.status == .ok));
+    const fail = res.failure;
+    const payload: StepPayloadJson = .{
+        .schema_version = schema_version,
+        .kind = "step",
+        .status = res.status.label(),
+        .exit_code = res.exit_code,
+        .step = res.step,
+        .candidates = res.candidates,
+        .hidden_steps_used = res.hidden_steps_used,
+        .stutter_count = res.stutter_count,
+        .diverged_line = if (fail) |f| f.diverged_line else 0,
+        .message = if (fail) |f| f.message else null,
+        .violated_invariant = if (fail) |f| f.violated_invariant else null,
+        .matched_prefix = if (fail) |f| f.matched_prefix else null,
+        .diffs = if (fail) |f| f.diffs else &.{},
+        .candidate_actions = if (fail) |f| f.candidate_actions else &.{},
     };
     return std.json.Stringify.valueAlloc(gpa, payload, .{});
 }

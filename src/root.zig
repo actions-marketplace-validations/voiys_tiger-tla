@@ -25,12 +25,15 @@ pub const Diagnostic = api.Diagnostic;
 pub const CheckResult = api.CheckResult;
 pub const VarDiff = api.VarDiff;
 pub const TraceResult = api.TraceResult;
+pub const StepResult = api.StepResult;
 pub const PrepareResult = api.PrepareResult;
 pub const Model = api.Model;
+pub const TraceSession = api.TraceSession;
 
 pub const prepare = api.prepare;
 pub const check = api.check;
 pub const validateTrace = api.validateTrace;
 pub const formatCheckJson = json_v1.format_check_json;
 pub const formatTraceJson = json_v1.format_trace_json;
+pub const formatStepJson = json_v1.format_step_json;
 pub const formatDiagnosticJson = json_v1.format_diagnostic_json;

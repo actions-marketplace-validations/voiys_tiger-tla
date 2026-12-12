@@ -13,7 +13,7 @@
 - **Trusted workloads:** Native builds keep `ReleaseSafe` assertions enabled. Malformed host arguments, invalid `struct_size`, unsupported options (`max_bytes`), and concurrent reuse of one `Model` handle return explicit error codes (`TIGER_TLA_V1_INVALID`, `TIGER_TLA_V1_UNSUPPORTED`, `TIGER_TLA_V1_BUSY`), while internal engine bugs can still abort the process. Isolate untrusted specs in a subprocess or a dedicated WASM Worker.
 - **Host hygiene:** `libtiger_tla` disables Zig's alternate signal stack (`signal_stack_size = null`), leaves host `sigaltstack` and signal handlers untouched, writes nothing to `stdout`/`stderr`, performs zero ambient filesystem access, and exports only `tiger_tla_*` symbols.
 - **Portable default:** `-Dsdk-profile=portable` (the default for `tiger_tla` / `zig build sdk` / `sdk-shared`) compiles out executable JIT pages, background worker threads, and macOS Metal/Objective-C frameworks. Opt in with `-Dsdk-profile=native` (or `-Dsdk-threads=true`, `-Dsdk-jit=true`, `-Dsdk-metal=true`).
-- **Concurrency:** One active call per `Model` handle; independently prepared `Model` handles are isolated and safe to run concurrently across host threads. `Control.cancel()` / `tiger_tla_control_cancel_v1()` is thread-safe.
+- **Concurrency:** One active call per `Model` handle; a live `TraceSession` holds an exclusive lease on its parent `Model` until closed (concurrent calls return `error.Busy` / `TIGER_TLA_V1_BUSY`). Independently prepared `Model` handles are isolated and safe to run concurrently across host threads. `Control.cancel()` / `tiger_tla_control_cancel_v1()` is thread-safe.
 - **Ownership:** Input slices are borrowed for the synchronous call only. Results own their payloads independently of the `Model` handle and remain valid after `Model.deinit()` / `tiger_tla_model_free_v1()`.
 
 ---
@@ -61,6 +61,36 @@ pub fn validateAll(gpa: std.mem.Allocator, ws: ttla.Workspace, traces: []const [
         }
     }
 }
+```
+
+### Online stepwise oracle (`TraceSession`)
+
+For deterministic simulation harnesses that validate each transition as the simulator runs (catching bugs on the exact step they occur, without buffering NDJSON files), open a `TraceSession` once and `reset()` it between seeds to retain buffer capacities:
+
+```zig
+const sess = try model.startTraceSession(.{});
+defer sess.deinit();
+
+for (0..1000) |seed| {
+    try sess.reset();
+    for (0..10) |_| {
+        const obs = next_sim_state_json(seed);
+        var step = try sess.push(obs);
+        defer step.deinit();
+        if (step.status != .ok) {
+            const diff_json = try ttla.formatStepJson(gpa, &step);
+            defer gpa.free(diff_json);
+            std.log.err("seed {d} diverged at step {d}: {s}", .{ seed, step.step, diff_json });
+            break;
+        }
+    }
+}
+```
+
+Run the included multi-module leader-lease simulator demo:
+
+```sh
+zig build dst-demo -Doptimize=ReleaseSafe -- --seeds 2000 --steps 10
 ```
 
 ---
@@ -115,7 +145,9 @@ int check_once(const char *root_src, const char *cfg_src, const char *ndjson) {
 }
 ```
 
-See working examples in [`tools/embed_c_smoke.c`](../tools/embed_c_smoke.c), [`tools/embed_cpp_smoke.cpp`](../tools/embed_cpp_smoke.cpp), [`tools/embed_host_safety.c`](../tools/embed_host_safety.c), and [`tools/bench_embed_traces.zig`](../tools/bench_embed_traces.zig).
+See working examples in [`tools/embed_c_smoke.c`](../tools/embed_c_smoke.c), [`tools/embed_cpp_smoke.cpp`](../tools/embed_cpp_smoke.cpp), [`tools/embed_host_safety.c`](../tools/embed_host_safety.c), [`tools/bench_embed_traces.zig`](../tools/bench_embed_traces.zig), and [`tools/dst_sim_demo.zig`](../tools/dst_sim_demo.zig).
+
+Online C ABI v1 session API: `tiger_tla_session_create_v1`, `tiger_tla_session_push_v1` (`kind: "step"`), `tiger_tla_session_finish_v1` (`kind: "trace"`), `tiger_tla_session_reset_v1`, and `tiger_tla_session_free_v1`.
 
 > **Go / cgo note:** `tiger_tla_workspace_v1` embeds pointers to `root`, `config`, and `modules`. Pin Go backing slices with `runtime.Pinner` (Go 1.21+) or allocate via `C.CBytes` before calling `tiger_tla_prepare_v1` / `tiger_tla_check_v1` so cgo pointer checks pass cleanly.
 
@@ -131,5 +163,10 @@ See working examples in [`tools/embed_c_smoke.c`](../tools/embed_c_smoke.c), [`t
 - `wasm_prepare_v1(req_ptr, req_len, out_handle_ptr, out_desc_ptr) -> i32`
 - `wasm_model_run_v1(handle, req_ptr, req_len, out_desc_ptr) -> i32`
 - `wasm_model_free_v1(handle)`
+- `wasm_session_create_v1(model_handle, req_ptr, req_len, out_handle_ptr) -> i32` (`req_ptr=0, req_len=0` for defaults)
+- `wasm_session_push_v1(session_handle, obs_ptr, obs_len, out_desc_ptr) -> i32` (raw observation JSON)
+- `wasm_session_finish_v1(session_handle, out_desc_ptr) -> i32`
+- `wasm_session_reset_v1(session_handle) -> i32`
+- `wasm_session_free_v1(session_handle)`
 
 Pass `-Dwasm-optimize=ReleaseSafe` if you prefer runtime safety assertions over `ReleaseSmall` bundle size.

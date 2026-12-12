@@ -498,6 +498,22 @@ pub const PreparedModel = struct {
         defer self.model.env.restore_reuse_snapshot(&self.snapshot);
         return trace_mod.validate_model_ndjson(gpa, &self.model.env, ndjson, opts);
     }
+
+    /// Resets the prepared evaluator to its clean frozen snapshot and exposes it to an exclusive
+    /// incremental `trace.Session`. Caller must hold an exclusive lease on `PreparedModel`.
+    pub fn begin_trace_session(self: *PreparedModel) *eval.ModelEnv {
+        assert(self.model.env_ready and self.model.env.frozen);
+        self.model.env.restore_reuse_snapshot(&self.snapshot);
+        assert(self.model.env.frames.items.len == 0);
+        return &self.model.env;
+    }
+
+    /// Infallibly restores the prepared evaluator snapshot on session `reset()` or `deinit()`.
+    pub fn restore_trace_session(self: *PreparedModel) void {
+        assert(self.model.env_ready and self.model.env.frozen);
+        self.model.env.restore_reuse_snapshot(&self.snapshot);
+        assert(self.model.env.frames.items.len == 0);
+    }
 };
 
 fn prepare_workspace_model(

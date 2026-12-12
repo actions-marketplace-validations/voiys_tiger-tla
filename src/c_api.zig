@@ -410,6 +410,7 @@ pub const TigerTlaWorkspaceV1 = extern struct {
 pub const TigerTlaResultV1 = opaque {};
 pub const TigerTlaModelV1 = opaque {};
 pub const TigerTlaControlV1 = opaque {};
+pub const TigerTlaSessionV1 = opaque {};
 
 const ResultHandleV1 = struct {
     gpa: std.mem.Allocator,
@@ -776,6 +777,19 @@ export fn tiger_tla_control_reset_v1(control: ?*TigerTlaControlV1) void {
     assert(!handle.ctrl.isCancelled());
 }
 
+fn trace_options_v1(opt: TigerTlaOptionsV1, control: ?*const TigerTlaControlV1) api.TraceOptions {
+    assert(opt.reserved == 0);
+    assert(opt.max_hidden_steps <= trace_hidden_steps_max);
+    return .{
+        .max_hidden_steps = opt.max_hidden_steps,
+        .require_all_actions = (opt.flags & v1_flag_require_all_actions) != 0,
+        .require_all_fields = (opt.flags & v1_flag_require_all_fields) != 0,
+        .check_invariants = (opt.flags & v1_flag_skip_invariants) == 0,
+        .check_constraints = (opt.flags & v1_flag_skip_constraints) == 0,
+        .control = control_ref(control),
+    };
+}
+
 export fn tiger_tla_control_free_v1(control: ?*TigerTlaControlV1) void {
     const c = control orelse return;
     const handle: *ControlHandleV1 = @ptrCast(@alignCast(c));
@@ -783,6 +797,83 @@ export fn tiger_tla_control_free_v1(control: ?*TigerTlaControlV1) void {
     const gpa = handle.gpa;
     gpa.destroy(handle);
     assert(@sizeOf(ControlHandleV1) > 0);
+}
+
+export fn tiger_tla_session_create_v1(
+    model_ptr: ?*TigerTlaModelV1,
+    options: ?*const TigerTlaOptionsV1,
+    control: ?*const TigerTlaControlV1,
+    out_session_ptr: ?*?*TigerTlaSessionV1,
+) i32 {
+    const out_session = out_session_ptr orelse return v1_invalid;
+    out_session.* = null;
+    const raw_model = model_ptr orelse return v1_invalid;
+    const opt = switch (validate_options_v1(options, v1_trace_flags_mask)) {
+        .ok => |o| o,
+        .err => |code| return code,
+    };
+    if (opt.max_states != 0) return v1_unsupported;
+    const model: *api.Model = @ptrCast(raw_model);
+    const sess = model.startTraceSession(trace_options_v1(opt, control)) catch |err| {
+        return map_api_error_v1(err);
+    };
+    assert(@intFromPtr(sess) != 0);
+    out_session.* = @ptrCast(sess);
+    assert(out_session.* != null);
+    return v1_ok;
+}
+
+export fn tiger_tla_session_push_v1(
+    session_ptr: ?*TigerTlaSessionV1,
+    obs_json: TigerTlaBytesV1,
+    out_ptr: ?*?*TigerTlaResultV1,
+) i32 {
+    const out = out_ptr orelse return v1_invalid;
+    out.* = null;
+    const raw_sess = session_ptr orelse return v1_invalid;
+    const obs_slice = bytes_slice(obs_json, false) orelse return v1_invalid;
+    const sess: *api.TraceSession = @ptrCast(raw_sess);
+    var res = sess.push(obs_slice) catch |err| return map_api_error_v1(err);
+    defer res.deinit();
+    const gpa = c_allocator();
+    const json_bytes = api.formatStepJson(gpa, &res) catch return v1_oom;
+    assert(json_bytes.len > 0);
+    assert(json_bytes[0] == '{');
+    return publish_json_handle(gpa, json_bytes, out);
+}
+
+export fn tiger_tla_session_finish_v1(
+    session_ptr: ?*TigerTlaSessionV1,
+    out_ptr: ?*?*TigerTlaResultV1,
+) i32 {
+    const out = out_ptr orelse return v1_invalid;
+    out.* = null;
+    const raw_sess = session_ptr orelse return v1_invalid;
+    const sess: *api.TraceSession = @ptrCast(raw_sess);
+    var res = sess.finish() catch |err| return map_api_error_v1(err);
+    defer res.deinit();
+    const gpa = c_allocator();
+    const json_bytes = api.formatTraceJson(gpa, &res) catch return v1_oom;
+    assert(json_bytes.len > 0);
+    assert(json_bytes[0] == '{');
+    return publish_json_handle(gpa, json_bytes, out);
+}
+
+export fn tiger_tla_session_reset_v1(session_ptr: ?*TigerTlaSessionV1) i32 {
+    comptime assert(v1_ok == 0 and v1_busy < 0);
+    const raw_sess = session_ptr orelse return v1_invalid;
+    assert(@intFromPtr(raw_sess) != 0);
+    const sess: *api.TraceSession = @ptrCast(raw_sess);
+    sess.reset() catch |err| return map_api_error_v1(err);
+    return v1_ok;
+}
+
+export fn tiger_tla_session_free_v1(session_ptr: ?*TigerTlaSessionV1) void {
+    const raw = session_ptr orelse return;
+    assert(@intFromPtr(raw) != 0);
+    const sess: *api.TraceSession = @ptrCast(raw);
+    sess.deinit();
+    assert(@intFromPtr(raw) != 0);
 }
 
 // ---- tests ----
@@ -1178,4 +1269,97 @@ test "c_api v1: prepared model reuse, rejection diagnostics, and control cancel/
     defer tiger_tla_result_free_v1(tr_res);
     try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(tr_res, &cv));
     try testing.expect(std.mem.indexOf(u8, cv.ptr.?[0..cv.len], "\"states_matched\":3") != null);
+}
+
+test "c_api v1: online TraceSession push, hidden steps, lease BUSY, divergence, reset, free" {
+    tiger_tla_session_free_v1(null);
+    try testing.expectEqual(v1_invalid, tiger_tla_session_reset_v1(null));
+
+    const tla =
+        \\---- MODULE CSess ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Inc == x < 3 /\ x' = x + 1
+        \\Reset == x = 3 /\ x' = 0
+        \\Next == Inc \/ Reset
+        \\Safe == x <= 3
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Safe\n";
+    const ws: TigerTlaWorkspaceV1 = .{
+        .root = .{
+            .name = .{ .ptr = "CSess", .len = 5 },
+            .source = .{ .ptr = tla, .len = tla.len },
+        },
+        .config = .{ .ptr = cfg, .len = cfg.len },
+    };
+    var model: ?*TigerTlaModelV1 = null;
+    try testing.expectEqual(v1_ok, tiger_tla_prepare_v1(&ws, &model, null));
+    defer tiger_tla_model_free_v1(model);
+
+    const opt: TigerTlaOptionsV1 = .{ .max_hidden_steps = 1, .flags = v1_flag_require_all_actions };
+    var sess: ?*TigerTlaSessionV1 = null;
+    try testing.expectEqual(v1_ok, tiger_tla_session_create_v1(model, &opt, null, &sess));
+    try testing.expect(sess != null);
+
+    // Exclusive lease blocks concurrent calls on the parent model with v1_busy.
+    var busy_res: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(v1_busy, tiger_tla_model_check_v1(model, null, null, &busy_res));
+    try testing.expectEqual(@as(?*TigerTlaResultV1, null), busy_res);
+
+    var r1: ?*TigerTlaResultV1 = null;
+    const s0 = "{\"x\":0}";
+    try testing.expectEqual(
+        v1_ok,
+        tiger_tla_session_push_v1(sess, .{ .ptr = s0, .len = s0.len }, &r1),
+    );
+    defer tiger_tla_result_free_v1(r1);
+    var v: TigerTlaBytesV1 = .{};
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(r1, &v));
+    try testing.expect(std.mem.indexOf(u8, v.ptr.?[0..v.len], "\"kind\":\"step\"") != null);
+    try testing.expect(std.mem.indexOf(u8, v.ptr.?[0..v.len], "\"status\":\"ok\"") != null);
+
+    var r2: ?*TigerTlaResultV1 = null;
+    const s2 = "{\"x\":2}";
+    try testing.expectEqual(
+        v1_ok,
+        tiger_tla_session_push_v1(sess, .{ .ptr = s2, .len = s2.len }, &r2),
+    );
+    defer tiger_tla_result_free_v1(r2);
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(r2, &v));
+    try testing.expect(std.mem.indexOf(u8, v.ptr.?[0..v.len], "\"hidden_steps_used\":1") != null);
+
+    var fin: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(v1_ok, tiger_tla_session_finish_v1(sess, &fin));
+    defer tiger_tla_result_free_v1(fin);
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(fin, &v));
+    const fin_json = v.ptr.?[0..v.len];
+    try testing.expect(std.mem.indexOf(u8, fin_json, "\"status\":\"coverage_failed\"") != null);
+
+    try testing.expectEqual(v1_ok, tiger_tla_session_reset_v1(sess));
+    var d0: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(
+        v1_ok,
+        tiger_tla_session_push_v1(sess, .{ .ptr = s0, .len = s0.len }, &d0),
+    );
+    tiger_tla_result_free_v1(d0);
+    var bad: ?*TigerTlaResultV1 = null;
+    const sbad = "{\"x\":99}";
+    try testing.expectEqual(
+        v1_ok,
+        tiger_tla_session_push_v1(sess, .{ .ptr = sbad, .len = sbad.len }, &bad),
+    );
+    defer tiger_tla_result_free_v1(bad);
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(bad, &v));
+    try testing.expect(std.mem.indexOf(u8, v.ptr.?[0..v.len], "\"status\":\"diverged\"") != null);
+    try testing.expect(std.mem.indexOf(u8, v.ptr.?[0..v.len], "\"diffs\":[{") != null);
+
+    // Freeing session releases parent model lease.
+    tiger_tla_session_free_v1(sess);
+    var chk: ?*TigerTlaResultV1 = null;
+    try testing.expectEqual(v1_ok, tiger_tla_model_check_v1(model, null, null, &chk));
+    defer tiger_tla_result_free_v1(chk);
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(chk, &v));
+    try testing.expect(std.mem.indexOf(u8, v.ptr.?[0..v.len], "\"status\":\"ok\"") != null);
 }

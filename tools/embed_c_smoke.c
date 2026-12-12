@@ -157,6 +157,51 @@ int main(void) {
         if (!contains_n(view.ptr, view.len, want)) die("loop status mismatch");
         tiger_tla_result_free_v1(res);
     }
+
+    /* 4b. Online TraceSession: lease BUSY, step push, finish, reset, divergence diffs, free. */
+    tiger_tla_session_free_v1(NULL);
+    tiger_tla_session_v1 *sess = NULL;
+    if (tiger_tla_session_create_v1(model, NULL, ctrl, &sess) != TIGER_TLA_V1_OK || sess == NULL) {
+        die("session_create_v1");
+    }
+    res = NULL;
+    if (tiger_tla_model_check_v1(model, NULL, ctrl, &res) != TIGER_TLA_V1_BUSY || res != NULL) {
+        die("model busy while session active");
+    }
+    const char *obs0 = "{\"x\":0}";
+    const char *obs1 = "{\"x\":1}";
+    const char *obs_bad = "{\"x\":99}";
+    tiger_tla_bytes_v1 b0 = { (const uint8_t *)obs0, strlen(obs0) };
+    tiger_tla_bytes_v1 b1 = { (const uint8_t *)obs1, strlen(obs1) };
+    tiger_tla_bytes_v1 bbad = { (const uint8_t *)obs_bad, strlen(obs_bad) };
+    if (tiger_tla_session_push_v1(sess, b0, &res) != TIGER_TLA_V1_OK || res == NULL) die("push 1");
+    if (tiger_tla_result_json_v1(res, &view) != TIGER_TLA_V1_OK ||
+        !contains_n(view.ptr, view.len, "\"kind\":\"step\"") ||
+        !contains_n(view.ptr, view.len, "\"status\":\"ok\"")) {
+        die("push 1 json");
+    }
+    tiger_tla_result_free_v1(res);
+    if (tiger_tla_session_push_v1(sess, b1, &res) != TIGER_TLA_V1_OK || res == NULL) die("push 2");
+    tiger_tla_result_free_v1(res);
+    if (tiger_tla_session_finish_v1(sess, &res) != TIGER_TLA_V1_OK || res == NULL) die("finish");
+    if (tiger_tla_result_json_v1(res, &view) != TIGER_TLA_V1_OK ||
+        !contains_n(view.ptr, view.len, "\"states_matched\":2")) {
+        die("finish json");
+    }
+    tiger_tla_result_free_v1(res);
+
+    if (tiger_tla_session_reset_v1(sess) != TIGER_TLA_V1_OK) die("session_reset_v1");
+    if (tiger_tla_session_push_v1(sess, b0, &res) != TIGER_TLA_V1_OK) die("reset push 1");
+    tiger_tla_result_free_v1(res);
+    if (tiger_tla_session_push_v1(sess, bbad, &res) != TIGER_TLA_V1_OK) die("reset push bad");
+    if (tiger_tla_result_json_v1(res, &view) != TIGER_TLA_V1_OK ||
+        !contains_n(view.ptr, view.len, "\"status\":\"diverged\"") ||
+        !contains_n(view.ptr, view.len, "\"diffs\":[{")) {
+        die("session divergence json");
+    }
+    tiger_tla_result_free_v1(res);
+    tiger_tla_session_free_v1(sess);
+
     tiger_tla_control_free_v1(ctrl);
     tiger_tla_model_free_v1(model);
 
