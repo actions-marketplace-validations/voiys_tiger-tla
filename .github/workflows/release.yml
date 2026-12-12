@@ -23,32 +23,50 @@ jobs:
             target: aarch64-macos
             asset: tiger-tla-aarch64-macos
             archive: tar.gz
+            shared: true
             smoke: unix
           # Cross-compiled with no smoke test, so it doesn't need a scarce macOS runner.
           - os: ubuntu-latest
             target: x86_64-macos
             asset: tiger-tla-x86_64-macos
             archive: tar.gz
+            shared: true
             smoke: none
           - os: ubuntu-latest
             target: x86_64-linux-musl
             asset: tiger-tla-x86_64-linux-musl
             archive: tar.gz
+            shared: false
             smoke: unix
           - os: ubuntu-latest
             target: aarch64-linux-musl
             asset: tiger-tla-aarch64-linux-musl
             archive: tar.gz
+            shared: false
+            smoke: none
+          - os: ubuntu-latest
+            target: x86_64-linux-gnu
+            asset: tiger-tla-sdk-x86_64-linux-gnu
+            archive: sdk-tar.gz
+            shared: true
+            smoke: sdk-linux
+          - os: ubuntu-latest
+            target: aarch64-linux-gnu
+            asset: tiger-tla-sdk-aarch64-linux-gnu
+            archive: sdk-tar.gz
+            shared: true
             smoke: none
           - os: windows-latest
             target: x86_64-windows-gnu
             asset: tiger-tla-x86_64-windows
             archive: zip
+            shared: false
             smoke: windows
           - os: ubuntu-latest
             target: wasm32-freestanding
             asset: tiger-tla-wasm32
             archive: wasm
+            shared: false
             smoke: wasm
 
     steps:
@@ -57,13 +75,24 @@ jobs:
         with:
           version: 0.16.0
 
-      - name: Build native ReleaseSafe artifact
-        if: matrix.archive != 'wasm'
-        run: zig build dist -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --prefix stage
+      - name: Build native ReleaseSafe CLI + SDK artifact
+        if: matrix.archive != 'wasm' && matrix.archive != 'sdk-tar.gz'
+        run: |
+          zig build dist -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --prefix stage
+          if [ "${{ matrix.shared }}" = "true" ]; then
+            zig build sdk-shared -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --prefix stage
+          fi
 
-      - name: Build wasm32-freestanding artifact
+      - name: Build Linux glibc SDK (static + shared)
+        if: matrix.archive == 'sdk-tar.gz'
+        run: |
+          zig build sdk sdk-shared -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --prefix stage
+
+      - name: Build wasm32-freestanding artifacts (playground + core)
         if: matrix.archive == 'wasm'
-        run: zig build wasm --prefix stage
+        run: |
+          zig build wasm --prefix stage
+          zig build wasm-core --prefix stage
 
       - name: Smoke test (Unix native)
         if: matrix.smoke == 'unix'
@@ -114,30 +143,74 @@ jobs:
           .\stage\bin\ttla.exe -workers auto -config (Join-Path $tmp "Smoke.cfg") (Join-Path $tmp "Smoke.tla")
           Remove-Item -Recurse -Force $tmp
 
-      - name: Smoke test (WASM 0 host imports)
+      - name: Smoke test (Linux glibc SDK + symbol hygiene)
+        if: matrix.smoke == 'sdk-linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPORTS=$(nm -D --defined-only stage/lib/libtiger_tla.so.1.0.0 | awk '$2 == "T" { print $3 }')
+          echo "$EXPORTS"
+          echo "$EXPORTS" | grep -v '^tiger_tla_' && { echo "Unexpected exported symbol"; exit 1; } || true
+          PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig" pkg-config --cflags --libs tiger_tla
+          gcc -std=c11 -Wall -Wextra -Werror tools/embed_c_smoke.c \
+            $(PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig" pkg-config --cflags --libs tiger_tla) \
+            -Wl,-rpath,"$PWD/stage/lib" -o /tmp/sdk_smoke
+          /tmp/sdk_smoke
+          gcc -std=c11 -Wall -Wextra -Werror -pthread tools/embed_host_safety.c \
+            $(PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig" pkg-config --cflags --libs tiger_tla) \
+            -Wl,-rpath,"$PWD/stage/lib" -o /tmp/sdk_host_safety
+          /tmp/sdk_host_safety
+
+      - name: Smoke test (WASM 0 host imports + live execution)
         if: matrix.smoke == 'wasm'
         shell: bash
         run: |
           node -e '
             const fs = require("fs");
-            const mod = new WebAssembly.Module(fs.readFileSync("stage/bin/tiger-tla.wasm"));
-            if (WebAssembly.Module.imports(mod).length !== 0) process.exit(1);
-            const inst = new WebAssembly.Instance(mod, {});
-            if (typeof inst.exports.wasm_check !== "function") process.exit(1);
-            console.log("WASM release artifact verified: 0 imports, instantiates cleanly.");
+            for (const p of ["stage/bin/tiger-tla.wasm", "stage/bin/tiger-tla-core.wasm"]) {
+              const mod = new WebAssembly.Module(fs.readFileSync(p));
+              if (WebAssembly.Module.imports(mod).length !== 0) process.exit(1);
+            }
+            const core = new WebAssembly.Instance(
+              new WebAssembly.Module(fs.readFileSync("stage/bin/tiger-tla-core.wasm")),
+              {}
+            ).exports;
+            if (core.wasm_abi_version() !== 1) process.exit(1);
+            const req = Buffer.from(JSON.stringify({
+              version: 1, op: "check",
+              root: { name: "S", source: "---- MODULE S ----\nVARIABLE x\nInit == x = 0\nNext == x\x27 = x\n====\n" },
+              config: "INIT Init\nNEXT Next\n",
+            }), "utf8");
+            const rPtr = core.wasm_alloc(req.length);
+            const dPtr = core.wasm_alloc(8);
+            new Uint8Array(core.memory.buffer, rPtr, req.length).set(req);
+            const rc = core.wasm_run_v1(rPtr, req.length, dPtr);
+            core.wasm_free(rPtr, req.length);
+            const desc = new Uint32Array(core.memory.buffer, dPtr, 2);
+            const outPtr = desc[0], outLen = desc[1];
+            core.wasm_free(dPtr, 8);
+            if (rc !== 0) process.exit(1);
+            const res = JSON.parse(Buffer.from(new Uint8Array(core.memory.buffer, outPtr, outLen)).toString("utf8"));
+            core.wasm_free(outPtr, outLen);
+            if (res.status !== "ok" || res.distinct !== 1) process.exit(1);
+            console.log("WASM release artifacts verified: 0 imports, live wasm_run_v1 OK.");
           '
 
-      - name: Package tar.gz (Unix / WASM)
+      - name: Package tar.gz (Unix / SDK / WASM)
         if: matrix.archive != 'zip'
         shell: bash
         run: |
           mkdir -p out "pkg/${{ matrix.asset }}"
           if [ "${{ matrix.archive }}" = "wasm" ]; then
-            cp stage/bin/tiger-tla.wasm "pkg/${{ matrix.asset }}/"
+            cp stage/bin/tiger-tla.wasm stage/bin/tiger-tla-core.wasm "pkg/${{ matrix.asset }}/"
+          elif [ "${{ matrix.archive }}" = "sdk-tar.gz" ]; then
+            mkdir -p "pkg/${{ matrix.asset }}/lib" "pkg/${{ matrix.asset }}/include"
+            cp -a stage/lib/* "pkg/${{ matrix.asset }}/lib/"
+            cp stage/include/tiger_tla.h "pkg/${{ matrix.asset }}/include/"
           else
             cp stage/bin/ttla "pkg/${{ matrix.asset }}/"
             mkdir -p "pkg/${{ matrix.asset }}/lib" "pkg/${{ matrix.asset }}/include"
-            cp stage/lib/libtiger_tla.a "pkg/${{ matrix.asset }}/lib/"
+            cp -a stage/lib/* "pkg/${{ matrix.asset }}/lib/"
             cp stage/include/tiger_tla.h "pkg/${{ matrix.asset }}/include/"
           fi
           cp LICENSE README.md "pkg/${{ matrix.asset }}/"
@@ -149,7 +222,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "out", "pkg\${{ matrix.asset }}\lib", "pkg\${{ matrix.asset }}\include" | Out-Null
           Copy-Item "stage\bin\ttla.exe" "pkg\${{ matrix.asset }}\"
-          Copy-Item "stage\lib\*" "pkg\${{ matrix.asset }}\lib\"
+          Copy-Item -Recurse "stage\lib\*" "pkg\${{ matrix.asset }}\lib\"
           Copy-Item "stage\include\tiger_tla.h" "pkg\${{ matrix.asset }}\include\"
           Copy-Item "LICENSE", "README.md" "pkg\${{ matrix.asset }}\"
           Compress-Archive -Path "pkg\${{ matrix.asset }}" -DestinationPath "out\${{ matrix.asset }}.zip"

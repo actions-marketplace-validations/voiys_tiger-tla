@@ -56,12 +56,16 @@
                 install -Dm755 tiger-tla "$out/bin/ttla"
               fi
               ln -s ttla "$out/bin/tiger-tla"
-              if [ -f lib/libtiger_tla.a ]; then
-                install -Dm644 lib/libtiger_tla.a "$out/lib/libtiger_tla.a"
+              install -Dm644 lib/libtiger_tla.a "$out/lib/libtiger_tla.a"
+              install -Dm644 include/tiger_tla.h "$out/include/tiger_tla.h"
+              if [ -f lib/pkgconfig/tiger_tla.pc ]; then
+                install -Dm644 lib/pkgconfig/tiger_tla.pc "$out/lib/pkgconfig/tiger_tla.pc"
               fi
-              if [ -f include/tiger_tla.h ]; then
-                install -Dm644 include/tiger_tla.h "$out/include/tiger_tla.h"
-              fi
+              for so in lib/libtiger_tla*.dylib lib/libtiger_tla*.so*; do
+                if [ -e "$so" ]; then
+                  cp -a "$so" "$out/lib/"
+                fi
+              done
               runHook postInstall
             '';
 
@@ -70,6 +74,41 @@
               homepage = "https://github.com/voiys/tiger-tla";
               license = licenses.mit;
               mainProgram = "ttla";
+              platforms = builtins.attrNames sources;
+            };
+          };
+          sdk = pkgs.stdenvNoCC.mkDerivation {
+            pname = "libtiger_tla";
+            inherit version;
+
+            src = pkgs.fetchurl {
+              url = "https://github.com/voiys/tiger-tla/releases/download/v${version}/${srcInfo.asset}.tar.gz";
+              hash = srcInfo.sha256;
+            };
+
+            sourceRoot = srcInfo.asset;
+            dontBuild = true;
+            dontFixup = true;
+
+            installPhase = ''
+              runHook preInstall
+              install -Dm644 lib/libtiger_tla.a "$out/lib/libtiger_tla.a"
+              install -Dm644 include/tiger_tla.h "$out/include/tiger_tla.h"
+              if [ -f lib/pkgconfig/tiger_tla.pc ]; then
+                install -Dm644 lib/pkgconfig/tiger_tla.pc "$out/lib/pkgconfig/tiger_tla.pc"
+              fi
+              for so in lib/libtiger_tla*.dylib lib/libtiger_tla*.so*; do
+                if [ -e "$so" ]; then
+                  cp -a "$so" "$out/lib/"
+                fi
+              done
+              runHook postInstall
+            '';
+
+            meta = with pkgs.lib; {
+              description = "Embeddable C/Zig library for TLA+ model checking and trace validation";
+              homepage = "https://github.com/voiys/tiger-tla";
+              license = licenses.mit;
               platforms = builtins.attrNames sources;
             };
           };

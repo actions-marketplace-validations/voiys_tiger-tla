@@ -109,9 +109,21 @@ pc = [w1 |-> "done", w2 |-> "done"]
 
 ## Correctness and benchmarks
 
-`ttla` is included in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) differential fuzzer against Java TLC and the independent [TLA+ Leaderboard](https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html), and is tested against the TLA+ Foundation validation suites and Java TLC's regression suite. Release builds keep runtime safety assertions enabled.
+`ttla` is included in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) differential fuzzer against Java TLC and the independent [TLA+ Leaderboard](https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html), and is tested against the TLA+ Foundation validation suites and Java TLC's regression suite. Native release binaries keep `ReleaseSafe` runtime assertions enabled (WASM defaults to `ReleaseSmall` for bundle size; pass `-Dwasm-optimize=ReleaseSafe` to keep assertions in WASM).
 
 Full same-machine CPU, AOT, GPU, and symbolic comparisons live in [BENCHMARKS.md](BENCHMARKS.md).
+
+## Embed as a library (`libtiger_tla`)
+
+Use `libtiger_tla` directly inside Zig, C/C++, Rust/Go FFI, or zero-import WebAssembly when you want to prepare a multi-module spec once and validate thousands of execution traces in-process (`43 µs/trace`, `0 KiB` retained RSS growth across 10,000 traces).
+
+```sh
+zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, include/tiger_tla.h, lib/pkgconfig/tiger_tla.pc
+zig build wasm-core        # minimal zero-import tiger-tla-core.wasm (~0.89 MiB gzipped)
+zig build test-embed       # Zig, C11 static/shared, C++17, and POSIX host-safety smoke tests
+```
+
+See [docs/EMBEDDING.md](docs/EMBEDDING.md) for Zig package usage, versioned C ABI v1 prepared handles & cancellation, WASM v1 transport, and the in-process safety contract.
 
 ## Build from source
 

@@ -376,13 +376,52 @@ fn add_embed_targets(
     c_shared_smoke.root_module.linkLibrary(c_shared);
     const run_c_shared = b.addRunArtifact(c_shared_smoke);
 
+    const cpp_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .link_libcpp = true,
+    });
+    cpp_mod.addIncludePath(b.path("include"));
+    cpp_mod.addCSourceFile(.{
+        .file = b.path("tools/embed_cpp_smoke.cpp"),
+        .flags = &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" },
+    });
+    const cpp_smoke = b.addExecutable(.{
+        .name = "embed_cpp_smoke",
+        .root_module = cpp_mod,
+    });
+    cpp_smoke.root_module.linkLibrary(c_lib);
+    const run_cpp_smoke = b.addRunArtifact(cpp_smoke);
+
     const embed_step = b.step(
         "test-embed",
-        "Run downstream Zig, static C, and shared C embedding smoke tests",
+        "Run downstream Zig, C11 static/shared, C++17, and host-safety embedding tests",
     );
     embed_step.dependOn(&run_zig_smoke.step);
     embed_step.dependOn(&run_c_static.step);
     embed_step.dependOn(&run_c_shared.step);
+    embed_step.dependOn(&run_cpp_smoke.step);
+
+    if (target.result.os.tag != .windows) {
+        const host_mod = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        host_mod.addIncludePath(b.path("include"));
+        host_mod.addCSourceFile(.{
+            .file = b.path("tools/embed_host_safety.c"),
+            .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-DTIGER_TLA_SHARED" },
+        });
+        const host_smoke = b.addExecutable(.{
+            .name = "embed_host_safety",
+            .root_module = host_mod,
+        });
+        host_smoke.root_module.linkLibrary(c_shared);
+        const run_host_smoke = b.addRunArtifact(host_smoke);
+        embed_step.dependOn(&run_host_smoke.step);
+    }
 
     const bench_exe = b.addExecutable(.{
         .name = "bench_embed_traces",

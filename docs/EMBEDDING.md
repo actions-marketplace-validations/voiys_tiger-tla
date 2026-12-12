@@ -1,0 +1,135 @@
+# Embedding `libtiger_tla`
+
+`tiger-tla` splits its portable TLA+ semantics and reusable checking/trace engine (`libtiger_tla`) from the `ttla` CLI and editor/agent tooling (`lsp`, `mcp`, `dap`, `suite`, disk cache, Metal GPU).
+
+## When to embed vs spawn `ttla`
+
+- **Embed `libtiger_tla`** when you validate thousands of executions inside a deterministic simulation harness (prepare a multi-module spec once, validate traces in microseconds with full variable diffs and zero RSS growth) or run zero-install multi-module checking in WebAssembly.
+  - On a 3-module protocol spec (4-vCPU Linux, `ReleaseSafe`): prepared `Model.validateTrace` runs **10,000 traces in 434 ms (`43.4 µs/trace`, `0 KiB` retained RSS delta)** — **41× faster** than spawning `ttla --trace` (`1,780 µs/trace`) and **17× faster** than re-preparing per call (`598–735 µs/trace`).
+- **Spawn `ttla` as a subprocess** for CI scripts, coding agents, huge production verification runs needing checkpointing/memory caps, or **untrusted specs**.
+
+### In-process safety & ownership contract
+
+- **Trusted workloads:** Native builds keep `ReleaseSafe` assertions enabled. Malformed host arguments, invalid `struct_size`, unsupported options (`max_bytes`), and concurrent reuse of one `Model` handle return explicit error codes (`TIGER_TLA_V1_INVALID`, `TIGER_TLA_V1_UNSUPPORTED`, `TIGER_TLA_V1_BUSY`), while internal engine bugs can still abort the process. Isolate untrusted specs in a subprocess or a dedicated WASM Worker.
+- **Host hygiene:** `libtiger_tla` disables Zig's alternate signal stack (`signal_stack_size = null`), leaves host `sigaltstack` and signal handlers untouched, writes nothing to `stdout`/`stderr`, performs zero ambient filesystem access, and exports only `tiger_tla_*` symbols.
+- **Portable default:** `-Dsdk-profile=portable` (the default for `tiger_tla` / `zig build sdk` / `sdk-shared`) compiles out executable JIT pages, background worker threads, and macOS Metal/Objective-C frameworks. Opt in with `-Dsdk-profile=native` (or `-Dsdk-threads=true`, `-Dsdk-jit=true`, `-Dsdk-metal=true`).
+- **Concurrency:** One active call per `Model` handle; independently prepared `Model` handles are isolated and safe to run concurrently across host threads. `Control.cancel()` / `tiger_tla_control_cancel_v1()` is thread-safe.
+- **Ownership:** Input slices are borrowed for the synchronous call only. Results own their payloads independently of the `Model` handle and remain valid after `Model.deinit()` / `tiger_tla_model_free_v1()`.
+
+---
+
+## Zig (`@import("tiger_tla")`)
+
+Zero external dependencies (Zig `0.16.0`):
+
+```sh
+zig fetch --save=tiger_tla \
+  https://github.com/voiys/tiger-tla/archive/refs/tags/v0.11.1.tar.gz
+```
+
+```zig
+// build.zig
+const dep = b.dependency("tiger_tla", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("tiger_tla", dep.module("tiger_tla"));
+```
+
+```zig
+const std = @import("std");
+const ttla = @import("tiger_tla");
+
+pub fn validateAll(gpa: std.mem.Allocator, ws: ttla.Workspace, traces: []const []const u8) !void {
+    const model = switch (try ttla.prepare(gpa, ws)) {
+        .ready => |m| m,
+        .rejected => |d| {
+            var diag = d;
+            defer diag.deinit();
+            std.log.err("spec rejected ({s}:{d}:{d}): {s}", .{
+                diag.module orelse "<root>", diag.line, diag.column, diag.message,
+            });
+            return error.InvalidSpec;
+        },
+    };
+    defer model.deinit();
+
+    for (traces) |ndjson| {
+        var res = try model.validateTrace(ndjson, .{});
+        defer res.deinit();
+        if (res.status != .ok) {
+            const json = try ttla.formatTraceJson(gpa, &res);
+            defer gpa.free(json);
+            std.log.err("trace diverged: {s}", .{json});
+        }
+    }
+}
+```
+
+---
+
+## C11 / C++17 (`include/tiger_tla.h` + `tiger_tla.pc`)
+
+Build static and shared libraries plus a relocatable `pkg-config` file:
+
+```sh
+zig build sdk sdk-shared -Doptimize=ReleaseSafe
+PKG_CONFIG_PATH="$PWD/zig-out/lib/pkgconfig" pkg-config --cflags --libs tiger_tla
+```
+
+```c
+#include "tiger_tla.h"
+#include <stdio.h>
+#include <string.h>
+
+int check_once(const char *root_src, const char *cfg_src, const char *ndjson) {
+    tiger_tla_workspace_v1 ws = {
+        .struct_size = (uint32_t)sizeof(tiger_tla_workspace_v1),
+        .root = {
+            .name = { (const uint8_t *)"Spec", 4 },
+            .source = { (const uint8_t *)root_src, strlen(root_src) },
+        },
+        .config = { (const uint8_t *)cfg_src, strlen(cfg_src) },
+    };
+    tiger_tla_model_v1 *model = NULL;
+    tiger_tla_result_v1 *diag = NULL;
+    int32_t rc = tiger_tla_prepare_v1(&ws, &model, &diag);
+    if (rc != TIGER_TLA_V1_OK) {
+        if (diag) {
+            tiger_tla_bytes_v1 v = {0};
+            if (tiger_tla_result_json_v1(diag, &v) == TIGER_TLA_V1_OK) {
+                fprintf(stderr, "%.*s\n", (int)v.len, (const char *)v.ptr);
+            }
+            tiger_tla_result_free_v1(diag);
+        }
+        return rc;
+    }
+
+    tiger_tla_result_v1 *res = NULL;
+    tiger_tla_bytes_v1 trace = { (const uint8_t *)ndjson, strlen(ndjson) };
+    if (tiger_tla_model_validate_trace_v1(model, NULL, NULL, trace, &res) == TIGER_TLA_V1_OK) {
+        tiger_tla_bytes_v1 v = {0};
+        tiger_tla_result_json_v1(res, &v);
+        printf("%.*s\n", (int)v.len, (const char *)v.ptr);
+        tiger_tla_result_free_v1(res);
+    }
+    tiger_tla_model_free_v1(model);
+    return 0;
+}
+```
+
+See working examples in [`tools/embed_c_smoke.c`](../tools/embed_c_smoke.c), [`tools/embed_cpp_smoke.cpp`](../tools/embed_cpp_smoke.cpp), [`tools/embed_host_safety.c`](../tools/embed_host_safety.c), and [`tools/bench_embed_traces.zig`](../tools/bench_embed_traces.zig).
+
+> **Go / cgo note:** `tiger_tla_workspace_v1` embeds pointers to `root`, `config`, and `modules`. Pin Go backing slices with `runtime.Pinner` (Go 1.21+) or allocate via `C.CBytes` before calling `tiger_tla_prepare_v1` / `tiger_tla_check_v1` so cgo pointer checks pass cleanly.
+
+---
+
+## Zero-import WebAssembly (`tiger-tla-core.wasm`)
+
+`zig build wasm-core` emits a minimal zero-import checker (`~0.89 MiB` gzipped, no LSP/PlusCal/graph visualizer) sharing the same `schema_version = 1` JSON output as Zig and C ABI v1:
+
+- `wasm_abi_version() -> u32` (`1`)
+- `wasm_alloc(len) -> ptr`, `wasm_free(ptr, len)`
+- `wasm_run_v1(req_ptr, req_len, out_desc_ptr) -> i32` (writes `{u32 ptr, u32 len}`)
+- `wasm_prepare_v1(req_ptr, req_len, out_handle_ptr, out_desc_ptr) -> i32`
+- `wasm_model_run_v1(handle, req_ptr, req_len, out_desc_ptr) -> i32`
+- `wasm_model_free_v1(handle)`
+
+Pass `-Dwasm-optimize=ReleaseSafe` if you prefer runtime safety assertions over `ReleaseSmall` bundle size.

@@ -24,6 +24,8 @@ jobs:
         run: zig build -Doptimize=ReleaseSafe
       - name: Run unit tests
         run: zig build test --summary all
+      - name: Run embedding SDK smoke tests (Zig, C11 static/shared, C++17, host safety)
+        run: zig build test-embed -Doptimize=Debug
       - name: Run VOPR Mode A fuzzer smoke test
         run: zig build fuzz -- --seed 1 --iters 25
       - name: Run VOPR Mode B (--por) fuzzer smoke test
@@ -37,17 +39,73 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
-      - name: Build zero-import WebAssembly module
-        run: zig build wasm
-      - name: Verify 0 host imports
+      - name: Build zero-import WebAssembly modules (playground + minimal core)
+        run: |
+          zig build wasm
+          zig build wasm-core
+      - name: Verify 0 host imports and live wasm_run_v1 / wasm_prepare_v1 execution
         run: |
           node -e '
             const fs = require("fs");
-            const mod = new WebAssembly.Module(fs.readFileSync("zig-out/bin/tiger-tla.wasm"));
-            const imports = WebAssembly.Module.imports(mod);
-            if (imports.length !== 0) {
-              console.error("Expected 0 WASM host imports, got:", imports);
-              process.exit(1);
+            for (const p of ["zig-out/bin/tiger-tla.wasm", "zig-out/bin/tiger-tla-core.wasm"]) {
+              const mod = new WebAssembly.Module(fs.readFileSync(p));
+              const imports = WebAssembly.Module.imports(mod);
+              if (imports.length !== 0) {
+                console.error(p, "expected 0 host imports, got:", imports);
+                process.exit(1);
+              }
+              console.log(p, "OK (0 imports):", WebAssembly.Module.exports(mod).map(e => e.name).join(","));
             }
-            console.log("WASM OK: 0 imports, exports:", WebAssembly.Module.exports(mod).map(e => e.name));
+            const core = new WebAssembly.Instance(
+              new WebAssembly.Module(fs.readFileSync("zig-out/bin/tiger-tla-core.wasm")),
+              {}
+            ).exports;
+            if (core.wasm_abi_version() !== 1) process.exit(1);
+            function callJson(fn, args, payload) {
+              const bytes = Buffer.from(JSON.stringify(payload), "utf8");
+              const reqPtr = core.wasm_alloc(bytes.length);
+              const descPtr = core.wasm_alloc(8);
+              new Uint8Array(core.memory.buffer, reqPtr, bytes.length).set(bytes);
+              const rc = fn(...args, reqPtr, bytes.length, descPtr);
+              core.wasm_free(reqPtr, bytes.length);
+              const desc = new Uint32Array(core.memory.buffer, descPtr, 2);
+              const rPtr = desc[0], rLen = desc[1];
+              core.wasm_free(descPtr, 8);
+              if (rc !== 0) throw new Error("rc=" + rc);
+              const text = Buffer.from(new Uint8Array(core.memory.buffer, rPtr, rLen)).toString("utf8");
+              core.wasm_free(rPtr, rLen);
+              return JSON.parse(text);
+            }
+            const base = "---- MODULE B ----\nEXTENDS Naturals\nLim == 2\n====\n";
+            const spec = "---- MODULE M ----\nEXTENDS Naturals, B\nVARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x\x27 = x + 1\nInv == x < Lim\n====\n";
+            const cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+            const chk = callJson(core.wasm_run_v1, [], {
+              version: 1, op: "check",
+              root: { name: "M", source: spec },
+              modules: [{ name: "B", source: base }],
+              config: cfg,
+            });
+            if (chk.schema_version !== 1 || chk.status !== "invariant" || !chk.trace_text) process.exit(1);
+            const prepBytes = Buffer.from(JSON.stringify({
+              version: 1,
+              root: { name: "M", source: spec },
+              modules: [{ name: "B", source: base }],
+              config: cfg,
+            }), "utf8");
+            const pPtr = core.wasm_alloc(prepBytes.length);
+            const hPtr = core.wasm_alloc(4);
+            const dPtr = core.wasm_alloc(8);
+            new Uint8Array(core.memory.buffer, pPtr, prepBytes.length).set(prepBytes);
+            const prc = core.wasm_prepare_v1(pPtr, prepBytes.length, hPtr, dPtr);
+            core.wasm_free(pPtr, prepBytes.length);
+            const handle = new Uint32Array(core.memory.buffer, hPtr, 1)[0];
+            core.wasm_free(hPtr, 4);
+            core.wasm_free(dPtr, 8);
+            if (prc !== 0 || handle === 0) process.exit(1);
+            const tr = callJson(core.wasm_model_run_v1, [handle], {
+              version: 1, op: "trace", ndjson: "{\"x\":0}\n{\"x\":1}\n",
+            });
+            core.wasm_model_free_v1(handle);
+            if (tr.status !== "ok" || tr.states_matched !== 2) process.exit(1);
+            console.log("WASM core live check + prepared trace OK");
           '

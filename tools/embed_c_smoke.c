@@ -95,7 +95,72 @@ int main(void) {
     if (!contains_n(view.ptr, view.len, "\"diffs\":[{")) die("diffs");
     tiger_tla_result_free_v1(res);
 
-    /* 4. Legacy v0 compatibility shim remains intact. */
+    /* 4. Prepared model reuse (500 traces) + rejection diagnostics + control cancel/reset. */
+    tiger_tla_model_free_v1(NULL);
+    tiger_tla_control_free_v1(NULL);
+
+    const char *bad_src = "not valid tla";
+    tiger_tla_workspace_v1 bad_ws = {
+        .struct_size = (uint32_t)sizeof(tiger_tla_workspace_v1),
+        .root = {
+            .name = { (const uint8_t *)"Bad", 3 },
+            .source = { (const uint8_t *)bad_src, strlen(bad_src) },
+        },
+        .config = { (const uint8_t *)cfg_src, strlen(cfg_src) },
+    };
+    tiger_tla_model_v1 *bad_model = (tiger_tla_model_v1 *)0x1;
+    tiger_tla_result_v1 *bad_diag = NULL;
+    if (tiger_tla_prepare_v1(&bad_ws, &bad_model, &bad_diag) != TIGER_TLA_V1_REJECTED) {
+        die("prepare_v1 rejected rc");
+    }
+    if (bad_model != NULL || bad_diag == NULL) die("prepare_v1 rejected outputs");
+    if (tiger_tla_result_json_v1(bad_diag, &view) != TIGER_TLA_V1_OK ||
+        !contains_n(view.ptr, view.len, "\"kind\":\"prepare\"")) {
+        die("prepare_v1 diagnostic json");
+    }
+    tiger_tla_result_free_v1(bad_diag);
+
+    tiger_tla_model_v1 *model = NULL;
+    tiger_tla_result_v1 *prep_diag = (tiger_tla_result_v1 *)0x1;
+    if (tiger_tla_prepare_v1(&ws, &model, &prep_diag) != TIGER_TLA_V1_OK ||
+        model == NULL || prep_diag != NULL) {
+        die("prepare_v1 ok");
+    }
+
+    tiger_tla_control_v1 *ctrl = NULL;
+    if (tiger_tla_control_create_v1(&ctrl) != TIGER_TLA_V1_OK || ctrl == NULL) {
+        die("control_create_v1");
+    }
+    tiger_tla_control_cancel_v1(ctrl);
+    res = NULL;
+    if (tiger_tla_model_check_v1(model, NULL, ctrl, &res) != TIGER_TLA_V1_OK || res == NULL) {
+        die("model_check_v1 cancelled");
+    }
+    if (tiger_tla_result_json_v1(res, &view) != TIGER_TLA_V1_OK ||
+        !contains_n(view.ptr, view.len, "\"status\":\"cancelled\"")) {
+        die("cancelled status");
+    }
+    tiger_tla_result_free_v1(res);
+
+    tiger_tla_control_reset_v1(ctrl);
+    const char *ok_trace = "{\"x\":0}\n{\"x\":1}\n";
+    tiger_tla_bytes_v1 ok_ndjson = { (const uint8_t *)ok_trace, strlen(ok_trace) };
+    for (int i = 0; i < 500; i++) {
+        tiger_tla_bytes_v1 cur = (i % 10 == 9) ? ndjson : ok_ndjson;
+        res = NULL;
+        if (tiger_tla_model_validate_trace_v1(model, NULL, ctrl, cur, &res) != TIGER_TLA_V1_OK ||
+            res == NULL) {
+            die("model_validate_trace_v1 loop");
+        }
+        if (tiger_tla_result_json_v1(res, &view) != TIGER_TLA_V1_OK) die("loop json");
+        const char *want = (i % 10 == 9) ? "\"status\":\"diverged\"" : "\"status\":\"ok\"";
+        if (!contains_n(view.ptr, view.len, want)) die("loop status mismatch");
+        tiger_tla_result_free_v1(res);
+    }
+    tiger_tla_control_free_v1(ctrl);
+    tiger_tla_model_free_v1(model);
+
+    /* 5. Legacy v0 compatibility shim remains intact. */
     const char *v0_src =
         "---- MODULE V0 ----\n"
         "VARIABLE x\n"
