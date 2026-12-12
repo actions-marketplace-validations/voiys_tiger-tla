@@ -77,11 +77,11 @@ jobs:
 
       - name: Build native ReleaseSafe CLI + SDK artifact
         if: matrix.archive != 'wasm' && matrix.archive != 'sdk-tar.gz'
-        run: |
-          zig build dist -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --prefix stage
-          if [ "${{ matrix.shared }}" = "true" ]; then
-            zig build sdk-shared -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --prefix stage
-          fi
+        run: zig build dist -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --prefix stage
+
+      - name: Build native ReleaseSafe shared SDK library
+        if: matrix.archive != 'wasm' && matrix.archive != 'sdk-tar.gz' && matrix.shared
+        run: zig build sdk-shared -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --prefix stage
 
       - name: Build Linux glibc SDK (static + shared)
         if: matrix.archive == 'sdk-tar.gz'
