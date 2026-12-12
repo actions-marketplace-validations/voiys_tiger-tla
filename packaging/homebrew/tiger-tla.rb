@@ -1,26 +1,26 @@
 class TigerTla < Formula
   desc "TLA+ and PlusCal model checker, compatible with TLC"
   homepage "https://github.com/voiys/tiger-tla"
-  version "0.11.1"
+  version "0.12.0"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/voiys/tiger-tla/releases/download/v0.11.1/tiger-tla-aarch64-macos.tar.gz"
-      sha256 "8182a08b8d2685c5ce87fce45ae6cfbc1f3cfc049e91f296b05e65dd42a0693b"
+      url "https://github.com/voiys/tiger-tla/releases/download/v0.12.0/tiger-tla-aarch64-macos.tar.gz"
+      sha256 "2b1a424973d72295599dac902da81ce980a9b37e2ffacaad671a4605bdc519d8"
     else
-      url "https://github.com/voiys/tiger-tla/releases/download/v0.11.1/tiger-tla-x86_64-macos.tar.gz"
-      sha256 "4c62c36cc459d97742b08be49df85114e3ef646ec3b06c1ace02d7a28eac2ac2"
+      url "https://github.com/voiys/tiger-tla/releases/download/v0.12.0/tiger-tla-x86_64-macos.tar.gz"
+      sha256 "14b8949eeb3502f3e0e84405a9b9819ba9c7df7640b7c913e6aae7e9b682afaf"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/voiys/tiger-tla/releases/download/v0.11.1/tiger-tla-aarch64-linux-musl.tar.gz"
-      sha256 "d46bbc8e1755b6bd937342c365b5f768cf3d6d6d1a8dd8717b1cf2864621405b"
+      url "https://github.com/voiys/tiger-tla/releases/download/v0.12.0/tiger-tla-aarch64-linux-musl.tar.gz"
+      sha256 "425766f0fab38708501cabffe73f7a563b5fc0b1d42cf9c535e026c41b05aa1c"
     else
-      url "https://github.com/voiys/tiger-tla/releases/download/v0.11.1/tiger-tla-x86_64-linux-musl.tar.gz"
-      sha256 "01f323fe9fdb1f132101cbbc0f57a3b85f5e4fd22de1be8b5c5b3a9758a72a66"
+      url "https://github.com/voiys/tiger-tla/releases/download/v0.12.0/tiger-tla-x86_64-linux-musl.tar.gz"
+      sha256 "2bf70d754c09e899c96f739b213605a5bc00171d8ffa634c08dace74d3059012"
     end
   end
 
@@ -32,7 +32,10 @@ class TigerTla < Formula
     end
     bin.install_symlink "ttla" => "tiger-tla"
     lib.install "lib/libtiger_tla.a" if File.exist?("lib/libtiger_tla.a")
+    lib.install Dir["lib/libtiger_tla*.dylib", "lib/libtiger_tla*.so*"]
+    (lib/"pkgconfig").install "lib/pkgconfig/tiger_tla.pc" if File.exist?("lib/pkgconfig/tiger_tla.pc")
     include.install "include/tiger_tla.h" if File.exist?("include/tiger_tla.h")
+    include.install "include/tiger_tla.hpp" if File.exist?("include/tiger_tla.hpp")
   end
 
   test do
