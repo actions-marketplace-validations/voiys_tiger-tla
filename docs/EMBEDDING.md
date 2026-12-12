@@ -10,7 +10,7 @@
 
 ### In-process safety & ownership contract
 
-- **Trusted workloads:** Native builds keep `ReleaseSafe` assertions enabled. Malformed host arguments, invalid `struct_size`, unsupported options (`max_bytes`), and concurrent reuse of one `Model` handle return explicit error codes (`TIGER_TLA_V1_INVALID`, `TIGER_TLA_V1_UNSUPPORTED`, `TIGER_TLA_V1_BUSY`), while internal engine bugs can still abort the process. Isolate untrusted specs in a subprocess or a dedicated WASM Worker.
+- **Trusted workloads:** Native builds keep `ReleaseSafe` assertions enabled. Malformed host arguments, invalid `struct_size`, unsupported options, and concurrent reuse of one `Model` handle return explicit error codes (`TIGER_TLA_V1_INVALID`, `TIGER_TLA_V1_UNSUPPORTED`, `TIGER_TLA_V1_BUSY`). Exceeding `max_states`, `max_bytes`, or host cancellation returns a fail-closed inconclusive status (`"state_limit"`, `"memory_limit"`, or `"cancelled"`, exit code `24`) and leaves prepared handles cleanly reusable. Internal engine bugs can still abort the process; isolate untrusted specs in a subprocess or a dedicated WASM Worker.
 - **Host hygiene:** `libtiger_tla` disables Zig's alternate signal stack (`signal_stack_size = null`), leaves host `sigaltstack` and signal handlers untouched, writes nothing to `stdout`/`stderr`, performs zero ambient filesystem access, and exports only `tiger_tla_*` symbols.
 - **Portable default:** `-Dsdk-profile=portable` (the default for `tiger_tla` / `zig build sdk` / `sdk-shared`) compiles out executable JIT pages, background worker threads, and macOS Metal/Objective-C frameworks. Opt in with `-Dsdk-profile=native` (or `-Dsdk-threads=true`, `-Dsdk-jit=true`, `-Dsdk-metal=true`).
 - **Concurrency:** One active call per `Model` handle; a live `TraceSession` holds an exclusive lease on its parent `Model` until closed (concurrent calls return `error.Busy` / `TIGER_TLA_V1_BUSY`). Independently prepared `Model` handles are isolated and safe to run concurrently across host threads. `Control.cancel()` / `tiger_tla_control_cancel_v1()` is thread-safe.
@@ -24,7 +24,7 @@ Zero external dependencies (Zig `0.16.0`):
 
 ```sh
 zig fetch --save=tiger_tla \
-  https://github.com/voiys/tiger-tla/archive/refs/tags/v0.11.1.tar.gz
+  https://github.com/voiys/tiger-tla/archive/refs/tags/v0.12.0.tar.gz
 ```
 
 ```zig
@@ -95,14 +95,38 @@ zig build dst-demo -Doptimize=ReleaseSafe -- --seeds 2000 --steps 10
 
 ---
 
-## C11 / C++17 (`include/tiger_tla.h` + `tiger_tla.pc`)
+## C11 / C++17 (`include/tiger_tla.h`, `include/tiger_tla.hpp`, `tiger_tla.pc`)
 
-Build static and shared libraries plus a relocatable `pkg-config` file:
+Build static and shared libraries, both C11 and header-only C++17 RAII headers, plus a relocatable `pkg-config` file:
 
 ```sh
 zig build sdk sdk-shared -Doptimize=ReleaseSafe
 PKG_CONFIG_PATH="$PWD/zig-out/lib/pkgconfig" pkg-config --cflags --libs tiger_tla
 ```
+
+### C++17 RAII (`#include "tiger_tla.hpp"`)
+
+```cpp
+#include "tiger_tla.hpp"
+#include <cstdio>
+
+int main() {
+    tiger_tla::Workspace ws{{"Spec", spec_src}, cfg_src, {{"Types", types_src}}};
+    tiger_tla::Model model;
+    tiger_tla::Result diag;
+    if (tiger_tla::Model::prepare(ws, model, &diag) != TIGER_TLA_V1_OK) {
+        std::fprintf(stderr, "%.*s\n", (int)diag.json().size(), diag.json().data());
+        return 1;
+    }
+    tiger_tla::TraceSession sess;
+    model.start_trace_session(sess);
+    tiger_tla::Result step;
+    sess.push("{\"x\":0}", step);
+    std::printf("%.*s\n", (int)step.json().size(), step.json().data());
+}
+```
+
+### C11 (`#include "tiger_tla.h"`)
 
 ```c
 #include "tiger_tla.h"
@@ -153,9 +177,28 @@ Online C ABI v1 session API: `tiger_tla_session_create_v1`, `tiger_tla_session_p
 
 ---
 
-## Zero-import WebAssembly (`tiger-tla-core.wasm`)
+## Zero-import WebAssembly (`tiger-tla-core.wasm` + `tiger-tla-core.mjs`)
 
-`zig build wasm-core` emits a minimal zero-import checker (`~0.89 MiB` gzipped, no LSP/PlusCal/graph visualizer) sharing the same `schema_version = 1` JSON output as Zig and C ABI v1:
+`zig build wasm-core` emits a minimal zero-import checker (`~0.89 MiB` gzipped, no LSP/PlusCal/graph visualizer) alongside a zero-dependency ES module + TypeScript declarations (`sdk/js/tiger-tla-core.{mjs,d.ts}`):
+
+```js
+import fs from "node:fs";
+import { loadTigerTla } from "./tiger-tla-core.mjs";
+
+const ttla = await loadTigerTla(fs.readFileSync("tiger-tla-core.wasm"));
+const model = ttla.prepare({
+  root: { name: "Spec", source: specSource },
+  modules: [{ name: "Types", source: typesSource }],
+  config: cfgSource,
+});
+const sess = model.startTraceSession();
+const step = sess.push({ x: 0 });
+const summary = sess.finish();
+sess.close();
+model.close();
+```
+
+Low-level ABI v1 exports (0 host imports, 13 exports total):
 
 - `wasm_abi_version() -> u32` (`1`)
 - `wasm_alloc(len) -> ptr`, `wasm_free(ptr, len)`

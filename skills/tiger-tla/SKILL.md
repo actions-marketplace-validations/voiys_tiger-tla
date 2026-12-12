@@ -4,7 +4,7 @@ description: Use `ttla` to find subtle edge cases, races, and broken state trans
   code (async flows, optimistic UI, auth/session lifecycles, retries, webhooks, cancellations,
   caches, queues, locks, partial failures, distributed protocols) or to write, check, debug,
   mutate, and validate TLA+ / PlusCal specs and execution traces without Java.
-version: 0.11.1
+version: 0.12.0
 ---
 
 # tiger-tla (`ttla`)
@@ -164,7 +164,7 @@ ttla -version
   `irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex`
 - Nix: `nix run github:voiys/tiger-tla -- -workers auto Spec.tla`
 - mise: `mise use github:voiys/tiger-tla`
-- GitHub Actions: `uses: voiys/tiger-tla@v0.11.1`
+- GitHub Actions: `uses: voiys/tiger-tla@v0.12.0`
 
 ## 8. Minimal verified example & TLA+ pitfalls
 

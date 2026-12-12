@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const SdkProfile = enum { portable, native };
-const pkg_version = "0.11.1";
+const pkg_version = "0.12.0";
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -124,6 +124,7 @@ pub fn build(b: *std.Build) void {
     });
     c_lib.bundle_compiler_rt = true;
     c_lib.installHeader(b.path("include/tiger_tla.h"), "tiger_tla.h");
+    c_lib.installHeader(b.path("include/tiger_tla.hpp"), "tiger_tla.hpp");
     const install_sdk = b.addInstallArtifact(c_lib, .{});
     const install_pc = add_pkgconfig_install(b, target, sdk_threads, sdk_metal);
 
@@ -151,6 +152,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     c_shared.installHeader(b.path("include/tiger_tla.h"), "tiger_tla.h");
+    c_shared.installHeader(b.path("include/tiger_tla.hpp"), "tiger_tla.hpp");
     const install_shared = b.addInstallArtifact(c_shared, .{});
     const sdk_shared_step = b.step(
         "sdk-shared",
@@ -520,11 +522,23 @@ fn add_wasm_targets(b: *std.Build, wasm_optimize: std.builtin.OptimizeMode) void
     wasm_core_exe.entry = .disabled;
     wasm_core_exe.rdynamic = true;
     const install_wasm_core = b.addInstallArtifact(wasm_core_exe, .{});
+    const install_js_mjs = b.addInstallFileWithDir(
+        b.path("sdk/js/tiger-tla-core.mjs"),
+        .bin,
+        "tiger-tla-core.mjs",
+    );
+    const install_js_dts = b.addInstallFileWithDir(
+        b.path("sdk/js/tiger-tla-core.d.ts"),
+        .bin,
+        "tiger-tla-core.d.ts",
+    );
     const wasm_core_step = b.step(
         "wasm-core",
-        "Build minimal zero-import checker tiger-tla-core.wasm",
+        "Build minimal zero-import checker tiger-tla-core.wasm + JS/TS wrapper",
     );
     wasm_core_step.dependOn(&install_wasm_core.step);
+    wasm_core_step.dependOn(&install_js_mjs.step);
+    wasm_core_step.dependOn(&install_js_dts.step);
 }
 
 fn add_style_check(b: *std.Build) void {

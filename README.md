@@ -101,7 +101,7 @@ pc = [w1 |-> "done", w2 |-> "done"]
 ### GitHub Actions
 
 ```yaml
-- uses: voiys/tiger-tla@v0.11.1
+- uses: voiys/tiger-tla@v0.12.0
   with:
     spec: specs/MyProtocol.tla
     args: -workers auto --diff-trace
@@ -115,15 +115,16 @@ Full same-machine CPU, AOT, GPU, and symbolic comparisons live in [BENCHMARKS.md
 
 ## Embed as a library (`libtiger_tla`)
 
-Use `libtiger_tla` directly inside Zig, C/C++, Rust/Go FFI, or zero-import WebAssembly when you want to prepare a multi-module spec once and validate thousands of execution traces in-process (`43 µs/trace`, `0 KiB` retained RSS growth across 10,000 traces).
+Use `libtiger_tla` directly inside Zig, C11, C++17 (`tiger_tla.hpp`), Rust/Go FFI, or zero-import WebAssembly (`tiger-tla-core.mjs`) when you want to prepare a multi-module spec once and validate execution traces in-process — either in batches (`43 µs/trace`, `0 KiB` retained RSS growth across 10,000 traces) or online step-by-step via `TraceSession` (`17 µs/push`, `58k pushes/s`, `0 KiB` RSS delta across 22,000 simulator steps), with enforced `max_states`, `max_bytes`, and cross-thread `Control` cancellation.
 
 ```sh
-zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, include/tiger_tla.h, lib/pkgconfig/tiger_tla.pc
-zig build wasm-core        # minimal zero-import tiger-tla-core.wasm (~0.89 MiB gzipped)
-zig build test-embed       # Zig, C11 static/shared, C++17, and POSIX host-safety smoke tests
+zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, tiger_tla.{h,hpp}, tiger_tla.pc
+zig build wasm-core        # minimal zero-import tiger-tla-core.wasm + tiger-tla-core.{mjs,d.ts}
+zig build dst-demo         # live 2,000-seed online TraceSession simulator + fault-injection demo
+zig build test-embed       # Zig, C11 static/shared, C++17, POSIX host-safety, and DST smoke tests
 ```
 
-See [docs/EMBEDDING.md](docs/EMBEDDING.md) for Zig package usage, versioned C ABI v1 prepared handles & cancellation, WASM v1 transport, and the in-process safety contract.
+See [docs/EMBEDDING.md](docs/EMBEDDING.md) for Zig package usage, versioned C ABI v1 & C++17 RAII handles, JS/TS WASM SDK, Rust/Go FFI recipes, and the in-process safety contract.
 
 ## Build from source
 

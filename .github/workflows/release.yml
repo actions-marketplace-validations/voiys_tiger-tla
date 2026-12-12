@@ -156,6 +156,10 @@ jobs:
             $(PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig" pkg-config --cflags --libs tiger_tla) \
             -Wl,-rpath,"$PWD/stage/lib" -o /tmp/sdk_smoke
           /tmp/sdk_smoke
+          g++ -std=c++17 -Wall -Wextra -Werror tools/embed_cpp_smoke.cpp \
+            $(PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig" pkg-config --cflags --libs tiger_tla) \
+            -Wl,-rpath,"$PWD/stage/lib" -o /tmp/sdk_cpp_smoke
+          /tmp/sdk_cpp_smoke
           gcc -std=c11 -Wall -Wextra -Werror -pthread tools/embed_host_safety.c \
             $(PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig" pkg-config --cflags --libs tiger_tla) \
             -Wl,-rpath,"$PWD/stage/lib" -o /tmp/sdk_host_safety
@@ -200,6 +204,21 @@ jobs:
                 typeof core.wasm_session_free_v1 !== "function") process.exit(1);
             console.log("WASM release artifacts verified: 0 imports, live wasm_run_v1 + session exports OK.");
           '
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { loadTigerTla } from "./stage/bin/tiger-tla-core.mjs";
+            const ttla = await loadTigerTla(fs.readFileSync("stage/bin/tiger-tla-core.wasm"));
+            const model = ttla.prepare({
+              root: { name: "S", source: "---- MODULE S ----\nVARIABLE x\nInit == x = 0\nNext == x\x27 = x\n====\n" },
+              config: "INIT Init\nNEXT Next\n",
+            });
+            const sess = model.startTraceSession();
+            if (sess.push({ x: 0 }).status !== "ok") process.exit(1);
+            if (sess.finish().states_matched !== 1) process.exit(1);
+            sess.close();
+            model.close();
+            console.log("WASM JS wrapper verified OK.");
+          '
 
       - name: Package tar.gz (Unix / SDK / WASM)
         if: matrix.archive != 'zip'
@@ -207,16 +226,16 @@ jobs:
         run: |
           mkdir -p out "pkg/${{ matrix.asset }}"
           if [ "${{ matrix.archive }}" = "wasm" ]; then
-            cp stage/bin/tiger-tla.wasm stage/bin/tiger-tla-core.wasm "pkg/${{ matrix.asset }}/"
+            cp stage/bin/tiger-tla.wasm stage/bin/tiger-tla-core.wasm stage/bin/tiger-tla-core.mjs stage/bin/tiger-tla-core.d.ts "pkg/${{ matrix.asset }}/"
           elif [ "${{ matrix.archive }}" = "sdk-tar.gz" ]; then
             mkdir -p "pkg/${{ matrix.asset }}/lib" "pkg/${{ matrix.asset }}/include"
             cp -a stage/lib/* "pkg/${{ matrix.asset }}/lib/"
-            cp stage/include/tiger_tla.h "pkg/${{ matrix.asset }}/include/"
+            cp -a stage/include/* "pkg/${{ matrix.asset }}/include/"
           else
             cp stage/bin/ttla "pkg/${{ matrix.asset }}/"
             mkdir -p "pkg/${{ matrix.asset }}/lib" "pkg/${{ matrix.asset }}/include"
             cp -a stage/lib/* "pkg/${{ matrix.asset }}/lib/"
-            cp stage/include/tiger_tla.h "pkg/${{ matrix.asset }}/include/"
+            cp -a stage/include/* "pkg/${{ matrix.asset }}/include/"
           fi
           cp LICENSE README.md "pkg/${{ matrix.asset }}/"
           tar -C pkg -czf "out/${{ matrix.asset }}.tar.gz" "${{ matrix.asset }}"
@@ -228,7 +247,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "out", "pkg\${{ matrix.asset }}\lib", "pkg\${{ matrix.asset }}\include" | Out-Null
           Copy-Item "stage\bin\ttla.exe" "pkg\${{ matrix.asset }}\"
           Copy-Item -Recurse "stage\lib\*" "pkg\${{ matrix.asset }}\lib\"
-          Copy-Item "stage\include\tiger_tla.h" "pkg\${{ matrix.asset }}\include\"
+          Copy-Item "stage\include\*" "pkg\${{ matrix.asset }}\include\"
           Copy-Item "LICENSE", "README.md" "pkg\${{ matrix.asset }}\"
           Compress-Archive -Path "pkg\${{ matrix.asset }}" -DestinationPath "out\${{ matrix.asset }}.zip"
 
