@@ -13,6 +13,7 @@
 //! No function here calls itself: temporal formulas are lowered with an explicit work stack.
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const assert = std.debug.assert;
 const types = @import("types.zig");
 const intern = @import("intern.zig");
@@ -53,8 +54,19 @@ const TempId = liveness.TempId;
 const invalid = intern.invalid_id;
 
 /// The bitpack tier needs threads (`std.Thread.getCpuCount`) and 64-bit row indexing, so it is
-/// compiled out of wasm32 and freestanding builds.
-const allow_bitpack = builtin.cpu.arch != .wasm32 and builtin.os.tag != .freestanding;
+/// compiled out of wasm32, freestanding, and portable single-threaded SDK builds.
+const allow_bitpack = builtin.cpu.arch != .wasm32 and builtin.os.tag != .freestanding and
+    build_options.enable_threads;
+
+/// Native JIT accelerators require executable memory and are gated off in portable/WASM builds.
+const allow_jit = builtin.cpu.arch != .wasm32 and builtin.os.tag != .freestanding and
+    build_options.enable_jit;
+
+/// Public capability flags for callers inspecting compile-time SDK/CLI profiles.
+pub const supports_bitpack: bool = allow_bitpack;
+pub const supports_threads: bool = builtin.cpu.arch != .wasm32 and
+    builtin.os.tag != .freestanding and build_options.enable_threads;
+pub const supports_jit: bool = allow_jit;
 
 /// The bitpack tier is wired in once `bitpack_infer.zig` provides its entry point.
 const has_bitpack = allow_bitpack and @hasDecl(bitpack_infer, "try_run_bitpack") and
@@ -381,6 +393,228 @@ const Model = struct {
     }
 };
 
+/// Structured preparation error produced by `PreparedModel.create_from_workspace`.
+pub const PrepareDiag = struct {
+    status: types.CheckStatus = .parse_error,
+    exit_code: u8 = 150,
+    line: u32 = 0,
+    column: u32 = 0,
+    module_name: ?[]u8 = null,
+    message: []u8,
+
+    pub fn deinit(self: *PrepareDiag, gpa: Allocator) void {
+        assert(self.status != .ok);
+        assert(self.exit_code != 0);
+        if (self.module_name) |m| gpa.free(m);
+        gpa.free(self.message);
+        self.* = undefined;
+    }
+};
+
+/// Reusable prepared model for portable, zero-filesystem checking and repeated trace validation.
+pub const PreparedModel = struct {
+    model: *Model,
+    snapshot: eval.ModelEnv.ReuseSnapshot,
+
+    pub fn create_from_workspace(
+        gpa: Allocator,
+        root_name: []const u8,
+        root_src: []const u8,
+        modules: []const module_loader.VirtualSource,
+        cfg_opt: ?[]const u8,
+        diag_out: *?PrepareDiag,
+    ) OomError!?*PreparedModel {
+        assert(diag_out.* == null);
+        assert(modules.len <= 4096);
+        const m = try Model.create(gpa);
+        errdefer m.destroy(gpa);
+        if (try prepare_workspace_model(
+            gpa,
+            m,
+            root_name,
+            root_src,
+            modules,
+            cfg_opt,
+            diag_out,
+        )) {
+            m.destroy(gpa);
+            return null;
+        }
+        var snap = try m.env.capture_reuse_snapshot(gpa);
+        errdefer snap.deinit(gpa);
+        const pm = try gpa.create(PreparedModel);
+        pm.* = .{ .model = m, .snapshot = snap };
+        assert(pm.model.env_ready and pm.model.env.frozen);
+        return pm;
+    }
+
+    pub fn destroy(self: *PreparedModel, gpa: Allocator) void {
+        assert(self.model.env_ready and self.model.env.frozen);
+        assert(self.model.store.nodes.items.len == self.model.store.locs.items.len);
+        self.snapshot.deinit(gpa);
+        self.model.destroy(gpa);
+        gpa.destroy(self);
+    }
+
+    pub fn check_prepared(
+        self: *PreparedModel,
+        gpa: Allocator,
+        opts: types.CheckOptions,
+    ) OomError!types.CheckResult {
+        assert(self.model.env_ready and self.model.env.frozen);
+        assert(opts.workers >= 1);
+        self.model.env.restore_reuse_snapshot(&self.snapshot);
+        defer self.model.env.restore_reuse_snapshot(&self.snapshot);
+        set_tlc_config(&self.model.env, opts);
+        if (self.model.cfg.spec_name == invalid and self.model.cfg.init_name == invalid) {
+            return constant_only(gpa, self.model);
+        }
+        var check = opts;
+        check.skip_teardown = false;
+        check.use_cache = false;
+        check.record_graph = self.model.env.live_props.items.len > 0 or check.wants_exact_graph();
+        if (check.max_states > 0 or check.cancel_flag != null) {
+            check.tier_mode = .force_general;
+        }
+        const run: Run = .{
+            .gpa = gpa,
+            .io = .failing,
+            .env = &self.model.env,
+            .enabled = &self.model.enabled,
+            .opts = check,
+        };
+        return (try run.search()).result;
+    }
+
+    pub fn validate_trace_prepared(
+        self: *PreparedModel,
+        gpa: Allocator,
+        ndjson: []const u8,
+        opts: trace_mod.TraceOptions,
+    ) OomError!trace_mod.TraceResult {
+        assert(self.model.env_ready and self.model.env.frozen);
+        assert(opts.state_limit >= 1);
+        self.model.env.restore_reuse_snapshot(&self.snapshot);
+        defer self.model.env.restore_reuse_snapshot(&self.snapshot);
+        return trace_mod.validate_model_ndjson(gpa, &self.model.env, ndjson, opts);
+    }
+};
+
+fn prepare_workspace_model(
+    gpa: Allocator,
+    m: *Model,
+    root_name: []const u8,
+    root_src: []const u8,
+    modules: []const module_loader.VirtualSource,
+    cfg_opt: ?[]const u8,
+    diag_out: *?PrepareDiag,
+) OomError!bool {
+    assert(!m.env_ready);
+    assert(diag_out.* == null);
+    var loaded: module_loader.Loaded = undefined;
+    var ldiag: module_loader.LoadDiagnostic = .{};
+    defer ldiag.deinit(gpa);
+    module_loader.load_workspace(
+        gpa,
+        &m.strings,
+        &m.store,
+        root_name,
+        root_src,
+        modules,
+        &loaded,
+        &ldiag,
+    ) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        diag_out.* = try build_load_diag(gpa, err, &ldiag, root_name);
+        return true;
+    };
+    m.root = loaded.root;
+    loaded.deinit(gpa);
+    const cfg_src = cfg_opt orelse {
+        diag_out.* = .{
+            .status = .config_error,
+            .exit_code = types.CheckStatus.config_error.exit_code(),
+            .message = try gpa.dupe(
+                u8,
+                "No configuration was given: TLC needs a .cfg (INIT/NEXT or SPECIFICATION).",
+            ),
+        };
+        return true;
+    };
+    if (try parse_cfg(gpa, m, cfg_src)) |r| {
+        diag_out.* = try diag_from_result(gpa, r);
+        return true;
+    }
+    try synthesize_enabled(gpa, m);
+    if (try init_env(gpa, null, m, null, false)) |r| {
+        diag_out.* = try diag_from_result(gpa, r);
+        return true;
+    }
+    return false;
+}
+
+fn build_load_diag(
+    gpa: Allocator,
+    err: anyerror,
+    ldiag: *module_loader.LoadDiagnostic,
+    root_name: []const u8,
+) OomError!PrepareDiag {
+    assert(err != error.OutOfMemory);
+    assert(ldiag.line <= lexer.source_size_max);
+    const mod_copy: ?[]u8 = if (ldiag.module_name) |mn|
+        try gpa.dupe(u8, mn)
+    else if (root_name.len > 0)
+        try gpa.dupe(u8, root_name)
+    else
+        null;
+    errdefer if (mod_copy) |mc| gpa.free(mc);
+    const mod_label = mod_copy orelse "<root>";
+    const msg = switch (err) {
+        error.FileNotFound => try std.fmt.allocPrint(
+            gpa,
+            "Cannot find source for module {s}.",
+            .{mod_label},
+        ),
+        error.DuplicateModuleName => try std.fmt.allocPrint(
+            gpa,
+            "Duplicate module name {s} in workspace.",
+            .{mod_label},
+        ),
+        error.ModuleNameMismatch => try std.fmt.allocPrint(
+            gpa,
+            "Module header does not match declared name {s}.",
+            .{mod_label},
+        ),
+        else => try std.fmt.allocPrint(
+            gpa,
+            "Could not parse module {s}: {s} at line {d}, column {d}.",
+            .{ mod_label, @errorName(err), ldiag.line, ldiag.column },
+        ),
+    };
+    return .{
+        .status = .parse_error,
+        .exit_code = types.CheckStatus.parse_error.exit_code(),
+        .line = ldiag.line,
+        .column = ldiag.column,
+        .module_name = mod_copy,
+        .message = msg,
+    };
+}
+
+fn diag_from_result(gpa: Allocator, r_in: types.CheckResult) OomError!PrepareDiag {
+    assert(r_in.status != .ok);
+    assert(r_in.exit_code() != 0);
+    var r = r_in;
+    const code = r.exit_code();
+    const st = r.status;
+    const msg = if (r.message) |m| blk: {
+        const dup = try gpa.dupe(u8, m);
+        break :blk dup;
+    } else try gpa.dupe(u8, st.label());
+    r.deinit(gpa);
+    return .{ .status = st, .exit_code = code, .message = msg };
+}
+
 fn file_outcome(
     gpa: Allocator,
     io: std.Io,
@@ -588,7 +822,7 @@ fn synthesize_enabled(gpa: Allocator, m: *Model) OomError!void {
 /// Builds the evaluator; a result means the model could not be set up (with TLC's error text).
 fn init_env(
     gpa: Allocator,
-    io: std.Io,
+    io: ?std.Io,
     m: *Model,
     rng_init: ?u64,
     symbolic_mode: bool,
@@ -1288,14 +1522,19 @@ const Run = struct {
         switch (run.opts.tier_mode) {
             .force_general => return .{ .result = try run.general() },
             .auto => {
+                if (run.opts.max_states > 0 or run.opts.cancel_flag != null) {
+                    return .{ .result = try run.general() };
+                }
                 if (run.opts.por) return .{ .result = try run.search_auto_por() };
                 if (try BitpackTier.run(run)) |r| return .{ .result = r };
-                if (run.stage2_out == null and !run.opts.record_graph and
-                    run.env.live_props.items.len == 0)
-                {
-                    if (try assumption_failure(run.gpa, run.env)) |af| return .{ .result = af };
-                    if (try aot.try_run_jit(run.gpa, run.env, run.opts)) |r| {
-                        return .{ .result = r };
+                if (comptime allow_jit) {
+                    if (run.stage2_out == null and !run.opts.record_graph and
+                        run.env.live_props.items.len == 0)
+                    {
+                        if (try assumption_failure(run.gpa, run.env)) |af| return .{ .result = af };
+                        if (try aot.try_run_jit(run.gpa, run.env, run.opts)) |r| {
+                            return .{ .result = r };
+                        }
                     }
                 }
                 return .{ .result = try run.general() };
@@ -1379,6 +1618,7 @@ const Run = struct {
         else
             null;
         if (run.opts.dump_path) |path| try run.write_dump(path, &graph, rows.items, &r);
+        if (r.hit_state_limit or r.cancelled) return r;
         if (r.status == .ok and hooks_ctx.pending_hit != null) {
             const hit = hooks_ctx.pending_hit.?;
             hooks_ctx.pending_hit = null;

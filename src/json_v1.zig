@@ -1,0 +1,184 @@
+//! Canonical versioned JSON serializer (`schema_version = 1`) shared by Zig, C ABI v1, and WASM.
+//!
+//! Emits complete structured outcomes (full counterexample traces, loop targets, diagnostics,
+//! trace diffs, matched prefixes, coverage, and lossless 64-bit decimal counter strings for JS).
+
+const std = @import("std");
+const assert = std.debug.assert;
+const api = @import("api.zig");
+
+const Allocator = std.mem.Allocator;
+
+pub const schema_version: u32 = 1;
+
+const DiagJson = struct {
+    code: []const u8,
+    module: ?[]const u8,
+    line: u32,
+    column: u32,
+    message: []const u8,
+};
+
+const ExactCountersJson = struct {
+    generated: []const u8,
+    distinct: []const u8,
+    init_generated: []const u8,
+    init_distinct: []const u8,
+};
+
+const CheckPayloadJson = struct {
+    schema_version: u32,
+    kind: []const u8,
+    status: []const u8,
+    exit_code: u8,
+    used_bitpack: bool,
+    generated: u64,
+    distinct: u64,
+    init_generated: u64,
+    init_distinct: u64,
+    counters_exact: ExactCountersJson,
+    depth: u32,
+    loop_to: ?i64,
+    violated_name: ?[]const u8,
+    message: ?[]const u8,
+    trace_text: ?[]const u8,
+    diagnostic: ?DiagJson,
+};
+
+const TracePayloadJson = struct {
+    schema_version: u32,
+    kind: []const u8,
+    status: []const u8,
+    exit_code: u8,
+    lines_processed: u32,
+    states_matched: u32,
+    hidden_steps_used: u32,
+    stutter_count: u32,
+    diverged_line: u32,
+    message: ?[]const u8,
+    violated_invariant: ?[]const u8,
+    matched_prefix: ?[]const u8,
+    diffs: []const api.VarDiff,
+    candidate_actions: []const []u8,
+    covered_actions: []const []u8,
+    missing_actions: []const []u8,
+    covered_fields: []const []u8,
+    missing_fields: []const []u8,
+    diagnostic: ?DiagJson,
+};
+
+fn fmt_u64(buf: *[24]u8, n: u64) []const u8 {
+    assert(buf.len >= 20);
+    const slice = std.fmt.bufPrint(buf, "{d}", .{n}) catch unreachable;
+    assert(slice.len >= 1 and slice.len <= 20);
+    return slice;
+}
+
+fn diag_view(d_opt: ?api.Diagnostic) ?DiagJson {
+    assert(schema_version == 1);
+    const d = d_opt orelse return null;
+    assert(d.code.len > 0);
+    return .{
+        .code = d.code,
+        .module = d.module,
+        .line = d.line,
+        .column = d.column,
+        .message = d.message,
+    };
+}
+
+/// Serializes an `api.CheckResult` into canonical v1 JSON owned by `gpa`.
+pub fn format_check_json(gpa: Allocator, res: *const api.CheckResult) error{OutOfMemory}![]u8 {
+    assert((res.exit_code == 0) == (res.status == .ok));
+    assert(res.distinct <= res.generated or res.generated == 0);
+    var b_gen: [24]u8 = undefined;
+    var b_dis: [24]u8 = undefined;
+    var b_igen: [24]u8 = undefined;
+    var b_idis: [24]u8 = undefined;
+    const payload: CheckPayloadJson = .{
+        .schema_version = schema_version,
+        .kind = "check",
+        .status = res.status.label(),
+        .exit_code = res.exit_code,
+        .used_bitpack = res.used_bitpack,
+        .generated = res.generated,
+        .distinct = res.distinct,
+        .init_generated = res.init_generated,
+        .init_distinct = res.init_distinct,
+        .counters_exact = .{
+            .generated = fmt_u64(&b_gen, res.generated),
+            .distinct = fmt_u64(&b_dis, res.distinct),
+            .init_generated = fmt_u64(&b_igen, res.init_generated),
+            .init_distinct = fmt_u64(&b_idis, res.init_distinct),
+        },
+        .depth = res.depth,
+        .loop_to = res.loop_to,
+        .violated_name = res.violated_name,
+        .message = res.message,
+        .trace_text = res.trace_text,
+        .diagnostic = diag_view(res.diagnostic),
+    };
+    return std.json.Stringify.valueAlloc(gpa, payload, .{});
+}
+
+/// Serializes an `api.TraceResult` into canonical v1 JSON owned by `gpa`.
+pub fn format_trace_json(gpa: Allocator, res: *const api.TraceResult) error{OutOfMemory}![]u8 {
+    assert((res.exit_code == 0) == (res.status == .ok));
+    assert(res.states_matched <= res.lines_processed or res.lines_processed == 0);
+    const payload: TracePayloadJson = .{
+        .schema_version = schema_version,
+        .kind = "trace",
+        .status = res.status.label(),
+        .exit_code = res.exit_code,
+        .lines_processed = res.lines_processed,
+        .states_matched = res.states_matched,
+        .hidden_steps_used = res.hidden_steps_used,
+        .stutter_count = res.stutter_count,
+        .diverged_line = res.diverged_line,
+        .message = res.message,
+        .violated_invariant = res.violated_invariant,
+        .matched_prefix = res.matched_prefix,
+        .diffs = res.diffs,
+        .candidate_actions = res.candidate_actions,
+        .covered_actions = res.covered_actions,
+        .missing_actions = res.missing_actions,
+        .covered_fields = res.covered_fields,
+        .missing_fields = res.missing_fields,
+        .diagnostic = diag_view(res.diagnostic),
+    };
+    return std.json.Stringify.valueAlloc(gpa, payload, .{});
+}
+
+const testing = std.testing;
+
+test "json_v1: serializes check counterexample trace and trace diffs losslessly" {
+    const gpa = testing.allocator;
+    const tla =
+        \\---- MODULE JSpec ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 3 /\ x' = x + 1
+        \\Small == x < 2
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Small\n";
+    const ws: api.Workspace = .{ .root = .{ .name = "JSpec", .bytes = tla }, .config = cfg };
+    var chk = try api.check(gpa, ws, .{});
+    defer chk.deinit();
+    const chk_json = try format_check_json(gpa, &chk);
+    defer gpa.free(chk_json);
+    try testing.expect(std.mem.indexOf(u8, chk_json, "\"schema_version\":1") != null);
+    try testing.expect(std.mem.indexOf(u8, chk_json, "\"status\":\"invariant\"") != null);
+    try testing.expect(std.mem.indexOf(u8, chk_json, "\"violated_name\":\"Small\"") != null);
+    try testing.expect(std.mem.indexOf(u8, chk_json, "\"trace_text\":\"State 1:") != null);
+
+    var tr = try api.validateTrace(gpa, ws, "{\"x\":0}\n{\"x\":9}\n", .{});
+    defer tr.deinit();
+    const tr_json = try format_trace_json(gpa, &tr);
+    defer gpa.free(tr_json);
+    try testing.expect(std.mem.indexOf(u8, tr_json, "\"schema_version\":1") != null);
+    try testing.expect(std.mem.indexOf(u8, tr_json, "\"status\":\"diverged\"") != null);
+    try testing.expect(std.mem.indexOf(u8, tr_json, "\"diverged_line\":2") != null);
+    try testing.expect(std.mem.indexOf(u8, tr_json, "\"diffs\":[{") != null);
+}

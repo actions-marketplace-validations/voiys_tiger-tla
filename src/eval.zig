@@ -5169,6 +5169,118 @@ pub const ModelEnv = struct {
         self.pool.reset_scratch();
     }
 
+    /// Frozen post-setup snapshot enabling infallible, leak-free repeated runs on one `ModelEnv`.
+    pub const ReuseSnapshot = struct {
+        pool: ValuePool.PermSnapshot,
+        def_cache_keys: []u64,
+        def_cache_vals: []ValueId,
+        scope_cache_keys: []u64,
+        scope_cache_vals: []u32,
+        ctx_rng: u64,
+        ctx_config: stdlib.Config,
+
+        pub fn deinit(self: *ReuseSnapshot, gpa: std.mem.Allocator) void {
+            assert(self.def_cache_keys.len == self.def_cache_vals.len);
+            assert(self.scope_cache_keys.len == self.scope_cache_vals.len);
+            self.pool.deinit(gpa);
+            gpa.free(self.def_cache_keys);
+            gpa.free(self.def_cache_vals);
+            gpa.free(self.scope_cache_keys);
+            gpa.free(self.scope_cache_vals);
+            self.* = undefined;
+        }
+    };
+
+    /// Captures the frozen evaluator and pool state right after setup for repeated model reuse.
+    pub fn capture_reuse_snapshot(
+        self: *const ModelEnv,
+        gpa: std.mem.Allocator,
+    ) error{OutOfMemory}!ReuseSnapshot {
+        assert(self.frozen and !self.is_worker);
+        assert(self.frames.items.len == 0);
+        var pool_snap = try self.pool.capture_perm_snapshot(gpa);
+        errdefer pool_snap.deinit(gpa);
+        const dn = self.def_cache.count();
+        const def_keys = try gpa.alloc(u64, dn);
+        errdefer gpa.free(def_keys);
+        const def_vals = try gpa.alloc(ValueId, dn);
+        errdefer gpa.free(def_vals);
+        var di: usize = 0;
+        var dit = self.def_cache.iterator();
+        while (dit.next()) |e| : (di += 1) {
+            def_keys[di] = e.key_ptr.*;
+            def_vals[di] = e.value_ptr.*;
+        }
+        const sn = self.scope_cache.count();
+        const scope_keys = try gpa.alloc(u64, sn);
+        errdefer gpa.free(scope_keys);
+        const scope_vals = try gpa.alloc(u32, sn);
+        var si: usize = 0;
+        var sit = self.scope_cache.iterator();
+        while (sit.next()) |e| : (si += 1) {
+            scope_keys[si] = e.key_ptr.*;
+            scope_vals[si] = e.value_ptr.*;
+        }
+        assert(di == dn and si == sn);
+        return .{
+            .pool = pool_snap,
+            .def_cache_keys = def_keys,
+            .def_cache_vals = def_vals,
+            .scope_cache_keys = scope_keys,
+            .scope_cache_vals = scope_vals,
+            .ctx_rng = self.ctx.rng,
+            .ctx_config = self.ctx.config,
+        };
+    }
+
+    /// Infallibly resets all mutable evaluator, cache, and permanent-pool state back to `snap`.
+    pub fn restore_reuse_snapshot(self: *ModelEnv, snap: *const ReuseSnapshot) void {
+        assert(self.frozen and !self.is_worker);
+        assert(snap.def_cache_keys.len <= self.def_cache.capacity());
+        self.abort();
+        self.pool.restore_perm_snapshot(&snap.pool);
+        value.truncate_list(&self.cells, self.cells_frozen);
+        for (self.cells.items) |*c| c.cache = none;
+        value.truncate_list(&self.scopes, self.scopes_frozen);
+        value.truncate_list(&self.lazy_fns, self.lazy_frozen);
+        self.lazy_index.clear();
+        self.memo.clear();
+        self.perm_op_memo.clearRetainingCapacity();
+        self.scratch_op_memo.clear();
+        self.tlc_cache.clearRetainingCapacity();
+        self.scope_tmp.clear();
+        self.def_cache.clearRetainingCapacity();
+        for (snap.def_cache_keys, snap.def_cache_vals) |k, v| {
+            self.def_cache.putAssumeCapacity(k, v);
+        }
+        self.scope_cache.clearRetainingCapacity();
+        for (snap.scope_cache_keys, snap.scope_cache_vals) |k, v| {
+            self.scope_cache.putAssumeCapacity(k, v);
+        }
+        self.op_memo_pending.clearRetainingCapacity();
+        self.op_memo_stats.clearRetainingCapacity();
+        self.op_memo_promotes = 0;
+        self.op_memo_probes = 0;
+        if (self.op_memo.len > 0) @memset(self.op_memo, .{});
+        self.ce_capture = false;
+        self.ce_rows.clearRetainingCapacity();
+        self.ce_acts.clearRetainingCapacity();
+        self.loaded_trace_rows.clearRetainingCapacity();
+        self.loaded_trace_len = 0;
+        value.truncate_list(&self.goals, 0);
+        value.truncate_list(&self.scratch_list, 0);
+        self.ctx.reset_for_reuse(snap.ctx_rng, snap.ctx_config);
+        self.reads_cur = 0;
+        self.reads_nxt = 0;
+        self.impure_calls = 0;
+        self.err_node = invalid;
+        self.err_nested = false;
+        self.step_budget = null;
+        self.cdot_extra_generated = 0;
+        self.epoch = if (self.epoch == std.math.maxInt(u32)) 1 else self.epoch + 1;
+        assert(self.frames.items.len == 0);
+    }
+
     pub const ScratchMark = struct {
         cells: usize,
         scopes: usize,

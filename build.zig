@@ -1,5 +1,8 @@
 const std = @import("std");
 
+const SdkProfile = enum { portable, native };
+const pkg_version = "0.11.1";
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.option(
@@ -10,27 +13,83 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(
         bool,
         "strip",
-        "Strip debug info from the CLI binary (keeps ReleaseSafe checks; default: non-Debug)",
+        "Strip debug info from artifacts (keeps ReleaseSafe checks; default: non-Debug)",
     ) orelse (optimize != .Debug);
     const enable_metal = b.option(
         bool,
         "metal",
-        "Link Apple Silicon Metal.framework runtime bridge on macOS",
-    ) orelse (target.result.os.tag == .macos and b.graph.host.result.os.tag == .macos);
+        "Link Apple Silicon Metal.framework runtime bridge into CLI on macOS",
+    ) orelse (target.result.os.tag == .macos and
+        target.result.cpu.arch == .aarch64 and
+        b.graph.host.result.os.tag == .macos);
+    const sdk_profile = b.option(
+        SdkProfile,
+        "sdk-profile",
+        "SDK capability profile: portable (default, no threads/JIT/Metal) or native",
+    ) orelse .portable;
+    const sdk_threads = b.option(
+        bool,
+        "sdk-threads",
+        "Enable worker threads and bitpack tier in tiger_tla SDK",
+    ) orelse (sdk_profile == .native);
+    const sdk_jit = b.option(
+        bool,
+        "sdk-jit",
+        "Enable native executable-memory JIT in tiger_tla SDK",
+    ) orelse (sdk_profile == .native);
+    const sdk_metal = b.option(
+        bool,
+        "sdk-metal",
+        "Link Metal.framework into tiger_tla SDK (macOS only; default false)",
+    ) orelse false;
+    const wasm_optimize = b.option(
+        std.builtin.OptimizeMode,
+        "wasm-optimize",
+        "Optimization mode for WASM artifacts (default: ReleaseSmall)",
+    ) orelse .ReleaseSmall;
 
-    const link_metal = enable_metal and target.result.os.tag == .macos;
-    const build_opts = b.addOptions();
-    build_opts.addOption(bool, "enable_metal", link_metal);
+    if (sdk_metal and target.result.os.tag != .macos) {
+        std.debug.panic("-Dsdk-metal=true is only supported for macOS targets", .{});
+    }
+    const cli_metal = enable_metal and target.result.os.tag == .macos;
+    const is_free = target.result.cpu.arch == .wasm32 or target.result.os.tag == .freestanding;
+    if (is_free and (sdk_threads or sdk_jit)) {
+        std.debug.panic("-Dsdk-threads and -Dsdk-jit are unsupported on freestanding/WASM", .{});
+    }
 
-    const lib_mod = b.addModule("tiger_tla", .{
+    const sdk_engine_mod = make_engine_mod(
+        b,
+        target,
+        optimize,
+        sdk_metal,
+        sdk_threads and !is_free,
+        sdk_jit and !is_free,
+    );
+    const pub_mod = b.addModule("tiger_tla", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "tiger_tla_internal", .module = sdk_engine_mod },
+        },
     });
-    lib_mod.addOptions("build_options", build_opts);
-    if (link_metal) {
-        attach_metal_bridge(b, lib_mod, target);
-    }
+
+    const cli_engine_mod = make_engine_mod(
+        b,
+        target,
+        optimize,
+        cli_metal,
+        !is_free,
+        !is_free,
+    );
+    const cli_pub_mod = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "tiger_tla_internal", .module = cli_engine_mod },
+        },
+    });
 
     const exe = b.addExecutable(.{
         .name = "ttla",
@@ -40,7 +99,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .strip = strip,
             .imports = &.{
-                .{ .name = "tiger_tla", .module = lib_mod },
+                .{ .name = "tiger_tla", .module = cli_pub_mod },
+                .{ .name = "tiger_tla_internal", .module = cli_engine_mod },
             },
         }),
     });
@@ -57,32 +117,134 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .link_libc = true,
             .imports = &.{
-                .{ .name = "tiger_tla", .module = lib_mod },
+                .{ .name = "tiger_tla", .module = pub_mod },
+                .{ .name = "tiger_tla_internal", .module = sdk_engine_mod },
             },
         }),
     });
     c_lib.bundle_compiler_rt = true;
     c_lib.installHeader(b.path("include/tiger_tla.h"), "tiger_tla.h");
     const install_sdk = b.addInstallArtifact(c_lib, .{});
+    const install_pc = add_pkgconfig_install(b, target, sdk_threads, sdk_metal);
 
-    const sdk_step = b.step("sdk", "Build and install libtiger_tla.a and tiger_tla.h");
+    const sdk_step = b.step(
+        "sdk",
+        "Build and install libtiger_tla.a, tiger_tla.h, and tiger_tla.pc",
+    );
     sdk_step.dependOn(&install_sdk.step);
+    sdk_step.dependOn(&install_pc.step);
+
+    const c_shared = b.addLibrary(.{
+        .name = "tiger_tla",
+        .linkage = .dynamic,
+        .version = .{ .major = 1, .minor = 0, .patch = 0 },
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/c_api.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "tiger_tla", .module = pub_mod },
+                .{ .name = "tiger_tla_internal", .module = sdk_engine_mod },
+            },
+        }),
+    });
+    c_shared.installHeader(b.path("include/tiger_tla.h"), "tiger_tla.h");
+    const install_shared = b.addInstallArtifact(c_shared, .{});
+    const sdk_shared_step = b.step(
+        "sdk-shared",
+        "Build and install shared libtiger_tla, tiger_tla.h, and tiger_tla.pc",
+    );
+    sdk_shared_step.dependOn(&install_shared.step);
+    sdk_shared_step.dependOn(&install_pc.step);
 
     const dist_step = b.step("dist", "Build and install ttla CLI and C SDK");
     dist_step.dependOn(&install_exe.step);
     dist_step.dependOn(&install_sdk.step);
+    dist_step.dependOn(&install_pc.step);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(&install_exe.step);
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    if (b.args) |args| run_cmd.addArgs(args);
     const run_step = b.step("run", "Run ttla (tiger-tla)");
     run_step.dependOn(&run_cmd.step);
 
-    const lib_tests = b.addTest(.{
-        .root_module = lib_mod,
+    add_tests(b, target, optimize, cli_engine_mod, cli_pub_mod, sdk_engine_mod, pub_mod, c_lib);
+    add_embed_targets(b, target, optimize, pub_mod, c_lib, c_shared);
+    add_wasm_targets(b, wasm_optimize);
+    add_style_check(b);
+}
+
+fn make_engine_mod(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    enable_metal: bool,
+    enable_threads: bool,
+    enable_jit: bool,
+) *std.Build.Module {
+    std.debug.assert(b.install_prefix.len > 0);
+    const opts = b.addOptions();
+    opts.addOption(bool, "enable_metal", enable_metal);
+    opts.addOption(bool, "enable_threads", enable_threads);
+    opts.addOption(bool, "enable_jit", enable_jit);
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/internal.zig"),
+        .target = target,
+        .optimize = optimize,
     });
+    mod.addOptions("build_options", opts);
+    if (enable_metal) attach_metal_bridge(b, mod, target);
+    return mod;
+}
+
+fn add_pkgconfig_install(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    sdk_threads: bool,
+    sdk_metal: bool,
+) *std.Build.Step.InstallFile {
+    std.debug.assert(pkg_version.len > 0);
+    const libs_priv: []const u8 = switch (target.result.os.tag) {
+        .macos => if (sdk_metal)
+            "-lc -framework Metal -framework Foundation"
+        else
+            "-lc",
+        .windows => "-lkernel32 -lntdll",
+        else => if (sdk_threads) "-lc -lm -lpthread" else "-lc -lm",
+    };
+    const pc_text = b.fmt(
+        \\prefix=${{pcfiledir}}/../..
+        \\exec_prefix=${{prefix}}
+        \\libdir=${{exec_prefix}}/lib
+        \\includedir=${{prefix}}/include
+        \\
+        \\Name: tiger_tla
+        \\Description: Embeddable TLA+ model checker and trace validator
+        \\Version: {s}
+        \\Libs: -L${{libdir}} -ltiger_tla
+        \\Libs.private: {s}
+        \\Cflags: -I${{includedir}}
+        \\
+    , .{ pkg_version, libs_priv });
+    const wf = b.addWriteFiles();
+    const pc_file = wf.add("tiger_tla.pc", pc_text);
+    return b.addInstallFileWithDir(pc_file, .lib, "pkgconfig/tiger_tla.pc");
+}
+
+fn add_tests(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    cli_engine_mod: *std.Build.Module,
+    cli_pub_mod: *std.Build.Module,
+    sdk_engine_mod: *std.Build.Module,
+    pub_mod: *std.Build.Module,
+    c_lib: *std.Build.Step.Compile,
+) void {
+    std.debug.assert(b.install_prefix.len > 0);
+    const lib_tests = b.addTest(.{ .root_module = cli_engine_mod });
     const run_lib_tests = b.addRunArtifact(lib_tests);
 
     const exe_tests = b.addTest(.{
@@ -91,15 +253,14 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "tiger_tla", .module = lib_mod },
+                .{ .name = "tiger_tla", .module = cli_pub_mod },
+                .{ .name = "tiger_tla_internal", .module = cli_engine_mod },
             },
         }),
     });
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
-    const c_tests = b.addTest(.{
-        .root_module = c_lib.root_module,
-    });
+    const c_tests = b.addTest(.{ .root_module = c_lib.root_module });
     const run_c_tests = b.addRunArtifact(c_tests);
 
     const fuzz_exe = b.addExecutable(.{
@@ -109,23 +270,20 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "tiger_tla", .module = lib_mod },
+                .{ .name = "tiger_tla", .module = cli_pub_mod },
+                .{ .name = "tiger_tla_internal", .module = cli_engine_mod },
             },
         }),
     });
     const run_fuzz = b.addRunArtifact(fuzz_exe);
-    if (b.args) |args| {
-        run_fuzz.addArgs(args);
-    }
+    if (b.args) |args| run_fuzz.addArgs(args);
     const fuzz_step = b.step(
         "fuzz",
         "Run the differential fuzzer (-- --seed N --iters M --tlc /abs/path/to/tlc)",
     );
     fuzz_step.dependOn(&run_fuzz.step);
 
-    const fuzz_tests = b.addTest(.{
-        .root_module = fuzz_exe.root_module,
-    });
+    const fuzz_tests = b.addTest(.{ .root_module = fuzz_exe.root_module });
     const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
 
     const wasm_host_tests = b.addTest(.{
@@ -133,9 +291,25 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/wasm.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{
+                .{ .name = "tiger_tla", .module = pub_mod },
+                .{ .name = "tiger_tla_internal", .module = sdk_engine_mod },
+            },
         }),
     });
     const run_wasm_tests = b.addRunArtifact(wasm_host_tests);
+
+    const wasm_core_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm_core.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "tiger_tla", .module = pub_mod },
+            },
+        }),
+    });
+    const run_wasm_core_tests = b.addRunArtifact(wasm_core_tests);
 
     const test_step = b.step("test", "Run all unit tests");
     test_step.dependOn(&run_lib_tests.step);
@@ -143,26 +317,154 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_c_tests.step);
     test_step.dependOn(&run_fuzz_tests.step);
     test_step.dependOn(&run_wasm_tests.step);
+    test_step.dependOn(&run_wasm_core_tests.step);
+}
 
+fn add_embed_targets(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    pub_mod: *std.Build.Module,
+    c_lib: *std.Build.Step.Compile,
+    c_shared: *std.Build.Step.Compile,
+) void {
+    std.debug.assert(b.install_prefix.len > 0);
+    const zig_smoke = b.addExecutable(.{
+        .name = "embed_zig_smoke",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/embed_zig_smoke.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "tiger_tla", .module = pub_mod },
+            },
+        }),
+    });
+    const run_zig_smoke = b.addRunArtifact(zig_smoke);
+
+    const c_static_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    c_static_mod.addIncludePath(b.path("include"));
+    c_static_mod.addCSourceFile(.{
+        .file = b.path("tools/embed_c_smoke.c"),
+        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
+    });
+    const c_static_smoke = b.addExecutable(.{
+        .name = "embed_c_static_smoke",
+        .root_module = c_static_mod,
+    });
+    c_static_smoke.root_module.linkLibrary(c_lib);
+    const run_c_static = b.addRunArtifact(c_static_smoke);
+
+    const c_shared_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    c_shared_mod.addIncludePath(b.path("include"));
+    c_shared_mod.addCSourceFile(.{
+        .file = b.path("tools/embed_c_smoke.c"),
+        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-DTIGER_TLA_SHARED" },
+    });
+    const c_shared_smoke = b.addExecutable(.{
+        .name = "embed_c_shared_smoke",
+        .root_module = c_shared_mod,
+    });
+    c_shared_smoke.root_module.linkLibrary(c_shared);
+    const run_c_shared = b.addRunArtifact(c_shared_smoke);
+
+    const embed_step = b.step(
+        "test-embed",
+        "Run downstream Zig, static C, and shared C embedding smoke tests",
+    );
+    embed_step.dependOn(&run_zig_smoke.step);
+    embed_step.dependOn(&run_c_static.step);
+    embed_step.dependOn(&run_c_shared.step);
+
+    const bench_exe = b.addExecutable(.{
+        .name = "bench_embed_traces",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/bench_embed_traces.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "tiger_tla", .module = pub_mod },
+            },
+        }),
+    });
+    const install_bench = b.addInstallArtifact(bench_exe, .{});
+    const run_bench = b.addRunArtifact(bench_exe);
+    run_bench.step.dependOn(&install_bench.step);
+    if (b.args) |args| run_bench.addArgs(args);
+    const bench_step = b.step(
+        "bench-embed",
+        "Run the 10,000-trace embedding benchmark (-- --ttla /path/to/ttla)",
+    );
+    bench_step.dependOn(&run_bench.step);
+}
+
+fn add_wasm_targets(b: *std.Build, wasm_optimize: std.builtin.OptimizeMode) void {
+    std.debug.assert(b.install_prefix.len > 0);
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
     });
+    const wasm_engine_mod = make_engine_mod(b, wasm_target, wasm_optimize, false, false, false);
+    const wasm_pub_mod = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = wasm_target,
+        .optimize = wasm_optimize,
+        .imports = &.{
+            .{ .name = "tiger_tla_internal", .module = wasm_engine_mod },
+        },
+    });
+
     const wasm_exe = b.addExecutable(.{
         .name = "tiger-tla",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/wasm.zig"),
             .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .strip = true,
+            .optimize = wasm_optimize,
+            .strip = wasm_optimize != .Debug,
+            .imports = &.{
+                .{ .name = "tiger_tla", .module = wasm_pub_mod },
+                .{ .name = "tiger_tla_internal", .module = wasm_engine_mod },
+            },
         }),
     });
     wasm_exe.entry = .disabled;
     wasm_exe.rdynamic = true;
     const install_wasm = b.addInstallArtifact(wasm_exe, .{});
-    const wasm_step = b.step("wasm", "Build wasm32-freestanding tiger-tla.wasm");
+    const wasm_step = b.step("wasm", "Build wasm32-freestanding playground tiger-tla.wasm");
     wasm_step.dependOn(&install_wasm.step);
 
+    const wasm_core_exe = b.addExecutable(.{
+        .name = "tiger-tla-core",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm_core.zig"),
+            .target = wasm_target,
+            .optimize = wasm_optimize,
+            .strip = wasm_optimize != .Debug,
+            .imports = &.{
+                .{ .name = "tiger_tla", .module = wasm_pub_mod },
+            },
+        }),
+    });
+    wasm_core_exe.entry = .disabled;
+    wasm_core_exe.rdynamic = true;
+    const install_wasm_core = b.addInstallArtifact(wasm_core_exe, .{});
+    const wasm_core_step = b.step(
+        "wasm-core",
+        "Build minimal zero-import checker tiger-tla-core.wasm",
+    );
+    wasm_core_step.dependOn(&install_wasm_core.step);
+}
+
+fn add_style_check(b: *std.Build) void {
+    std.debug.assert(b.install_prefix.len > 0);
     const style_exe = b.addExecutable(.{
         .name = "style_check",
         .root_module = b.createModule(.{
@@ -173,19 +475,28 @@ pub fn build(b: *std.Build) void {
     });
     const run_style = b.addRunArtifact(style_exe);
     const fmt_check = b.addSystemCommand(&.{ "zig", "fmt", "--check", "src", "tools", "build.zig" });
-    const style_step = b.step("style-check", "Enforce TigerStyle formatting, line, fn, and assert rules");
+    const style_step = b.step(
+        "style-check",
+        "Enforce TigerStyle formatting, line, fn, and assert rules",
+    );
     style_step.dependOn(&fmt_check.step);
     style_step.dependOn(&run_style.step);
 }
 
-fn attach_metal_bridge(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+fn attach_metal_bridge(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+) void {
     std.debug.assert(mod.resolved_target == null or mod.resolved_target.?.result.os.tag == .macos);
     std.debug.assert(b.install_prefix.len > 0);
     mod.link_libc = true;
     if (!target.query.isNative() and b.graph.host.result.os.tag == .macos) {
         const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--show-sdk-path" }), " \r\n\t");
         if (sdk.len > 0) {
-            mod.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
+            mod.addSystemFrameworkPath(.{
+                .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }),
+            });
             mod.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/include" }) });
             mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
         }

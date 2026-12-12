@@ -76,6 +76,7 @@ pub const TraceOptions = struct {
     state_limit: u32 = 100_000,
     hidden_state_limit: u32 = 100_000,
     check_constraints: bool = true,
+    cancel_flag: ?*const std.atomic.Value(bool) = null,
 };
 
 pub const TraceStatus = enum(u8) {
@@ -138,6 +139,7 @@ pub const TraceResult = struct {
     missing_actions: [][]const u8 = &.{},
     covered_fields: [][]const u8 = &.{},
     missing_fields: [][]const u8 = &.{},
+    cancelled: bool = false,
 
     pub fn deinit(self: *TraceResult, gpa: Allocator) void {
         assert(self.states_matched <= self.lines_processed or self.lines_processed == 0);
@@ -1521,12 +1523,37 @@ const Engine = struct {
             );
         }
         if (try self.check_assumes()) |err_res| return err_res;
+        if (self.is_cancelled()) return try self.make_cancelled(0);
         if (try self.load_initial()) |err_res| return err_res;
         var oi: u32 = 0;
         while (oi < self.obs.items.len) : (oi += 1) {
+            if (self.is_cancelled()) return try self.make_cancelled(oi);
             if (try self.step_obs(oi)) |err_res| return err_res;
         }
         return try self.finish_ok();
+    }
+
+    inline fn is_cancelled(self: *const Engine) bool {
+        assert(self.env.frozen);
+        assert(self.opts.state_limit >= 1);
+        const flag = self.opts.cancel_flag orelse return false;
+        return flag.load(.acquire);
+    }
+
+    fn make_cancelled(self: *Engine, processed: u32) Error!TraceResult {
+        assert(processed <= self.obs.items.len);
+        assert(self.opts.cancel_flag != null);
+        const msg = try self.gpa.dupe(u8, "Trace validation cancelled.");
+        return .{
+            .status = .runtime_error,
+            .exit_code = exit_runtime_error,
+            .lines_processed = processed,
+            .states_matched = processed,
+            .hidden_steps_used = 0,
+            .stutter_count = 0,
+            .message = msg,
+            .cancelled = true,
+        };
     }
 
     fn check_assumes(self: *Engine) Error!?TraceResult {

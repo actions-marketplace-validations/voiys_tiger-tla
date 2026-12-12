@@ -16,7 +16,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const tiger_tla = @import("tiger_tla");
+const tiger_tla = @import("tiger_tla_internal");
 const types = tiger_tla.types;
 const pipeline = tiger_tla.pipeline;
 

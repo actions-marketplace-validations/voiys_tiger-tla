@@ -11,6 +11,7 @@
 //! but the search does not split across threads.
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const ast = @import("ast.zig");
 const assert = std.debug.assert;
 const types = @import("types.zig");
@@ -11206,8 +11207,9 @@ const Checker = struct {
     fast_con_slots: []FastConSlot = &.{},
     fast_con_mask: packed_row.SlotMask = packed_row.slot_mask_empty,
     seed_rows: ?[]const ValueId = null,
-    max_distinct_cap: u32 = 0,
+    max_distinct_cap: u64 = 0,
     hit_distinct_cap: bool = false,
+    cancelled: bool = false,
     need_restart_unpacked: bool = false,
     packed_var_max_depth: [packed_row.max_vars]u8 = .{packed_row.max_shape_depth} **
         packed_row.max_vars,
@@ -12853,6 +12855,56 @@ const Checker = struct {
             !self.opts.continue_on_error;
     }
 
+    inline fn is_cancelled(self: *const Checker) bool {
+        assert(self.env.frozen);
+        assert(self.opts.workers >= 1);
+        const flag = self.opts.cancel_flag orelse return false;
+        return flag.load(.acquire);
+    }
+
+    fn should_stop_search(self: *Checker) bool {
+        assert(self.env.frozen);
+        assert(self.opts.workers >= 1);
+        if (self.is_cancelled()) {
+            self.cancelled = true;
+            return true;
+        }
+        if (self.max_distinct_cap > 0 and self.count() > self.max_distinct_cap) {
+            self.hit_distinct_cap = true;
+            return true;
+        }
+        return self.env.ctx.stop_requested;
+    }
+
+    fn run_initial_phase(self: *Checker) BfsError!?Failure {
+        assert(self.metadata_valid());
+        assert(self.head == 0);
+        if (self.is_cancelled()) {
+            self.cancelled = true;
+            return try self.finish_ok();
+        }
+        if (self.opts.recover_dir) |rdir| {
+            if (try self.load_checkpoint(rdir)) |f| return f;
+        } else {
+            if (try self.initial()) |f| return f;
+            if (self.env.init_preds.items.len == 0) return try self.finish_ok();
+            if (self.frontier) |*front| front.end = self.count();
+            try self.try_init_packed();
+        }
+        if (self.should_stop_search()) return try self.finish_ok();
+        if (self.env.actions.items.len == 0) {
+            return .{
+                .status = .runtime_error,
+                .eval_code = types.eval_code_spec,
+                .message = try self.gpa.dupe(
+                    u8,
+                    "No next state actions defined to generate successor states from.",
+                ),
+            };
+        }
+        return null;
+    }
+
     inline fn checkpoint_blocked_for_graph(self: *const Checker) bool {
         assert(self.env.frozen);
         assert(self.n == self.env.var_count());
@@ -12891,34 +12943,13 @@ const Checker = struct {
             null,
             -1,
         );
-        if (self.opts.recover_dir) |rdir| {
-            if (try self.load_checkpoint(rdir)) |f| return f;
-        } else {
-            if (try self.initial()) |f| return f;
-            if (self.env.init_preds.items.len == 0) return self.finish_ok();
-            if (self.frontier) |*front| front.end = self.count();
-            try self.try_init_packed();
-        }
-        if (self.env.actions.items.len == 0) {
-            return .{
-                .status = .runtime_error,
-                .eval_code = types.eval_code_spec,
-                .message = try self.gpa.dupe(
-                    u8,
-                    "No next state actions defined to generate successor states from.",
-                ),
-            };
-        }
+        if (try self.run_initial_phase()) |r| return r;
         self.last_ckpt_ms = self.now_ms();
         self.last_live_ms = self.last_ckpt_ms;
         const deadlock = self.effective_deadlock_check();
         while (self.head < self.count()) {
             if (self.need_restart_unpacked) return self.finish_ok();
-            if (self.max_distinct_cap > 0 and self.count() > self.max_distinct_cap) {
-                self.hit_distinct_cap = true;
-                break;
-            }
-            if (self.env.ctx.stop_requested) break;
+            if (self.should_stop_search()) break;
             const lvl = if (self.frontier) |*front| front.level else self.level.items[self.head];
             if (self.opts.dfid_depth > 0 and lvl >= self.opts.dfid_depth) break;
             const level_end = self.current_level_end(lvl);
@@ -12969,6 +13000,7 @@ const Checker = struct {
 
     fn maybe_compile_jit(self: *Checker, frontier_len: u32) BfsError!void {
         assert(self.metadata_valid());
+        if (comptime !build_options.enable_jit) return;
         if (self.active_jit_tried()) return;
         const jit_step_thresh: u64 = 300_000;
         const jit_state_thresh: u32 = 4096;
@@ -13953,6 +13985,7 @@ const Checker = struct {
 
     fn can_parallel_level(self: *const Checker, frontier_len: u32) bool {
         assert(self.metadata_valid());
+        if (comptime !build_options.enable_threads) return false;
         if (!self.can_parallel_base() or self.env.loaded_trace_len > 0) return false;
         const spilled_disk = self.disk_frontier_active() and self.has_spilled_fps();
         if (self.opts.workers <= 1 and !spilled_disk) return false;
@@ -15320,7 +15353,8 @@ const Checker = struct {
         return self.packed_active and !self.dense_active and !self.record and
             !self.packed_sym.active and self.frontier != null and self.trace_log == null and
             self.opts.capture_graph_max == 0 and self.hooks == null and
-            self.max_distinct_cap == 0 and self.opts.workers <= 1 and
+            self.max_distinct_cap == 0 and self.opts.cancel_flag == null and
+            self.opts.workers <= 1 and
             self.env.constraints.items.len == 0 and self.env.action_constraints.items.len == 0 and
             self.env.implied_actions.items.len == 0 and level_end - self.head >= 2;
     }
@@ -19390,7 +19424,7 @@ fn run_general_bfs_impl(
     var ck = try Checker.init(gpa, env, opts, record, record or out_rows != null, hooks);
     ck.allow_packed_record = out_packed != null;
     ck.seed_rows = seed_rows;
-    ck.max_distinct_cap = max_distinct_cap;
+    ck.max_distinct_cap = if (max_distinct_cap > 0) max_distinct_cap else opts.max_states;
     defer ck.deinit();
     defer if (env.drivers.items.len == 0) env.reset_scratch();
     const f = try ck.run();
@@ -19398,6 +19432,8 @@ fn run_general_bfs_impl(
     var r = try ck.result(f);
     errdefer r.deinit(gpa);
     r.used_bitpack = false;
+    r.hit_state_limit = ck.hit_distinct_cap;
+    r.cancelled = ck.cancelled;
     if (out_rows != null or graph != null or out_packed != null) {
         const n_states = ck.count();
         ck.release_search_scratch();

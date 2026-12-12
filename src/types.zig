@@ -149,6 +149,10 @@ pub const CheckOptions = struct {
     skip_teardown: bool = false,
     /// Optional bounded state-graph capture limit for in-memory JSON export (0 disables capture).
     capture_graph_max: u32 = 0,
+    /// Optional cooperative state limit for embedded callers (0 = unlimited).
+    max_states: u64 = 0,
+    /// Optional atomic cancellation flag polled cooperatively during search.
+    cancel_flag: ?*const std.atomic.Value(bool) = null,
 
     pub fn wants_exact_graph(self: CheckOptions) bool {
         assert(self.workers >= 1);
@@ -218,6 +222,10 @@ pub const CheckResult = struct {
     auto_sym_elems: u16 = 0,
     /// Optional bounded state graph + BFS depth histogram captured when `capture_graph_max > 0`.
     graph_export: ?*GraphExport = null,
+    /// True when search stopped early because `CheckOptions.max_states` was exceeded.
+    hit_state_limit: bool = false,
+    /// True when search stopped early because `CheckOptions.cancel_flag` was raised.
+    cancelled: bool = false,
 
     /// The process exit code: TLC exits 75 for an evaluation error with a call stack or during
     /// spec/init/next/property eval and 76 for a direct invariant eval error.

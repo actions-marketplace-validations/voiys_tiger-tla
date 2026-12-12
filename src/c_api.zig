@@ -6,10 +6,11 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const tiger_tla = @import("tiger_tla");
-const types = tiger_tla.types;
-const pipeline = tiger_tla.pipeline;
-const trace = tiger_tla.trace;
+const api = @import("tiger_tla");
+const internal = @import("tiger_tla_internal");
+const types = internal.types;
+const pipeline = internal.pipeline;
+const trace = internal.trace;
 
 /// Embedded C static libraries must not clobber the host runtime's per-thread `sigaltstack`
 /// (e.g. AddressSanitizer or C/C++ signal handlers) or bloat host TLS by 256 KiB per thread.
@@ -360,6 +361,270 @@ export fn tiger_tla_validate_trace(
     return rc;
 }
 
+// ==================================================================== Versioned C ABI v1
+
+pub const v1_ok: i32 = 0;
+pub const v1_invalid: i32 = -1;
+pub const v1_oom: i32 = -2;
+pub const v1_unsupported: i32 = -3;
+
+pub const v1_flag_no_deadlock: u32 = 0x01;
+pub const v1_flag_require_all_actions: u32 = 0x02;
+pub const v1_flag_require_all_fields: u32 = 0x04;
+pub const v1_flag_skip_invariants: u32 = 0x08;
+pub const v1_flag_skip_constraints: u32 = 0x10;
+const v1_check_flags_mask: u32 = v1_flag_no_deadlock;
+const v1_trace_flags_mask: u32 = v1_flag_require_all_actions | v1_flag_require_all_fields |
+    v1_flag_skip_invariants | v1_flag_skip_constraints;
+
+pub const TigerTlaBytesV1 = extern struct {
+    ptr: ?[*]const u8 = null,
+    len: usize = 0,
+};
+
+pub const TigerTlaModuleV1 = extern struct {
+    name: TigerTlaBytesV1 = .{},
+    source: TigerTlaBytesV1 = .{},
+};
+
+pub const TigerTlaOptionsV1 = extern struct {
+    struct_size: u32 = @sizeOf(TigerTlaOptionsV1),
+    flags: u32 = 0,
+    max_states: u64 = 0,
+    max_bytes: u64 = 0,
+    max_hidden_steps: u32 = 0,
+    reserved: u32 = 0,
+};
+
+pub const TigerTlaWorkspaceV1 = extern struct {
+    struct_size: u32 = @sizeOf(TigerTlaWorkspaceV1),
+    reserved: u32 = 0,
+    root: TigerTlaModuleV1 = .{},
+    config: TigerTlaBytesV1 = .{},
+    modules: ?[*]const TigerTlaModuleV1 = null,
+    module_count: usize = 0,
+};
+
+pub const TigerTlaResultV1 = opaque {};
+
+const ResultHandleV1 = struct {
+    gpa: std.mem.Allocator,
+    json_bytes: []u8,
+};
+
+comptime {
+    assert(@sizeOf(TigerTlaOptionsV1) == 32);
+    assert(@offsetOf(TigerTlaOptionsV1, "max_states") == 8);
+    assert(@offsetOf(TigerTlaOptionsV1, "max_bytes") == 16);
+    assert(@offsetOf(TigerTlaWorkspaceV1, "root") == 8);
+}
+
+fn c_allocator() std.mem.Allocator {
+    comptime assert(api.abi_version == 1);
+    const alloc = if (@import("builtin").is_test) std.testing.allocator else std.heap.smp_allocator;
+    assert(@sizeOf(@TypeOf(alloc)) > 0);
+    return alloc;
+}
+
+fn bytes_slice(b: TigerTlaBytesV1, required: bool) ?[]const u8 {
+    comptime assert(buffer_len_max > 0);
+    if (b.len > buffer_len_max) return null;
+    const p = b.ptr orelse return if (b.len == 0 and !required) "" else null;
+    if (required and b.len == 0) return null;
+    const s = p[0..b.len];
+    assert(s.len <= buffer_len_max);
+    return s;
+}
+
+const ParsedWorkspaceV1 = struct {
+    ws: api.Workspace,
+    mods_owned: []api.Source,
+
+    fn deinit(self: *ParsedWorkspaceV1, gpa: std.mem.Allocator) void {
+        assert(self.ws.modules.len == self.mods_owned.len);
+        assert(self.mods_owned.len <= api.max_workspace_modules);
+        if (self.mods_owned.len > 0) gpa.free(self.mods_owned);
+        self.* = undefined;
+    }
+};
+
+fn parse_workspace_v1(
+    gpa: std.mem.Allocator,
+    ws_ptr: ?*const TigerTlaWorkspaceV1,
+) union(enum) { ok: ParsedWorkspaceV1, err: i32 } {
+    const raw = ws_ptr orelse return .{ .err = v1_invalid };
+    if (raw.struct_size != @sizeOf(TigerTlaWorkspaceV1) or raw.reserved != 0) {
+        return .{ .err = v1_invalid };
+    }
+    const root_name = bytes_slice(raw.root.name, false) orelse return .{ .err = v1_invalid };
+    const root_src = bytes_slice(raw.root.source, true) orelse return .{ .err = v1_invalid };
+    const cfg_slice = bytes_slice(raw.config, false) orelse return .{ .err = v1_invalid };
+    if (raw.module_count > api.max_workspace_modules) return .{ .err = v1_invalid };
+    if (raw.module_count > 0 and raw.modules == null) return .{ .err = v1_invalid };
+    const mods: []api.Source = if (raw.module_count == 0)
+        &.{}
+    else
+        gpa.alloc(api.Source, raw.module_count) catch return .{ .err = v1_oom };
+    errdefer if (mods.len > 0) gpa.free(mods);
+    if (raw.module_count > 0) {
+        const src_mods = raw.modules.?[0..raw.module_count];
+        for (src_mods, mods) |m, *dst| {
+            const mn = bytes_slice(m.name, true) orelse {
+                gpa.free(mods);
+                return .{ .err = v1_invalid };
+            };
+            const ms = bytes_slice(m.source, true) orelse {
+                gpa.free(mods);
+                return .{ .err = v1_invalid };
+            };
+            dst.* = .{ .name = mn, .bytes = ms };
+        }
+    }
+    assert(mods.len == raw.module_count);
+    assert(root_src.len > 0);
+    return .{ .ok = .{
+        .ws = .{
+            .root = .{ .name = root_name, .bytes = root_src },
+            .modules = mods,
+            .config = if (cfg_slice.len == 0) null else cfg_slice,
+        },
+        .mods_owned = mods,
+    } };
+}
+
+fn validate_options_v1(
+    opt_ptr: ?*const TigerTlaOptionsV1,
+    allowed_flags: u32,
+) union(enum) { ok: TigerTlaOptionsV1, err: i32 } {
+    assert(allowed_flags != 0);
+    const opt = opt_ptr orelse return .{ .ok = .{} };
+    if (opt.struct_size != @sizeOf(TigerTlaOptionsV1) or opt.reserved != 0) {
+        return .{ .err = v1_invalid };
+    }
+    if ((opt.flags & ~allowed_flags) != 0) return .{ .err = v1_invalid };
+    if (opt.max_bytes != 0) return .{ .err = v1_unsupported };
+    if (opt.max_hidden_steps > trace_hidden_steps_max) return .{ .err = v1_invalid };
+    assert(opt.reserved == 0);
+    return .{ .ok = opt.* };
+}
+
+fn publish_json_handle(
+    gpa: std.mem.Allocator,
+    json_bytes: []u8,
+    out: *?*TigerTlaResultV1,
+) i32 {
+    assert(json_bytes.len > 0);
+    assert(out.* == null);
+    const handle = gpa.create(ResultHandleV1) catch {
+        gpa.free(json_bytes);
+        return v1_oom;
+    };
+    handle.* = .{ .gpa = gpa, .json_bytes = json_bytes };
+    out.* = @ptrCast(handle);
+    return v1_ok;
+}
+
+export fn tiger_tla_abi_version() u32 {
+    comptime assert(api.abi_version == 1);
+    assert(api.abi_version > 0);
+    return api.abi_version;
+}
+
+export fn tiger_tla_check_v1(
+    workspace: ?*const TigerTlaWorkspaceV1,
+    options: ?*const TigerTlaOptionsV1,
+    out_ptr: ?*?*TigerTlaResultV1,
+) i32 {
+    const out = out_ptr orelse return v1_invalid;
+    out.* = null;
+    const opt = switch (validate_options_v1(options, v1_check_flags_mask)) {
+        .ok => |o| o,
+        .err => |code| return code,
+    };
+    if (opt.max_hidden_steps != 0) return v1_invalid;
+    const gpa = c_allocator();
+    var parsed = switch (parse_workspace_v1(gpa, workspace)) {
+        .ok => |p| p,
+        .err => |code| return code,
+    };
+    defer parsed.deinit(gpa);
+    const check_opts: api.CheckOptions = .{
+        .check_deadlock = (opt.flags & v1_flag_no_deadlock) == 0,
+        .limits = .{ .max_states = if (opt.max_states == 0) null else opt.max_states },
+    };
+    var res = api.check(gpa, parsed.ws, check_opts) catch |err| return switch (err) {
+        error.OutOfMemory => v1_oom,
+        error.Unsupported => v1_unsupported,
+        error.InvalidOption => v1_invalid,
+    };
+    defer res.deinit();
+    const json_bytes = api.formatCheckJson(gpa, &res) catch return v1_oom;
+    return publish_json_handle(gpa, json_bytes, out);
+}
+
+export fn tiger_tla_validate_trace_v1(
+    workspace: ?*const TigerTlaWorkspaceV1,
+    options: ?*const TigerTlaOptionsV1,
+    ndjson: TigerTlaBytesV1,
+    out_ptr: ?*?*TigerTlaResultV1,
+) i32 {
+    const out = out_ptr orelse return v1_invalid;
+    out.* = null;
+    const opt = switch (validate_options_v1(options, v1_trace_flags_mask)) {
+        .ok => |o| o,
+        .err => |code| return code,
+    };
+    if (opt.max_states != 0) return v1_unsupported;
+    const ndjson_slice = bytes_slice(ndjson, false) orelse return v1_invalid;
+    const gpa = c_allocator();
+    var parsed = switch (parse_workspace_v1(gpa, workspace)) {
+        .ok => |p| p,
+        .err => |code| return code,
+    };
+    defer parsed.deinit(gpa);
+    const trace_opts: api.TraceOptions = .{
+        .max_hidden_steps = opt.max_hidden_steps,
+        .require_all_actions = (opt.flags & v1_flag_require_all_actions) != 0,
+        .require_all_fields = (opt.flags & v1_flag_require_all_fields) != 0,
+        .check_invariants = (opt.flags & v1_flag_skip_invariants) == 0,
+        .check_constraints = (opt.flags & v1_flag_skip_constraints) == 0,
+    };
+    var res = api.validateTrace(gpa, parsed.ws, ndjson_slice, trace_opts) catch |err| {
+        return switch (err) {
+            error.OutOfMemory => v1_oom,
+            error.Unsupported => v1_unsupported,
+            error.InvalidOption => v1_invalid,
+        };
+    };
+    defer res.deinit();
+    const json_bytes = api.formatTraceJson(gpa, &res) catch return v1_oom;
+    return publish_json_handle(gpa, json_bytes, out);
+}
+
+export fn tiger_tla_result_json_v1(
+    result: ?*const TigerTlaResultV1,
+    out_ptr: ?*TigerTlaBytesV1,
+) i32 {
+    const out = out_ptr orelse return v1_invalid;
+    out.* = .{};
+    const res = result orelse return v1_invalid;
+    const handle: *const ResultHandleV1 = @ptrCast(@alignCast(res));
+    assert(handle.json_bytes.len > 0);
+    assert(handle.json_bytes[0] == '{');
+    out.* = .{ .ptr = handle.json_bytes.ptr, .len = handle.json_bytes.len };
+    return v1_ok;
+}
+
+export fn tiger_tla_result_free_v1(result: ?*TigerTlaResultV1) void {
+    const res = result orelse return;
+    const handle: *ResultHandleV1 = @ptrCast(@alignCast(res));
+    assert(handle.json_bytes.len > 0);
+    assert(handle.json_bytes[0] == '{');
+    const gpa = handle.gpa;
+    gpa.free(handle.json_bytes);
+    gpa.destroy(handle);
+}
+
 // ---- tests ----
 
 const testing = std.testing;
@@ -593,4 +858,72 @@ test "c_api: tiger_tla_validate_trace validates inputs, matching, divergence, an
     );
     try testing.expectEqual(rc_ok, cov.rc);
     try testing.expectEqual(trace.exit_coverage_failed, cov.out.exit_code);
+}
+
+test "c_api v1: multi-module check, full counterexample trace, trace diffs, and validation" {
+    try testing.expectEqual(@as(u32, 1), tiger_tla_abi_version());
+    tiger_tla_result_free_v1(null);
+    const helper = "---- MODULE Helper ----\nEXTENDS Naturals\nLim == 2\n====\n";
+    const main_mod =
+        \\---- MODULE Main ----
+        \\EXTENDS Naturals, Helper
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 3 /\ x' = x + 1
+        \\Small == x < Lim
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Small\n";
+    const mods = [_]TigerTlaModuleV1{.{
+        .name = .{ .ptr = "Helper", .len = 6 },
+        .source = .{ .ptr = helper, .len = helper.len },
+    }};
+    const ws: TigerTlaWorkspaceV1 = .{
+        .root = .{
+            .name = .{ .ptr = "Main", .len = 4 },
+            .source = .{ .ptr = main_mod, .len = main_mod.len },
+        },
+        .config = .{ .ptr = cfg, .len = cfg.len },
+        .modules = &mods,
+        .module_count = mods.len,
+    };
+
+    // Reject bad struct_size and unsupported max_bytes, clearing *out.
+    var res_handle: ?*TigerTlaResultV1 = null;
+    var bad_opt: TigerTlaOptionsV1 = .{ .struct_size = 4 };
+    try testing.expectEqual(v1_invalid, tiger_tla_check_v1(&ws, &bad_opt, &res_handle));
+    try testing.expectEqual(@as(?*TigerTlaResultV1, null), res_handle);
+
+    var mb_opt: TigerTlaOptionsV1 = .{ .max_bytes = 4096 };
+    try testing.expectEqual(v1_unsupported, tiger_tla_check_v1(&ws, &mb_opt, &res_handle));
+    try testing.expectEqual(@as(?*TigerTlaResultV1, null), res_handle);
+
+    // Check returns full counterexample trace inside JSON v1.
+    try testing.expectEqual(v1_ok, tiger_tla_check_v1(&ws, null, &res_handle));
+    defer tiger_tla_result_free_v1(res_handle);
+    var json_view: TigerTlaBytesV1 = .{};
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(res_handle, &json_view));
+    const json_slice = json_view.ptr.?[0..json_view.len];
+    try testing.expect(std.mem.indexOf(u8, json_slice, "\"status\":\"invariant\"") != null);
+    try testing.expect(std.mem.indexOf(u8, json_slice, "\"violated_name\":\"Small\"") != null);
+    try testing.expect(std.mem.indexOf(u8, json_slice, "\"trace_text\":\"State 1:") != null);
+
+    // Trace validation returns structured variable diffs.
+    var tr_handle: ?*TigerTlaResultV1 = null;
+    const bad_ndjson = "{\"x\":0}\n{\"x\":99}\n";
+    try testing.expectEqual(
+        v1_ok,
+        tiger_tla_validate_trace_v1(
+            &ws,
+            null,
+            .{ .ptr = bad_ndjson, .len = bad_ndjson.len },
+            &tr_handle,
+        ),
+    );
+    defer tiger_tla_result_free_v1(tr_handle);
+    var tr_view: TigerTlaBytesV1 = .{};
+    try testing.expectEqual(v1_ok, tiger_tla_result_json_v1(tr_handle, &tr_view));
+    const tr_slice = tr_view.ptr.?[0..tr_view.len];
+    try testing.expect(std.mem.indexOf(u8, tr_slice, "\"status\":\"diverged\"") != null);
+    try testing.expect(std.mem.indexOf(u8, tr_slice, "\"diffs\":[{") != null);
 }

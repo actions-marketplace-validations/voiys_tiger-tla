@@ -9,6 +9,7 @@
 //! Zero runtime recursion: both compilation and static analysis use explicit bounded worklists.
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
 const intern = @import("intern.zig");
@@ -390,6 +391,7 @@ pub const CompiledModel = struct {
     ) error{OutOfMemory}!void {
         assert(self.code.len == self.spans.len);
         assert(pool.empty_set != none);
+        if (comptime !build_options.enable_jit) return;
         if (self.jit_tried or self.jit.buf.code_ptr != null) return;
         self.jit_tried = true;
         self.jit = try jit_backend.NativeJit.build_model(gpa, self, pool);
@@ -631,6 +633,7 @@ pub const PackedCode = struct {
     ) error{OutOfMemory}!void {
         assert(schema.active and self.code.len == self.spans.len);
         assert(pool.empty_set != none);
+        if (comptime !build_options.enable_jit) return;
         if (self.jit_tried or self.jit.buf.code_ptr != null or self.code.len == 0) return;
         self.jit_tried = true;
         self.jit = try jit_backend.NativeJit.build_packed(gpa, model, pool, self, schema);
@@ -3698,6 +3701,7 @@ pub const LiveCompiled = struct {
     ) error{OutOfMemory}!void {
         assert(self.model.code.len == self.model.spans.len);
         assert(pool.empty_set != none);
+        if (comptime !build_options.enable_jit) return;
         if (self.model.code.len == 0 or self.atoms.len == 0) return;
         if (!self.jit_tried) {
             self.jit_tried = true;

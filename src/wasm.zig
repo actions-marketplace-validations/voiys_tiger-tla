@@ -1,10 +1,11 @@
 //! Single-threaded buffer ABI for wasm32-freestanding. Results are caller-owned byte slices.
 const std = @import("std");
 const builtin = @import("builtin");
-const types = @import("types.zig");
-const pipeline = @import("pipeline.zig");
-const pcal = @import("pcal/mod.zig");
-const lsp = @import("lsp.zig");
+const internal = @import("tiger_tla_internal");
+const types = internal.types;
+const pipeline = internal.pipeline;
+const pcal = internal.pcal;
+const lsp = internal.lsp;
 const assert = std.debug.assert;
 
 pub const std_options_debug_io: std.Io = .failing;
@@ -135,7 +136,8 @@ fn invalid(comptime what: []const u8) ?[*]u8 {
     return json(.{ .status = .runtime_error, .message = what });
 }
 
-/// Low two bits select the tier. Bit 2 disables deadlock checking. Other bits are reserved.
+/// Flags bitmask: bits 0..1 tier (0=auto, 1=general, 2=bitpack, 3=compare), bit 2 no-deadlock,
+/// bit 3 symbolic, bit 4 auto-symmetry, bit 5 capture state graph. Other bits are reserved.
 export fn wasm_check(
     tla_ptr: ?[*]const u8,
     tla_len: usize,
@@ -155,6 +157,9 @@ export fn wasm_check(
     }
     const cfg = if (cfg_len == 0) null else cfg_ptr.?[0..cfg_len];
     const mode: types.TierMode = @enumFromInt(flags & flag_tier_mask);
+    if ((mode == .force_bitpack or mode == .compare_tiers) and !pipeline.supports_bitpack) {
+        return invalid("Bitpack tier is unsupported in this build; use auto or general");
+    }
     assert(tla_len > 0 and tla_len <= buffer_max);
     assert(cfg_len == 0 or cfg.?.len == cfg_len);
     const opts: types.CheckOptions = .{

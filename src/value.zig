@@ -1391,6 +1391,107 @@ pub const ValuePool = struct {
         return @intCast(self.arenas[0].entries.items.len);
     }
 
+    /// Frozen snapshot of the permanent arena taken once at model preparation time so repeated
+    /// runs against one prepared `Model` can restore bit-identical state without allocating.
+    pub const PermSnapshot = struct {
+        entries: []Entry,
+        fps: []Fp128,
+        enums: []ValueId,
+        ids_len: u32,
+        buckets: []u32,
+        bucket_used: u32,
+        str_vals: []ValueId,
+        model_vals: []ValueId,
+        str_hashes: []Fp128,
+        perm_lazy_end: u32,
+
+        pub fn deinit(self: *PermSnapshot, gpa: std.mem.Allocator) void {
+            assert(self.entries.len == self.fps.len);
+            assert(self.entries.len == self.enums.len);
+            gpa.free(self.entries);
+            gpa.free(self.fps);
+            gpa.free(self.enums);
+            gpa.free(self.buckets);
+            gpa.free(self.str_vals);
+            gpa.free(self.model_vals);
+            gpa.free(self.str_hashes);
+            self.* = undefined;
+        }
+    };
+
+    /// Captures the frozen permanent arena and lookup tables for infallible repeated reuse.
+    pub fn capture_perm_snapshot(
+        self: *const ValuePool,
+        gpa: std.mem.Allocator,
+    ) error{OutOfMemory}!PermSnapshot {
+        assert(self.consistent());
+        assert(self.shared_perm == null);
+        const perm = &self.arenas[0];
+        const entries = try gpa.dupe(Entry, perm.entries.items);
+        errdefer gpa.free(entries);
+        const fps = try gpa.dupe(Fp128, perm.fps.items);
+        errdefer gpa.free(fps);
+        const enums = try gpa.dupe(ValueId, perm.enums.items);
+        errdefer gpa.free(enums);
+        const buckets = try gpa.dupe(u32, self.buckets.items);
+        errdefer gpa.free(buckets);
+        const str_vals = try gpa.dupe(ValueId, self.str_vals.items);
+        errdefer gpa.free(str_vals);
+        const model_vals = try gpa.dupe(ValueId, self.model_vals.items);
+        errdefer gpa.free(model_vals);
+        const str_hashes = try gpa.dupe(Fp128, self.str_hashes.items);
+        return .{
+            .entries = entries,
+            .fps = fps,
+            .enums = enums,
+            .ids_len = @intCast(perm.ids.items.len),
+            .buckets = buckets,
+            .bucket_used = self.bucket_used,
+            .str_vals = str_vals,
+            .model_vals = model_vals,
+            .str_hashes = str_hashes,
+            .perm_lazy_end = self.perm_lazy_end,
+        };
+    }
+
+    /// Infallibly restores the permanent arena, hash table, and scratch buffers to `snap`.
+    pub fn restore_perm_snapshot(self: *ValuePool, snap: *const PermSnapshot) void {
+        assert(self.shared_perm == null);
+        assert(snap.entries.len <= self.arenas[0].entries.items.len);
+        assert(snap.buckets.len <= self.buckets.items.len);
+        truncate_list(&self.cmp_stack, 0);
+        truncate_list(&self.eq_stack, 0);
+        truncate_list(&self.mem_stack, 0);
+        truncate_list(&self.ens_stack, 0);
+        truncate_list(&self.fp_stack, 0);
+        truncate_list(&self.fmt_stack, 0);
+        truncate_list(&self.pro_stack, 0);
+        self.pro_map.clear();
+        self.err_msg.clearRetainingCapacity();
+        self.reset_scratch();
+        const perm = &self.arenas[0];
+        truncate_list(&perm.entries, snap.entries.len);
+        truncate_list(&perm.fps, snap.fps.len);
+        truncate_list(&perm.enums, snap.enums.len);
+        truncate_list(&perm.ids, snap.ids_len);
+        @memcpy(perm.entries.items, snap.entries);
+        @memcpy(perm.fps.items, snap.fps);
+        @memcpy(perm.enums.items, snap.enums);
+        truncate_list(&self.buckets, snap.buckets.len);
+        @memcpy(self.buckets.items, snap.buckets);
+        self.bucket_used = snap.bucket_used;
+        truncate_list(&self.str_vals, snap.str_vals.len);
+        @memcpy(self.str_vals.items, snap.str_vals);
+        truncate_list(&self.model_vals, snap.model_vals.len);
+        @memcpy(self.model_vals.items, snap.model_vals);
+        truncate_list(&self.str_hashes, snap.str_hashes.len);
+        @memcpy(self.str_hashes.items, snap.str_hashes);
+        self.perm_lazy_end = snap.perm_lazy_end;
+        self.enum_cap = 0;
+        self.need_serial = false;
+        assert(self.consistent());
+    }
+
     // ---------------------------------------------------------------- raw access
 
     pub inline fn is_scratch(id: ValueId) bool {

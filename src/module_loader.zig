@@ -57,6 +57,11 @@ pub fn load(
     return load_diag(gpa, io, pool, store, root_path, target, &diag);
 }
 
+pub const VirtualSource = struct {
+    name: []const u8,
+    bytes: []const u8,
+};
+
 pub const SourceSlice = struct {
     name: []u8,
     bytes: []u8,
@@ -189,6 +194,74 @@ pub fn load_source(
     assert(target.modules.items[target.modules.items.len - 1] == target.root);
 }
 
+/// Loads an in-memory workspace (`root_source` plus named `virtual_modules`) with zero filesystem
+/// access. Lookup order: lexical/sibling modules -> `virtual_modules` -> standard modules ->
+/// bundled CommunityModules/TLAPS sources.
+pub fn load_workspace(
+    gpa: std.mem.Allocator,
+    pool: *intern.StringPool,
+    store: *ast.AstStore,
+    root_name: []const u8,
+    root_source: []const u8,
+    virtual_modules: []const VirtualSource,
+    target: *Loaded,
+    diag: *LoadDiagnostic,
+) !void {
+    assert(!pool.read_only);
+    assert(store.modules.items.len < none);
+    diag.* = .{};
+    target.* = .{};
+    if (root_source.len == 0) return error.EmptySource;
+    if (root_source.len > lexer.source_size_max) return error.SourceTooLarge;
+    errdefer target.deinit(gpa);
+    const checkpoint = parser.StoreCheckpoint.init(store);
+    errdefer checkpoint.restore(store);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var loader = Loader.init(gpa, arena.allocator(), null, &.{}, pool, store, target, null);
+    errdefer {
+        diag.line = loader.diagnostic.line;
+        diag.column = loader.diagnostic.column;
+        if (loader.failed_name != none) {
+            diag.module_name = gpa.dupe(u8, pool.get(loader.failed_name)) catch null;
+        }
+    }
+    try register_virtual_sources(&loader, root_name, virtual_modules);
+    const root_sid: ast.StrId = if (root_name.len > 0) blk: {
+        const sid = try pool.intern(gpa, root_name);
+        loader.failed_name = sid;
+        break :blk sid;
+    } else none;
+    const root = try loader.parse_source(root_source, root_sid);
+    try loader.walk(root);
+    target.root = root;
+    assert(target.modules.items[target.modules.items.len - 1] == target.root);
+}
+
+fn register_virtual_sources(
+    loader: *Loader,
+    root_name: []const u8,
+    virtual_modules: []const VirtualSource,
+) !void {
+    assert(loader.virtual_modules.count() == 0);
+    assert(loader.search_dirs.len == 0);
+    for (virtual_modules) |vm| {
+        if (vm.name.len == 0) return error.InvalidModuleName;
+        if (vm.bytes.len == 0) return error.EmptySource;
+        if (vm.bytes.len > lexer.source_size_max) return error.SourceTooLarge;
+        if (root_name.len > 0 and std.mem.eql(u8, vm.name, root_name)) {
+            loader.failed_name = try loader.pool.intern(loader.gpa, vm.name);
+            return error.DuplicateModuleName;
+        }
+        const entry = try loader.virtual_modules.getOrPut(loader.scratch, vm.name);
+        if (entry.found_existing) {
+            loader.failed_name = try loader.pool.intern(loader.gpa, vm.name);
+            return error.DuplicateModuleName;
+        }
+        entry.value_ptr.* = vm.bytes;
+    }
+}
+
 const SearchDir = struct {
     dir: std.Io.Dir,
     can_iterate: bool,
@@ -266,9 +339,11 @@ const Work = struct {
 const Loader = struct {
     gpa: std.mem.Allocator,
     scratch: std.mem.Allocator,
-    io: std.Io,
+    io: ?std.Io,
     /// Search directories in priority order (root spec dir, then `-DTLA-Library`).
     search_dirs: []SearchDir,
+    /// Explicitly supplied in-memory modules (searched before disk and stdlib).
+    virtual_modules: std.StringHashMapUnmanaged([]const u8) = .empty,
     pool: *intern.StringPool,
     store: *ast.AstStore,
     target: *Loaded,
@@ -289,7 +364,7 @@ const Loader = struct {
     fn init(
         gpa: std.mem.Allocator,
         scratch: std.mem.Allocator,
-        io: std.Io,
+        io: ?std.Io,
         search_dirs: []SearchDir,
         pool: *intern.StringPool,
         store: *ast.AstStore,
@@ -320,9 +395,10 @@ const Loader = struct {
     ) !ast.ModuleId {
         assert(file.len > 0);
         assert(name < self.pool.count());
+        const io = self.io orelse return error.FileNotFound;
         self.failed_name = name;
         const source = try dir.readFileAlloc(
-            self.io,
+            io,
             file,
             self.gpa,
             .limited(lexer.source_size_max),
@@ -486,6 +562,10 @@ const Loader = struct {
             return sibling;
         }
         const name_text = self.pool.get(name);
+        if (self.virtual_modules.get(name_text)) |vsrc| {
+            self.failed_name = name;
+            return try self.parse_source(vsrc, name);
+        }
         for (self.search_dirs) |*sd| {
             if (!try self.may_exist_in_dir(sd, name_text)) continue;
             const file = try std.fmt.allocPrint(self.scratch, "{s}.tla", .{name_text});
@@ -510,10 +590,11 @@ const Loader = struct {
         sd.scanned = true;
         if (comptime @import("builtin").os.tag == .freestanding) return;
         if (!sd.can_iterate) return;
+        const io = self.io orelse return;
         var iter = sd.dir.iterate();
         var seen: u32 = 0;
         while (true) {
-            const maybe_entry = iter.next(self.io) catch return;
+            const maybe_entry = iter.next(io) catch return;
             const entry = maybe_entry orelse break;
             seen += 1;
             if (seen > dir_entries_max) return;
@@ -880,4 +961,92 @@ test "wave25: multi-module file resolves root anywhere with sibling modules" {
     try std.testing.expectEqual(@as(usize, 3), loaded.modules.items.len);
     const root_name = pool.get(store.modules.items[loaded.root].name);
     try std.testing.expectEqualStrings("Root", root_name);
+}
+
+test "load_workspace resolves virtual modules, stdlib, and rejects duplicates or mismatches" {
+    const gpa = std.testing.allocator;
+    var pool: intern.StringPool = undefined;
+    try pool.init_in_place(gpa);
+    defer pool.deinit(gpa);
+    var store: ast.AstStore = undefined;
+    ast.AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    const main_src =
+        \\---- MODULE Main ----
+        \\EXTENDS Naturals, Helper
+        \\I == INSTANCE Leaf
+        \\Op == HVal + I!LVal
+        \\====
+    ;
+    const helper_src =
+        \\---- MODULE Helper ----
+        \\HVal == 1
+        \\====
+    ;
+    const leaf_src =
+        \\---- MODULE Leaf ----
+        \\LVal == 2
+        \\====
+    ;
+    var loaded: Loaded = undefined;
+    var diag: LoadDiagnostic = .{};
+    defer diag.deinit(gpa);
+    try load_workspace(
+        gpa,
+        &pool,
+        &store,
+        "Main",
+        main_src,
+        &.{
+            .{ .name = "Helper", .bytes = helper_src },
+            .{ .name = "Leaf", .bytes = leaf_src },
+        },
+        &loaded,
+        &diag,
+    );
+    defer loaded.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 3), loaded.modules.items.len);
+    try std.testing.expectEqualStrings("Main", pool.get(store.modules.items[loaded.root].name));
+
+    var dup_loaded: Loaded = undefined;
+    var dup_diag: LoadDiagnostic = .{};
+    defer dup_diag.deinit(gpa);
+    try std.testing.expectError(
+        error.DuplicateModuleName,
+        load_workspace(
+            gpa,
+            &pool,
+            &store,
+            "Main",
+            main_src,
+            &.{
+                .{ .name = "Helper", .bytes = helper_src },
+                .{ .name = "Helper", .bytes = helper_src },
+            },
+            &dup_loaded,
+            &dup_diag,
+        ),
+    );
+    try std.testing.expectEqualStrings("Helper", dup_diag.module_name.?);
+
+    var mis_loaded: Loaded = undefined;
+    var mis_diag: LoadDiagnostic = .{};
+    defer mis_diag.deinit(gpa);
+    try std.testing.expectError(
+        error.ModuleNameMismatch,
+        load_workspace(
+            gpa,
+            &pool,
+            &store,
+            "Main",
+            main_src,
+            &.{
+                .{ .name = "Helper", .bytes = "---- MODULE Wrong ----\nHVal == 1\n====" },
+                .{ .name = "Leaf", .bytes = leaf_src },
+            },
+            &mis_loaded,
+            &mis_diag,
+        ),
+    );
+    try std.testing.expectEqualStrings("Helper", mis_diag.module_name.?);
 }

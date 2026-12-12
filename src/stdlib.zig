@@ -732,6 +732,23 @@ pub const Ctx = struct {
         self.reg_vals.deinit(self.gpa);
     }
 
+    /// Resets per-run impure context state in place (zero allocations) for prepared-model reuse.
+    pub fn reset_for_reuse(self: *Ctx, base_rng: u64, base_config: Config) void {
+        assert(self.pool.consistent());
+        assert(base_rng != 0);
+        self.print_log.clearRetainingCapacity();
+        self.reg_keys.clearRetainingCapacity();
+        self.reg_vals.clearRetainingCapacity();
+        self.rng = base_rng;
+        self.stats = .{};
+        self.config = base_config;
+        self.assert_failed = false;
+        self.stop_requested = false;
+        self.in_const_setup = false;
+        self.prime_depth = 0;
+        self.echo = false;
+    }
+
     pub fn random(self: *Ctx) u64 {
         assert(self.rng != 0);
         var x = self.rng;

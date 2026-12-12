@@ -8,7 +8,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
-const tiger_tla = @import("tiger_tla");
+const tiger_tla = @import("tiger_tla_internal");
 const localtime = @import("localtime.zig");
 const types = tiger_tla.types;
 
