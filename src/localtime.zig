@@ -70,8 +70,9 @@ pub const Zone = struct {
 /// Load the local zone the way libc and the JVM pick it: TZ when set, else /etc/localtime.
 /// `tz_env` is the raw TZ value, or null when TZ is unset.
 pub fn load(io: std.Io, arena: std.mem.Allocator, tz_env: ?[]const u8) Zone {
-    if (comptime builtin.os.tag == .windows) return .{ .windows = true };
-    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) return .utc;
+    if (comptime builtin.target.os.tag == .windows) return .{ .windows = true };
+    const is_free = builtin.target.os.tag == .freestanding or builtin.target.os.tag == .wasi;
+    if (comptime is_free) return .utc;
     const value = tz_env orelse return load_file(io, arena, "/etc/localtime") orelse .utc;
     // An empty TZ means UTC, as in glibc and musl.
     if (value.len == 0 or value.len > tz_env_len_max) return .utc;
@@ -351,7 +352,7 @@ fn day_of_year_date(year: i64, date: Rule.Date) i64 {
 }
 
 fn windows_offset() i32 {
-    if (comptime builtin.os.tag != .windows) unreachable;
+    if (comptime builtin.target.os.tag != .windows) unreachable;
     const SystemTime = extern struct {
         year: u16,
         month: u16,
@@ -462,7 +463,7 @@ test "Zone: UTC and fixed rule" {
 }
 
 test "Zone: system zoneinfo agrees with its own POSIX footer" {
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

@@ -50,7 +50,7 @@ pub const VacuityStatus = enum(u8) {
     pub fn label(self: VacuityStatus) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(VacuityStatus.spec_error));
+        assert(@backingInt(self) <= @backingInt(VacuityStatus.spec_error));
         return s;
     }
 };
@@ -64,7 +64,7 @@ pub const InvCheckStatus = enum(u8) {
     check_error,
 
     pub fn is_issue(self: InvCheckStatus) bool {
-        assert(@intFromEnum(self) <= @intFromEnum(InvCheckStatus.check_error));
+        assert(@backingInt(self) <= @backingInt(InvCheckStatus.check_error));
         assert(@sizeOf(InvCheckStatus) == 1);
         return self != .non_vacuous;
     }
@@ -72,7 +72,7 @@ pub const InvCheckStatus = enum(u8) {
     pub fn label(self: InvCheckStatus) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(InvCheckStatus.check_error));
+        assert(@backingInt(self) <= @backingInt(InvCheckStatus.check_error));
         return s;
     }
 };
@@ -89,7 +89,7 @@ pub const InvariantReport = struct {
 
     pub fn deinit(self: *InvariantReport, gpa: Allocator) void {
         assert(self.name.len > 0);
-        assert(@intFromEnum(self.status) <= @intFromEnum(InvCheckStatus.check_error));
+        assert(@backingInt(self.status) <= @backingInt(InvCheckStatus.check_error));
         gpa.free(self.name);
         gpa.free(self.file);
         gpa.free(self.clause);
@@ -104,7 +104,7 @@ pub const ActionCheckStatus = enum(u8) {
     check_error,
 
     pub fn is_issue(self: ActionCheckStatus) bool {
-        assert(@intFromEnum(self) <= @intFromEnum(ActionCheckStatus.check_error));
+        assert(@backingInt(self) <= @backingInt(ActionCheckStatus.check_error));
         assert(@sizeOf(ActionCheckStatus) == 1);
         return self != .exercised;
     }
@@ -112,7 +112,7 @@ pub const ActionCheckStatus = enum(u8) {
     pub fn label(self: ActionCheckStatus) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(ActionCheckStatus.check_error));
+        assert(@backingInt(self) <= @backingInt(ActionCheckStatus.check_error));
         return s;
     }
 };
@@ -129,7 +129,7 @@ pub const ActionReport = struct {
 
     pub fn deinit(self: *ActionReport, gpa: Allocator) void {
         assert(self.snippet.len > 0);
-        assert(@intFromEnum(self.status) <= @intFromEnum(ActionCheckStatus.check_error));
+        assert(@backingInt(self.status) <= @backingInt(ActionCheckStatus.check_error));
         gpa.free(self.snippet);
         gpa.free(self.file);
         if (self.detail) |d| gpa.free(d);
@@ -142,13 +142,13 @@ pub const ObsCheckStatus = enum(u8) {
     check_error,
 
     pub fn is_issue(self: ObsCheckStatus) bool {
-        assert(@intFromEnum(self) <= @intFromEnum(ObsCheckStatus.check_error));
+        assert(@backingInt(self) <= @backingInt(ObsCheckStatus.check_error));
         assert(@sizeOf(ObsCheckStatus) == 1);
         return self != .reached;
     }
 
     pub fn label(self: ObsCheckStatus) []const u8 {
-        assert(@intFromEnum(self) <= @intFromEnum(ObsCheckStatus.check_error));
+        assert(@backingInt(self) <= @backingInt(ObsCheckStatus.check_error));
         const s: []const u8 = switch (self) {
             .reached => "reached",
             .unreachable_pred => "unreachable",
@@ -169,7 +169,7 @@ pub const ObservationReport = struct {
 
     pub fn deinit(self: *ObservationReport, gpa: Allocator) void {
         assert(self.predicate.len > 0);
-        assert(@intFromEnum(self.status) <= @intFromEnum(ObsCheckStatus.check_error));
+        assert(@backingInt(self.status) <= @backingInt(ObsCheckStatus.check_error));
         gpa.free(self.predicate);
         if (self.witness_trace) |t| gpa.free(t);
         if (self.detail) |d| gpa.free(d);
@@ -218,7 +218,7 @@ pub const VacuityResult = struct {
 
     pub fn exit_code(self: *const VacuityResult) u8 {
         assert(self.elapsed_ms < 1 << 50);
-        assert(@intFromEnum(self.status) <= @intFromEnum(VacuityStatus.spec_error));
+        assert(@backingInt(self.status) <= @backingInt(VacuityStatus.spec_error));
         return switch (self.status) {
             .ok => 0,
             .issues_found, .inconclusive => exit_gate_failed,
@@ -244,7 +244,7 @@ pub const VacuityResult = struct {
 // ==================================================================== runner
 
 fn elapsed_ms_since(io: std.Io, start: std.Io.Timestamp) u64 {
-    if (comptime builtin.os.tag == .freestanding) return 0;
+    if (comptime builtin.target.os.tag == .freestanding) return 0;
     const ms = start.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
     assert(ms < 1 << 50);
     assert(start.nanoseconds >= 0);
@@ -395,7 +395,7 @@ const InvObligation = struct {
 
     fn deinit(self: *InvObligation, gpa: Allocator) void {
         assert(self.clause.len > 0);
-        assert(@intFromEnum(self.kind) <= @intFromEnum(ObligationKind.quant_domain));
+        assert(@backingInt(self.kind) <= @backingInt(ObligationKind.quant_domain));
         gpa.free(self.file);
         gpa.free(self.clause);
         if (self.probe_pred) |p| gpa.free(p);
@@ -1578,7 +1578,7 @@ fn parse_quality_valued(
 fn append_libs(gpa: Allocator, list: *std.ArrayList([]const u8), raw: []const u8) !void {
     assert(list.items.len <= 256);
     assert(raw.len < std.math.maxInt(u32));
-    const sep: u8 = if (comptime builtin.os.tag == .windows) ';' else ':';
+    const sep: u8 = if (comptime builtin.target.os.tag == .windows) ';' else ':';
     var it = std.mem.splitScalar(u8, raw, sep);
     while (it.next()) |item| {
         if (item.len > 0 and list.items.len < 256) try list.append(gpa, item);

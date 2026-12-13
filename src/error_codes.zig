@@ -16,7 +16,7 @@ pub const Category = enum(u8) {
     usage,
 
     pub fn label(self: Category) []const u8 {
-        assert(@intFromEnum(self) <= @intFromEnum(Category.usage));
+        assert(@backingInt(self) <= @backingInt(Category.usage));
         const name: []const u8 = switch (self) {
             .parse => "parse",
             .config => "config",
@@ -966,7 +966,7 @@ fn classify_runtime_message(res: *const types.CheckResult, msg: []const u8) *con
 
 /// Classifies a `conform.ConformKind` into a stable RFC #15 `ErrorInfo` (`null` when `.ok`).
 pub fn classify_conform_kind(kind: conform.ConformKind) ?*const ErrorInfo {
-    assert(@intFromEnum(kind) <= @intFromEnum(conform.ConformKind.runtime_error));
+    assert(@backingInt(kind) <= @backingInt(conform.ConformKind.runtime_error));
     const code_opt: ?*const ErrorInfo = switch (kind) {
         .ok => null,
         .init_mismatch, .step_mismatch => by_code_must("E5010"),
@@ -984,7 +984,7 @@ pub fn classify_conform_kind(kind: conform.ConformKind) ?*const ErrorInfo {
 
 /// Classifies a `trace.TraceStatus` + exit code into a stable RFC #15 `ErrorInfo`.
 pub fn classify_trace_status(status: trace.TraceStatus, exit_code: u8) ?*const ErrorInfo {
-    assert(@intFromEnum(status) <= @intFromEnum(trace.TraceStatus.runtime_error));
+    assert(@backingInt(status) <= @backingInt(trace.TraceStatus.runtime_error));
     const info: ?*const ErrorInfo = switch (status) {
         .ok => null,
         .diverged => if (exit_code == 12) by_code_must("E5003") else by_code_must("E5010"),

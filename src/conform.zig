@@ -2169,16 +2169,16 @@ test "conform: JSON errors carry their line; nesting is bounded without recursio
         try testing.expectEqualStrings(b.msg, diag.message);
         try testing.expectEqual(b.line, diag.line);
     }
-    const deep = "[" ** 300 ++ "]" ** 300;
+    const deep = @as([300]u8, @splat('[')) ++ @as([300]u8, @splat(']'));
     var doc: JsonDoc = .{};
     defer doc.deinit(testing.allocator);
     var diag: JsonDiag = .{};
-    try testing.expectError(error.InvalidJson, parse_json(testing.allocator, deep, &doc, &diag));
+    try testing.expectError(error.InvalidJson, parse_json(testing.allocator, &deep, &doc, &diag));
     try testing.expectEqualStrings("JSON is nested too deeply", diag.message);
     var ok_doc: JsonDoc = .{};
     defer ok_doc.deinit(testing.allocator);
-    const fine = "[" ** 256 ++ "]" ** 256;
-    _ = try parse_json(testing.allocator, fine, &ok_doc, &diag);
+    const fine = @as([256]u8, @splat('[')) ++ @as([256]u8, @splat(']'));
+    _ = try parse_json(testing.allocator, &fine, &ok_doc, &diag);
 }
 
 test "conform: traces are JSON Lines (blank lines skipped) or one array" {

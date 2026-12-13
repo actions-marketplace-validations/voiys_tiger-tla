@@ -37,8 +37,8 @@ comptime {
 
 /// Whether `id` is a first-order Apalache, Variants, or Option builtin handled by `call`.
 pub fn is_pure(id: Fn) bool {
-    const raw = @intFromEnum(id);
-    assert(raw <= @intFromEnum(Fn.option_map));
+    const raw = @backingInt(id);
+    assert(raw <= @backingInt(Fn.option_map));
     const ok = switch (id) {
         .apa_set_as_fun,
         .apa_fun_as_seq,
@@ -60,14 +60,14 @@ pub fn is_pure(id: Fn) bool {
         => true,
         else => false,
     };
-    assert(!ok or raw >= @intFromEnum(Fn.apa_mk_seq));
+    assert(!ok or raw >= @backingInt(Fn.apa_mk_seq));
     return ok;
 }
 
 /// Whether `id` is a higher-order Apalache or Option builtin handled by `ho_step`.
 pub fn is_ho(id: Fn) bool {
-    const raw = @intFromEnum(id);
-    assert(raw <= @intFromEnum(Fn.option_map));
+    const raw = @backingInt(id);
+    assert(raw <= @backingInt(Fn.option_map));
     const ok = switch (id) {
         .apa_mk_seq,
         .apa_repeat,
@@ -75,7 +75,7 @@ pub fn is_ho(id: Fn) bool {
         => true,
         else => false,
     };
-    assert(!ok or raw >= @intFromEnum(Fn.apa_mk_seq));
+    assert(!ok or raw >= @backingInt(Fn.apa_mk_seq));
     return ok;
 }
 

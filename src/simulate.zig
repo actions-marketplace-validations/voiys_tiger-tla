@@ -911,7 +911,7 @@ const Sim = struct {
             try out.append(self.gpa, '\n');
         }
         try out.appendSlice(self.gpa, "=================================================\n");
-        if (comptime builtin.os.tag == .freestanding) {
+        if (comptime builtin.target.os.tag == .freestanding) {
             return .{
                 .status = .runtime_error,
                 .message = try self.gpa.dupe(u8, "Trace files are unavailable on freestanding."),

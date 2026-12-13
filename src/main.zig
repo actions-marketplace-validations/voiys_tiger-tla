@@ -150,7 +150,7 @@ pub const CliOptions = struct {
     pub fn add_library_list(self: *CliOptions, raw: []const u8) void {
         assert(self.library_count <= library_dirs_cap);
         assert(raw.len < std.math.maxInt(u32));
-        const sep: u8 = if (comptime builtin.os.tag == .windows) ';' else ':';
+        const sep: u8 = if (comptime builtin.target.os.tag == .windows) ';' else ':';
         var it = std.mem.splitScalar(u8, raw, sep);
         while (it.next()) |item| {
             if (item.len == 0) continue;
@@ -358,7 +358,7 @@ fn parse_workers(value: []const u8, cpu_count: u32, opts: *CliOptions) ParseErro
 }
 
 fn parse_tier(value: []const u8) ParseError!types.TierMode {
-    comptime assert(@typeInfo(types.TierMode).@"enum".fields.len == 4);
+    comptime assert(@typeInfo(types.TierMode).@"enum".field_names.len == 4);
     assert(value.len < std.math.maxInt(u32));
     if (std.mem.eql(u8, value, "auto")) return .auto;
     if (std.mem.eql(u8, value, "general")) return .force_general;
@@ -1784,7 +1784,7 @@ fn run_dump_gpu_cli(
 ) !u8 {
     const target = opts.dump_gpu_target.?;
     assert(paths.spec_path.len > 0);
-    assert(@intFromEnum(target) <= 1);
+    assert(@backingInt(target) <= 1);
     var loaded: tiger_tla.gpu_ir.LoadedEnv = undefined;
     loaded.load_file(gpa, env.io, paths.spec_path, paths.config_path, library_dirs) catch |err| {
         try w.print("Error: failed to load {s}: {s}\n", .{ paths.spec_path, @errorName(err) });
@@ -2028,7 +2028,7 @@ fn merge_library_dirs(
 }
 
 fn prove_exit_code(triage: tiger_tla.symbolic.CtiTriage) u8 {
-    assert(@intFromEnum(triage) < 5);
+    assert(@backingInt(triage) < 5);
     assert(types.CheckStatus.invariant.exit_code() == 12);
     return switch (triage) {
         .proved => 0,
@@ -3190,7 +3190,7 @@ fn collect_argv(
     arena: *std.heap.ArenaAllocator,
 ) !struct { prog_name: []const u8, argv: []const []const u8 } {
     assert(stack_buf.len == stack_argv_cap);
-    if (comptime builtin.os.tag != .windows and builtin.os.tag != .wasi) {
+    if (comptime builtin.target.os.tag != .windows and builtin.target.os.tag != .wasi) {
         var it = args.iterate();
         const prog_name: []const u8 = it.next() orelse "ttla";
         var count: usize = 0;
@@ -3262,7 +3262,7 @@ fn collect_env_libraries(
         else => return err,
     };
     if (raw.len == 0) return &.{};
-    const sep: u8 = if (comptime builtin.os.tag == .windows) ';' else ':';
+    const sep: u8 = if (comptime builtin.target.os.tag == .windows) ';' else ':';
     var list: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, raw, sep);
     while (it.next()) |item| {
@@ -3282,7 +3282,7 @@ fn load_zone(
     };
     const zone = localtime.load(io, arena, tz);
     assert(!(zone.windows and zone.tzif != null));
-    assert(zone.windows == (builtin.os.tag == .windows));
+    assert(zone.windows == (builtin.target.os.tag == .windows));
     return zone;
 }
 

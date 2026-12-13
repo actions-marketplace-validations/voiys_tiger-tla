@@ -44,7 +44,7 @@ const max_replay_states: usize = 16384;
 const WalkStatus = enum(u8) { complete, budget_exceeded };
 
 pub const Block = struct {
-    elems: [max_elems]StrId = .{invalid} ** max_elems,
+    elems: [max_elems]StrId = @splat(invalid),
     len: u8 = 0,
     set_val: ValueId = none,
 
@@ -223,7 +223,7 @@ const RawBlock = struct {
 
 const CandidateSet = struct {
     blocks: [max_blocks]Block = undefined,
-    ok: [max_blocks]bool = .{false} ** max_blocks,
+    ok: [max_blocks]bool = @splat(false),
     count: u8 = 0,
     budget_exceeded: bool = false,
     first_reject: ?[]const u8 = null,
@@ -1154,7 +1154,7 @@ const AstChecker = struct {
 /// `SetToSeq`, `FoldSet`, `RandomElement`, `TLCModelValue`, `TLCFP`, `IO*`, `Json*`, `CBOR*`,
 /// `Print`, `JavaTime`, etc.) causes conservative fallback.
 fn is_equivariant_builtin(id: stdlib.Fn) bool {
-    assert(@intFromEnum(id) < std.enums.values(stdlib.Fn).len);
+    assert(@backingInt(id) < std.enums.values(stdlib.Fn).len);
     const ok = switch (id) {
         .nat, .int_set, .real_set, .boolean_set, .string_set, .empty_bag, .infinity => true,
         .plus, .minus, .times, .lt, .le, .gt, .ge, .div_floor, .div_real => true,
@@ -1182,7 +1182,7 @@ fn is_equivariant_builtin(id: stdlib.Fn) bool {
 }
 
 fn is_order_or_arith_builtin(id: stdlib.Fn) bool {
-    assert(@intFromEnum(id) < std.enums.values(stdlib.Fn).len);
+    assert(@backingInt(id) < std.enums.values(stdlib.Fn).len);
     const res = switch (id) {
         .lt, .le, .gt, .ge, .plus, .minus, .times, .div_floor, .div_real => true,
         .mod_op, .pow_op, .dot_dot, .uminus, .min, .max, .sum_set, .product_set => true,

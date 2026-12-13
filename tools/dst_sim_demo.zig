@@ -159,7 +159,7 @@ const RssStats = struct {
 };
 
 fn read_linux_rss(io: std.Io) RssStats {
-    if (comptime builtin.os.tag != .linux) return .{};
+    if (comptime builtin.target.os.tag != .linux) return .{};
     var buf: [4096]u8 = undefined;
     const f = std.Io.Dir.openFileAbsolute(io, "/proc/self/status", .{}) catch return .{};
     defer f.close(io);
@@ -238,12 +238,12 @@ fn verify_bug_detection(sess: *ttla.TraceSession) !void {
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {
-    var debug_alloc: std.heap.DebugAllocator(.{}) = .init;
-    const use_debug = (builtin.mode == .Debug);
+    var debug_alloc: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    const use_debug = (builtin.mode == .debug);
     defer {
         if (use_debug) {
             const leak = debug_alloc.deinit();
-            if (leak == .leak) @panic("dst_sim_demo leaked memory");
+            if (leak != 0) @panic("dst_sim_demo leaked memory");
         }
     }
     const gpa = if (use_debug) debug_alloc.allocator() else std.heap.smp_allocator;

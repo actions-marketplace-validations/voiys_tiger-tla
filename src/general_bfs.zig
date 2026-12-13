@@ -165,7 +165,7 @@ inline fn match_tag_any_level(ctrl: [group_width]u8, tag: u8) u16 {
 inline fn load_ctrl_atomic(grp: *const FpGroup) [group_width]u8 {
     assert(group_width == 16);
     assert(@intFromPtr(&grp.ctrl) % 8 == 0);
-    if (comptime builtin.cpu.arch == .wasm32 or builtin.os.tag == .freestanding) {
+    if (comptime builtin.target.cpu.arch == .wasm32 or builtin.target.os.tag == .freestanding) {
         return grp.ctrl;
     }
     const lo_ptr: *const u64 = @ptrCast(@alignCast(&grp.ctrl[0]));
@@ -260,7 +260,7 @@ pub const FpSet128 = struct {
         errdefer gpa.free(groups);
         const id_len: usize = if (save_ids) num_groups * group_width else 0;
         const ids = try gpa.alloc(u32, id_len);
-        for (groups) |*grp| grp.ctrl = .{0} ** group_width;
+        for (groups) |*grp| grp.ctrl = @splat(0);
         @memset(ids, 0);
         return .{ .groups = groups, .ids = ids, .size = 0, .group_mask = num_groups - 1 };
     }
@@ -430,7 +430,7 @@ pub const FpSet128 = struct {
     pub fn clear(self: *FpSet128) void {
         assert(self.groups.len == self.group_mask + 1);
         assert(self.groups.len >= 1);
-        for (self.groups) |*grp| grp.ctrl = .{0} ** group_width;
+        for (self.groups) |*grp| grp.ctrl = @splat(0);
         self.size = 0;
     }
 
@@ -784,7 +784,7 @@ pub const FpSet128 = struct {
 };
 
 const FastFpBucket = struct {
-    fps: [4]value.Fp128 = .{value.Fp128.zero} ** 4,
+    fps: [4]value.Fp128 = @splat(value.Fp128.zero),
 };
 
 comptime {
@@ -800,7 +800,7 @@ const FastFpSet128 = struct {
     mmap_len: usize = 0,
     has_zero: bool = false,
 
-    const can_mmap = builtin.os.tag == .linux or builtin.os.tag == .macos;
+    const can_mmap = builtin.target.os.tag == .linux or builtin.target.os.tag == .macos;
 
     fn init(gpa: std.mem.Allocator, cap: u64) BfsError!FastFpSet128 {
         assert(std.math.isPowerOfTwo(cap) and cap >= 16);
@@ -1114,8 +1114,8 @@ const PermMap = std.AutoHashMapUnmanaged(u32, u32);
 const max_flat_sym: usize = 32;
 
 const FlatPerm = struct {
-    from_id: [max_flat_sym]ValueId = .{none} ** max_flat_sym,
-    to_id: [max_flat_sym]ValueId = .{none} ** max_flat_sym,
+    from_id: [max_flat_sym]ValueId = @splat(none),
+    to_id: [max_flat_sym]ValueId = @splat(none),
     len: u8 = 0,
 };
 
@@ -1355,11 +1355,10 @@ const PackedSymPlan = struct {
     m_pad: u8 = 0,
     slot_perm_lo: []u64 = &.{},
     slot_perm_hi: []u64 = &.{},
-    slot_fixed: [packed_row.max_flat_slots]bool = .{false} ** packed_row.max_flat_slots,
-    slot_basis: [packed_row.max_flat_slots]value.Fp128 = .{value.Fp128.zero} **
-        packed_row.max_flat_slots,
-    raw_slot_ui: [packed_row.max_flat_slots]u8 = .{0} ** packed_row.max_flat_slots,
-    raw_slot_word: [packed_row.max_flat_slots]u8 = .{0} ** packed_row.max_flat_slots,
+    slot_fixed: [packed_row.max_flat_slots]bool = @splat(false),
+    slot_basis: [packed_row.max_flat_slots]value.Fp128 = @splat(value.Fp128.zero),
+    raw_slot_ui: [packed_row.max_flat_slots]u8 = @splat(0),
+    raw_slot_word: [packed_row.max_flat_slots]u8 = @splat(0),
     bit_perm_lo: []u64 = &.{},
     bit_perm_hi: []u64 = &.{},
 
@@ -1592,7 +1591,7 @@ const PackedSymPlan = struct {
         stk[0] = .{
             .node_idx = schema.var_roots[vi],
             .src_base = schema.var_slot_start[vi],
-            .dst_base = .{schema.var_slot_start[vi]} ** max_small_group,
+            .dst_base = @splat(schema.var_slot_start[vi]),
         };
         var kperm: [packed_row.max_dom_len * max_small_group]u16 = undefined;
         while (sp > 0) {
@@ -1737,8 +1736,8 @@ const PackedSymPlan = struct {
         const sperm = try gpa.alloc(u16, ts * m);
         defer gpa.free(sperm);
         @memset(sperm, 0xFFFF);
-        var raw_ui: [packed_row.max_flat_slots]u8 = .{0} ** packed_row.max_flat_slots;
-        var raw_word: [packed_row.max_flat_slots]u8 = .{0} ** packed_row.max_flat_slots;
+        var raw_ui: [packed_row.max_flat_slots]u8 = @splat(0);
+        var raw_word: [packed_row.max_flat_slots]u8 = @splat(0);
         var vi: u16 = 0;
         while (vi < schema.n_vars) : (vi += 1) {
             if (!self.walk_flat_var(schema, vi, sperm, &raw_ui, &raw_word)) return;
@@ -1986,7 +1985,7 @@ inline fn ensure_len_uninit(
 ) BfsError!void {
     assert(n <= std.math.maxInt(u32));
     assert(list.items.len <= list.capacity);
-    if (builtin.mode == .Debug) {
+    if (builtin.mode == .debug) {
         try list.resize(gpa, n);
         return;
     }
@@ -1998,13 +1997,13 @@ inline fn ensure_len_uninit(
 /// `Sym(B_0) x ... x Sym(B_{m-1})` with `|G| >= 2`. Strictly iterative (zero runtime recursion).
 const DirectSym = struct {
     block_count: u8 = 0,
-    block_off: [max_sym_blocks]u8 = .{0} ** max_sym_blocks,
-    block_len: [max_sym_blocks]u8 = .{0} ** max_sym_blocks,
+    block_off: [max_sym_blocks]u8 = @splat(0),
+    block_len: [max_sym_blocks]u8 = @splat(0),
     elem_count: u8 = 0,
-    elem_strs: [max_sym_elems]intern.StrId = .{invalid} ** max_sym_elems,
-    elem_block: [max_sym_elems]u8 = .{0} ** max_sym_elems,
-    elem_local: [max_sym_elems]u8 = .{0} ** max_sym_elems,
-    elem_fps: [max_sym_elems]value.Fp128 = .{value.Fp128.zero} ** max_sym_elems,
+    elem_strs: [max_sym_elems]intern.StrId = @splat(invalid),
+    elem_block: [max_sym_elems]u8 = @splat(0),
+    elem_local: [max_sym_elems]u8 = @splat(0),
+    elem_fps: [max_sym_elems]value.Fp128 = @splat(value.Fp128.zero),
     small_m: u8 = 0,
     small_elem_fps: [max_small_elems][max_small_group]value.Fp128 = undefined,
     model_lut: std.ArrayList(u8) = .empty,
@@ -2014,7 +2013,7 @@ const DirectSym = struct {
     frames: std.ArrayList(SymFrame) = .empty,
     memo: value.EpochMap(ValueId, ValueId) = .empty,
     scan_work: std.ArrayList(ValueId) = .empty,
-    last_win_fwd: [max_sym_elems]u8 = .{0} ** max_sym_elems,
+    last_win_fwd: [max_sym_elems]u8 = @splat(0),
     has_last_win: bool = false,
     flat_nodes: std.ArrayList(FlatNode) = .empty,
     flat_children: std.ArrayList(u32) = .empty,
@@ -2028,18 +2027,18 @@ const DirectSym = struct {
     fp_buf: std.ArrayList(value.Fp128) = .empty,
     moving_flags: std.ArrayList(u8) = .empty,
     moving_idx: std.ArrayList(u32) = .empty,
-    sig_lo_buf: [max_sym_elems]u64 = .{0} ** max_sym_elems,
-    sig_hi_buf: [max_sym_elems]u64 = .{0} ** max_sym_elems,
-    color_buf: [max_sym_elems]u16 = .{0} ** max_sym_elems,
-    new_color_buf: [max_sym_elems]u16 = .{0} ** max_sym_elems,
-    order_buf: [max_sym_elems]u8 = .{0} ** max_sym_elems,
-    fwd_buf: [max_sym_elems]u8 = .{0} ** max_sym_elems,
+    sig_lo_buf: [max_sym_elems]u64 = @splat(0),
+    sig_hi_buf: [max_sym_elems]u64 = @splat(0),
+    color_buf: [max_sym_elems]u16 = @splat(0),
+    new_color_buf: [max_sym_elems]u16 = @splat(0),
+    order_buf: [max_sym_elems]u8 = @splat(0),
+    fwd_buf: [max_sym_elems]u8 = @splat(0),
     perm_cells_buf: [max_perm_cells]PermCell = undefined,
     orbit_level_epoch: u64 = 1,
     orbit_parent_sid: u32 = no_parent,
     orbit_parent_level: u64 = 0,
-    orbit_parent_acc: [max_small_group]value.Fp128 = .{value.Fp128.zero} ** max_small_group,
-    orbit_work_acc: [max_small_group]value.Fp128 = .{value.Fp128.zero} ** max_small_group,
+    orbit_parent_acc: [max_small_group]value.Fp128 = @splat(value.Fp128.zero),
+    orbit_work_acc: [max_small_group]value.Fp128 = @splat(value.Fp128.zero),
     orbit_parent_flat: FlatAcc = .{},
     orbit_work_flat: FlatAcc = .{},
     orbit_parent_min_fp: value.Fp128 = .zero,
@@ -2183,7 +2182,7 @@ const DirectSym = struct {
         var p: u32 = 0;
         while (p < order) : (p += 1) {
             var rem = p;
-            var fwd: [max_sym_elems]u8 = .{0} ** max_sym_elems;
+            var fwd: [max_sym_elems]u8 = @splat(0);
             for (0..self.block_count) |b| {
                 const off = self.block_off[b];
                 const len = self.block_len[b];
@@ -2502,7 +2501,7 @@ const DirectSym = struct {
         const e = pool.get(s);
         assert(e.tag == .set_enum and e.b == 0);
         assert(self.block_count > 0);
-        var hit_mask: [max_sym_blocks]u64 = .{0} ** max_sym_blocks;
+        var hit_mask: [max_sym_blocks]u64 = @splat(0);
         var any_hit = false;
         for (0..e.n) |i| {
             const elem = pool.kid(s, @intCast(i));
@@ -2628,8 +2627,8 @@ const DirectSym = struct {
         const e = pool.get(f);
         assert(e.tag == .fcn);
         assert(self.block_count > 0);
-        var seen: [max_sym_blocks]u64 = .{0} ** max_sym_blocks;
-        var val_of: [max_sym_elems]ValueId = .{none} ** max_sym_elems;
+        var seen: [max_sym_blocks]u64 = @splat(0);
+        var val_of: [max_sym_elems]ValueId = @splat(none);
         var any_block = false;
         for (0..e.n) |i| {
             const key = pool.kid(f, @intCast(i));
@@ -2714,7 +2713,7 @@ const DirectSym = struct {
         var order: [32]u32 = undefined;
         for (0..e.n) |i| order[i] = @intCast(i);
         if (dom_sym) {
-            var fwd: [max_sym_elems]u8 = .{0} ** max_sym_elems;
+            var fwd: [max_sym_elems]u8 = @splat(0);
             self.fill_completion(&fwd);
             var imgs: [32]ValueId = undefined;
             for (0..e.n) |i| {
@@ -2928,7 +2927,7 @@ const DirectSym = struct {
             .invariant, .resolved => {},
         }
         const img = if (ref_res == .invariant) v else blk: {
-            var fwd: [max_sym_elems]u8 = .{0} ** max_sym_elems;
+            var fwd: [max_sym_elems]u8 = @splat(0);
             self.fill_completion(&fwd);
             break :blk try self.permute_fwd(checker, v, &fwd);
         };
@@ -3757,9 +3756,9 @@ const DirectSym = struct {
         const m: usize = self.small_m;
         assert(m >= 2 and m <= max_small_group);
         assert(kids.len > 0);
-        var sums: [max_small_group]u128 = .{0} ** max_small_group;
-        var x_lo: [max_small_group]u64 = .{0} ** max_small_group;
-        var x_hi: [max_small_group]u64 = .{0} ** max_small_group;
+        var sums: [max_small_group]u128 = @splat(0);
+        var x_lo: [max_small_group]u64 = @splat(0);
+        var x_hi: [max_small_group]u64 = @splat(0);
         for (kids) |kr| {
             if (!kr.is_sym) {
                 const mlo = mix64(kr.const_fp.lo ^ 0x5345_5431);
@@ -3801,9 +3800,9 @@ const DirectSym = struct {
         const m: usize = self.small_m;
         assert(m >= 2 and m <= max_small_group);
         assert(kids.len >= 2 and (kids.len & 1) == 0);
-        var sums: [max_small_group]u128 = .{0} ** max_small_group;
-        var x_lo: [max_small_group]u64 = .{0} ** max_small_group;
-        var x_hi: [max_small_group]u64 = .{0} ** max_small_group;
+        var sums: [max_small_group]u128 = @splat(0);
+        var x_lo: [max_small_group]u64 = @splat(0);
+        var x_hi: [max_small_group]u64 = @splat(0);
         const half = kids.len / 2;
         for (kids[0..half], kids[half..kids.len]) |kr, vr| {
             if (!kr.is_sym and !vr.is_sym) {
@@ -4182,9 +4181,9 @@ const DirectSym = struct {
     ) BfsError!PackedOrbRes {
         const m: usize = plan.m;
         assert(m >= 2 and m <= max_small_group);
-        var sums: [max_small_group]u128 = .{0} ** max_small_group;
-        var x_lo: [max_small_group]u64 = .{0} ** max_small_group;
-        var x_hi: [max_small_group]u64 = .{0} ** max_small_group;
+        var sums: [max_small_group]u128 = @splat(0);
+        var x_lo: [max_small_group]u64 = @splat(0);
+        var x_hi: [max_small_group]u64 = @splat(0);
         var cnt: u64 = 0;
         for (words, 0..) |w0, wi| {
             var w = w0;
@@ -4445,9 +4444,9 @@ const DirectSym = struct {
         const k_off = plan.node_meta_off[node_idx];
         assert(m >= 2 and m <= max_small_group);
         assert(kids.len > 0);
-        var sums: [max_small_group]u128 = .{0} ** max_small_group;
-        var x_lo: [max_small_group]u64 = .{0} ** max_small_group;
-        var x_hi: [max_small_group]u64 = .{0} ** max_small_group;
+        var sums: [max_small_group]u128 = @splat(0);
+        var x_lo: [max_small_group]u64 = @splat(0);
+        var x_hi: [max_small_group]u64 = @splat(0);
         for (kids, 0..) |vr, c| {
             self.packed_fcn_acc_pair(
                 plan,
@@ -4620,8 +4619,8 @@ const DirectSym = struct {
     const FlatV4 = @Vector(4, u64);
 
     const FlatAcc = struct {
-        lo: [max_small_group]u64 = .{0} ** max_small_group,
-        hi: [max_small_group]u64 = .{0} ** max_small_group,
+        lo: [max_small_group]u64 = @splat(0),
+        hi: [max_small_group]u64 = @splat(0),
     };
 
     inline fn mix64_v4(x0: FlatV4) FlatV4 {
@@ -5372,7 +5371,7 @@ const StoredValue = struct {
         assert(self.kids.len == kid_count(self.entry));
         const e = self.entry;
         const a = if (value.ValuePool.has_kids(e.tag)) 0 else e.a;
-        const header = [_]u64{ @intFromEnum(e.tag), e.n, a, e.b, @bitCast(e.i) };
+        const header = [_]u64{ @backingInt(e.tag), e.n, a, e.b, @bitCast(e.i) };
         const seed = std.hash.Wyhash.hash(0, std.mem.asBytes(&header));
         assert(a == 0 or self.kids.len == 0);
         return std.hash.Wyhash.hash(seed, std.mem.sliceAsBytes(self.kids));
@@ -5841,14 +5840,15 @@ fn content_signature(env: *const ModelEnv) u64 {
 /// list fields element-wise with their length, scalar fields with `std.hash.autoHash`.
 fn hash_struct_lists(h: *std.hash.Wyhash, comptime T: type, obj: *const T) void {
     comptime assert(@typeInfo(T) == .@"struct");
-    comptime assert(std.meta.fields(T).len > 0);
-    inline for (std.meta.fields(T)) |f| {
-        const fv = @field(obj, f.name);
-        if (comptime @typeInfo(f.type) == .@"struct" and @hasField(f.type, "items")) {
+    const st = @typeInfo(T).@"struct";
+    comptime assert(st.field_names.len > 0);
+    inline for (st.field_names, st.field_types) |fname, ftype| {
+        const fv = @field(obj, fname);
+        if (comptime @typeInfo(ftype) == .@"struct" and @hasField(ftype, "items")) {
             hash_list_items(h, fv.items);
         } else {
             // Pointers would hash addresses, which differ between the saving and resuming run.
-            comptime assert(@typeInfo(f.type) != .pointer);
+            comptime assert(@typeInfo(ftype) != .pointer);
             std.hash.autoHash(h, fv);
         }
     }
@@ -5964,7 +5964,7 @@ const SpinBarrier = struct {
         if (prev + 1 == self.total) {
             self.arrived.store(0, .monotonic);
             self.generation.store(gen +% 1, .release);
-            if (comptime builtin.os.tag != .freestanding) {
+            if (comptime builtin.target.os.tag != .freestanding) {
                 if (self.io) |io| io.futexWake(u32, &self.generation.raw, self.total);
             }
             return;
@@ -5974,7 +5974,7 @@ const SpinBarrier = struct {
             if (spins < 64) {
                 std.atomic.spinLoopHint();
                 spins += 1;
-            } else if (comptime builtin.os.tag != .freestanding) {
+            } else if (comptime builtin.target.os.tag != .freestanding) {
                 if (self.io) |io| {
                     io.futexWaitUncancelable(u32, &self.generation.raw, gen);
                 } else {
@@ -6213,11 +6213,11 @@ const GeneralWorker = struct {
     outdeg: std.ArrayList(u32) = .empty,
     outdeg_count: u32 = 0,
     outdeg_sum: u64 = 0,
-    packed_batch: [16]PackedBatchItem = .{PackedBatchItem{
+    packed_batch: [16]PackedBatchItem = @splat(PackedBatchItem{
         .key = .{ .fp = .zero, .acc = .zero },
         .cm = 0,
         .dmask = packed_row.slot_mask_empty,
-    }} ** 16,
+    }),
     seen_fp_cache: []value.Fp128 = &.{},
     seen_probes: u32 = 0,
     seen_hits: u32 = 0,
@@ -9412,7 +9412,7 @@ const LeafPredCache = struct {
         if (n_leaves == 0 or self.entries.len == 0) return;
         const err_len = env.pool.err_msg.items.len;
         defer env.pool.restore_err_len(err_len);
-        var dummy: [packed_row.max_flat_slots]packed_row.LeafId = .{0} ** packed_row.max_flat_slots;
+        var dummy: [packed_row.max_flat_slots]packed_row.LeafId = @splat(0);
         const slots = dummy[0..schema.total_slots];
         for (self.entries) |*e| {
             if (e.allow.items.len >= n_leaves) continue;
@@ -9704,7 +9704,7 @@ fn eval_clause_forall1_packed(
     }
     const schema = pctx.schema;
     const all_m = packed_row.slot_mask_is_all(cmask);
-    var keys: [8]ValueId = .{value.none} ** 8;
+    var keys: [8]ValueId = @splat(value.none);
     var n_keys: usize = 0;
     while (rem != 0) {
         const vi: u16 = @intCast(@ctz(rem));
@@ -10642,7 +10642,7 @@ fn eval_clauses_unpacked(
     return .hold;
 }
 
-const WorkerThread = if (builtin.os.tag == .freestanding) void else std.Thread;
+const WorkerThread = if (builtin.target.os.tag == .freestanding) void else std.Thread;
 
 const PoolTask = enum(u8) {
     expand,
@@ -10768,7 +10768,7 @@ const GeneralWorkerPool = struct {
     fn start_threads(self: *GeneralWorkerPool) BfsError!void {
         assert(self.thread_count == 0);
         assert(self.workers.len >= 1);
-        if (comptime builtin.os.tag == .freestanding) return;
+        if (comptime builtin.target.os.tag == .freestanding) return;
         if (self.workers.len == 1) return;
         self.stopping = false;
         self.thread_gate.store(.pending, .monotonic);
@@ -10789,7 +10789,7 @@ const GeneralWorkerPool = struct {
     }
 
     fn stop_threads(self: *GeneralWorkerPool) void {
-        if (comptime builtin.os.tag == .freestanding) return;
+        if (comptime builtin.target.os.tag == .freestanding) return;
         if (self.thread_count == 0) return;
         assert(self.thread_count + 1 == self.workers.len);
         assert(!self.stopping);
@@ -10813,7 +10813,7 @@ const GeneralWorkerPool = struct {
     }
 
     fn thread_main(self: *GeneralWorkerPool, id: u32) void {
-        if (comptime builtin.os.tag == .freestanding) return;
+        if (comptime builtin.target.os.tag == .freestanding) return;
         assert(id > 0 and id < self.workers.len);
         while (self.thread_gate.load(.acquire) == .pending) std.atomic.spinLoopHint();
         if (self.thread_gate.load(.acquire) == .cancelled) return;
@@ -11211,8 +11211,7 @@ const Checker = struct {
     hit_distinct_cap: bool = false,
     cancelled: bool = false,
     need_restart_unpacked: bool = false,
-    packed_var_max_depth: [packed_row.max_vars]u8 = .{packed_row.max_shape_depth} **
-        packed_row.max_vars,
+    packed_var_max_depth: [packed_row.max_vars]u8 = @splat(packed_row.max_shape_depth),
     packed_mismatch_mask: u64 = 0,
     packed_restarts: u8 = 0,
     packed_schema: packed_row.PackedSchema = .empty,
@@ -11303,26 +11302,24 @@ const Checker = struct {
     recent_fps: []value.Fp128 = &.{},
     fast_fps: FastFpSet128 = .{},
     fast_fps_active: bool = false,
-    packed_cur_buf: [packed_row.max_flat_slots]packed_row.LeafId =
-        .{0} ** packed_row.max_flat_slots,
+    packed_cur_buf: [packed_row.max_flat_slots]packed_row.LeafId = @splat(0),
     fast_cands: [64]FastPackedCand = undefined,
     dense_cands: [32]DenseCand = undefined,
-    batch_sids: [16]u32 = .{0} ** 16,
-    batch_accs: [16]value.Fp128 = .{value.Fp128.zero} ** 16,
-    batch_succ_start: [16]u32 = .{0} ** 16,
-    batch_succ_end: [16]u32 = .{0} ** 16,
-    batch_fresh: [16]u32 = .{0} ** 16,
-    batch_stutters: [16]u32 = .{0} ** 16,
+    batch_sids: [16]u32 = @splat(0),
+    batch_accs: [16]value.Fp128 = @splat(value.Fp128.zero),
+    batch_succ_start: [16]u32 = @splat(0),
+    batch_succ_end: [16]u32 = @splat(0),
+    batch_fresh: [16]u32 = @splat(0),
+    batch_stutters: [16]u32 = @splat(0),
     packed_inv_read_mask: u64 = std.math.maxInt(u64),
     dense_active: bool = false,
     dense_bits: []u64 = &.{},
     dense_flat_table: []u32 = &.{},
-    dense_slot_radix: [64]u16 = .{0} ** 64,
-    dense_slot_weight: [64]u32 = .{0} ** 64,
-    dense_slot_rc: [64]u16 = .{general_ir.invalid_u16} ** 64,
-    dense_rc_elems: [packed_row.max_range_caches][]ValueId = .{&.{}} ** packed_row.max_range_caches,
-    dense_ord_rows: [packed_row.max_range_caches]std.ArrayList(u16) =
-        .{std.ArrayList(u16).empty} ** packed_row.max_range_caches,
+    dense_slot_radix: [64]u16 = @splat(0),
+    dense_slot_weight: [64]u32 = @splat(0),
+    dense_slot_rc: [64]u16 = @splat(general_ir.invalid_u16),
+    dense_rc_elems: [packed_row.max_range_caches][]ValueId = @splat(&.{}),
+    dense_ord_rows: [packed_row.max_range_caches]std.ArrayList(u16) = @splat(.empty),
 
     const DedupRef = struct { worker_id: u16, succ_idx: u32 };
     const recent_fp_len: usize = 2048;
@@ -11983,7 +11980,7 @@ const Checker = struct {
         assert(!self.direct_sym.active());
         var roots: [max_sym_blocks]u8 = undefined;
         var comp_of: [max_sym_elems]u8 = undefined;
-        var comp_sz: [max_sym_blocks]u8 = .{0} ** max_sym_blocks;
+        var comp_sz: [max_sym_blocks]u8 = @splat(0);
         var n_comp: usize = 0;
         for (0..moved.len) |i| {
             var r: u8 = @intCast(i);
@@ -12002,7 +11999,7 @@ const Checker = struct {
             comp_of[i] = ci;
             comp_sz[ci] += 1;
         }
-        var comp_gens: [max_sym_blocks]u64 = .{0} ** max_sym_blocks;
+        var comp_gens: [max_sym_blocks]u64 = @splat(0);
         for (self.perms.items) |*pm| {
             var it = pm.iterator();
             const first_c = comp_of[moved_map.get(it.next().?.key_ptr.*).?];
@@ -13972,7 +13969,7 @@ const Checker = struct {
     fn can_parallel_base(self: *const Checker) bool {
         assert(self.metadata_valid());
         assert(self.n == self.env.var_count());
-        if (comptime builtin.os.tag == .freestanding) return false;
+        if (comptime builtin.target.os.tag == .freestanding) return false;
         if (self.parallel_disabled) return false;
         if (!self.env.compiled.parallel_safe) return false;
         if (self.hooks) |h| {
@@ -20259,7 +20256,7 @@ fn brute_canonical_direct(
         var first1 = true;
         while (first1 or next_perm_u8(&p1)) {
             first1 = false;
-            var fwd: [max_sym_elems]u8 = .{0} ** max_sym_elems;
+            var fwd: [max_sym_elems]u8 = @splat(0);
             for (p0, 0..) |t, u| fwd[ds.block_off[0] + u] = t;
             for (p1, 0..) |t, u| fwd[ds.block_off[1] + u] = t;
             for (base, 0..) |v, i| cand[i] = try ds.permute_fwd(checker, v, &fwd);
@@ -20536,7 +20533,7 @@ test "DirectSym.canonical_fp full 144-perm orbit invariance and ties (Sym(4) x S
             var pb = [3]u8{ 0, 1, 2 };
             var cont_b = true;
             while (cont_b) : (cont_b = next_perm_u8(&pb)) {
-                var fwd: [max_sym_elems]u8 = .{0} ** max_sym_elems;
+                var fwd: [max_sym_elems]u8 = @splat(0);
                 const off0 = checker.direct_sym.block_off[0];
                 const off1 = checker.direct_sym.block_off[1];
                 for (pa, 0..) |pv, idx| fwd[off0 + idx] = pv;
@@ -22163,7 +22160,7 @@ test "wave17: Orbit-Delta DirectSym parity (S2xS3, exact_keys, atomic FP, sym+re
         .{ 1, 2, 0 }, .{ 2, 0, 1 }, .{ 2, 1, 0 },
     };
     var perm_buf: [8]ValueId = undefined;
-    var fwd: [max_sym_elems]u8 = .{0} ** max_sym_elems;
+    var fwd: [max_sym_elems]u8 = @splat(0);
     for (0..acts.items.len) |i| {
         const nxt = succs.items[i * nv ..][0..nv];
         const fp_delta = (try ck.direct_sym.canonical_fp_small_delta(&ck, 0, cur, nxt)).?;

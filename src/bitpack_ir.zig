@@ -26,7 +26,7 @@ pub const WordKind = enum {
             128...255 => .w256,
             else => .w512,
         };
-        assert(total_bits < (@as(u32, 32) << @intFromEnum(kind)));
+        assert(total_bits < (@as(u32, 32) << @backingInt(kind)));
         return kind;
     }
 
@@ -39,7 +39,7 @@ pub const WordKind = enum {
             .w512 => [8]u64,
         };
         comptime {
-            assert(@bitSizeOf(Word) == @as(u32, 32) << @intFromEnum(kind));
+            assert(@bitSizeOf(Word) == @as(u32, 32) << @backingInt(kind));
             assert(@bitSizeOf(Word) >= @bitSizeOf(u32));
         }
         return Word;
@@ -866,8 +866,8 @@ pub const ColOp = union(enum) {
 pub const ColumnSym = struct {
     elem_count: u8,
     block_count: u8,
-    block_start: [max_col_blocks]u8 = .{0} ** max_col_blocks,
-    block_len: [max_col_blocks]u8 = .{0} ** max_col_blocks,
+    block_start: [max_col_blocks]u8 = @splat(0),
+    block_len: [max_col_blocks]u8 = @splat(0),
     ops: []const ColOp,
     doms: []const ColDomain,
     owner: []const u16,
@@ -1912,7 +1912,7 @@ fn validate_fast_guards(
     for (guards.compact) |cg| {
         if (cg.width_a == 0 or cg.width_a > 64) return error.Bail;
         if (@as(u32, cg.off_a) + cg.width_a > total_bits) return error.Bail;
-        if (@intFromEnum(cg.kind) >= @intFromEnum(GuardKind.rel_eq)) {
+        if (@backingInt(cg.kind) >= @backingInt(GuardKind.rel_eq)) {
             if (cg.width_b == 0 or cg.width_b > 64) return error.Bail;
             if (@as(u32, cg.off_b) + cg.width_b > total_bits) return error.Bail;
         }
@@ -2709,9 +2709,9 @@ inline fn fast_guard_mask_block(
     guards: *const FastGuards(Word),
     state: Word,
     base: u32,
-) std.meta.Int(.unsigned, lanes) {
+) @Int(.unsigned, lanes) {
     const Vec = @Vector(lanes, Word);
-    const Mask = std.meta.Int(.unsigned, lanes);
+    const Mask = @Int(.unsigned, lanes);
     assert(base < guards.len);
     assert(base + lanes <= guards.guard_masks.len);
     const current: Vec = @splat(state);
@@ -2977,11 +2977,11 @@ inline fn rule_block(
     context: anytype,
     comptime emit: anytype,
 ) Bail!void {
-    const Mask = std.meta.Int(.unsigned, lanes);
+    const Mask = @Int(.unsigned, lanes);
     assert(base < rules.len);
     assert(base + lanes <= rules.guard_masks.len);
     var active: Mask = 0;
-    if (comptime builtin.mode == .Debug) {
+    if (comptime builtin.mode == .debug) {
         inline for (0..lanes) |lane| {
             if ((state & rules.guard_masks[base + lane]) == rules.guard_vals[base + lane]) {
                 active |= @as(Mask, 1) << lane;
@@ -2993,7 +2993,7 @@ inline fn rule_block(
         const masks: Vec = rules.guard_masks[base..][0..lanes].*;
         const vals: Vec = rules.guard_vals[base..][0..lanes].*;
         const enabled = (current & masks) == vals;
-        if (comptime builtin.cpu.arch.endian() == .little) {
+        if (comptime builtin.target.cpu.arch.endian() == .little) {
             active = @bitCast(enabled);
         } else {
             inline for (0..lanes) |lane| {

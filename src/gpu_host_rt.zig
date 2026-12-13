@@ -52,15 +52,15 @@ const MemoEntry = struct {
     tag: u64 = 0,
     group: u16 = 0,
     _pad: [3]u16 = .{ 0, 0, 0 },
-    key: [8]u64 = .{0} ** 8,
-    val: [8]u64 = .{0} ** 8,
+    key: [8]u64 = @splat(0),
+    val: [8]u64 = @splat(0),
 };
 
 const HostWorker = struct {
     _align: [0]u8 align(64) = .{},
     env: eval.ModelEnv = undefined,
     vm: general_ir.VmExec = .{},
-    var_cache: [var_cache_slots]VarCacheEntry = [_]VarCacheEntry{.{}} ** var_cache_slots,
+    var_cache: [var_cache_slots]VarCacheEntry = @splat(.{}),
     var_cache_epoch: u64 = 1,
     memo: []MemoEntry = &.{},
     memo_used: usize = 0,

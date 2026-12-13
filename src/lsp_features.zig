@@ -152,7 +152,7 @@ const SemEmit = struct {
         const dchar = if (dline == 0) ch - self.prev_char else ch;
         if (!self.first) try out.append(gpa, ',');
         self.first = false;
-        try out.print(gpa, "{d},{d},{d},{d},{d}", .{ dline, dchar, ulen, @intFromEnum(tt), mods });
+        try out.print(gpa, "{d},{d},{d},{d},{d}", .{ dline, dchar, ulen, @backingInt(tt), mods });
         self.prev_line = line;
         self.prev_char = ch;
     }
@@ -716,7 +716,7 @@ fn clamp_containing(full: ByteSpan, sel: ByteSpan, limit: u32) ByteSpan {
 }
 
 fn lsp_symbol_kind(kind: lsp_an.SymKind) u32 {
-    assert(@intFromEnum(kind) <= @intFromEnum(lsp_an.SymKind.cfg_section));
+    assert(@backingInt(kind) <= @backingInt(lsp_an.SymKind.cfg_section));
     assert(@sizeOf(lsp_an.SymKind) == 1);
     return switch (kind) {
         .module => 2,

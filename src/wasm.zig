@@ -10,7 +10,9 @@ const assert = std.debug.assert;
 
 pub const std_options_debug_io: std.Io = .failing;
 
-const allocator = if (builtin.cpu.arch == .wasm32) std.heap.wasm_allocator else if (builtin.is_test)
+const allocator = if (builtin.target.cpu.arch == .wasm32)
+    std.heap.wasm_allocator
+else if (builtin.is_test)
     std.testing.allocator
 else
     std.heap.page_allocator;
@@ -156,7 +158,7 @@ export fn wasm_check(
         return invalid("Unknown checker flags");
     }
     const cfg = if (cfg_len == 0) null else cfg_ptr.?[0..cfg_len];
-    const mode: types.TierMode = @enumFromInt(flags & flag_tier_mask);
+    const mode: types.TierMode = @fromBackingInt(@intCast(flags & flag_tier_mask));
     if ((mode == .force_bitpack or mode == .compare_tiers) and !pipeline.supports_bitpack) {
         return invalid("Bitpack tier is unsupported in this build; use auto or general");
     }

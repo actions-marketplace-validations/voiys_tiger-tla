@@ -27,7 +27,7 @@ const none = value.none;
 
 /// Files, processes and the environment exist only on a hosted target (not wasm/freestanding);
 /// elsewhere the IO operators are compiled out and fail when called.
-const hosted = builtin.os.tag != .freestanding and !builtin.cpu.arch.isWasm();
+const hosted = builtin.target.os.tag != .freestanding and !builtin.target.cpu.arch.isWasm();
 
 /// Bytes an IO operator reads from one file or one process stream.
 const io_bytes_max: usize = 64 << 20;
@@ -768,8 +768,8 @@ fn io_exec(
     );
     const code: i64 = switch (run.term) {
         .exited => |c| c,
-        .signal => |sig| 128 + @as(i64, @intFromEnum(sig)),
-        .stopped => |sig| 128 + @as(i64, @intFromEnum(sig)),
+        .signal => |sig| 128 + @as(i64, @backingInt(sig)),
+        .stopped => |sig| 128 + @as(i64, @backingInt(sig)),
         .unknown => |u| u,
     };
     return exec_record(p, code, run.stdout, run.stderr);

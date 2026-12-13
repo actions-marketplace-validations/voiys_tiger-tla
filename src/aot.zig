@@ -25,11 +25,11 @@ const Allocator = std.mem.Allocator;
 const Blake3 = std.crypto.hash.Blake3;
 
 /// Hosts where the engine can load native modules (`std.DynLib`) and spawn the C compiler.
-pub const supported: bool = builtin.cpu.arch != .wasm32 and
-    (builtin.cpu.arch == .x86_64 or builtin.cpu.arch == .aarch64) and
-    (builtin.os.tag == .linux or builtin.os.tag == .macos);
+pub const supported: bool = builtin.target.cpu.arch != .wasm32 and
+    (builtin.target.cpu.arch == .x86_64 or builtin.target.cpu.arch == .aarch64) and
+    (builtin.target.os.tag == .linux or builtin.target.os.tag == .macos);
 
-pub const lib_suffix: []const u8 = if (builtin.os.tag == .macos) ".dylib" else ".so";
+pub const lib_suffix: []const u8 = if (builtin.target.os.tag == .macos) ".dylib" else ".so";
 
 const workers_max: u32 = 256;
 const compile_timeout_s: i64 = 600;
@@ -493,10 +493,11 @@ const cflags_common = [_][]const u8{
     "-fno-asynchronous-unwind-tables",
     "-w",
 };
-const cflag_cpu: []const u8 = if (builtin.cpu.arch == .x86_64) "-march=native" else "-mcpu=native";
-const cflags_link: []const []const u8 = if (builtin.os.tag == .macos)
+const cflag_cpu: []const u8 =
+    if (builtin.target.cpu.arch == .x86_64) "-march=native" else "-mcpu=native";
+const cflags_link: []const []const u8 = if (builtin.target.os.tag == .macos)
     &.{ "-Wl,-undefined,error", "-lSystem" }
-else if (builtin.cpu.arch == .aarch64)
+else if (builtin.target.cpu.arch == .aarch64)
     &.{ "-mno-outline-atomics", "-Wl,--no-undefined" }
 else
     &.{"-Wl,--no-undefined"};
@@ -511,8 +512,10 @@ fn cache_key(cfg: Config, cc: *const Compiler, source: []const u8) [32]u8 {
     h.update("ttla-aot\x00");
     h.update(&abi);
     h.update(cfg.ttla_version);
-    h.update("\x00" ++ @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag) ++ "\x00");
-    h.update(builtin.cpu.model.name);
+    const tgt_tag = "\x00" ++ @tagName(builtin.target.cpu.arch) ++ "-" ++
+        @tagName(builtin.target.os.tag) ++ "\x00";
+    h.update(tgt_tag);
+    h.update(builtin.target.cpu.model.name);
     h.update(cc.path);
     var ident: [8 + 16]u8 = undefined;
     std.mem.writeInt(u64, ident[0..8], cc.size, .little);
@@ -529,7 +532,7 @@ fn cache_key(cfg: Config, cc: *const Compiler, source: []const u8) [32]u8 {
 
 fn process_id() u64 {
     assert(supported);
-    if (comptime builtin.os.tag == .linux) {
+    if (comptime builtin.target.os.tag == .linux) {
         const raw = std.os.linux.getpid();
         assert(raw > 0);
         return @intCast(raw);
@@ -1368,7 +1371,7 @@ test "aot: Tier 1 parity with the default engine on Commit, Philosophers, Queue,
 }
 
 test "aot: MCLamportMutex full state-space parity (724,274 distinct)" {
-    if (builtin.mode == .Debug) return error.SkipZigTest;
+    if (builtin.mode == .debug) return error.SkipZigTest;
     const io = testing.io;
     try skip_without_compiler(io);
     const base = "examples/tlaplus-examples/lamport_mutex/MCLamportMutex";

@@ -4165,7 +4165,7 @@ const ExtCompiler = struct {
             .gt => lo.* = @max(lo.*, v + 1),
             .ge => lo.* = @max(lo.*, v),
         }
-        assert(@intFromEnum(kind) <= 5);
+        assert(@backingInt(kind) <= 5);
     }
 
     fn split_branch(

@@ -1529,13 +1529,13 @@ const Compiler = struct {
 };
 
 fn invert_cc(cc: x64.Cc) x64.Cc {
-    const raw: u4 = @intFromEnum(cc);
+    const raw: u4 = @backingInt(cc);
     assert(raw != 0xA and raw != 0xB);
-    return @enumFromInt(raw ^ 1);
+    return @fromBackingInt(@intCast(raw ^ 1));
 }
 
 fn cmp_cc(cmp: ir.IntCmp) x64.Cc {
-    assert(@intFromEnum(cmp) <= @intFromEnum(ir.IntCmp.ge));
+    assert(@backingInt(cmp) <= @backingInt(ir.IntCmp.ge));
     return switch (cmp) {
         .eq => .e,
         .ne => .ne,
@@ -1547,13 +1547,13 @@ fn cmp_cc(cmp: ir.IntCmp) x64.Cc {
 }
 
 fn is_branch_op(op: GpuOp) bool {
-    const tag = @intFromEnum(op);
+    const tag = @backingInt(op);
     assert(tag < 128);
     return op == .jump_if_false or op == .jump_if_true or op == .guard_bail_if_false;
 }
 
 fn jump_target_of(op: GpuOp) ?u32 {
-    const tag = @intFromEnum(op);
+    const tag = @backingInt(op);
     assert(tag < 128);
     return switch (op) {
         .jump, .jump_if_false, .jump_if_true => |tgt| tgt,
@@ -1591,7 +1591,7 @@ fn scan_pred_flags(ops: []const GpuOp) PredFlags {
 }
 
 fn is_pure_guard_op(op: GpuOp) bool {
-    const tag = @intFromEnum(op);
+    const tag = @backingInt(op);
     assert(tag < 128);
     return switch (op) {
         .push,

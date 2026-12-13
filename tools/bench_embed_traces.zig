@@ -66,7 +66,7 @@ const RssStats = struct {
 };
 
 fn read_linux_rss(io: std.Io) RssStats {
-    if (comptime builtin.os.tag != .linux) return .{};
+    if (comptime builtin.target.os.tag != .linux) return .{};
     var buf: [4096]u8 = undefined;
     const f = std.Io.Dir.openFileAbsolute(io, "/proc/self/status", .{}) catch return .{};
     defer f.close(io);

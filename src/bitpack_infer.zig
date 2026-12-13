@@ -6149,8 +6149,8 @@ noinline fn Compiler(comptime Word: type) type {
             elem_block: [ir.max_col_elems]u8 = undefined,
             count: u8 = 0,
             block_count: u8 = 0,
-            block_start: [ir.max_col_blocks]u8 = .{0} ** ir.max_col_blocks,
-            block_len: [ir.max_col_blocks]u8 = .{0} ** ir.max_col_blocks,
+            block_start: [ir.max_col_blocks]u8 = @splat(0),
+            block_len: [ir.max_col_blocks]u8 = @splat(0),
             gens: [ir.max_col_elems]SymPerm = undefined,
             group_order: u64 = 1,
 
@@ -8187,9 +8187,9 @@ pub const PackedStates = struct {
 
 /// Nonzero on-disk tag of `kind` (zero marks a non-packed cache entry).
 pub fn packed_tag(kind: ir.WordKind) u8 {
-    const tag: u8 = @as(u8, @intFromEnum(kind)) + 1;
+    const tag: u8 = @as(u8, @backingInt(kind)) + 1;
     assert(tag >= 1);
-    assert(tag - 1 <= @intFromEnum(ir.WordKind.w512));
+    assert(tag - 1 <= @backingInt(ir.WordKind.w512));
     return tag;
 }
 
@@ -8198,8 +8198,8 @@ pub fn packed_view(tag: u8, bytes: []u8, count: u32, digest: [32]u8) ?PackedStat
     assert(bytes.len <= std.math.maxInt(u32) * @as(usize, 64));
     assert(digest.len == 32);
     if (tag == 0) return null;
-    if (tag - 1 > @intFromEnum(ir.WordKind.w512)) return null;
-    const kind: ir.WordKind = @enumFromInt(tag - 1);
+    if (tag - 1 > @backingInt(ir.WordKind.w512)) return null;
+    const kind: ir.WordKind = @fromBackingInt(@intCast(tag - 1));
     if (bytes.len != @as(usize, count) * word_size(kind)) return null;
     return .{ .kind = kind, .bytes = bytes, .count = count, .digest = digest };
 }
@@ -8260,7 +8260,7 @@ fn digest_items(h: *std.crypto.hash.Blake3, pool: *value.ValuePool, ids: []const
 
 fn digest_scalar(h: *std.crypto.hash.Blake3, pool: *value.ValuePool, sc: Scalar) Error!void {
     assert(pool.consistent());
-    digest_int(h, @intFromEnum(std.meta.activeTag(sc)));
+    digest_int(h, @backingInt(std.meta.activeTag(sc)));
     switch (sc) {
         .boolean => {},
         .integer => |r| {
@@ -8284,7 +8284,7 @@ fn layout_digest(env: *eval.ModelEnv, layout: StateLayout) Error![32]u8 {
         h.update(env.name_text(env.vars.items[idx]));
         digest_int(&h, v.offset);
         digest_int(&h, v.width);
-        digest_int(&h, @intFromEnum(std.meta.activeTag(v.domain)));
+        digest_int(&h, @backingInt(std.meta.activeTag(v.domain)));
         switch (v.domain) {
             .boolean => {},
             .integer => |r| {
@@ -8406,7 +8406,7 @@ fn run_recheck_tasks(
     assert(active.len > 0 and active.len <= model.invariants.len);
     var verdict: std.atomic.Value(u8) = .init(Task.verdict_ok);
     var tasks: [bfs.workers_max]Task = undefined;
-    var threads: [bfs.workers_max]?std.Thread = .{null} ** bfs.workers_max;
+    var threads: [bfs.workers_max]?std.Thread = @splat(null);
     const per = (cached.count + workers - 1) / workers;
     const memo_len = masks.len * recheck_memo_slots;
     // Allocate every worker's memo table before spawning any thread so an OOM can never
@@ -9138,7 +9138,7 @@ fn check_plan(
     if (mixed) {
         try testing.expect(plan.bit_rules.len > 0 and plan.delta_rules.len > 0);
         const Folded = enum { Pick, Hunger };
-        var seen = std.EnumSet(Folded).initEmpty();
+        var seen: std.EnumSet(Folded) = .empty;
         for (plan.bit_rules.action_ids[0..plan.bit_rules.len]) |aid| {
             const name = ctx.env.name_text(ctx.env.actions.items[aid].name);
             if (std.meta.stringToEnum(Folded, name)) |folded| seen.insert(folded);

@@ -22,8 +22,8 @@ const LoopFrame = general_ir.LoopFrame;
 const ChoicePoint = general_ir.ChoicePoint;
 const JitCtx = rt.JitCtx;
 
-pub const supported: bool = builtin.cpu.arch == .aarch64 and
-    (builtin.os.tag == .macos or builtin.os.tag == .linux);
+pub const supported: bool = builtin.target.cpu.arch == .aarch64 and
+    (builtin.target.os.tag == .macos or builtin.target.os.tag == .linux);
 pub const exec_run = rt.exec_run;
 const page_size: usize = rt.page_size;
 const invalid_pc: u32 = rt.invalid_pc;
@@ -35,14 +35,14 @@ const small_int_count: u32 = 2049;
 const small_int_zero: u32 = small_int_base + 1024;
 const domain_loop_flag: u8 = 0x80;
 
-const tag_str_v: u8 = @intFromEnum(value.Tag.str_v);
-const tag_model_v: u8 = @intFromEnum(value.Tag.model_v);
-const tag_tuple: u8 = @intFromEnum(value.Tag.tuple);
-const tag_record: u8 = @intFromEnum(value.Tag.record);
-const tag_fcn: u8 = @intFromEnum(value.Tag.fcn);
-const tag_set_enum: u8 = @intFromEnum(value.Tag.set_enum);
-const tag_interval: u8 = @intFromEnum(value.Tag.interval);
-const tag_any_set: u8 = @intFromEnum(value.Tag.any_set);
+const tag_str_v: u8 = @backingInt(value.Tag.str_v);
+const tag_model_v: u8 = @backingInt(value.Tag.model_v);
+const tag_tuple: u8 = @backingInt(value.Tag.tuple);
+const tag_record: u8 = @backingInt(value.Tag.record);
+const tag_fcn: u8 = @backingInt(value.Tag.fcn);
+const tag_set_enum: u8 = @backingInt(value.Tag.set_enum);
+const tag_interval: u8 = @backingInt(value.Tag.interval);
+const tag_any_set: u8 = @backingInt(value.Tag.any_set);
 
 comptime {
     if (supported) {
@@ -54,7 +54,7 @@ comptime {
         assert(@sizeOf(packed_row.RecBitSlot) == 16);
         assert(tag_tuple + 1 == tag_record and tag_record + 1 == tag_fcn);
         for (std.meta.tags(value.Tag)) |t| {
-            const u = @intFromEnum(t);
+            const u = @backingInt(t);
             const in_range = u >= tag_set_enum and u <= tag_any_set;
             assert(in_range == value.ValuePool.is_set_tag(t));
         }
@@ -214,7 +214,7 @@ const r_tos0: a64.Reg = .x14;
 const r_tos1: a64.Reg = .x15;
 
 // macOS Apple Silicon W^X / icache APIs (always available via libSystem on darwin).
-const darwin_jit = if (builtin.os.tag == .macos) struct {
+const darwin_jit = if (builtin.target.os.tag == .macos) struct {
     extern "c" fn pthread_jit_write_protect_np(enabled: c_int) void;
     extern "c" fn sys_icache_invalidate(start: *anyopaque, len: usize) void;
 } else struct {};
@@ -318,7 +318,7 @@ fn alloc_exec_mem(bytes: []const u8) ?struct { ptr: [*]align(page_size) u8, len:
     assert(bytes.len > 0);
     assert(page_size >= 4096);
     const map_len = std.mem.alignForward(usize, bytes.len, std.heap.pageSize());
-    if (comptime builtin.os.tag == .macos) {
+    if (comptime builtin.target.os.tag == .macos) {
         const raw = std.c.mmap(
             null,
             map_len,
@@ -334,7 +334,7 @@ fn alloc_exec_mem(bytes: []const u8) ?struct { ptr: [*]align(page_size) u8, len:
         darwin_jit.pthread_jit_write_protect_np(1);
         darwin_jit.sys_icache_invalidate(@ptrCast(ptr), bytes.len);
         return .{ .ptr = ptr, .len = map_len };
-    } else if (comptime builtin.os.tag == .linux and builtin.cpu.arch == .aarch64) {
+    } else if (comptime builtin.target.os.tag == .linux and builtin.target.cpu.arch == .aarch64) {
         const raw = std.os.linux.mmap(
             null,
             map_len,
@@ -359,8 +359,8 @@ fn alloc_exec_mem(bytes: []const u8) ?struct { ptr: [*]align(page_size) u8, len:
 
 fn flush_icache_linux_a64(start: usize, end: usize) void {
     assert(start < end);
-    assert(builtin.cpu.arch == .aarch64);
-    if (comptime builtin.cpu.arch == .aarch64) {
+    assert(builtin.target.cpu.arch == .aarch64);
+    if (comptime builtin.target.cpu.arch == .aarch64) {
         const ctr = asm volatile ("mrs %[c], ctr_el0"
             : [c] "=r" (-> u64),
         );
@@ -387,9 +387,9 @@ fn flush_icache_linux_a64(start: usize, end: usize) void {
 
 fn free_exec_mem(ptr: [*]align(page_size) u8, len: usize) void {
     assert(len > 0 and len % page_size == 0);
-    if (comptime builtin.os.tag == .macos) {
+    if (comptime builtin.target.os.tag == .macos) {
         _ = std.c.munmap(@ptrCast(ptr), len);
-    } else if (comptime builtin.os.tag == .linux) {
+    } else if (comptime builtin.target.os.tag == .linux) {
         _ = std.os.linux.munmap(ptr, len);
     }
 }
@@ -535,7 +535,7 @@ const JitCompiler = struct {
     unit_len: u32 = 0,
     cur_ev: u16 = invalid_u16,
     cur_ev_child: u16 = invalid_u16,
-    cur_ev_nodes: [4]u16 = .{invalid_u16} ** 4,
+    cur_ev_nodes: [4]u16 = @splat(invalid_u16),
     rel_offs: std.ArrayList(u32) = .empty,
     jumps: std.ArrayList(JumpPatch) = .empty,
     colds: std.ArrayList(ColdStub) = .empty,
@@ -1409,7 +1409,7 @@ const JitCompiler = struct {
     }
 
     fn op_push_delta(op: Op) i32 {
-        assert(@intFromEnum(op) < 255);
+        assert(@backingInt(op) < 255);
         assert(@sizeOf(Op) == 1);
         return switch (op) {
             .load_const,
@@ -1515,7 +1515,7 @@ const JitCompiler = struct {
         self.unit_len = u.len;
         self.cur_ev = invalid_u16;
         self.cur_ev_child = invalid_u16;
-        self.cur_ev_nodes = .{invalid_u16} ** 4;
+        self.cur_ev_nodes = @splat(invalid_u16);
         self.rel_offs.clearRetainingCapacity();
         self.jumps.clearRetainingCapacity();
         self.colds.clearRetainingCapacity();
@@ -1531,7 +1531,7 @@ const JitCompiler = struct {
             if (self.is_target.items[rel] != 0) {
                 try self.flush_tos();
                 self.cur_ev_child = invalid_u16;
-                self.cur_ev_nodes = .{invalid_u16} ** 4;
+                self.cur_ev_nodes = @splat(invalid_u16);
             }
             const hw = self.block_hw.items[rel];
             if (hw > 0) try self.flush_tos();
@@ -1703,7 +1703,7 @@ const JitCompiler = struct {
         const j2 = try self.a.b_cond_placeholder(.cs);
         try self.tos_replace_1(.x2);
         const res_pos = self.a.pos();
-        const op_u32: u32 = @intFromEnum(if (is_add) Op.add else Op.sub);
+        const op_u32: u32 = @backingInt(if (is_add) Op.add else Op.sub);
         for ([_]u32{ j1, j2 }) |jp| {
             try self.push_cold(.{
                 .kind = .fused_add_const_slow,
@@ -1789,7 +1789,7 @@ const JitCompiler = struct {
         try self.emit_branch_outcome(br, br.op == .jmp_true, cmp_abs + 1, cmp_rel + 1);
         self.a.patch_b(j_end);
         const br_flag: u32 = @intFromBool(br.op == .jmp_true);
-        const packed_aux: u64 = (@as(u64, c_vid) << 32) | @intFromEnum(cmp_op);
+        const packed_aux: u64 = (@as(u64, c_vid) << 32) | @backingInt(cmp_op);
         try self.push_cold(.{
             .kind = .fused_cmp_const_slow,
             .patch_pos = j1,
@@ -1845,7 +1845,7 @@ const JitCompiler = struct {
                 .abs_pc = cmp_abs,
                 .rel_pc = cmp_rel,
                 .resume_pos = fall_pos,
-                .aux = @intFromEnum(cmp_op),
+                .aux = @backingInt(cmp_op),
                 .aux2 = take_pos,
                 .aux3 = br_flag,
                 .tos_in = tos_in,
@@ -1876,7 +1876,7 @@ const JitCompiler = struct {
         }
         try self.emit_resolve_entry_x8_ids_x9();
         try self.a.ldrb_u(.x2, .x8, entry_off_tag);
-        try self.a.cmp_ri32(.x2, @intFromEnum(ce.tag));
+        try self.a.cmp_ri32(.x2, @backingInt(ce.tag));
         slow_j[0] = try self.a.b_cond_placeholder(.ne);
         if (ce.tag == .tuple and ce.n == 0) {
             try self.a.ldr_u32(.x2, .x8, entry_off_n);
@@ -2600,7 +2600,7 @@ const JitCompiler = struct {
         assert(self.exit_epilogue_pos > 0);
         try self.flush_tos();
         try self.a.mov_rr64(.x0, r_ctx);
-        try self.a.mov_ri32(.x1, @intFromEnum(op));
+        try self.a.mov_ri32(.x1, @backingInt(op));
         try self.a.ldr_u32(.x2, r_sp, -8);
         try self.a.ldr_u32(.x3, r_sp, -4);
         try self.a.call_abs(@intFromPtr(&rt.jit_op_arith_slow));
@@ -2659,7 +2659,7 @@ const JitCompiler = struct {
             => {
                 self.cur_ev = invalid_u16;
                 self.cur_ev_child = invalid_u16;
-                self.cur_ev_nodes = .{invalid_u16} ** 4;
+                self.cur_ev_nodes = @splat(invalid_u16);
             },
             else => {},
         }
@@ -2748,14 +2748,14 @@ const JitCompiler = struct {
             .set_cup, .set_cap, .set_diff, .seq_cat, .fcn_single, .fcn_combine, .fcn_set => {
                 return self.emit_tier_a_u32_stack(
                     @intFromPtr(&rt.jit_op_binary_stdlib),
-                    @as(u32, @intFromEnum(inst.op)) | (@as(u32, inst.flags) << 8),
+                    @as(u32, @backingInt(inst.op)) | (@as(u32, inst.flags) << 8),
                     abs_pc,
                 );
             },
             .powerset, .big_union, .domain => {
                 return self.emit_tier_a_u32_stack(
                     @intFromPtr(&rt.jit_op_unary_val),
-                    @intFromEnum(inst.op),
+                    @backingInt(inst.op),
                     abs_pc,
                 );
             },
@@ -4038,7 +4038,7 @@ const JitCompiler = struct {
         }
         try self.tos_replace_2_with_1(.x0);
         const res_pos = self.a.pos();
-        const op_aux: u64 = @intFromEnum(inst.op);
+        const op_aux: u64 = @backingInt(inst.op);
         for ([_]?u32{ j1, j2, j3 }) |mj| {
             const jp = mj orelse continue;
             try self.push_cold(.{
@@ -4729,7 +4729,7 @@ const JitCompiler = struct {
     ) error{OutOfMemory}!void {
         assert(abs_pc < self.code.len and rel < self.unit_len);
         assert(self.unit_base + rel == abs_pc);
-        const fn_id: stdlib.Fn = @enumFromInt(inst.a);
+        const fn_id: stdlib.Fn = @fromBackingInt(@intCast(inst.a));
         if (inst.b != 1 or (fn_id != .len and fn_id != .head and fn_id != .cardinality)) {
             return self.emit_tier_a_inst_stack(@intFromPtr(&rt.jit_op_stack_misc), inst, abs_pc);
         }
@@ -4802,7 +4802,7 @@ const JitCompiler = struct {
             .except_var_begin => if (inst.flags != 0) {
                 self.cur_ev = invalid_u16;
                 self.cur_ev_child = invalid_u16;
-                self.cur_ev_nodes = .{invalid_u16} ** 4;
+                self.cur_ev_nodes = @splat(invalid_u16);
                 try self.emit_tier_b_direct(@intFromPtr(&rt.jit_op_except), abs_pc);
             } else try self.emit_ev_begin(sc, inst.a, abs_pc, rel),
             .except_var_slot => try self.emit_ev_slot(inst, abs_pc, rel),
@@ -4826,7 +4826,7 @@ const JitCompiler = struct {
         assert(abs_pc < self.code.len and rel < self.unit_len);
         assert(self.tos_depth == 0);
         self.cur_ev_child = invalid_u16;
-        self.cur_ev_nodes = .{invalid_u16} ** 4;
+        self.cur_ev_nodes = @splat(invalid_u16);
         if (vi >= sc.n_vars or vi >= 64) {
             self.cur_ev = invalid_u16;
             return self.emit_tier_b_direct(@intFromPtr(&rt.jit_op_except), abs_pc);
@@ -5189,7 +5189,7 @@ const JitCompiler = struct {
         assert(self.tos_depth == 0);
         self.cur_ev = invalid_u16;
         self.cur_ev_child = invalid_u16;
-        self.cur_ev_nodes = .{invalid_u16} ** 4;
+        self.cur_ev_nodes = @splat(invalid_u16);
         if (vi >= 64 or vi >= sc.n_vars) {
             return self.emit_tier_b_direct(@intFromPtr(&rt.jit_op_except), abs_pc);
         }

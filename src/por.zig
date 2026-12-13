@@ -169,7 +169,7 @@ const SlotTable = struct {
     total_slots: u16,
     extra_count: u16 = 0,
     extra_keys: [max_por_slots]KeySlot = undefined,
-    var_all_mask: [max_por_vars]u128 = .{0} ** max_por_vars,
+    var_all_mask: [max_por_vars]u128 = @splat(0),
 
     fn init(n_vars: u32) SlotTable {
         assert(n_vars >= 1 and n_vars <= max_por_vars);
@@ -271,7 +271,7 @@ const VarDomain = struct {
     keys: ValueId = none,
 };
 
-const empty_var_domains: [max_por_vars]VarDomain = .{VarDomain{}} ** max_por_vars;
+const empty_var_domains: [max_por_vars]VarDomain = @splat(VarDomain{});
 
 const Analyzer = struct {
     env: *ModelEnv,
@@ -1166,7 +1166,7 @@ const Analyzer = struct {
         assert(body != invalid);
         assert(env < self.env.cells.items.len);
         const nms = self.env.str_ids(b.names);
-        var doms_buf: [32]ValueId = .{none} ** 32;
+        var doms_buf: [32]ValueId = @splat(none);
         if (nms.len <= doms_buf.len) {
             const bdom = self.bound_dom_for_node(b, env, &.{});
             @memset(doms_buf[0..nms.len], bdom);
@@ -1710,7 +1710,7 @@ fn infer_init_domains(env: *ModelEnv) [max_por_vars]VarDomain {
     assert(env.frozen);
     assert(env.var_count() <= max_por_vars);
     var doms = empty_var_domains;
-    var conflicted: [max_por_vars]bool = .{false} ** max_por_vars;
+    var conflicted: [max_por_vars]bool = @splat(false);
     var work: [128]struct { node: NodeId, env: u32, depth: u8 } = undefined;
     var wsp: usize = 0;
     for (env.init_preds.items) |ip| {
@@ -2188,7 +2188,7 @@ fn build_components(
     assert(n >= 2 and n <= max_por_actions);
     assert(slot_count >= 1 and slot_count <= max_por_slots);
     var parent: [max_por_actions]u16 = undefined;
-    var rank: [max_por_actions]u8 = .{0} ** max_por_actions;
+    var rank: [max_por_actions]u8 = @splat(0);
     for (0..n) |i| parent[i] = @intCast(i);
     for (0..n) |i| {
         var j = i + 1;
@@ -2198,10 +2198,10 @@ fn build_components(
             }
         }
     }
-    var root_to_comp: [max_por_actions]u16 = .{invalid_u16} ** max_por_actions;
-    var comp_counts: [max_por_actions]u16 = .{0} ** max_por_actions;
-    var comp_writes: [max_por_actions]u128 = .{0} ** max_por_actions;
-    var comp_closed: [max_por_actions]bool = .{true} ** max_por_actions;
+    var root_to_comp: [max_por_actions]u16 = @splat(invalid_u16);
+    var comp_counts: [max_por_actions]u16 = @splat(0);
+    var comp_writes: [max_por_actions]u128 = @splat(0);
+    var comp_closed: [max_por_actions]bool = @splat(true);
     var num_comps: u16 = 0;
     for (0..n) |i| {
         const r = uf_find(&parent, @intCast(i));

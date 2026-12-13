@@ -23,7 +23,7 @@ const intern = @import("intern.zig");
 pub inline fn truncate_list(list: anytype, new_len: usize) void {
     assert(new_len <= list.items.len);
     assert(list.items.len <= list.capacity);
-    if (builtin.mode == .Debug) {
+    if (builtin.mode == .debug) {
         list.shrinkRetainingCapacity(new_len);
     } else {
         list.items.len = new_len;
@@ -283,7 +283,7 @@ const tok_text = [_][]const u8{
 };
 
 comptime {
-    assert(tok_text.len == @typeInfo(Tok).@"enum".fields.len);
+    assert(tok_text.len == @typeInfo(Tok).@"enum".field_names.len);
 }
 
 const FmtKind = enum(u32) { val, tok, field, int };
@@ -366,8 +366,8 @@ pub noinline fn EpochMap(comptime K: type, comptime V: type) type {
             switch (@typeInfo(K)) {
                 .int => h = @as(u64, @intCast(key)),
                 .@"struct" => |st| {
-                    inline for (st.fields) |fld| {
-                        const fv: u64 = @intCast(@field(key, fld.name));
+                    inline for (st.field_names) |fname| {
+                        const fv: u64 = @intCast(@field(key, fname));
                         h = (h ^ fv) *% 0xBF58_476D_1CE4_E5B9;
                         h ^= h >> 27;
                     }
@@ -1032,8 +1032,8 @@ pub const ValuePool = struct {
     scratch_rewind_depth: u32 = 0,
     scratch_mark_entries: u32 = 0,
     /// Reusable scratch buffers for packed-row materialization (avoids per-call stack `memset`).
-    mat_vals: [256]ValueId = .{none} ** 256,
-    mat_bitset: [512]ValueId = .{none} ** 512,
+    mat_vals: [256]ValueId = @splat(none),
+    mat_bitset: [512]ValueId = @splat(none),
 
     pub fn init_in_place(
         target: *ValuePool,
@@ -1648,7 +1648,7 @@ pub const ValuePool = struct {
 
     fn alloc(self: *ValuePool, where: Where, e: Entry, kids: []const u32) Error!ValueId {
         assert(self.shared_perm == null or where == .scratch);
-        const ar = &self.arenas[@intFromEnum(where)];
+        const ar = &self.arenas[@backingInt(where)];
         if (kids.len > 0 and ar.ids.items.len + kids.len > ar.ids.capacity) {
             assert(!self.aliases_pool(kids));
         }
@@ -2093,7 +2093,7 @@ pub const ValuePool = struct {
         assert(self.shared_perm == null or where == .scratch);
         const total = a_slice.len + b_slice.len;
         assert(total == kid_slots(e));
-        const ar = &self.arenas[@intFromEnum(where)];
+        const ar = &self.arenas[@backingInt(where)];
         if (total > 0 and ar.ids.items.len + total > ar.ids.capacity) {
             assert(!self.aliases_pool(a_slice));
             assert(!self.aliases_pool(b_slice));
@@ -4017,13 +4017,13 @@ pub const ValuePool = struct {
         if (self.task_done(task, id)) return;
         const base = self.ens_stack.items.len;
         defer truncate_list(&self.ens_stack, base);
-        try self.ens_stack.append(self.gpa, @intFromEnum(task));
+        try self.ens_stack.append(self.gpa, @backingInt(task));
         try self.ens_stack.append(self.gpa, id);
         var steps: u64 = 0;
         while (self.ens_stack.items.len > base) : (steps += 1) {
             assert(steps < std.math.maxInt(u64));
             const len = self.ens_stack.items.len;
-            const t: Task = @enumFromInt(self.ens_stack.items[len - 2]);
+            const t: Task = @fromBackingInt(@intCast(self.ens_stack.items[len - 2]));
             const x = self.ens_stack.items[len - 1];
             if (self.task_done(t, x)) {
                 truncate_list(&self.ens_stack, len - 2);
@@ -4053,7 +4053,7 @@ pub const ValuePool = struct {
         assert(id != none);
         assert(self.ens_stack.items.len % 2 == 0);
         if (self.task_done(t, id)) return;
-        try self.ens_stack.append(self.gpa, @intFromEnum(t));
+        try self.ens_stack.append(self.gpa, @backingInt(t));
         try self.ens_stack.append(self.gpa, id);
         count.* += 1;
     }
@@ -4774,7 +4774,7 @@ pub const ValuePool = struct {
     // ---------------------------------------------------------------- materialization
 
     fn where_of(self: *const ValuePool, id: ValueId) Where {
-        comptime assert(@intFromEnum(Where.scratch) == 1);
+        comptime assert(@backingInt(Where.scratch) == 1);
         assert(id != none);
         if (self.shared_perm != null) return .scratch;
         return if (is_scratch(id)) .scratch else .perm;
@@ -5638,8 +5638,8 @@ pub const ValuePool = struct {
         const ea = self.get(a);
         const eb = self.get(b);
         if (is_inf(ea.tag) and is_inf(eb.tag)) return std.math.order(
-            @intFromEnum(ea.tag),
-            @intFromEnum(eb.tag),
+            @backingInt(ea.tag),
+            @backingInt(eb.tag),
         );
         if (ea.tag == .seq_set and eb.tag == .seq_set) {
             try self.cmp_stack.append(self.gpa, ea.a);
@@ -5650,8 +5650,8 @@ pub const ValuePool = struct {
         if (!self.enumerable(b) and !is_user_set(eb.tag)) return self.not_enumerable(b);
         if (is_user_set(ea.tag) or is_user_set(eb.tag)) {
             if (is_user_set(ea.tag) and is_user_set(eb.tag)) return std.math.order(
-                @intFromEnum(ea.tag),
-                @intFromEnum(eb.tag),
+                @backingInt(ea.tag),
+                @backingInt(eb.tag),
             );
             const u = if (is_user_set(ea.tag)) a else b;
             const o = if (is_user_set(ea.tag)) b else a;
@@ -6425,7 +6425,7 @@ pub const ValuePool = struct {
         }
         while (self.mem_stack.items.len > base) {
             const len = self.mem_stack.items.len;
-            const kind: Mem = @enumFromInt(self.mem_stack.items[len - 4]);
+            const kind: Mem = @fromBackingInt(@intCast(self.mem_stack.items[len - 4]));
             const s = self.mem_stack.items[len - 3];
             const v = self.mem_stack.items[len - 2];
             truncate_list(&self.mem_stack, len - 4);
@@ -6450,7 +6450,7 @@ pub const ValuePool = struct {
 
     fn mem_push(self: *ValuePool, kind: Mem, s: u32, v: u32, extra: u32) Error!void {
         assert(self.mem_stack.items.len % 4 == 0);
-        try self.mem_stack.appendSlice(self.gpa, &.{ @intFromEnum(kind), s, v, extra });
+        try self.mem_stack.appendSlice(self.gpa, &.{ @backingInt(kind), s, v, extra });
         assert(self.mem_stack.items.len % 4 == 0);
     }
 
@@ -6476,7 +6476,7 @@ pub const ValuePool = struct {
         assert((self.mem_stack.items.len - base) % 4 == 0);
         while (self.mem_stack.items.len > base) {
             const len = self.mem_stack.items.len;
-            const kind: Mem = @enumFromInt(self.mem_stack.items[len - 4]);
+            const kind: Mem = @fromBackingInt(@intCast(self.mem_stack.items[len - 4]));
             const s = self.mem_stack.items[len - 3];
             const v = self.mem_stack.items[len - 2];
             const extra = self.mem_stack.items[len - 1];
@@ -7668,14 +7668,14 @@ pub const ValuePool = struct {
     fn fmt_push(self: *ValuePool, kind: FmtKind, payload: u32) Error!void {
         assert(self.consistent());
         assert(self.fmt_stack.items.len % 2 == 0);
-        try self.fmt_stack.append(self.gpa, @intFromEnum(kind));
+        try self.fmt_stack.append(self.gpa, @backingInt(kind));
         try self.fmt_stack.append(self.gpa, payload);
     }
 
     fn fmt_tok(self: *ValuePool, t: Tok) Error!void {
-        comptime assert(@typeInfo(Tok).@"enum".fields.len == tok_text.len);
+        comptime assert(@typeInfo(Tok).@"enum".field_names.len == tok_text.len);
         assert(self.consistent());
-        return self.fmt_push(.tok, @intFromEnum(t));
+        return self.fmt_push(.tok, @backingInt(t));
     }
 
     /// Appends `v` in TLC's print format. Lazy sets print in their lazy form; a derived set
@@ -7687,7 +7687,7 @@ pub const ValuePool = struct {
         try self.fmt_push(.val, v);
         while (self.fmt_stack.items.len > base) {
             const len = self.fmt_stack.items.len;
-            const kind: FmtKind = @enumFromInt(self.fmt_stack.items[len - 2]);
+            const kind: FmtKind = @fromBackingInt(@intCast(self.fmt_stack.items[len - 2]));
             const p = self.fmt_stack.items[len - 1];
             truncate_list(&self.fmt_stack, len - 2);
             switch (kind) {
@@ -8499,7 +8499,7 @@ pub const ValuePool = struct {
     fn struct_hash(self: *const ValuePool, e: Entry, kids: []const u32) u64 {
         assert(self.consistent());
         assert(self.buckets.items.len > 0);
-        var h = mix_add(hash_seed, @intFromEnum(e.tag));
+        var h = mix_add(hash_seed, @backingInt(e.tag));
         h = mix_add(h, e.n);
         if (!has_kids(e.tag)) h = mix_add(h, e.a);
         h = mix_add(h, e.b);

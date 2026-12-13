@@ -97,14 +97,16 @@ pub fn parse_module_imports(
     return root;
 }
 
+const store_field_names = @typeInfo(ast.AstStore).@"struct".field_names;
+
 pub const StoreCheckpoint = struct {
-    lengths: [std.meta.fields(ast.AstStore).len]u32,
+    lengths: [store_field_names.len]u32,
 
     pub fn init(store: *const ast.AstStore) StoreCheckpoint {
         assert(store.nodes.items.len == store.locs.items.len);
         var checkpoint: StoreCheckpoint = undefined;
-        inline for (std.meta.fields(ast.AstStore), 0..) |field, index| {
-            const len = @field(store, field.name).items.len;
+        inline for (store_field_names, 0..) |name, index| {
+            const len = @field(store, name).items.len;
             assert(len < none);
             checkpoint.lengths[index] = @intCast(len);
         }
@@ -113,8 +115,8 @@ pub const StoreCheckpoint = struct {
 
     pub fn restore(self: *const StoreCheckpoint, store: *ast.AstStore) void {
         assert(store.nodes.items.len == store.locs.items.len);
-        inline for (std.meta.fields(ast.AstStore), 0..) |field, index| {
-            const list = &@field(store, field.name);
+        inline for (store_field_names, 0..) |name, index| {
+            const list = &@field(store, name);
             assert(list.items.len >= self.lengths[index]);
             list.shrinkRetainingCapacity(self.lengths[index]);
         }

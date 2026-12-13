@@ -15,7 +15,7 @@ const ValuePool = value.ValuePool;
 const ValueId = value.ValueId;
 const none = value.none;
 
-pub const is_wasm = builtin.os.tag == .freestanding;
+pub const is_wasm = builtin.target.os.tag == .freestanding;
 
 pub const file_magic: [8]u8 = "TGRD0001".*;
 pub const file_header_len: usize = 16;
@@ -194,23 +194,23 @@ fn chunk_checksum(chunk_index: u32, payload: []const u8) u64 {
 }
 
 fn format_file_header(kind: FileKind) [file_header_len]u8 {
-    assert(@intFromEnum(kind) >= 1);
+    assert(@backingInt(kind) >= 1);
     var hdr: [file_header_len]u8 = undefined;
     @memcpy(hdr[0..8], &file_magic);
-    std.mem.writeInt(u32, hdr[8..12], @intFromEnum(kind), .little);
+    std.mem.writeInt(u32, hdr[8..12], @backingInt(kind), .little);
     std.mem.writeInt(u32, hdr[12..16], 0, .little);
     assert(std.mem.eql(u8, hdr[0..8], &file_magic));
     return hdr;
 }
 
 fn parse_file_header(bytes: []const u8, expected_kind: FileKind) StoreError!void {
-    assert(@intFromEnum(expected_kind) >= 1);
+    assert(@backingInt(expected_kind) >= 1);
     if (bytes.len < file_header_len) return error.TruncatedStream;
     if (!std.mem.eql(u8, bytes[0..8], &file_magic)) return error.BadMagic;
     const kind = std.mem.readInt(u32, bytes[8..12], .little);
     const flags = std.mem.readInt(u32, bytes[12..16], .little);
-    if (kind != @intFromEnum(expected_kind) or flags != 0) return error.BadMagic;
-    assert(kind == @intFromEnum(expected_kind));
+    if (kind != @backingInt(expected_kind) or flags != 0) return error.BadMagic;
+    assert(kind == @backingInt(expected_kind));
 }
 
 fn format_chunk_header(payload_len: u32, chunk_index: u32, checksum: u64) [chunk_header_len]u8 {
@@ -230,7 +230,7 @@ pub fn encode_chunks(
     payload: []const u8,
     out: *std.ArrayList(u8),
 ) error{OutOfMemory}!void {
-    assert(@intFromEnum(kind) >= 1);
+    assert(@backingInt(kind) >= 1);
     assert(out.items.len == 0);
     const hdr = format_file_header(kind);
     try out.appendSlice(gpa, &hdr);
@@ -256,7 +256,7 @@ pub fn decode_chunks(
     framed: []const u8,
     out: *std.ArrayList(u8),
 ) StoreError!void {
-    assert(@intFromEnum(kind) >= 1);
+    assert(@backingInt(kind) >= 1);
     try parse_file_header(framed, kind);
     var pos: usize = file_header_len;
     var expected_idx: u32 = 0;
@@ -365,32 +365,32 @@ fn encode_one(
     const e = pool.get(w.id);
     switch (e.tag) {
         .int_v => {
-            try put_u8(gpa, out, @intFromEnum(ValTag.int_v));
+            try put_u8(gpa, out, @backingInt(ValTag.int_v));
             try put_i64(gpa, out, e.i);
         },
         .bool_v => {
-            try put_u8(gpa, out, @intFromEnum(ValTag.bool_v));
+            try put_u8(gpa, out, @backingInt(ValTag.bool_v));
             try put_u8(gpa, out, @intFromBool(e.i != 0));
         },
         .str_v => {
-            try put_u8(gpa, out, @intFromEnum(ValTag.str_v));
+            try put_u8(gpa, out, @backingInt(ValTag.str_v));
             try put_bytes(gpa, out, pool.strings.get(e.a));
         },
         .model_v => {
-            try put_u8(gpa, out, @intFromEnum(ValTag.model_v));
+            try put_u8(gpa, out, @backingInt(ValTag.model_v));
             try put_u8(gpa, out, @intFromBool(e.b != 0));
             try put_bytes(gpa, out, pool.strings.get(e.a));
         },
         .interval => {
-            try put_u8(gpa, out, @intFromEnum(ValTag.interval));
+            try put_u8(gpa, out, @backingInt(ValTag.interval));
             try put_i64(gpa, out, e.i);
             try put_i64(gpa, out, pool.interval_hi(w.id));
         },
-        .inf_nat => try put_u8(gpa, out, @intFromEnum(ValTag.inf_nat)),
-        .inf_int => try put_u8(gpa, out, @intFromEnum(ValTag.inf_int)),
-        .inf_real => try put_u8(gpa, out, @intFromEnum(ValTag.inf_real)),
-        .inf_string => try put_u8(gpa, out, @intFromEnum(ValTag.inf_string)),
-        .any_set => try put_u8(gpa, out, @intFromEnum(ValTag.any_set)),
+        .inf_nat => try put_u8(gpa, out, @backingInt(ValTag.inf_nat)),
+        .inf_int => try put_u8(gpa, out, @backingInt(ValTag.inf_int)),
+        .inf_real => try put_u8(gpa, out, @backingInt(ValTag.inf_real)),
+        .inf_string => try put_u8(gpa, out, @backingInt(ValTag.inf_string)),
+        .any_set => try put_u8(gpa, out, @backingInt(ValTag.any_set)),
         else => try encode_compound(gpa, pool, w, e, stack, out),
     }
 }
@@ -412,19 +412,19 @@ fn encode_compound(
                 .cross => .cross,
                 else => .union_set,
             };
-            try put_u8(gpa, out, @intFromEnum(vt));
+            try put_u8(gpa, out, @backingInt(vt));
             try put_u32(gpa, out, e.n);
             try push_enc_kids_rev(gpa, pool, w.id, 0, e.n, d, stack);
         },
         .set_enum => {
-            try put_u8(gpa, out, @intFromEnum(ValTag.set_enum));
+            try put_u8(gpa, out, @backingInt(ValTag.set_enum));
             try put_u8(gpa, out, @intFromBool(e.b != 0));
             try put_u32(gpa, out, e.n);
             try push_enc_kids_rev(gpa, pool, w.id, 0, e.n, d, stack);
         },
         .record, .rec_set => {
             const vt: ValTag = if (e.tag == .record) .record else .rec_set;
-            try put_u8(gpa, out, @intFromEnum(vt));
+            try put_u8(gpa, out, @backingInt(vt));
             try put_u32(gpa, out, e.n);
             var k: u32 = 0;
             while (k < e.n) : (k += 1) {
@@ -433,17 +433,17 @@ fn encode_compound(
             try push_enc_kids_rev(gpa, pool, w.id, e.n, e.n * 2, d, stack);
         },
         .fcn => {
-            try put_u8(gpa, out, @intFromEnum(ValTag.fcn));
+            try put_u8(gpa, out, @backingInt(ValTag.fcn));
             try put_u32(gpa, out, e.n);
             try push_enc_kids_rev(gpa, pool, w.id, 0, e.n * 2, d, stack);
         },
         .subset, .seq_set => {
             const vt: ValTag = if (e.tag == .subset) .subset else .seq_set;
-            try put_u8(gpa, out, @intFromEnum(vt));
+            try put_u8(gpa, out, @backingInt(vt));
             try stack.append(gpa, .{ .id = e.a, .depth = d + 1 });
         },
         .k_subset => {
-            try put_u8(gpa, out, @intFromEnum(ValTag.k_subset));
+            try put_u8(gpa, out, @backingInt(ValTag.k_subset));
             try put_u32(gpa, out, e.b);
             try stack.append(gpa, .{ .id = e.a, .depth = d + 1 });
         },
@@ -454,7 +454,7 @@ fn encode_compound(
                 .cap => .cap,
                 else => .diff,
             };
-            try put_u8(gpa, out, @intFromEnum(vt));
+            try put_u8(gpa, out, @backingInt(vt));
             try stack.append(gpa, .{ .id = e.b, .depth = d + 1 });
             try stack.append(gpa, .{ .id = e.a, .depth = d + 1 });
         },
@@ -1238,7 +1238,7 @@ fn open_verified_file(
     expected_kind: FileKind,
 ) StoreError!std.Io.File {
     assert(path.len > 0);
-    assert(@intFromEnum(expected_kind) >= 1);
+    assert(@backingInt(expected_kind) >= 1);
     var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.IoError;
     var hdr: [file_header_len]u8 = undefined;
     const got = file.readPositionalAll(io, &hdr, 0) catch {

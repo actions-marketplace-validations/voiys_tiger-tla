@@ -20,8 +20,10 @@ const VmState = VmExec.VmState;
 const RunOutcome = general_ir.RunOutcome;
 const StepStatus = VmExec.StepStatus;
 
-pub const supported: bool = (builtin.cpu.arch == .x86_64 and builtin.os.tag == .linux) or
-    (builtin.cpu.arch == .aarch64 and (builtin.os.tag == .macos or builtin.os.tag == .linux));
+const os_tag = builtin.target.os.tag;
+const cpu_arch = builtin.target.cpu.arch;
+pub const supported: bool = (cpu_arch == .x86_64 and os_tag == .linux) or
+    (cpu_arch == .aarch64 and (os_tag == .macos or os_tag == .linux));
 pub const page_size: usize = std.heap.page_size_min;
 pub const invalid_pc: u32 = general_ir.invalid_pc;
 pub const small_int_base: u32 = 9;
@@ -708,7 +710,7 @@ pub fn jit_op_eq_slow(ctx: *JitCtx, a: u32, b: u32) callconv(.c) u64 {
 pub fn jit_op_arith_slow(ctx: *JitCtx, op_u32: u32, a: u32, b: u32) callconv(.c) u64 {
     const rc: *const RunCtx = @ptrFromInt(ctx.rc_ptr);
     assert(a != none and b != none);
-    const op: Op = @enumFromInt(op_u32);
+    const op: Op = @fromBackingInt(@intCast(op_u32));
     const fn_id: stdlib.Fn = switch (op) {
         .lt => .lt,
         .le => .le,
@@ -877,7 +879,7 @@ pub fn jit_op_binary_stdlib(ctx: *JitCtx, op_u32: u32) callconv(.c) u32 {
     const rc: *const RunCtx = @ptrFromInt(ctx.rc_ptr);
     var sp: usize = (ctx.sp_ptr - ctx.stack_base) >> 2;
     assert(sp >= 2 and rc.pool.empty_set != none);
-    const op: general_ir.Op = @enumFromInt(op_u32 & 0xFF);
+    const op: general_ir.Op = @fromBackingInt(@intCast(op_u32 & 0xFF));
     const flags: u8 = @truncate(op_u32 >> 8);
     if ((op == .set_cup or op == .set_diff) and flags <= 1) {
         const a = vm.stack[sp - 2];
@@ -1051,7 +1053,7 @@ pub fn jit_op_unary_val(ctx: *JitCtx, op_u32: u32) callconv(.c) u32 {
     const rc: *const RunCtx = @ptrFromInt(ctx.rc_ptr);
     var sp: usize = (ctx.sp_ptr - ctx.stack_base) >> 2;
     assert(sp >= 1);
-    const st = vm.exec_unary_val_jit(@enumFromInt(op_u32), rc.pool, &sp) catch {
+    const st = vm.exec_unary_val_jit(@fromBackingInt(@intCast(op_u32)), rc.pool, &sp) catch {
         ctx.outcome_tag = out_oom;
         return 1;
     };

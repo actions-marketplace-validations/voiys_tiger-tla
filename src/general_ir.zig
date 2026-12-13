@@ -18,7 +18,7 @@ const stdlib = @import("stdlib.zig");
 const eval = @import("eval.zig");
 const packed_row = @import("packed_row.zig");
 const jit_rt = @import("jit_rt.zig");
-const jit_backend = if (builtin.cpu.arch == .aarch64)
+const jit_backend = if (builtin.target.cpu.arch == .aarch64)
     @import("jit_a64.zig")
 else
     @import("jit_x64.zig");
@@ -200,7 +200,7 @@ pub const Inst = packed struct(u64) {
 
 comptime {
     assert(@sizeOf(Inst) == 8);
-    assert(@typeInfo(Op).@"enum".fields.len <= 255);
+    assert(@typeInfo(Op).@"enum".field_names.len <= 255);
 }
 
 pub const ClauseKind = enum(u8) {
@@ -277,8 +277,8 @@ pub const PowersetFilter = struct {
     tuple_idx: u16 = 0,
     field_name: StrId = invalid,
     univ_len: u8 = 0,
-    univ_elems: [12]ValueId = .{none} ** 12,
-    accept_bits: [64]u64 = .{0} ** 64,
+    univ_elems: [12]ValueId = @splat(none),
+    accept_bits: [64]u64 = @splat(0),
 
     inline fn accepts(self: *const PowersetFilter, mask: u16) bool {
         assert(self.univ_len <= 12);
@@ -306,7 +306,7 @@ pub const CompiledDef = struct {
     is_recursive: bool = false,
     primed: bool = false,
     rec_fcn_name: StrId = invalid,
-    param_names: [4]StrId = .{invalid} ** 4,
+    param_names: [4]StrId = @splat(invalid),
 };
 
 pub const DeadRange = struct {
@@ -328,12 +328,12 @@ pub const CompiledModel = struct {
     actions: []const CompiledAction = &.{},
     inv_clauses: []const CompiledInvClause = &.{},
     range_sets: []const ValueId = &.{},
-    range_var_masks: [packed_row.max_range_caches]u64 = .{0} ** packed_row.max_range_caches,
+    range_var_masks: [packed_row.max_range_caches]u64 = @splat(0),
     rec_defs: []const CompiledDef = &.{},
     ps_filters: []const PowersetFilter = &.{},
     dead_ranges: []const DeadRange = &.{},
-    var_read_inv_mask: [64]u64 = .{0} ** 64,
-    var_subset_univ: [max_mask_vars]ValueId = .{none} ** max_mask_vars,
+    var_read_inv_mask: [64]u64 = @splat(0),
+    var_subset_univ: [max_mask_vars]ValueId = @splat(none),
     inv_always_check_mask: u64 = 0,
     parallel_safe: bool = false,
     jit: jit_backend.NativeJit = .empty,
@@ -460,7 +460,7 @@ pub const PackedCode = struct {
     type_checks: []PackedTypeCheck = &.{},
     type_slots: []PackedTypeSlot = &.{},
     type_sets: []ValueId = &.{},
-    type_var_masks: [packed_row.max_range_caches]u64 = .{0} ** packed_row.max_range_caches,
+    type_var_masks: [packed_row.max_range_caches]u64 = @splat(0),
     extra_consts: []ValueId = &.{},
     jit: jit_backend.NativeJit = .empty,
     jit_tried: bool = false,
@@ -507,7 +507,7 @@ pub const PackedCode = struct {
         type_checks: std.ArrayList(PackedTypeCheck) = .empty,
         type_slots: std.ArrayList(PackedTypeSlot) = .empty,
         type_sets: std.ArrayList(ValueId) = .empty,
-        type_var_masks: [packed_row.max_range_caches]u64 = .{0} ** packed_row.max_range_caches,
+        type_var_masks: [packed_row.max_range_caches]u64 = @splat(0),
         extra_consts: std.ArrayList(ValueId) = .empty,
         allow_nxt_bitset: bool = false,
 
@@ -1309,7 +1309,7 @@ pub const PackedCode = struct {
         assert(schema.active);
         assert(rec_entries.len == rec_lens.len);
         if (!cp.masks_closed or entry == invalid_pc or len == 0) return .{};
-        var wm: [packed_row.max_flat_slots]packed_row.LeafId = .{0} ** packed_row.max_flat_slots;
+        var wm: [packed_row.max_flat_slots]packed_row.LeafId = @splat(0);
         var stk: [16]SlotFrame = undefined;
         var sp: usize = 1;
         stk[0] = .{ .s = entry, .n = len };
@@ -1641,8 +1641,7 @@ pub const PackedCode = struct {
             error.EvalFailed => return null,
         };
         const cnt: usize = schema.var_slot_count[vi];
-        var want: [packed_row.max_bitset_words]packed_row.LeafId =
-            .{0} ** packed_row.max_bitset_words;
+        var want: [packed_row.max_bitset_words]packed_row.LeafId = @splat(0);
         for (pool.kids_slice(en)) |el| {
             const bit = (univ.lookup(pool, el) catch return null) orelse {
                 return .{
@@ -2086,8 +2085,7 @@ pub const PackedCode = struct {
     ) bool {
         assert(mask.len > 0 and mask.len <= packed_row.max_bitset_words);
         assert(fld != invalid and cval != none);
-        var next: [packed_row.max_bitset_words]packed_row.LeafId =
-            .{0} ** packed_row.max_bitset_words;
+        var next: [packed_row.max_bitset_words]packed_row.LeafId = @splat(0);
         var cur_bit: u16 = 0;
         while (packed_row.BitsetUniv.next_set_bit(mask, cur_bit)) |b| {
             const fv = pool.record_field_fast(univ.elems[b], fld) orelse return false;
@@ -2118,8 +2116,7 @@ pub const PackedCode = struct {
         assert(slot < max_unit_locals);
         const univ = schema.bitset_univ_of_var(vi).?;
         const cnt = schema.var_slot_count[vi];
-        var mask: [packed_row.max_bitset_words]packed_row.LeafId =
-            .{0} ** packed_row.max_bitset_words;
+        var mask: [packed_row.max_bitset_words]packed_row.LeafId = @splat(0);
         for (0..univ.elems.len) |b| {
             mask[b >> 5] |= @as(packed_row.LeafId, 1) << @intCast(b & 31);
         }
@@ -2835,19 +2832,19 @@ pub const PackedCode = struct {
     };
 
     const DeadVerify = struct {
-        stk: [64]AbsVal = .{AbsVal{}} ** 64,
+        stk: [64]AbsVal = @splat(AbsVal{}),
         sp: usize = 0,
-        locs: [64]AbsVal = .{AbsVal{}} ** 64,
-        loops: [8]AbsVal = .{AbsVal{}} ** 8,
+        locs: [64]AbsVal = @splat(AbsVal{}),
+        loops: [8]AbsVal = @splat(AbsVal{}),
         lp: usize = 0,
-        bstack: [8]u8 = .{0} ** 8,
+        bstack: [8]u8 = @splat(0),
         bp: usize = 0,
-        req_slots: [4]u16 = .{0} ** 4,
+        req_slots: [4]u16 = @splat(0),
         n_req: usize = 0,
-        exc_stack: [8]AbsVal = .{AbsVal{}} ** 8,
-        exc_slot: [8]u16 = .{invalid_u16} ** 8,
+        exc_stack: [8]AbsVal = @splat(AbsVal{}),
+        exc_slot: [8]u16 = @splat(invalid_u16),
         ep: usize = 0,
-        mut_slots: [8]u16 = .{invalid_u16} ** 8,
+        mut_slots: [8]u16 = @splat(invalid_u16),
         n_mut: u8 = 0,
         all_mut: bool = false,
 
@@ -3612,7 +3609,7 @@ pub const PackedCode = struct {
             try out.spans.appendSlice(out.gpa, spans);
             return;
         }
-        var is_target: [4097]bool = .{false} ** 4097;
+        var is_target: [4097]bool = @splat(false);
         var old_to_new: [4097]u16 = undefined;
         const tgt = is_target[0 .. body_len + 1];
         mark_jump_targets(body, tgt);
@@ -3796,7 +3793,7 @@ pub fn eval_const_node(
 
 fn is_vm_pure_builtin(info: stdlib.Info) bool {
     assert(info.arity <= 5);
-    assert(@intFromEnum(info.id) < std.enums.values(stdlib.Fn).len);
+    assert(@backingInt(info.id) < std.enums.values(stdlib.Fn).len);
     if (info.kind != .pure or info.ops != 0) return false;
     return switch (info.id) {
         .tlc_get_and_set,
@@ -3816,8 +3813,8 @@ fn is_vm_pure_builtin(info: stdlib.Info) bool {
 }
 
 fn fold_ast_bin_op(kind: ast.OpKind) ?Op {
-    assert(@intFromEnum(kind) < std.enums.values(ast.OpKind).len);
-    assert(@intFromEnum(Op.add) < std.enums.values(Op).len);
+    assert(@backingInt(kind) < std.enums.values(ast.OpKind).len);
+    assert(@backingInt(Op.add) < std.enums.values(Op).len);
     return switch (kind) {
         .add => .add,
         .sub => .sub,
@@ -3895,7 +3892,7 @@ fn is_vm_fold_builtin(env: *const ModelEnv, info: stdlib.Info, args: []const Nod
 
 fn is_parallel_unsafe_builtin(info: stdlib.Info) bool {
     assert(info.arity <= 5);
-    assert(@intFromEnum(info.id) < std.enums.values(stdlib.Fn).len);
+    assert(@backingInt(info.id) < std.enums.values(stdlib.Fn).len);
     if (info.id == .assert_op) return false;
     if (info.kind == .impure) return true;
     return switch (info.id) {
@@ -4676,7 +4673,7 @@ const MaskAnalyzer = struct {
 
     fn is_partial_op(kind: ast.OpKind) bool {
         assert(@sizeOf(ast.OpKind) == 1);
-        assert(@intFromEnum(kind) <= 255);
+        assert(@backingInt(kind) <= 255);
         return switch (kind) {
             .div_floor,
             .div_real,
@@ -5446,7 +5443,7 @@ const BoxSubActCtx = struct {
     act_bind: u16,
     var_env: u32,
     var_bind: u16,
-    elems: [8]NodeId = .{invalid} ** 8,
+    elems: [8]NodeId = @splat(invalid),
     n_elems: u8 = 0,
     idx: u8 = 0,
     patch_base: u32 = 0,
@@ -5712,7 +5709,7 @@ const Compiler = struct {
     ps_filters: std.ArrayList(PowersetFilter) = .empty,
     dead_ranges: std.ArrayList(DeadRange) = .empty,
     unit_dead_start: usize = 0,
-    var_subset_univ: [max_mask_vars]ValueId = .{none} ** max_mask_vars,
+    var_subset_univ: [max_mask_vars]ValueId = @splat(none),
     inst_cache: [max_inst_cache]InstCacheEntry = undefined,
     inst_cache_len: u16 = 0,
     inst_cache_enabled: bool = false,
@@ -5895,7 +5892,7 @@ const Compiler = struct {
         always_mask: u64,
     } {
         assert(invs.len <= std.math.maxInt(u32));
-        var var_inv: [64]u64 = .{0} ** 64;
+        var var_inv: [64]u64 = @splat(0);
         var always_mask: u64 = 0;
         for (invs, 0..) |inv, j| {
             if (j >= 64) break;
@@ -5918,7 +5915,7 @@ const Compiler = struct {
         clauses: []const CompiledInvClause,
     ) [packed_row.max_range_caches]u64 {
         assert(clauses.len <= std.math.maxInt(u32));
-        var rmasks: [packed_row.max_range_caches]u64 = .{0} ** packed_row.max_range_caches;
+        var rmasks: [packed_row.max_range_caches]u64 = @splat(0);
         for (clauses) |cl| {
             if (cl.range_cache_idx < packed_row.max_range_caches and cl.target_var < 64) {
                 rmasks[cl.range_cache_idx] |= (@as(u64, 1) << @intCast(cl.target_var));
@@ -6224,7 +6221,7 @@ const Compiler = struct {
         const sn = self.collect_pred_conjuncts(qp.body.node, qp.body.env, &sub) orelse return false;
         if (sn < 2 or count.* + sn > out.len) return false;
         var all_mask: u64 = 0;
-        var sub_masks: [32]u64 = .{0} ** 32;
+        var sub_masks: [32]u64 = @splat(0);
         for (sub[0..sn], 0..) |s, si| {
             const smi = MaskAnalyzer.analyze_with_bounds(
                 self.env,
@@ -8371,7 +8368,7 @@ const Compiler = struct {
         wsp: usize = 0,
         cur_w: u64 = 0,
         br_acc: u64 = 0,
-        br_stk: [16]u64 = .{0} ** 16,
+        br_stk: [16]u64 = @splat(0),
         bsp: u8 = 0,
         en_params: [24]StrId = undefined,
         en_n_params: u8 = 0,
@@ -8973,8 +8970,8 @@ const Compiler = struct {
             (self.collect_pure_bind_names(t.bind_limit, &bnames) orelse return eff)
         else
             0;
-        var writes: [16]u64 = .{0} ** 16;
-        var is_tail: [16]bool = .{false} ** 16;
+        var writes: [16]u64 = @splat(0);
+        var is_tail: [16]bool = @splat(false);
         var all_read_nxt: u64 = 0;
         for (eff, 0..) |a, i| {
             const mi = MaskAnalyzer.analyze_with_bounds(
@@ -10538,7 +10535,7 @@ const Compiler = struct {
                     try self.push_task(.{
                         .kind = .emit_cmp_guard,
                         .node = it.lhs,
-                        .slot = @intFromEnum(op),
+                        .slot = @backingInt(op),
                     });
                     try self.push_task(.{
                         .kind = .expr,
@@ -10756,7 +10753,7 @@ const Compiler = struct {
         switch (t.kind) {
             .emit_guard_check => _ = try self.emit(.{ .op = .guard_check }, t.node),
             .emit_cmp_guard => {
-                _ = try self.emit(.{ .op = @enumFromInt(t.slot) }, t.node);
+                _ = try self.emit(.{ .op = @fromBackingInt(@intCast(t.slot)) }, t.node);
                 _ = try self.emit(.{ .op = .guard_check }, t.node);
             },
             .emit_load_cur_var => {
@@ -13634,7 +13631,7 @@ const Compiler = struct {
     }
 
     fn rec_op_read_var(inst: Inst) ?u16 {
-        assert(@intFromEnum(inst.op) < std.enums.values(Op).len);
+        assert(@backingInt(inst.op) < std.enums.values(Op).len);
         assert(max_mask_vars == 64);
         return switch (inst.op) {
             .load_cur_var, .check_cur_fcn => inst.a,
@@ -13649,7 +13646,7 @@ const Compiler = struct {
     }
 
     fn rec_op_impure(inst: Inst) bool {
-        assert(@intFromEnum(inst.op) < std.enums.values(Op).len);
+        assert(@backingInt(inst.op) < std.enums.values(Op).len);
         assert(max_rec_defs <= std.math.maxInt(u16));
         return switch (inst.op) {
             .load_cur_var_idx1,
@@ -13691,8 +13688,8 @@ const Compiler = struct {
         assert(count <= max_rec_defs);
         assert(self.code.items.len == self.spans.items.len);
         if (count == 0) return;
-        var impure: [max_rec_defs]bool = .{false} ** max_rec_defs;
-        var rmask: [max_rec_defs]u64 = .{0} ** max_rec_defs;
+        var impure: [max_rec_defs]bool = @splat(false);
+        var rmask: [max_rec_defs]u64 = @splat(0);
         for (self.rec_defs.items, 0..) |rd, i| {
             if (rd.entry == invalid_pc or rd.arity > 4 or rd.kind == .enabled_act or rd.primed) {
                 impure[i] = true;
@@ -13829,7 +13826,7 @@ const Compiler = struct {
         } else {
             _ = try self.emit(.{
                 .op = .call_builtin,
-                .a = @intFromEnum(info.id),
+                .a = @backingInt(info.id),
                 .b = info.arity,
             }, t.node);
         }
@@ -14183,7 +14180,7 @@ const Compiler = struct {
             _ = try self.emit(.{ .op = .load_local, .a = ctx.acc_slot }, t.node);
             _ = try self.emit(.{
                 .op = .call_builtin,
-                .a = @intFromEnum(ctx.op_builtin),
+                .a = @backingInt(ctx.op_builtin),
                 .b = 2,
             }, t.node);
             _ = try self.emit(.{ .op = .store_local, .a = ctx.acc_slot }, t.node);
@@ -14656,7 +14653,7 @@ const Compiler = struct {
     }
 
     fn expr_op_to_vm(kind: ast.OpKind) ?Op {
-        assert(@intFromEnum(kind) <= std.math.maxInt(u8));
+        assert(@backingInt(kind) <= std.math.maxInt(u8));
         assert(@sizeOf(Op) == 1);
         return switch (kind) {
             .eq => .eq,
@@ -14765,7 +14762,7 @@ const Compiler = struct {
 
     const CapturedBinds = struct {
         count: u8 = 0,
-        names: [4]StrId = .{invalid} ** 4,
+        names: [4]StrId = @splat(invalid),
         binds: [4]LexBind = undefined,
     };
 
@@ -19622,7 +19619,7 @@ const Compiler = struct {
     }
 
     fn is_safe_hoist_op(kind: ast.OpKind) bool {
-        assert(@intFromEnum(kind) <= 255);
+        assert(@backingInt(kind) <= 255);
         assert(@sizeOf(ast.OpKind) == 1);
         return switch (kind) {
             .prime,
@@ -21479,7 +21476,7 @@ const Compiler = struct {
             return false;
         };
         if (t.primed and caps.count > 0) return false;
-        var pnames: [4]StrId = .{invalid} ** 4;
+        var pnames: [4]StrId = @splat(invalid);
         for (0..caps.count) |k| pnames[k] = caps.names[k];
         pnames[caps.count] = self.env.str_ids(b.names)[0];
         const rec_idx: u16 = @intCast(self.rec_defs.items.len);
@@ -21790,7 +21787,7 @@ pub const VmExec = struct {
     loops: [max_vm_loops]LoopFrame = undefined,
     builds: [max_vm_loops]BuildFrame = undefined,
     cps: [max_vm_cps]ChoicePoint = undefined,
-    nxt_buf: [max_mask_vars]ValueId = .{none} ** max_mask_vars,
+    nxt_buf: [max_mask_vars]ValueId = @splat(none),
     mat_cur: [max_mask_vars]ValueId = undefined,
     nxt_packed: [packed_row.max_flat_slots]packed_row.LeafId = undefined,
     except_buf: [packed_row.max_flat_slots]packed_row.LeafId = undefined,
@@ -21812,20 +21809,20 @@ pub const VmExec = struct {
     rec_memo_model: ?*const CompiledModel = null,
     rec_memo_gen: u64 = 0,
     rec_memo_promoted: u32 = 0,
-    rec_memo_probes: [max_rec_defs]u16 = .{0} ** max_rec_defs,
-    rec_memo_hits: [max_rec_defs]u16 = .{0} ** max_rec_defs,
+    rec_memo_probes: [max_rec_defs]u16 = @splat(0),
+    rec_memo_hits: [max_rec_defs]u16 = @splat(0),
     inv_memo: []InvMemoSlot = &.{},
     inv_memo_gpa: ?std.mem.Allocator = null,
     inv_memo_model: ?*const CompiledModel = null,
     inv_memo_pcode: ?*const PackedCode = null,
     inv_memo_perm: ?*const value.Arena = null,
     inv_memo_gen: u64 = 0,
-    inv_memo_probes: [inv_memo_sites]u16 = .{0} ** inv_memo_sites,
-    inv_memo_hits: [inv_memo_sites]u16 = .{0} ** inv_memo_sites,
+    inv_memo_probes: [inv_memo_sites]u16 = @splat(0),
+    inv_memo_hits: [inv_memo_sites]u16 = @splat(0),
     imp_memo: []ImpMemoSlot = &.{},
     imp_memo_gpa: ?std.mem.Allocator = null,
-    imp_memo_probes: [imp_memo_sites]u16 = .{0} ** imp_memo_sites,
-    imp_memo_hits: [imp_memo_sites]u16 = .{0} ** imp_memo_sites,
+    imp_memo_probes: [imp_memo_sites]u16 = @splat(0),
+    imp_memo_hits: [imp_memo_sites]u16 = @splat(0),
     rec_memo_gpa: ?std.mem.Allocator = null,
     nested_vm: ?*VmExec = null,
     nested_vm_gpa: ?std.mem.Allocator = null,
@@ -26396,7 +26393,7 @@ pub const VmExec = struct {
         if (pf != null and n > 16) return .fallback;
         if (n > 62) return .fallback;
         if (st.cp >= max_vm_cps) return .fallback;
-        var ebits: [16]u16 = .{invalid_u16} ** 16;
+        var ebits: [16]u16 = @splat(invalid_u16);
         if (pf) |f| {
             var i: u32 = 0;
             while (i < n) : (i += 1) {
@@ -28753,7 +28750,7 @@ pub const VmExec = struct {
         assert(sp.* >= argc);
         assert(rc.pool.empty_set != none);
         const pool = rc.pool;
-        const fn_id: stdlib.Fn = @enumFromInt(inst.a);
+        const fn_id: stdlib.Fn = @fromBackingInt(@intCast(inst.a));
         const base = sp.* - argc;
         switch (fn_id) {
             .len => {
@@ -28862,7 +28859,9 @@ pub const VmExec = struct {
         assert(sp.* >= argc);
         assert(rc.pool.empty_set != none);
         const args = self.stack[sp.* - argc .. sp.*];
-        const r = stdlib.call(rc.ctx, @enumFromInt(inst.a), args) catch |err| return map_err(err);
+        const r = stdlib.call(rc.ctx, @fromBackingInt(@intCast(inst.a)), args) catch |err| {
+            return map_err(err);
+        };
         sp.* -= argc;
         self.stack[sp.*] = r;
         sp.* += 1;

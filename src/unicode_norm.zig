@@ -1129,7 +1129,7 @@ fn is_enclosed_aggregate(source: []const u8, toks: []const lsp_lex.Tok, r: TokRa
 
 fn is_boolean_token(kind: lsp_lex.TokKind, txt: []const u8) bool {
     assert(txt.len > 0);
-    assert(@intFromEnum(kind) <= @intFromEnum(lsp_lex.TokKind.eof));
+    assert(@backingInt(kind) <= @backingInt(lsp_lex.TokKind.eof));
     if (kind == .comment or kind == .string) return false;
     return std.mem.eql(u8, txt, "/\\") or std.mem.eql(u8, txt, "\\/") or
         std.mem.eql(u8, txt, "=>") or std.mem.eql(u8, txt, "<=>") or

@@ -109,7 +109,7 @@ pc = [w1 |-> "done", w2 |-> "done"]
 
 ## Correctness and benchmarks
 
-`ttla` is included in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) differential fuzzer against Java TLC and the independent [TLA+ Leaderboard](https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html), and is tested against the TLA+ Foundation validation suites and Java TLC's regression suite. Native release binaries keep `ReleaseSafe` runtime assertions enabled (WASM defaults to `ReleaseSmall` for bundle size; pass `-Dwasm-optimize=ReleaseSafe` to keep assertions in WASM).
+`ttla` is included in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) differential fuzzer against Java TLC and the independent [TLA+ Leaderboard](https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html), and is tested against the TLA+ Foundation validation suites and Java TLC's regression suite. Native release binaries keep `ReleaseSafe` runtime assertions enabled (WASM defaults to `ReleaseSmall` for bundle size; pass `-Dwasm-optimize=safe` to keep assertions in WASM).
 
 Full same-machine CPU, AOT, GPU, and symbolic comparisons live in [BENCHMARKS.md](BENCHMARKS.md).
 
@@ -128,12 +128,12 @@ See [docs/EMBEDDING.md](docs/EMBEDDING.md) for Zig package usage, versioned C AB
 
 ## Build from source
 
-Requires Zig 0.16.0:
+Requires Zig 0.17.1:
 
 ```sh
 git clone https://github.com/voiys/tiger-tla.git
 cd tiger-tla
-zig build -Doptimize=ReleaseSafe
+zig build -Doptimize=safe
 ./zig-out/bin/ttla -workers auto Spec.tla
 ```
 

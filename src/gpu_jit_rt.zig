@@ -18,7 +18,7 @@ const GpuProgram = gpu_ir.GpuProgram;
 const WordVal = gpu_ir.WordVal;
 
 pub const page_size: usize = std.heap.page_size_min;
-pub const supported: bool = builtin.cpu.arch == .x86_64 and builtin.os.tag == .linux;
+pub const supported: bool = builtin.target.cpu.arch == .x86_64 and builtin.target.os.tag == .linux;
 
 const batch_cap: usize = 32;
 const topk: u64 = @as(u64, 1) << 63;
@@ -34,7 +34,7 @@ pub const PredFn = *const fn (
 ) callconv(.c) c_int;
 
 pub const Pend = extern struct {
-    st: [8]u64 = .{0} ** 8,
+    st: [8]u64 = @splat(0),
     h: u64 = 0,
     im: u64 = 0,
     aid: u32 = 0,
@@ -50,9 +50,9 @@ pub const ExecCtx = extern struct {
     fresh: u32 = 0,
     wid: u32 = 0,
     single_worker: u32 = 0,
-    os: [8]u64 = .{0} ** 8,
-    oa: [8]u64 = .{0} ** 8,
-    locals: [16]u64 = .{0} ** 16,
+    os: [8]u64 = @splat(0),
+    oa: [8]u64 = @splat(0),
+    locals: [16]u64 = @splat(0),
     lm: u64 = 0,
     lg: u64 = 0,
     atv: u64 = 0,
@@ -1102,7 +1102,7 @@ test "gpu_jit_rt: tab_insert_atomic deduplicates repeated and concurrent inserti
     sh2.tab = tab2.ptr;
     const n_threads = 4;
     const n_keys: u64 = 96;
-    var counts: [n_threads]u64 = .{0} ** n_threads;
+    var counts: [n_threads]u64 = @splat(0);
     var threads: [n_threads]std.Thread = undefined;
     for (0..n_threads) |ti| {
         threads[ti] = try std.Thread.spawn(.{}, Helper.worker_l2, .{ &sh2, n_keys, &counts[ti] });

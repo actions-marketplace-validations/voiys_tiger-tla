@@ -24,7 +24,7 @@ const LoopFrame = general_ir.LoopFrame;
 const ChoicePoint = general_ir.ChoicePoint;
 const JitCtx = rt.JitCtx;
 
-pub const supported: bool = builtin.cpu.arch == .x86_64 and builtin.os.tag == .linux;
+pub const supported: bool = builtin.target.cpu.arch == .x86_64 and builtin.target.os.tag == .linux;
 pub const exec_run = rt.exec_run;
 const page_size: usize = rt.page_size;
 const invalid_pc: u32 = rt.invalid_pc;
@@ -36,19 +36,19 @@ const small_int_count: u32 = 2049;
 const small_int_zero: u32 = small_int_base + 1024;
 const domain_loop_flag: u8 = 0x80;
 
-const tag_str_v: u8 = @intFromEnum(value.Tag.str_v);
-const tag_model_v: u8 = @intFromEnum(value.Tag.model_v);
-const tag_tuple: u8 = @intFromEnum(value.Tag.tuple);
-const tag_record: u8 = @intFromEnum(value.Tag.record);
-const tag_fcn: u8 = @intFromEnum(value.Tag.fcn);
-const tag_set_enum: u8 = @intFromEnum(value.Tag.set_enum);
-const tag_interval: u8 = @intFromEnum(value.Tag.interval);
-const tag_any_set: u8 = @intFromEnum(value.Tag.any_set);
+const tag_str_v: u8 = @backingInt(value.Tag.str_v);
+const tag_model_v: u8 = @backingInt(value.Tag.model_v);
+const tag_tuple: u8 = @backingInt(value.Tag.tuple);
+const tag_record: u8 = @backingInt(value.Tag.record);
+const tag_fcn: u8 = @backingInt(value.Tag.fcn);
+const tag_set_enum: u8 = @backingInt(value.Tag.set_enum);
+const tag_interval: u8 = @backingInt(value.Tag.interval);
+const tag_any_set: u8 = @backingInt(value.Tag.any_set);
 
 comptime {
     assert(tag_tuple + 1 == tag_record and tag_record + 1 == tag_fcn);
     for (std.meta.tags(value.Tag)) |t| {
-        const u = @intFromEnum(t);
+        const u = @backingInt(t);
         const in_range = u >= tag_set_enum and u <= tag_any_set;
         assert(in_range == value.ValuePool.is_set_tag(t));
     }
@@ -452,7 +452,7 @@ const JitCompiler = struct {
     unit_len: u32 = 0,
     cur_ev: u16 = invalid_u16,
     cur_ev_child: u16 = invalid_u16,
-    cur_ev_nodes: [4]u16 = .{invalid_u16} ** 4,
+    cur_ev_nodes: [4]u16 = @splat(invalid_u16),
     tos_depth: u8 = 0,
     is_target: std.ArrayList(bool) = .empty,
     block_hw: std.ArrayList(u16) = .empty,
@@ -1321,7 +1321,7 @@ const JitCompiler = struct {
         assert(target_rel < self.unit_len and rel_pc < self.unit_len);
         assert(self.code.len > 0);
         if (target_rel <= rel_pc) {
-            const inv: x64.Cc = @enumFromInt(@intFromEnum(cc) ^ 1);
+            const inv: x64.Cc = @fromBackingInt(@intCast(@backingInt(cc) ^ 1));
             const skip = try self.a.jcc_rel32(inv);
             try self.a.alu_mi64(.sub, .rbx, off_steps, 1);
             const jf = try self.a.jcc_rel32(.le);
@@ -1431,7 +1431,7 @@ const JitCompiler = struct {
     }
 
     fn op_push_delta(op: Op) i32 {
-        assert(@intFromEnum(op) < 255);
+        assert(@backingInt(op) < 255);
         return switch (op) {
             .load_const,
             .load_packed_const,
@@ -1537,7 +1537,7 @@ const JitCompiler = struct {
         self.unit_len = unit.len;
         self.cur_ev = invalid_u16;
         self.cur_ev_child = invalid_u16;
-        self.cur_ev_nodes = .{invalid_u16} ** 4;
+        self.cur_ev_nodes = @splat(invalid_u16);
         self.tos_depth = 0;
         self.unit_offs.clearRetainingCapacity();
         self.fixups.clearRetainingCapacity();
@@ -1553,7 +1553,7 @@ const JitCompiler = struct {
             if (self.is_target.items[rel]) {
                 assert(self.tos_depth == 0);
                 self.cur_ev_child = invalid_u16;
-                self.cur_ev_nodes = .{invalid_u16} ** 4;
+                self.cur_ev_nodes = @splat(invalid_u16);
             }
             const hw = self.block_hw.items[rel];
             if (hw > 0) try self.flush_tos();
@@ -1683,7 +1683,7 @@ const JitCompiler = struct {
         const j2 = try self.a.jcc_rel32(.ae);
         try self.tos_replace_1(.rcx);
         const res_pos = self.a.pos();
-        const op_u32: u32 = @intFromEnum(if (is_add) Op.add else Op.sub);
+        const op_u32: u32 = @backingInt(if (is_add) Op.add else Op.sub);
         for ([_]u32{ j1, j2 }) |jp| {
             try self.push_cold(.{
                 .kind = .fused_add_const_slow,
@@ -1760,7 +1760,7 @@ const JitCompiler = struct {
         const take_cc: x64.Cc = if (br.op == .jmp_true)
             true_cc
         else
-            @enumFromInt(@intFromEnum(true_cc) ^ 1);
+            @fromBackingInt(@intCast(@backingInt(true_cc) ^ 1));
         const j_take = try self.a.jcc_rel32(take_cc);
         const fall_pos = self.a.pos();
         const j_end = try self.a.jmp_rel32();
@@ -1769,7 +1769,7 @@ const JitCompiler = struct {
         try self.emit_branch_outcome(br, br.op == .jmp_true, cmp_abs + 1, cmp_rel + 1);
         self.a.patch_rel32(j_end, self.a.pos());
         const br_flag: u32 = @intFromBool(br.op == .jmp_true);
-        const packed_aux: u64 = (@as(u64, c_vid) << 32) | @intFromEnum(cmp_op);
+        const packed_aux: u64 = (@as(u64, c_vid) << 32) | @backingInt(cmp_op);
         try self.push_cold(.{
             .kind = .fused_cmp_const_slow,
             .patch_pos = j1,
@@ -1843,7 +1843,7 @@ const JitCompiler = struct {
         const take_cc: x64.Cc = if (br.op == .jmp_true)
             true_cc
         else
-            @enumFromInt(@intFromEnum(true_cc) ^ 1);
+            @fromBackingInt(@intCast(@backingInt(true_cc) ^ 1));
         const j_take = try self.a.jcc_rel32(take_cc);
         const fall_pos = self.a.pos();
         const j_end = try self.a.jmp_rel32();
@@ -1859,7 +1859,7 @@ const JitCompiler = struct {
                 .abs_pc = cmp_abs,
                 .rel_pc = cmp_rel,
                 .resume_pos = fall_pos,
-                .aux = @intFromEnum(cmp_op),
+                .aux = @backingInt(cmp_op),
                 .aux2 = take_pos,
                 .aux3 = br_flag,
                 .tos_in = tos_in,
@@ -1989,7 +1989,7 @@ const JitCompiler = struct {
         if ((ce.tag == .model_v and ce.b == 0) or ce.tag == .str_v) {
             return self.emit_eq_const_str_or_untyped_mv(ce, slow_j, j_eq2);
         }
-        try self.a.alu_ri32(.cmp, .rdx, @intFromEnum(ce.tag));
+        try self.a.alu_ri32(.cmp, .rdx, @backingInt(ce.tag));
         slow_j[0] = try self.a.jcc_rel32(.ne);
         if (ce.tag == .tuple and ce.n == 0) {
             try self.a.alu_mi32(.cmp, .r8, entry_off_n, 0);
@@ -2860,7 +2860,7 @@ const JitCompiler = struct {
             => {
                 self.cur_ev = invalid_u16;
                 self.cur_ev_child = invalid_u16;
-                self.cur_ev_nodes = .{invalid_u16} ** 4;
+                self.cur_ev_nodes = @splat(invalid_u16);
             },
             else => {},
         }
@@ -2941,21 +2941,21 @@ const JitCompiler = struct {
             } else {
                 return self.emit_tier_a_u32_stack(
                     @intFromPtr(&rt.jit_op_binary_stdlib),
-                    @as(u32, @intFromEnum(inst.op)) | (@as(u32, inst.flags) << 8),
+                    @as(u32, @backingInt(inst.op)) | (@as(u32, inst.flags) << 8),
                     abs_pc,
                 );
             },
             .set_cap, .seq_cat, .fcn_single, .fcn_combine, .fcn_set => {
                 return self.emit_tier_a_u32_stack(
                     @intFromPtr(&rt.jit_op_binary_stdlib),
-                    @as(u32, @intFromEnum(inst.op)) | (@as(u32, inst.flags) << 8),
+                    @as(u32, @backingInt(inst.op)) | (@as(u32, inst.flags) << 8),
                     abs_pc,
                 );
             },
             .powerset, .big_union, .domain => {
                 return self.emit_tier_a_u32_stack(
                     @intFromPtr(&rt.jit_op_unary_val),
-                    @intFromEnum(inst.op),
+                    @backingInt(inst.op),
                     abs_pc,
                 );
             },
@@ -3209,7 +3209,7 @@ const JitCompiler = struct {
         assert(self.code.len > 0);
         try self.flush_tos();
         try self.a.mov_rr64(.rdi, .rbx);
-        try self.a.mov_ri32(.rsi, @intFromEnum(op));
+        try self.a.mov_ri32(.rsi, @backingInt(op));
         try self.a.mov_rm32(.rdx, .r13, -8);
         try self.a.mov_rm32(.rcx, .r13, -4);
         try self.a.call_abs(@intFromPtr(&rt.jit_op_arith_slow));
@@ -4487,7 +4487,7 @@ const JitCompiler = struct {
         }
         try self.tos_replace_2_with_1(.rax);
         const res_pos = self.a.pos();
-        const op_u: u64 = @intFromEnum(inst.op);
+        const op_u: u64 = @backingInt(inst.op);
         const patches = [_]?u32{ j1, j2, j3 };
         for (patches) |mp| if (mp) |p| {
             try self.push_cold(.{
@@ -5128,7 +5128,7 @@ const JitCompiler = struct {
     ) error{OutOfMemory}!void {
         assert(abs_pc < self.code.len and rel < self.unit_len);
         assert(self.code.len > 0);
-        const fn_id: stdlib.Fn = @enumFromInt(inst.a);
+        const fn_id: stdlib.Fn = @fromBackingInt(@intCast(inst.a));
         if (inst.b != 1 or (fn_id != .len and fn_id != .head and fn_id != .cardinality)) {
             return self.emit_tier_a_inst_stack(@intFromPtr(&rt.jit_op_stack_misc), inst, abs_pc);
         }
@@ -5215,7 +5215,7 @@ const JitCompiler = struct {
         if (!ok) {
             self.cur_ev = invalid_u16;
             self.cur_ev_child = invalid_u16;
-            self.cur_ev_nodes = .{invalid_u16} ** 4;
+            self.cur_ev_nodes = @splat(invalid_u16);
             return self.emit_tier_b_direct(@intFromPtr(&rt.jit_op_except), abs_pc);
         }
         const nd = sc.nodes[sc.var_roots[vi]];
@@ -5262,7 +5262,7 @@ const JitCompiler = struct {
         assert(abs_pc < self.code.len and rel < self.unit_len);
         assert(self.code.len > 0);
         self.cur_ev_child = invalid_u16;
-        self.cur_ev_nodes = .{invalid_u16} ** 4;
+        self.cur_ev_nodes = @splat(invalid_u16);
         if (vi >= sc.n_vars) {
             self.cur_ev = invalid_u16;
             return self.emit_tier_b_direct(@intFromPtr(&rt.jit_op_except), abs_pc);
@@ -5624,7 +5624,7 @@ const JitCompiler = struct {
         assert(self.code.len > 0);
         self.cur_ev = invalid_u16;
         self.cur_ev_child = invalid_u16;
-        self.cur_ev_nodes = .{invalid_u16} ** 4;
+        self.cur_ev_nodes = @splat(invalid_u16);
         const sc = self.schema orelse {
             return self.emit_tier_b_direct(@intFromPtr(&rt.jit_op_except), abs_pc);
         };
@@ -6254,7 +6254,7 @@ const JitCompiler = struct {
         for ([_]u32{ j1, j2, j3, j4, j5 }) |jp| self.a.patch_rel32(jp, miss_pos);
         try self.emit_tier_a_u32_stack(
             @intFromPtr(&rt.jit_op_binary_stdlib),
-            @as(u32, @intFromEnum(inst.op)) | (@as(u32, inst.flags) << 8),
+            @as(u32, @backingInt(inst.op)) | (@as(u32, inst.flags) << 8),
             abs_pc,
         );
         self.a.patch_rel32(j_ok, self.a.pos());
@@ -7382,7 +7382,7 @@ const JitCompiler = struct {
             },
             .tier_a_arith => {
                 try self.emit_cold_flush_in(cs.tos_in);
-                try self.emit_tier_a_arith_direct(@enumFromInt(cs.aux), cs.abs_pc);
+                try self.emit_tier_a_arith_direct(@fromBackingInt(@intCast(cs.aux)), cs.abs_pc);
                 try self.emit_cold_reload_out(cs.tos_out);
                 self.a.patch_rel32(try self.a.jmp_rel32(), cs.resume_pos);
             },

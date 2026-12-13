@@ -20,7 +20,7 @@
 
 ## Zig (`@import("tiger_tla")`)
 
-Zero external dependencies (Zig `0.16.0`):
+Zero external dependencies (Zig `0.17.1`):
 
 ```sh
 zig fetch --save=tiger_tla \
@@ -90,7 +90,7 @@ for (0..1000) |seed| {
 Run the included multi-module leader-lease simulator demo:
 
 ```sh
-zig build dst-demo -Doptimize=ReleaseSafe -- --seeds 2000 --steps 10
+zig build dst-demo -Doptimize=safe -- --seeds 2000 --steps 10
 ```
 
 ---
@@ -100,7 +100,7 @@ zig build dst-demo -Doptimize=ReleaseSafe -- --seeds 2000 --steps 10
 Build static and shared libraries, both C11 and header-only C++17 RAII headers, plus a relocatable `pkg-config` file:
 
 ```sh
-zig build sdk sdk-shared -Doptimize=ReleaseSafe
+zig build sdk sdk-shared -Doptimize=safe
 PKG_CONFIG_PATH="$PWD/zig-out/lib/pkgconfig" pkg-config --cflags --libs tiger_tla
 ```
 
@@ -212,4 +212,4 @@ Low-level ABI v1 exports (0 host imports, 13 exports total):
 - `wasm_session_reset_v1(session_handle) -> i32`
 - `wasm_session_free_v1(session_handle)`
 
-Pass `-Dwasm-optimize=ReleaseSafe` if you prefer runtime safety assertions over `ReleaseSmall` bundle size.
+Pass `-Dwasm-optimize=safe` if you prefer runtime safety assertions over `ReleaseSmall` bundle size.

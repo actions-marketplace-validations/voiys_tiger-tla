@@ -23,14 +23,14 @@ pub const Reg = enum(u4) {
 
     pub inline fn lo(self: Reg) u3 {
         comptime assert(@bitSizeOf(Reg) == 4);
-        assert(@intFromEnum(self) <= 15);
-        return @truncate(@intFromEnum(self));
+        assert(@backingInt(self) <= 15);
+        return @truncate(@backingInt(self));
     }
 
     pub inline fn hi(self: Reg) u1 {
         comptime assert(@bitSizeOf(Reg) == 4);
-        assert(@intFromEnum(self) <= 15);
-        return @intCast(@intFromEnum(self) >> 3);
+        assert(@backingInt(self) <= 15);
+        return @intCast(@backingInt(self) >> 3);
     }
 };
 
@@ -191,14 +191,14 @@ pub const Asm = struct {
     // ---------------------------------------------------------------- stack & returns
 
     pub fn push_r(self: *Asm, r: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(r) <= 15);
+        assert(@backingInt(r) <= 15);
         try self.emit_rex(0, 0, 0, r.hi(), false);
         try self.emit1(0x50 | @as(u8, r.lo()));
         assert(self.buf.items.len > 0);
     }
 
     pub fn pop_r(self: *Asm, r: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(r) <= 15);
+        assert(@backingInt(r) <= 15);
         try self.emit_rex(0, 0, 0, r.hi(), false);
         try self.emit1(0x58 | @as(u8, r.lo()));
         assert(self.buf.items.len > 0);
@@ -213,7 +213,7 @@ pub const Asm = struct {
     // ---------------------------------------------------------------- moves & loads
 
     pub fn mov_rr64(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         if (dst == src) return;
         try self.emit_rex(1, src.hi(), 0, dst.hi(), true);
         try self.emit2(0x89, modrm(3, src.lo(), dst.lo()));
@@ -221,14 +221,14 @@ pub const Asm = struct {
     }
 
     pub fn mov_rr32(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(0, src.hi(), 0, dst.hi(), false);
         try self.emit2(0x89, modrm(3, src.lo(), dst.lo()));
         assert(self.buf.items.len >= 2);
     }
 
     pub fn mov_ri32(self: *Asm, dst: Reg, imm: u32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(0, 0, 0, dst.hi(), false);
         try self.emit1(0xB8 | @as(u8, dst.lo()));
         try self.emit_u32(imm);
@@ -236,7 +236,7 @@ pub const Asm = struct {
     }
 
     pub fn cmp_mi8(self: *Asm, base: Reg, disp: i32, imm: u8) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         try self.emit1(0x80);
         try self.emit_modrm_disp(7, base, disp);
@@ -245,7 +245,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_ri64(self: *Asm, dst: Reg, imm: u64) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         if (imm <= std.math.maxInt(u32)) {
             try self.mov_ri32(dst, @intCast(imm));
             return;
@@ -257,7 +257,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_rm32(self: *Asm, dst: Reg, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(base) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(base) <= 15);
         try self.emit_rex(0, dst.hi(), 0, base.hi(), false);
         try self.emit1(0x8B);
         try self.emit_modrm_disp(dst.lo(), base, disp);
@@ -265,7 +265,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_rm64(self: *Asm, dst: Reg, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(base) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(base) <= 15);
         try self.emit_rex(1, dst.hi(), 0, base.hi(), true);
         try self.emit1(0x8B);
         try self.emit_modrm_disp(dst.lo(), base, disp);
@@ -273,7 +273,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_rm8_zx(self: *Asm, dst: Reg, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(base) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(base) <= 15);
         try self.emit_rex(0, dst.hi(), 0, base.hi(), false);
         try self.emit2(0x0F, 0xB6);
         try self.emit_modrm_disp(dst.lo(), base, disp);
@@ -281,7 +281,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_rm16_zx(self: *Asm, dst: Reg, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(base) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(base) <= 15);
         try self.emit_rex(0, dst.hi(), 0, base.hi(), false);
         try self.emit2(0x0F, 0xB7);
         try self.emit_modrm_disp(dst.lo(), base, disp);
@@ -289,7 +289,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_mr32(self: *Asm, base: Reg, disp: i32, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(base) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(0, src.hi(), 0, base.hi(), false);
         try self.emit1(0x89);
         try self.emit_modrm_disp(src.lo(), base, disp);
@@ -297,7 +297,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_mr64(self: *Asm, base: Reg, disp: i32, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(base) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(1, src.hi(), 0, base.hi(), true);
         try self.emit1(0x89);
         try self.emit_modrm_disp(src.lo(), base, disp);
@@ -305,15 +305,15 @@ pub const Asm = struct {
     }
 
     pub fn mov_mr8(self: *Asm, base: Reg, disp: i32, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15 and @intFromEnum(src) <= 15);
-        try self.emit_rex(0, src.hi(), 0, base.hi(), @intFromEnum(src) >= 4);
+        assert(@backingInt(base) <= 15 and @backingInt(src) <= 15);
+        try self.emit_rex(0, src.hi(), 0, base.hi(), @backingInt(src) >= 4);
         try self.emit1(0x88);
         try self.emit_modrm_disp(src.lo(), base, disp);
         assert(self.buf.items.len >= 2);
     }
 
     pub fn mov_mr16(self: *Asm, base: Reg, disp: i32, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(base) <= 15 and @backingInt(src) <= 15);
         try self.emit1(0x66);
         try self.emit_rex(0, src.hi(), 0, base.hi(), false);
         try self.emit1(0x89);
@@ -322,7 +322,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_mi32(self: *Asm, base: Reg, disp: i32, imm: u32) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         try self.emit1(0xC7);
         try self.emit_modrm_disp(0, base, disp);
@@ -331,7 +331,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_mi8(self: *Asm, base: Reg, disp: i32, imm: u8) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         try self.emit1(0xC6);
         try self.emit_modrm_disp(0, base, disp);
@@ -340,7 +340,7 @@ pub const Asm = struct {
     }
 
     pub fn mov_mi16(self: *Asm, base: Reg, disp: i32, imm: u16) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit1(0x66);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         try self.emit1(0xC7);
@@ -452,7 +452,7 @@ pub const Asm = struct {
     ) error{OutOfMemory}!void {
         assert(index != .rsp);
         try self.emit_rex(0, dst.hi(), index.hi(), base.hi(), false);
-        const opcode: u8 = (@as(u8, @intFromEnum(op)) << 3) | 0x03;
+        const opcode: u8 = (@as(u8, @backingInt(op)) << 3) | 0x03;
         try self.emit1(opcode);
         try self.emit_modrm_sib(dst.lo(), base, index, scale, disp);
         assert(self.buf.items.len >= 3);
@@ -469,23 +469,23 @@ pub const Asm = struct {
     ) error{OutOfMemory}!void {
         assert(index != .rsp);
         try self.emit_rex(1, dst.hi(), index.hi(), base.hi(), true);
-        const opcode: u8 = (@as(u8, @intFromEnum(op)) << 3) | 0x03;
+        const opcode: u8 = (@as(u8, @backingInt(op)) << 3) | 0x03;
         try self.emit1(opcode);
         try self.emit_modrm_sib(dst.lo(), base, index, scale, disp);
         assert(self.buf.items.len >= 4);
     }
 
     pub fn shift_ri64(self: *Asm, op: ShiftOp, dst: Reg, count: u6) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         if (count == 0) return;
         try self.emit_rex(1, 0, 0, dst.hi(), true);
-        try self.emit2(0xC1, modrm(3, @intFromEnum(op), dst.lo()));
+        try self.emit2(0xC1, modrm(3, @backingInt(op), dst.lo()));
         try self.emit1(count);
         assert(self.buf.items.len >= 4);
     }
 
     pub fn movsx_r64_r32(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(1, dst.hi(), 0, src.hi(), true);
         try self.emit2(0x63, modrm(3, dst.lo(), src.lo()));
         assert(self.buf.items.len >= 3);
@@ -497,7 +497,7 @@ pub const Asm = struct {
         disp: i32,
         imm: u32,
     ) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         try self.emit1(0x81);
         try self.emit_modrm_disp(1, base, disp);
@@ -511,7 +511,7 @@ pub const Asm = struct {
         disp: i32,
         imm: u32,
     ) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         try self.emit1(0x81);
         try self.emit_modrm_disp(4, base, disp);
@@ -520,7 +520,7 @@ pub const Asm = struct {
     }
 
     pub fn lea32(self: *Asm, dst: Reg, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(base) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(base) <= 15);
         try self.emit_rex(0, dst.hi(), 0, base.hi(), false);
         try self.emit1(0x8D);
         try self.emit_modrm_disp(dst.lo(), base, disp);
@@ -528,7 +528,7 @@ pub const Asm = struct {
     }
 
     pub fn lea64(self: *Asm, dst: Reg, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(base) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(base) <= 15);
         try self.emit_rex(1, dst.hi(), 0, base.hi(), true);
         try self.emit1(0x8D);
         try self.emit_modrm_disp(dst.lo(), base, disp);
@@ -568,120 +568,120 @@ pub const Asm = struct {
     // ---------------------------------------------------------------- ALU & bit ops
 
     pub fn alu_rr32(self: *Asm, op: AluOp, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(0, src.hi(), 0, dst.hi(), false);
-        const opcode: u8 = (@as(u8, @intFromEnum(op)) << 3) | 0x01;
+        const opcode: u8 = (@as(u8, @backingInt(op)) << 3) | 0x01;
         try self.emit2(opcode, modrm(3, src.lo(), dst.lo()));
         assert(self.buf.items.len >= 2);
     }
 
     pub fn alu_rr64(self: *Asm, op: AluOp, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(1, src.hi(), 0, dst.hi(), true);
-        const opcode: u8 = (@as(u8, @intFromEnum(op)) << 3) | 0x01;
+        const opcode: u8 = (@as(u8, @backingInt(op)) << 3) | 0x01;
         try self.emit2(opcode, modrm(3, src.lo(), dst.lo()));
         assert(self.buf.items.len >= 3);
     }
 
     pub fn alu_ri32(self: *Asm, op: AluOp, dst: Reg, imm: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(0, 0, 0, dst.hi(), false);
         if (imm >= -128 and imm <= 127) {
-            try self.emit2(0x83, modrm(3, @intFromEnum(op), dst.lo()));
+            try self.emit2(0x83, modrm(3, @backingInt(op), dst.lo()));
             try self.emit1(@bitCast(@as(i8, @intCast(imm))));
             return;
         }
-        try self.emit2(0x81, modrm(3, @intFromEnum(op), dst.lo()));
+        try self.emit2(0x81, modrm(3, @backingInt(op), dst.lo()));
         try self.emit_u32(@bitCast(imm));
         assert(self.buf.items.len >= 6);
     }
 
     pub fn alu_ri64(self: *Asm, op: AluOp, dst: Reg, imm: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(1, 0, 0, dst.hi(), true);
         if (imm >= -128 and imm <= 127) {
-            try self.emit2(0x83, modrm(3, @intFromEnum(op), dst.lo()));
+            try self.emit2(0x83, modrm(3, @backingInt(op), dst.lo()));
             try self.emit1(@bitCast(@as(i8, @intCast(imm))));
             return;
         }
-        try self.emit2(0x81, modrm(3, @intFromEnum(op), dst.lo()));
+        try self.emit2(0x81, modrm(3, @backingInt(op), dst.lo()));
         try self.emit_u32(@bitCast(imm));
         assert(self.buf.items.len >= 7);
     }
 
     pub fn alu_rm32(self: *Asm, op: AluOp, dst: Reg, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(base) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(base) <= 15);
         try self.emit_rex(0, dst.hi(), 0, base.hi(), false);
-        const opcode: u8 = (@as(u8, @intFromEnum(op)) << 3) | 0x03;
+        const opcode: u8 = (@as(u8, @backingInt(op)) << 3) | 0x03;
         try self.emit1(opcode);
         try self.emit_modrm_disp(dst.lo(), base, disp);
         assert(self.buf.items.len >= 2);
     }
 
     pub fn alu_rm64(self: *Asm, op: AluOp, dst: Reg, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(base) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(base) <= 15);
         try self.emit_rex(1, dst.hi(), 0, base.hi(), true);
-        const opcode: u8 = (@as(u8, @intFromEnum(op)) << 3) | 0x03;
+        const opcode: u8 = (@as(u8, @backingInt(op)) << 3) | 0x03;
         try self.emit1(opcode);
         try self.emit_modrm_disp(dst.lo(), base, disp);
         assert(self.buf.items.len >= 3);
     }
 
     pub fn alu_mi32(self: *Asm, op: AluOp, base: Reg, disp: i32, imm: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         if (imm >= -128 and imm <= 127) {
             try self.emit1(0x83);
-            try self.emit_modrm_disp(@intFromEnum(op), base, disp);
+            try self.emit_modrm_disp(@backingInt(op), base, disp);
             try self.emit1(@bitCast(@as(i8, @intCast(imm))));
             return;
         }
         try self.emit1(0x81);
-        try self.emit_modrm_disp(@intFromEnum(op), base, disp);
+        try self.emit_modrm_disp(@backingInt(op), base, disp);
         try self.emit_u32(@bitCast(imm));
         assert(self.buf.items.len >= 6);
     }
 
     pub fn alu_mi64(self: *Asm, op: AluOp, base: Reg, disp: i32, imm: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit_rex(1, 0, 0, base.hi(), true);
         if (imm >= -128 and imm <= 127) {
             try self.emit1(0x83);
-            try self.emit_modrm_disp(@intFromEnum(op), base, disp);
+            try self.emit_modrm_disp(@backingInt(op), base, disp);
             try self.emit1(@bitCast(@as(i8, @intCast(imm))));
             return;
         }
         try self.emit1(0x81);
-        try self.emit_modrm_disp(@intFromEnum(op), base, disp);
+        try self.emit_modrm_disp(@backingInt(op), base, disp);
         try self.emit_u32(@bitCast(imm));
         assert(self.buf.items.len >= 7);
     }
 
     pub fn alu_mr64(self: *Asm, op: AluOp, base: Reg, disp: i32, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(base) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(1, src.hi(), 0, base.hi(), true);
-        const opcode: u8 = (@as(u8, @intFromEnum(op)) << 3) | 0x01;
+        const opcode: u8 = (@as(u8, @backingInt(op)) << 3) | 0x01;
         try self.emit1(opcode);
         try self.emit_modrm_disp(src.lo(), base, disp);
         assert(self.buf.items.len >= 3);
     }
 
     pub fn test_rr32(self: *Asm, a: Reg, b: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(a) <= 15 and @intFromEnum(b) <= 15);
+        assert(@backingInt(a) <= 15 and @backingInt(b) <= 15);
         try self.emit_rex(0, b.hi(), 0, a.hi(), false);
         try self.emit2(0x85, modrm(3, b.lo(), a.lo()));
         assert(self.buf.items.len >= 2);
     }
 
     pub fn test_rr64(self: *Asm, a: Reg, b: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(a) <= 15 and @intFromEnum(b) <= 15);
+        assert(@backingInt(a) <= 15 and @backingInt(b) <= 15);
         try self.emit_rex(1, b.hi(), 0, a.hi(), true);
         try self.emit2(0x85, modrm(3, b.lo(), a.lo()));
         assert(self.buf.items.len >= 3);
     }
 
     pub fn test_ri32(self: *Asm, a: Reg, imm: u32) error{OutOfMemory}!void {
-        assert(@intFromEnum(a) <= 15);
+        assert(@backingInt(a) <= 15);
         try self.emit_rex(0, 0, 0, a.hi(), false);
         try self.emit2(0xF7, modrm(3, 0, a.lo()));
         try self.emit_u32(imm);
@@ -689,7 +689,7 @@ pub const Asm = struct {
     }
 
     pub fn test_mr64(self: *Asm, base: Reg, disp: i32, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(base) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(1, src.hi(), 0, base.hi(), true);
         try self.emit1(0x85);
         try self.emit_modrm_disp(src.lo(), base, disp);
@@ -697,7 +697,7 @@ pub const Asm = struct {
     }
 
     pub fn imul_rr32(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(0, dst.hi(), 0, src.hi(), false);
         try self.emit2(0x0F, 0xAF);
         try self.emit1(modrm(3, dst.lo(), src.lo()));
@@ -705,7 +705,7 @@ pub const Asm = struct {
     }
 
     pub fn imul_rri32(self: *Asm, dst: Reg, src: Reg, imm: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(0, dst.hi(), 0, src.hi(), false);
         if (imm >= -128 and imm <= 127) {
             try self.emit2(0x6B, modrm(3, dst.lo(), src.lo()));
@@ -718,65 +718,65 @@ pub const Asm = struct {
     }
 
     pub fn shift_ri32(self: *Asm, op: ShiftOp, dst: Reg, count: u5) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         if (count == 0) return;
         try self.emit_rex(0, 0, 0, dst.hi(), false);
-        try self.emit2(0xC1, modrm(3, @intFromEnum(op), dst.lo()));
+        try self.emit2(0xC1, modrm(3, @backingInt(op), dst.lo()));
         try self.emit1(count);
         assert(self.buf.items.len >= 3);
     }
 
     pub fn shr_cl32(self: *Asm, dst: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(0, 0, 0, dst.hi(), false);
         try self.emit2(0xD3, modrm(3, 5, dst.lo()));
         assert(self.buf.items.len >= 2);
     }
 
     pub fn shl_cl32(self: *Asm, dst: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(0, 0, 0, dst.hi(), false);
         try self.emit2(0xD3, modrm(3, 4, dst.lo()));
         assert(self.buf.items.len >= 2);
     }
 
     pub fn not_r32(self: *Asm, dst: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(0, 0, 0, dst.hi(), false);
         try self.emit2(0xF7, modrm(3, 2, dst.lo()));
         assert(self.buf.items.len >= 2);
     }
 
     pub fn shr_cl64(self: *Asm, dst: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(1, 0, 0, dst.hi(), true);
         try self.emit2(0xD3, modrm(3, 5, dst.lo()));
         assert(self.buf.items.len >= 3);
     }
 
     pub fn shl_cl64(self: *Asm, dst: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(1, 0, 0, dst.hi(), true);
         try self.emit2(0xD3, modrm(3, 4, dst.lo()));
         assert(self.buf.items.len >= 3);
     }
 
     pub fn not_r64(self: *Asm, dst: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(1, 0, 0, dst.hi(), true);
         try self.emit2(0xF7, modrm(3, 2, dst.lo()));
         assert(self.buf.items.len >= 3);
     }
 
     pub fn neg_r64(self: *Asm, dst: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
+        assert(@backingInt(dst) <= 15);
         try self.emit_rex(1, 0, 0, dst.hi(), true);
         try self.emit2(0xF7, modrm(3, 3, dst.lo()));
         assert(self.buf.items.len >= 3);
     }
 
     pub fn imul_rr64(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(1, dst.hi(), 0, src.hi(), true);
         try self.emit2(0x0F, 0xAF);
         try self.emit1(modrm(3, dst.lo(), src.lo()));
@@ -784,7 +784,7 @@ pub const Asm = struct {
     }
 
     pub fn bsf32(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(0, dst.hi(), 0, src.hi(), false);
         try self.emit2(0x0F, 0xBC);
         try self.emit1(modrm(3, dst.lo(), src.lo()));
@@ -792,7 +792,7 @@ pub const Asm = struct {
     }
 
     pub fn bsf64(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(1, dst.hi(), 0, src.hi(), true);
         try self.emit2(0x0F, 0xBC);
         try self.emit1(modrm(3, dst.lo(), src.lo()));
@@ -800,25 +800,25 @@ pub const Asm = struct {
     }
 
     pub fn setcc(self: *Asm, cc: Cc, dst: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15);
-        try self.emit_rex(0, 0, 0, dst.hi(), @intFromEnum(dst) >= 4);
-        try self.emit2(0x0F, 0x90 | @as(u8, @intFromEnum(cc)));
+        assert(@backingInt(dst) <= 15);
+        try self.emit_rex(0, 0, 0, dst.hi(), @backingInt(dst) >= 4);
+        try self.emit2(0x0F, 0x90 | @as(u8, @backingInt(cc)));
         try self.emit1(modrm(3, 0, dst.lo()));
         assert(self.buf.items.len >= 3);
     }
 
     pub fn movzx_r32_r8(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
-        try self.emit_rex(0, dst.hi(), 0, src.hi(), @intFromEnum(src) >= 4);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
+        try self.emit_rex(0, dst.hi(), 0, src.hi(), @backingInt(src) >= 4);
         try self.emit2(0x0F, 0xB6);
         try self.emit1(modrm(3, dst.lo(), src.lo()));
         assert(self.buf.items.len >= 3);
     }
 
     pub fn cmovcc32(self: *Asm, cc: Cc, dst: Reg, src: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(src) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
         try self.emit_rex(0, dst.hi(), 0, src.hi(), false);
-        try self.emit2(0x0F, 0x40 | @as(u8, @intFromEnum(cc)));
+        try self.emit2(0x0F, 0x40 | @as(u8, @backingInt(cc)));
         try self.emit1(modrm(3, dst.lo(), src.lo()));
         assert(self.buf.items.len >= 3);
     }
@@ -836,7 +836,7 @@ pub const Asm = struct {
 
     pub fn jcc_rel32(self: *Asm, cc: Cc) error{OutOfMemory}!u32 {
         assert(self.buf.items.len <= std.math.maxInt(u32) - 6);
-        try self.emit2(0x0F, 0x80 | @as(u8, @intFromEnum(cc)));
+        try self.emit2(0x0F, 0x80 | @as(u8, @backingInt(cc)));
         const patch_pos = self.pos();
         try self.emit_u32(0);
         assert(self.pos() == patch_pos + 4);
@@ -853,14 +853,14 @@ pub const Asm = struct {
     }
 
     pub fn jmp_r(self: *Asm, r: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(r) <= 15);
+        assert(@backingInt(r) <= 15);
         try self.emit_rex(0, 0, 0, r.hi(), false);
         try self.emit2(0xFF, modrm(3, 4, r.lo()));
         assert(self.buf.items.len >= 2);
     }
 
     pub fn call_r(self: *Asm, r: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(r) <= 15);
+        assert(@backingInt(r) <= 15);
         try self.emit_rex(0, 0, 0, r.hi(), false);
         try self.emit2(0xFF, modrm(3, 2, r.lo()));
         assert(self.buf.items.len >= 2);
@@ -898,7 +898,7 @@ pub const Asm = struct {
     }
 
     pub fn btr_mr64(self: *Asm, base: Reg, disp: i32, bit_reg: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15 and @intFromEnum(bit_reg) <= 15);
+        assert(@backingInt(base) <= 15 and @backingInt(bit_reg) <= 15);
         try self.emit_rex(1, bit_reg.hi(), 0, base.hi(), true);
         try self.emit2(0x0F, 0xB3);
         try self.emit_modrm_disp(bit_reg.lo(), base, disp);
@@ -906,7 +906,7 @@ pub const Asm = struct {
     }
 
     pub fn btr_rr64(self: *Asm, dst: Reg, bit_reg: Reg) error{OutOfMemory}!void {
-        assert(@intFromEnum(dst) <= 15 and @intFromEnum(bit_reg) <= 15);
+        assert(@backingInt(dst) <= 15 and @backingInt(bit_reg) <= 15);
         try self.emit_rex(1, bit_reg.hi(), 0, dst.hi(), true);
         try self.emit2(0x0F, 0xB3);
         try self.emit1(modrm(3, bit_reg.lo(), dst.lo()));
@@ -914,7 +914,7 @@ pub const Asm = struct {
     }
 
     pub fn movdqu_xm(self: *Asm, xmm: u3, base: Reg, disp: i32) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit1(0xF3);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         try self.emit2(0x0F, 0x6F);
@@ -923,7 +923,7 @@ pub const Asm = struct {
     }
 
     pub fn movdqu_mx(self: *Asm, base: Reg, disp: i32, xmm: u3) error{OutOfMemory}!void {
-        assert(@intFromEnum(base) <= 15);
+        assert(@backingInt(base) <= 15);
         try self.emit1(0xF3);
         try self.emit_rex(0, 0, 0, base.hi(), false);
         try self.emit2(0x0F, 0x7F);
@@ -939,7 +939,7 @@ pub const Asm = struct {
         scale: u2,
         disp: i32,
     ) error{OutOfMemory}!void {
-        assert(index != .rsp and @intFromEnum(dst) <= 15);
+        assert(index != .rsp and @backingInt(dst) <= 15);
         try self.emit_rex(0, dst.hi(), index.hi(), base.hi(), false);
         try self.emit2(0x0F, 0xB7);
         try self.emit_modrm_sib(dst.lo(), base, index, scale, disp);

@@ -621,7 +621,7 @@ pub fn std_module_mask(name: []const u8) u32 {
 pub fn builtin_std_mask(bi: u32) u32 {
     assert(bi < table.len);
     const id = table[bi].info.id;
-    assert(@intFromEnum(id) < std.enums.values(Fn).len);
+    assert(@backingInt(id) < std.enums.values(Fn).len);
     return switch (id) {
         .boolean_set, .string_set, .cup, .cap, .set_minus => 0,
         .nat, .plus, .minus, .times, .lt, .le, .gt, .ge => std_mask_naturals,
@@ -1445,7 +1445,7 @@ pub fn call(ctx: *Ctx, id: Fn, args: []const ValueId) Error!ValueId {
     const p = ctx.pool;
     for (args) |a| assert(a != none);
     // Every builtin after `shift_r` lives in community.zig (some take no arguments).
-    if (@intFromEnum(id) > @intFromEnum(Fn.shift_r)) return community.call(ctx, id, args);
+    if (@backingInt(id) > @backingInt(Fn.shift_r)) return community.call(ctx, id, args);
     return switch (id) {
         .nat => p.mk_inf(.inf_nat),
         .int_set => p.mk_inf(.inf_int),
@@ -2014,7 +2014,7 @@ fn log_values(ctx: *Ctx, a: ValueId, b: ValueId) Error!void {
     }
     try ctx.print_log.append(ctx.gpa, '\n');
     assert(ctx.print_log.items.len > start);
-    if (comptime builtin.os.tag != .freestanding and !builtin.cpu.arch.isWasm()) {
+    if (comptime builtin.target.os.tag != .freestanding and !builtin.target.cpu.arch.isWasm()) {
         if (ctx.echo) {
             const io = ctx.io orelse std.Io.Threaded.global_single_threaded.io();
             var wbuf: [1024]u8 = undefined;

@@ -55,17 +55,17 @@ const invalid = intern.invalid_id;
 
 /// The bitpack tier needs threads (`std.Thread.getCpuCount`) and 64-bit row indexing, so it is
 /// compiled out of wasm32, freestanding, and portable single-threaded SDK builds.
-const allow_bitpack = builtin.cpu.arch != .wasm32 and builtin.os.tag != .freestanding and
-    build_options.enable_threads;
+const allow_bitpack = builtin.target.cpu.arch != .wasm32 and
+    builtin.target.os.tag != .freestanding and build_options.enable_threads;
 
 /// Native JIT accelerators require executable memory and are gated off in portable/WASM builds.
-const allow_jit = builtin.cpu.arch != .wasm32 and builtin.os.tag != .freestanding and
+const allow_jit = builtin.target.cpu.arch != .wasm32 and builtin.target.os.tag != .freestanding and
     build_options.enable_jit;
 
 /// Public capability flags for callers inspecting compile-time SDK/CLI profiles.
 pub const supports_bitpack: bool = allow_bitpack;
-pub const supports_threads: bool = builtin.cpu.arch != .wasm32 and
-    builtin.os.tag != .freestanding and build_options.enable_threads;
+pub const supports_threads: bool = builtin.target.cpu.arch != .wasm32 and
+    builtin.target.os.tag != .freestanding and build_options.enable_threads;
 pub const supports_jit: bool = allow_jit;
 
 /// The bitpack tier is wired in once `bitpack_infer.zig` provides its entry point.
@@ -188,7 +188,7 @@ pub fn prove_file(
         return try prove_from_setup(gpa, r);
     }
     set_tlc_config(&m.env, opts);
-    if (comptime builtin.os.tag != .freestanding) {
+    if (comptime builtin.target.os.tag != .freestanding) {
         const secs = std.Io.Timestamp.now(io, .real).toSeconds();
         if (secs > 0) m.env.ctx.java_time = secs;
     }
@@ -217,7 +217,7 @@ pub fn validate_trace_file(
         return trace_from_setup(gpa, r);
     }
     set_tlc_config(&m.env, load_opts);
-    if (comptime builtin.os.tag != .freestanding) {
+    if (comptime builtin.target.os.tag != .freestanding) {
         const secs = std.Io.Timestamp.now(io, .real).toSeconds();
         if (secs > 0) m.env.ctx.java_time = secs;
     }
@@ -946,7 +946,7 @@ fn run_model_ext(
     } else null;
     if (try init_env(gpa, io, m, rng_init, opts.symbolic)) |r| return .{ .result = r };
     set_tlc_config(&m.env, opts);
-    if (comptime builtin.os.tag != .freestanding) {
+    if (comptime builtin.target.os.tag != .freestanding) {
         const secs = std.Io.Timestamp.now(io, .real).toSeconds();
         if (secs > 0) m.env.ctx.java_time = secs;
     }
@@ -1758,7 +1758,7 @@ const Run = struct {
         assert(path.len > 0);
         assert(run.opts.record_graph);
         const fail_on_err = r.status == .ok;
-        if (comptime builtin.os.tag == .freestanding) {
+        if (comptime builtin.target.os.tag == .freestanding) {
             if (fail_on_err) return set_failure(
                 run.gpa,
                 r,
@@ -4933,7 +4933,8 @@ fn build_live_atom_bits(
 ) OomError!LiveAtomBits {
     assert(packed_graph != null or rows.len == @as(usize, run.env.var_count()) * graph.state_count);
     assert(run.env.frozen);
-    if (comptime (builtin.cpu.arch == .wasm32 or builtin.os.tag == .freestanding)) return .{};
+    const is_wasm_t = builtin.target.cpu.arch == .wasm32 or builtin.target.os.tag == .freestanding;
+    if (comptime is_wasm_t) return .{};
     const n_vars = run.env.var_count();
     const min_states: u32 = if (run.opts.workers > 1) 512 else 4096;
     if (graph.state_count < min_states or run.env.is_worker or
@@ -5238,7 +5239,7 @@ fn check_rows_with_bits(
         .packed_graph = packed_graph,
         .unch_cache = &unch_cache,
     };
-    if (comptime !(builtin.cpu.arch == .wasm32 or builtin.os.tag == .freestanding)) {
+    if (comptime !(builtin.target.cpu.arch == .wasm32 or builtin.target.os.tag == .freestanding)) {
         if (run.opts.workers > 1 and low.norm.groups.items.len > 1 and !run.env.is_worker and
             run.env.compiled.parallel_safe and !has_view)
         {
@@ -6458,7 +6459,7 @@ test "pipeline: Wave 12 compiled liveness atoms (WF/SF/ENABLED) and unsorted rec
 }
 
 test "pipeline: Wave 12 disk frontier (-store), checkpoint/recover, and corruption check" {
-    if (comptime builtin.os.tag == .freestanding) return;
+    if (comptime builtin.target.os.tag == .freestanding) return;
     const tla =
         \\---- MODULE DiskCheck ----
         \\EXTENDS Naturals
@@ -6822,7 +6823,7 @@ test "pipeline: issue #1 lazy fcn OOB format, frozen LET cache, const interval f
 }
 
 test "pipeline issues #3/#4: parallel -store, forced fp spill traces, and checkpoint/recover" {
-    if (comptime builtin.os.tag == .freestanding) return;
+    if (comptime builtin.target.os.tag == .freestanding) return;
     // Wide state space (> 100 states per level so default parallel_min_frontier = 64 triggers).
     const tla =
         \\---- MODULE DiskParWide ----

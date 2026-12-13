@@ -5,7 +5,7 @@ on:
 
 jobs:
   test:
-    name: ${{ matrix.os }} (Zig 0.16.0)
+    name: ${{ matrix.os }} (Zig 0.17.1)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -15,17 +15,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Check formatting
         run: zig fmt --check src/ build.zig tools/
       - name: Check TigerStyle rules
         run: zig build style-check
       - name: Build ReleaseSafe
-        run: zig build -Doptimize=ReleaseSafe
+        run: zig build -Doptimize=safe
       - name: Run unit tests
         run: zig build test --summary all
       - name: Run embedding SDK smoke tests (Zig, C11 static/shared, C++17, host safety)
-        run: zig build test-embed -Doptimize=Debug
+        run: zig build test-embed -Doptimize=debug
       - name: Run VOPR Mode A fuzzer smoke test
         run: zig build fuzz -- --seed 1 --iters 25
       - name: Run VOPR Mode B (--por) fuzzer smoke test
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Build zero-import WebAssembly modules (playground + minimal core)
         run: |
           zig build wasm

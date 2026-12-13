@@ -38,7 +38,7 @@ const StrId = intern.StrId;
 const NodeId = ast.NodeId;
 const invalid = intern.invalid_id;
 
-pub const is_wasm = builtin.os.tag == .freestanding;
+pub const is_wasm = builtin.target.os.tag == .freestanding;
 const max_cache_path_bytes: usize = if (is_wasm) 4096 else std.fs.max_path_bytes;
 
 pub const Error = error{OutOfMemory};
@@ -165,8 +165,8 @@ pub const CacheKeys = struct {
 };
 
 pub const MissKeys = struct {
-    stage2: Digest = [_]u8{0} ** 32,
-    invariants: Digest = [_]u8{0} ** 32,
+    stage2: Digest = @splat(0),
+    invariants: Digest = @splat(0),
     inv_digests: []InvariantDigest = &.{},
 
     pub fn deinit(self: *MissKeys, gpa: Allocator) void {
@@ -205,7 +205,7 @@ pub const Stage1Entry = struct {
     violated_name: ?[]const u8 = null,
     message: ?[]const u8 = null,
     trace_summary: ?[]const u8 = null,
-    invariants_hash: Digest = [_]u8{0} ** 32,
+    invariants_hash: Digest = @splat(0),
 
     pub fn from_check_result(
         gpa: Allocator,
@@ -334,7 +334,7 @@ pub const Stage2Entry = struct {
     state_depths: []u32 = &.{},
     encoded_rows: []u8 = &.{},
     packed_kind: u8 = 0,
-    layout_digest: Digest = [_]u8{0} ** 32,
+    layout_digest: Digest = @splat(0),
 
     /// Takes ownership of `words` (raw packed state bytes).
     pub fn from_packed(
@@ -624,7 +624,7 @@ fn compute_stage1_with_mods(
 
 fn hash_stage1_options(h: *Blake3, o: SemanticsOptions) void {
     assert(o.workers >= 1);
-    assert(@intFromEnum(o.tier_mode) <= 3);
+    assert(@backingInt(o.tier_mode) <= 3);
     hash_u32(h, o.workers);
     hash_u8(h, @intFromBool(o.check_deadlock));
     hash_u8(h, @intFromBool(o.symmetry));
@@ -638,7 +638,7 @@ fn hash_stage1_options(h: *Blake3, o: SemanticsOptions) void {
     hash_u8(h, @intFromBool(o.exact_keys));
     hash_u8(h, @intFromBool(o.continue_on_error));
     hash_u64(h, o.max_set_size);
-    hash_u8(h, @intFromEnum(o.tier_mode));
+    hash_u8(h, @backingInt(o.tier_mode));
     hash_u8(h, o.fp_index);
     hash_u8(h, @intFromBool(o.sim_seed_set));
     hash_u64(h, o.sim_seed);
@@ -647,7 +647,7 @@ fn hash_stage1_options(h: *Blake3, o: SemanticsOptions) void {
 
 fn hash_stage2_options(h: *Blake3, o: SemanticsOptions) void {
     assert(o.workers >= 1);
-    assert(@intFromEnum(o.tier_mode) <= 3);
+    assert(@backingInt(o.tier_mode) <= 3);
     hash_u32(h, o.workers);
     hash_u8(h, @intFromBool(o.check_deadlock));
     hash_u8(h, @intFromBool(o.symmetry));
@@ -998,7 +998,7 @@ const ParsedBundle = struct {
             const c = cs[idx];
             hash_bytes(h, self.text_of(c.name));
             self.hash_opt_sid(h, c.module_name);
-            hash_u8(h, @intFromEnum(c.kind));
+            hash_u8(h, @backingInt(c.kind));
             hash_i64(h, c.int_val);
             hash_u8(h, @intFromBool(c.bool_val));
             self.hash_opt_sid(h, c.str_val);
@@ -1027,7 +1027,7 @@ const ParsedBundle = struct {
             const slice = ast.AstStore.get_slice(ast.CfgConstVal, &self.cfg.const_items, range);
             hash_u32(h, @intCast(slice.len));
             for (slice) |item| {
-                hash_u8(h, @intFromEnum(item));
+                hash_u8(h, @backingInt(item));
                 switch (item) {
                     .int_val => |iv| hash_i64(h, iv),
                     .bool_val => |bv| hash_u8(h, @intFromBool(bv)),
@@ -1344,7 +1344,7 @@ const ParsedBundle = struct {
                 continue;
             }
             const e = self.store.nodes.items[nid];
-            hash_u8(h, @intFromEnum(e));
+            hash_u8(h, @backingInt(e));
             self.hash_expr_meta(h, e);
             try self.push_expr_children(gpa, e, stack);
         }
@@ -1439,7 +1439,7 @@ const ParsedBundle = struct {
     fn hash_subexpr_part(self: *const ParsedBundle, h: *Blake3, part: ast.SubexprPart) void {
         assert(self.usable);
         assert(self.has_cfg);
-        hash_u8(h, @intFromEnum(part));
+        hash_u8(h, @backingInt(part));
         switch (part) {
             .index => |idx| hash_u32(h, idx),
             .name => |sid| hash_bytes(h, self.text_of(sid)),
@@ -1459,7 +1459,7 @@ const ParsedBundle = struct {
                 self.hash_opt_sid(h, id.module_alias);
             },
             .op => |o| {
-                hash_u8(h, @intFromEnum(o.kind));
+                hash_u8(h, @backingInt(o.kind));
                 hash_u32(h, o.args.len);
             },
             .apply => |ap| {
@@ -1716,7 +1716,7 @@ pub fn encode_envelope(
     const out = try gpa.alloc(u8, total);
     @memcpy(out[0..8], &cache_magic);
     std.mem.writeInt(u32, out[8..12], cache_format_version, .little);
-    std.mem.writeInt(u32, out[12..16], @intFromEnum(kind), .little);
+    std.mem.writeInt(u32, out[12..16], @backingInt(kind), .little);
     std.mem.writeInt(u64, out[16..24], generation, .little);
     std.mem.writeInt(u64, out[24..32], payload.len, .little);
     @memcpy(out[32..64], &key);
@@ -1742,7 +1742,7 @@ pub fn decode_envelope(
     const ver = std.mem.readInt(u32, raw[8..12], .little);
     if (ver != cache_format_version) return .{ .miss = .corrupt_version };
     const kind_raw = std.mem.readInt(u32, raw[12..16], .little);
-    if (kind_raw != @intFromEnum(expected_kind)) return .{ .miss = .corrupt_kind };
+    if (kind_raw != @backingInt(expected_kind)) return .{ .miss = .corrupt_kind };
     const gen = std.mem.readInt(u64, raw[16..24], .little);
     const plen = std.mem.readInt(u64, raw[24..32], .little);
     if (plen > raw.len - envelope_overhead or raw.len != envelope_overhead + plen) {
@@ -1802,7 +1802,7 @@ pub fn encode_stage1_payload(gpa: Allocator, e: *const Stage1Entry) Error![]u8 {
 fn encode_stage1_meta(gpa: Allocator, out: *std.ArrayList(u8), e: *const Stage1Entry) Error!void {
     assert(e.loop_to == null or e.loop_to.? >= -1);
     assert(e.outdegree.min <= e.outdegree.max);
-    try disk_store.put_u8(gpa, out, @intFromEnum(e.status));
+    try disk_store.put_u8(gpa, out, @backingInt(e.status));
     const flags: u8 = @as(u8, @intFromBool(e.eval_nested)) |
         (@as(u8, @intFromBool(e.initial_violation)) << 1) |
         (@as(u8, @intFromBool(e.safety_temporal)) << 2) |
@@ -2232,12 +2232,12 @@ fn next_generation() u64 {
 
 fn process_pid_tag(io: std.Io) u64 {
     if (comptime is_wasm) return 0;
-    if (comptime builtin.os.tag == .linux) {
+    if (comptime builtin.target.os.tag == .linux) {
         const raw = std.os.linux.getpid();
         assert(raw >= 0);
         return @intCast(raw);
     }
-    if (comptime builtin.os.tag.isDarwin()) {
+    if (comptime builtin.target.os.tag.isDarwin()) {
         const raw = std.c.getpid();
         assert(raw >= 0);
         return @intCast(raw);
@@ -2869,7 +2869,7 @@ test "cache: corrupt checksum, truncated, and tampered files recover as clean mi
     try testing.expectEqual(MissReason.corrupt_truncated, trunc.miss);
 
     // 3. In-memory envelope mismatch checks (WASM-safe too).
-    const other_key = [_]u8{0xab} ** 32;
+    const other_key: [32]u8 = @splat(0xab);
     const good_env = try encode_envelope(gpa, .stage1, keys.stage1, 1, "abc");
     defer gpa.free(good_env);
     try testing.expectEqual(
@@ -3027,7 +3027,7 @@ test "cache: Stage1 CheckResult conversion, Stage2 row decode, and corrupt paylo
         .message = try gpa.dupe(u8, "Deadlock reached."),
     };
     defer orig.deinit(gpa);
-    const inv_h = [_]u8{0x42} ** 32;
+    const inv_h: [32]u8 = @splat(0x42);
     var st1 = try Stage1Entry.from_check_result(gpa, &orig, inv_h);
     defer st1.deinit(gpa);
     const enc = try encode_stage1_payload(gpa, &st1);
@@ -3182,7 +3182,7 @@ test "cache: compute_miss_keys matches compute_keys and compute_invariant_digest
 
 test "cache: Stage 1 structured liveness and result metadata round-trip and validation" {
     const gpa = testing.allocator;
-    const inv_h = [_]u8{0x7a} ** 32;
+    const inv_h: [32]u8 = @splat(0x7a);
     const loops = [_]?i64{ 1, -1, null };
     for (loops) |lt| {
         var orig: types.CheckResult = .{

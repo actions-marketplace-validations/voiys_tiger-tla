@@ -41,8 +41,8 @@ pub const Reg = enum(u5) {
 
     pub inline fn enc(self: Reg) u32 {
         comptime assert(@bitSizeOf(Reg) == 5);
-        assert(@intFromEnum(self) <= 31);
-        return @intFromEnum(self);
+        assert(@backingInt(self) <= 31);
+        return @backingInt(self);
     }
 };
 
@@ -66,10 +66,10 @@ pub const Cc = enum(u4) {
     le = 0xD, // signed <=
 
     pub inline fn invert(self: Cc) Cc {
-        assert(@intFromEnum(self) <= 0xD);
-        const inv: u4 = @intFromEnum(self) ^ 1;
+        assert(@backingInt(self) <= 0xD);
+        const inv: u4 = @backingInt(self) ^ 1;
         assert(inv <= 0xD);
-        return @enumFromInt(inv);
+        return @fromBackingInt(@intCast(inv));
     }
 };
 
@@ -542,7 +542,7 @@ pub const Asm = struct {
         const op: u32 = if (is_sub) 1 else 0;
         const s: u32 = if (set_flags) 1 else 0;
         try self.emit((sf << 31) | (op << 30) | (s << 29) | 0x0B000000 |
-            (@as(u32, @intFromEnum(sh)) << 22) | (rm.enc() << 16) |
+            (@as(u32, @backingInt(sh)) << 22) | (rm.enc() << 16) |
             (@as(u32, amt) << 10) | (rn.enc() << 5) | dst.enc());
     }
 
@@ -783,21 +783,21 @@ pub const Asm = struct {
     pub fn cset32(self: *Asm, dst: Reg, cc: Cc) error{OutOfMemory}!void {
         assert(dst != .sp_zr);
         const inv = cc.invert();
-        try self.emit(0x1A9F07E0 | (@as(u32, @intFromEnum(inv)) << 12) | dst.enc());
+        try self.emit(0x1A9F07E0 | (@as(u32, @backingInt(inv)) << 12) | dst.enc());
         assert(self.buf.items.len >= 4);
     }
 
     pub fn csel32(self: *Asm, dst: Reg, rn: Reg, rm: Reg, cc: Cc) error{OutOfMemory}!void {
         assert(dst != .sp_zr and rn != .sp_zr and rm != .sp_zr);
         try self.emit(0x1A800000 | (rm.enc() << 16) |
-            (@as(u32, @intFromEnum(cc)) << 12) | (rn.enc() << 5) | dst.enc());
+            (@as(u32, @backingInt(cc)) << 12) | (rn.enc() << 5) | dst.enc());
         assert(self.buf.items.len >= 4);
     }
 
     pub fn csel64(self: *Asm, dst: Reg, rn: Reg, rm: Reg, cc: Cc) error{OutOfMemory}!void {
         assert(dst != .sp_zr and rn != .sp_zr and rm != .sp_zr);
         try self.emit(0x9A800000 | (rm.enc() << 16) |
-            (@as(u32, @intFromEnum(cc)) << 12) | (rn.enc() << 5) | dst.enc());
+            (@as(u32, @backingInt(cc)) << 12) | (rn.enc() << 5) | dst.enc());
         assert(self.buf.items.len >= 4);
     }
 
@@ -872,16 +872,16 @@ pub const Asm = struct {
 
     pub fn b_cond_placeholder(self: *Asm, cc: Cc) error{OutOfMemory}!u32 {
         const at = self.pos();
-        assert(@intFromEnum(cc) <= 0xD);
-        try self.emit(0x54000000 | @as(u32, @intFromEnum(cc)));
+        assert(@backingInt(cc) <= 0xD);
+        try self.emit(0x54000000 | @as(u32, @backingInt(cc)));
         assert(self.pos() == at + 4);
         return at;
     }
 
     pub fn b_cond_to(self: *Asm, cc: Cc, target: u32) error{OutOfMemory}!void {
         const at = self.pos();
-        assert(@intFromEnum(cc) <= 0xD);
-        try self.emit(0x54000000 | (enc_imm19(at, target) << 5) | @as(u32, @intFromEnum(cc)));
+        assert(@backingInt(cc) <= 0xD);
+        try self.emit(0x54000000 | (enc_imm19(at, target) << 5) | @as(u32, @backingInt(cc)));
         assert(self.pos() == at + 4);
     }
 

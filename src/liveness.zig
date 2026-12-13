@@ -431,7 +431,7 @@ pub const TempExprPool = struct {
         assert(end <= self.kids.items.len);
         assert(proto.level <= level_temporal);
         const prime: u64 = 0x9E37_79B9_7F4A_7C15;
-        const head = [_]u64{ @intFromEnum(proto.kind), proto.level, proto.a, proto.kids_len };
+        const head = [_]u64{ @backingInt(proto.kind), proto.level, proto.a, proto.kids_len };
         var h: u64 = 0xCBF2_9CE4_8422_2325;
         for (head) |x| {
             h = (h ^ x) *% prime;
@@ -548,7 +548,7 @@ const Rewriter = struct {
     fn key(self: *const Rewriter, op: RewriteOp, node: TempId) u64 {
         assert(node < self.pool.nodes.items.len);
         assert(self.pool.nodes.items.len < invalid_id);
-        return (@as(u64, @intFromEnum(op)) << 32) | node;
+        return (@as(u64, @backingInt(op)) << 32) | node;
     }
 
     fn get(self: *const Rewriter, op: RewriteOp, node: TempId) ?TempId {
@@ -1367,7 +1367,7 @@ const TableauBuilder = struct {
         promise: ?u32,
     ) Error!void {
         assert(f < self.tab.form_ids.items.len);
-        assert(!std.mem.containsAtLeastScalar(u32, self.slice(item.set), 1, f));
+        assert(std.mem.indexOfScalar(u32, self.slice(item.set), f) == null);
         const extra_len: u32 = @intCast(extra.len);
         const total = rest.len + extra_len + item.set.len + 1 + item.next.len + 1;
         try self.work.ensureUnusedCapacity(self.gpa, total);
@@ -4443,7 +4443,7 @@ test "wave30: sparse tableau product (>8 particles) and precomputed state_bits" 
         slices[i * 2 + 1] = &bits[i * 2 + 1];
     }
     bits[7] = .{0b10};
-    const truth = [_]u32{0} ** 8;
+    const truth: [8]u32 = @splat(0);
     const model: TestModel = .{ .state_truth = &truth, .enabled_truth = &.{}, .angle_act = &.{} };
     var ev = model.evaluator();
     ev.state_bits = &slices;

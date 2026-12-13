@@ -1841,7 +1841,7 @@ fn embed_nested_svg(
 
 // ---- Optional native spec AnimView + file export helpers (disabled on wasm32/freestanding) ----
 
-const has_native_io = builtin.cpu.arch != .wasm32 and builtin.os.tag != .freestanding;
+const has_native_io = builtin.target.cpu.arch != .wasm32 and builtin.target.os.tag != .freestanding;
 
 /// Attempts to load `spec_path` + `cfg_path` and render its `AnimView` operator across the
 /// counterexample states (or the first initial state when `trace_text == null`). Returns `null`

@@ -241,7 +241,7 @@ pub const BtorOp = enum(u8) {
     ite,
 
     fn mnemonic(self: BtorOp) []const u8 {
-        assert(@intFromEnum(self) <= @intFromEnum(BtorOp.ite));
+        assert(@backingInt(self) <= @backingInt(BtorOp.ite));
         const name: []const u8 = switch (self) {
             .sort_bitvec => "sort bitvec",
             .zero => "zero",
@@ -2109,7 +2109,7 @@ const ExprLowerer = struct {
             .node = nid,
             .env = cur_env,
             .total = @intCast(args.len),
-            .extra_a = @intFromEnum(kind),
+            .extra_a = @backingInt(kind),
         });
         var i = args.len;
         while (i > 0) {
@@ -2133,7 +2133,7 @@ const ExprLowerer = struct {
     }
 
     fn step_op_eval(self: *ExprLowerer, fr: LowerFrame) BtorError!void {
-        const kind: ast.OpKind = @enumFromInt(fr.extra_a);
+        const kind: ast.OpKind = @fromBackingInt(@intCast(fr.extra_a));
         assert(self.vstack.items.len >= fr.total);
         const base = self.vstack.items.len - fr.total;
         const args = self.vstack.items[base..];
@@ -5995,7 +5995,7 @@ pub const DetectedSolver = struct {
 
     pub fn deinit(self: *DetectedSolver, gpa: Allocator) void {
         assert(self.path.len > 0);
-        assert(@intFromEnum(self.kind) <= @intFromEnum(SolverKind.generic));
+        assert(@backingInt(self.kind) <= @backingInt(SolverKind.generic));
         gpa.free(self.path);
         self.* = undefined;
     }
@@ -6019,14 +6019,14 @@ pub fn detect_solver(
     explicit_path: ?[]const u8,
     path_env: ?[]const u8,
 ) BtorError!?DetectedSolver {
-    if (comptime builtin.os.tag == .freestanding) return null;
+    if (comptime builtin.target.os.tag == .freestanding) return null;
     if (explicit_path) |p| {
         assert(p.len > 0);
         return .{ .path = try gpa.dupe(u8, p), .kind = classify_solver(p) };
     }
     const candidates = [_][]const u8{ "rIC3", "ric3", "pono", "bitwuzla", "avr", "btormc" };
     const dirs = path_env orelse "/usr/local/bin:/usr/bin:/bin";
-    const sep: u8 = if (comptime builtin.os.tag == .windows) ';' else ':';
+    const sep: u8 = if (comptime builtin.target.os.tag == .windows) ';' else ':';
     for (candidates) |name| {
         var it = std.mem.splitScalar(u8, dirs, sep);
         while (it.next()) |dir| {
@@ -6048,7 +6048,7 @@ pub fn run_ic3(
 ) BtorError!types.CheckResult {
     assert(env.frozen);
     assert(opts.max_depth >= 1);
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.target.os.tag == .freestanding) {
         return .{
             .status = .runtime_error,
             .message = try gpa.dupe(u8, "External IC3/BTOR2 solvers are unavailable on wasm32."),
@@ -6153,7 +6153,7 @@ pub fn ic3_fallback_reason_file(
 ) !?[]const u8 {
     assert(spec_path.len > 0);
     assert(library_dirs.len < invalid);
-    if (comptime builtin.os.tag == .freestanding) return null;
+    if (comptime builtin.target.os.tag == .freestanding) return null;
     const spec = try LoadedSpec.create(gpa);
     defer spec.destroy(gpa);
     if (try spec.load_file(gpa, io, spec_path, cfg_path, library_dirs)) |err_msg| {
@@ -6226,7 +6226,7 @@ fn invoke_ic3_solver(
     solver: *const DetectedSolver,
     opts: Ic3Options,
 ) BtorError!types.CheckResult {
-    if (comptime builtin.os.tag == .freestanding) return error.SolverNotFound;
+    if (comptime builtin.target.os.tag == .freestanding) return error.SolverNotFound;
     assert(solver.path.len > 0);
     assert(exported.btor2_text.len > 0);
     const ts = std.Io.Timestamp.now(io, .awake).nanoseconds;
@@ -6286,7 +6286,7 @@ fn run_and_interpret_argv(
     expect_bads: u32,
     opts: Ic3Options,
 ) BtorError!types.CheckResult {
-    if (comptime builtin.os.tag == .freestanding) return error.SolverNotFound;
+    if (comptime builtin.target.os.tag == .freestanding) return error.SolverNotFound;
     assert(argv.len >= 2);
     assert(expect_bads >= 1);
     var proc_io = std.Io.Threaded.init(gpa, .{ .async_limit = .nothing });
@@ -6545,7 +6545,7 @@ pub fn export_file(
 ) !ExportSummary {
     assert(spec_path.len > 0);
     assert(out_path.len > 0);
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.target.os.tag == .freestanding) {
         return .{ .ok = false, .message = try gpa.dupe(u8, "File export unavailable on wasm32.") };
     }
     const spec = try LoadedSpec.create(gpa);
@@ -6591,7 +6591,7 @@ pub fn run_ic3_file(
 ) !types.CheckResult {
     assert(spec_path.len > 0);
     assert(opts.max_depth >= 1);
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.target.os.tag == .freestanding) {
         return .{
             .status = .runtime_error,
             .message = try gpa.dupe(u8, "External IC3 solver unavailable on wasm32."),
@@ -6888,7 +6888,7 @@ test "BTOR2 ACTION_CONSTRAINT: violating step is generated and checked, then not
 }
 
 test "IC3 never claims a proof while temporal or action PROPERTYs are unchecked" {
-    if (comptime builtin.os.tag == .freestanding) return;
+    if (comptime builtin.target.os.tag == .freestanding) return;
     const gpa = std.testing.allocator;
     var threaded = std.Io.Threaded.init(gpa, .{});
     defer threaded.deinit();
@@ -6931,7 +6931,7 @@ test "IC3 never claims a proof while temporal or action PROPERTYs are unchecked"
 }
 
 test "IC3 evaluates ASSUME before claiming anything" {
-    if (comptime builtin.os.tag == .freestanding) return;
+    if (comptime builtin.target.os.tag == .freestanding) return;
     const gpa = std.testing.allocator;
     var threaded = std.Io.Threaded.init(gpa, .{});
     defer threaded.deinit();

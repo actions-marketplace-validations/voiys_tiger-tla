@@ -892,7 +892,7 @@ pub fn worker_count(check: types.CheckOptions) !u32 {
 
 fn cpu_count() !usize {
     if (comptime is_wasm) return 1;
-    if (comptime builtin.os.tag == .macos and builtin.cpu.arch == .aarch64) {
+    if (comptime builtin.target.os.tag == .macos and builtin.target.cpu.arch == .aarch64) {
         var count: u32 = 0;
         var count_len: usize = @sizeOf(u32);
         const status = std.posix.system.sysctlbyname(

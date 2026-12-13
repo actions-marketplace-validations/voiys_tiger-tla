@@ -92,7 +92,7 @@ const mode_mask: u32 = 0xff;
 
 comptime {
     assert(buffer_len_max <= std.math.maxInt(u32));
-    assert(@intFromEnum(types.TierMode.compare_tiers) == 3);
+    assert(@backingInt(types.TierMode.compare_tiers) == 3);
     assert(workers_max >= 1);
 }
 
@@ -123,9 +123,9 @@ fn mode_from_flags(mode_flags: u32) ?types.TierMode {
     comptime assert(mode_mask == 0xff);
     if (mode_flags & ~mode_mask != 0) return null;
     const mode = mode_flags & mode_mask;
-    if (mode > @intFromEnum(types.TierMode.compare_tiers)) return null;
-    const tier: types.TierMode = @enumFromInt(mode);
-    assert(@intFromEnum(tier) == mode);
+    if (mode > @backingInt(types.TierMode.compare_tiers)) return null;
+    const tier: types.TierMode = @fromBackingInt(@intCast(mode));
+    assert(@backingInt(tier) == mode);
     return tier;
 }
 
@@ -180,7 +180,7 @@ fn reject(out: *TigerTlaCResult, rejection: Rejection) c_int {
     assert(rejection.code < 0);
     assert(rejection.message.len > 0);
     out.* = std.mem.zeroes(TigerTlaCResult);
-    out.status = @intFromEnum(types.CheckStatus.runtime_error);
+    out.status = @backingInt(types.CheckStatus.runtime_error);
     out.exit_code = types.CheckStatus.runtime_error.exit_code();
     copy_cstr(&out.error_message, rejection.message);
     return rejection.code;
@@ -191,7 +191,7 @@ pub fn fill_result(out: *TigerTlaCResult, res: *const types.CheckResult) void {
     assert(res.distinct <= res.generated or res.generated == 0);
     assert(res.init_distinct <= res.init_generated or res.init_generated == 0);
     out.* = std.mem.zeroes(TigerTlaCResult);
-    out.status = @intFromEnum(res.status);
+    out.status = @backingInt(res.status);
     out.exit_code = res.exit_code();
     out.used_bitpack = @intFromBool(res.used_bitpack);
     out.depth = res.depth;
@@ -298,7 +298,7 @@ fn reject_trace(out: *TigerTlaTraceResult, rejection: Rejection) c_int {
     assert(rejection.code < 0);
     assert(rejection.message.len > 0);
     out.* = std.mem.zeroes(TigerTlaTraceResult);
-    out.status = @intFromEnum(trace.TraceStatus.runtime_error);
+    out.status = @backingInt(trace.TraceStatus.runtime_error);
     out.exit_code = trace.exit_runtime_error;
     copy_cstr(&out.message, rejection.message);
     return rejection.code;
@@ -308,7 +308,7 @@ pub fn fill_trace_result(out: *TigerTlaTraceResult, res: *const trace.TraceResul
     assert(res.states_matched <= res.lines_processed or res.lines_processed == 0);
     assert((res.exit_code == 0) == (res.status == .ok));
     out.* = std.mem.zeroes(TigerTlaTraceResult);
-    out.status = @intFromEnum(res.status);
+    out.status = @backingInt(res.status);
     out.exit_code = res.exit_code;
     out.lines_processed = res.lines_processed;
     out.states_matched = res.states_matched;
@@ -952,7 +952,7 @@ test "c_api: mode and worker validation" {
 test "c_api: valid arguments run the real pipeline" {
     const r = call(spec_text, spec_text.len, cfg_text, cfg_text.len, 1, 4);
     try testing.expectEqual(rc_ok, r.rc);
-    try testing.expectEqual(@intFromEnum(types.CheckStatus.ok), r.out.status);
+    try testing.expectEqual(@backingInt(types.CheckStatus.ok), r.out.status);
     try testing.expectEqual(@as(u8, 0), r.out.exit_code);
     try testing.expectEqual(@as(u64, 2), r.out.generated);
     try testing.expectEqual(@as(u64, 1), r.out.distinct);
@@ -977,10 +977,10 @@ test "c_api: a violated invariant is a result, not a failure (rc 0, exit 12)" {
 
 test "c_api: fill_result copies counts and truncates strings" {
     var out: TigerTlaCResult = undefined;
-    const long_name = "N" ** 200;
+    const long_name: [200]u8 = @splat('N');
     const res: types.CheckResult = .{
         .status = .invariant,
-        .violated_name = long_name,
+        .violated_name = &long_name,
         .generated = 10,
         .distinct = 7,
         .depth = 3,

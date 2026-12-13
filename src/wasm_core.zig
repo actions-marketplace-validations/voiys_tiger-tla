@@ -11,7 +11,9 @@ const api = @import("tiger_tla");
 
 pub const std_options_debug_io: std.Io = .failing;
 
-const allocator = if (builtin.cpu.arch == .wasm32) std.heap.wasm_allocator else if (builtin.is_test)
+const allocator = if (builtin.target.cpu.arch == .wasm32)
+    std.heap.wasm_allocator
+else if (builtin.is_test)
     std.testing.allocator
 else
     std.heap.page_allocator;

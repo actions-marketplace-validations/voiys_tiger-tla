@@ -140,10 +140,10 @@ fn run_checks(gpa: std.mem.Allocator) !void {
 }
 
 pub fn main() !void {
-    var debug_alloc: std.heap.DebugAllocator(.{}) = .init;
+    var debug_alloc: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     defer {
         const leak = debug_alloc.deinit();
-        if (leak == .leak) @panic("downstream Zig embed smoke test leaked memory");
+        if (leak != 0) @panic("downstream Zig embed smoke test leaked memory");
     }
     try run_checks(debug_alloc.allocator());
     std.debug.print("embed_zig_smoke PASS\n", .{});

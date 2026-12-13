@@ -1759,7 +1759,7 @@ fn in_row_record(frames: *const std.ArrayList(TFrame)) bool {
     assert(frames.items.len <= depth_max + 4);
     if (frames.items.len == 0) return false;
     const top = frames.items[frames.items.len - 1];
-    assert(@intFromEnum(top.kind) < 16);
+    assert(@backingInt(top.kind) < 16);
     return top.kind == .record_fields and top.close_tok == .r_row;
 }
 

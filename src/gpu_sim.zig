@@ -346,7 +346,7 @@ fn as_bool(v: u64) EvalErr!bool {
 }
 
 fn int_compare(op: ir.IntCmp, lhs: anytype, rhs: @TypeOf(lhs)) bool {
-    assert(@intFromEnum(op) <= @intFromEnum(ir.IntCmp.ge));
+    assert(@backingInt(op) <= @backingInt(ir.IntCmp.ge));
     assert(@sizeOf(@TypeOf(lhs)) >= 4);
     return switch (op) {
         .eq => lhs == rhs,
@@ -383,7 +383,7 @@ fn field_encode(field: ir.Field, v: u64) EvalErr!u64 {
 
 fn eval_pred_test(kind: WordKind, pt: GpuPredTest, state: WordVal) bool {
     assert(!gpu_ir.word_eql(kind, state, gpu_ir.word_empty(kind)));
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     return switch (pt) {
         .mask => |m| gpu_ir.word_eql(kind, gpu_ir.word_and(kind, state, m.mask), m.value) !=
             m.negate,
@@ -2067,7 +2067,7 @@ test "gpu_sim: PaxosCommit and MCLamportMutex full state-space parity" {
     // Full PaxosCommit (RM={r1,r2}, Acceptor={a1,a2,a3}, Ballot={0,1}) -> 1,321,761 distinct!
     // Full MCLamportMutex (N=3, maxClock=6) -> 724,274 distinct!
     // Run full parity check when compiled in ReleaseSafe/ReleaseFast; check bounded depth in Debug.
-    const is_debug = @import("builtin").mode == .Debug;
+    const is_debug = @import("builtin").mode == .debug;
     const targets = [_]struct { path: []const u8, expected_distinct: u64 }{
         .{
             .path = "examples/tlaplus-examples/transaction_commit/PaxosCommit.tla",

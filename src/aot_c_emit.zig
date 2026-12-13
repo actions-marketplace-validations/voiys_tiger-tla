@@ -1021,7 +1021,7 @@ const Emitter = struct {
 };
 
 fn cmp_text(c: ir.IntCmp) []const u8 {
-    assert(@intFromEnum(c) <= @intFromEnum(ir.IntCmp.ge));
+    assert(@backingInt(c) <= @backingInt(ir.IntCmp.ge));
     const s: []const u8 = switch (c) {
         .eq => "==",
         .ne => "!=",
@@ -1035,7 +1035,7 @@ fn cmp_text(c: ir.IntCmp) []const u8 {
 }
 
 fn guard_rel_text(k: ir.GuardKind) []const u8 {
-    assert(@intFromEnum(k) >= @intFromEnum(ir.GuardKind.rel_eq));
+    assert(@backingInt(k) >= @backingInt(ir.GuardKind.rel_eq));
     const s: []const u8 = switch (k) {
         .rel_eq => "==",
         .rel_ne => "!=",

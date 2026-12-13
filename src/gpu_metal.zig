@@ -1,6 +1,6 @@
 //! macOS Apple Silicon Metal Runtime Host Driver (`gpu_metal.zig`).
 //!
-//! Comptime-gated on `builtin.os.tag == .macos and builtin.cpu.arch != .wasm32`, so Linux
+//! Comptime-gated on macOS non-wasm (`builtin.target`), so Linux
 //! and WASM builds compile cleanly with zero ObjC/Metal framework dependencies. On macOS
 //! with `src/metal_host.m` linked, compiles emitted MSL 3.1 kernels at runtime via
 //! `newLibraryWithSource` and drives zero-copy unified-memory frontier ping-pong BFS waves.
@@ -22,8 +22,8 @@ const VisitedMode = gpu_ir.VisitedMode;
 const GpuRunConfig = gpu_sim.GpuRunConfig;
 const GpuRunResult = gpu_sim.GpuRunResult;
 
-pub const is_supported_platform: bool =
-    build_options.enable_metal and builtin.os.tag == .macos and builtin.cpu.arch != .wasm32;
+pub const is_supported_platform: bool = build_options.enable_metal and
+    builtin.target.os.tag == .macos and builtin.target.cpu.arch != .wasm32;
 
 pub const MetalError = error{
     MetalUnavailable,
@@ -138,12 +138,12 @@ const MetalBridge = if (is_supported_platform) struct {
 } else struct {
     fn ttla_metal_is_available() c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 0;
     }
     fn ttla_metal_device_name(_: [*]u8, _: usize) c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 1;
     }
     fn ttla_metal_create(
@@ -156,57 +156,58 @@ const MetalBridge = if (is_supported_platform) struct {
         _: *?*MetalCtx,
     ) c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 1;
     }
     fn ttla_metal_cache_status(_: *const MetalCtx) c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 0;
     }
     fn ttla_metal_destroy(_: *MetalCtx) void {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
     }
     fn ttla_metal_alloc_shared(_: *MetalCtx, _: usize, _: *?*MetalBuf) c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 1;
     }
     fn ttla_metal_buf_contents(_: *MetalBuf) ?*anyopaque {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return null;
     }
     fn ttla_metal_buf_free(_: *MetalBuf) void {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
     }
     fn ttla_metal_dispatch_wave(_: *MetalCtx, _: *const WaveArgsC) c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 1;
     }
     fn ttla_metal_commit_round(_: *MetalCtx, _: *const CommitArgsC) c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 1;
     }
     fn ttla_metal_fill(_: *MetalCtx, _: *MetalBuf, _: u32) c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 1;
     }
     fn ttla_metal_rehash(_: *MetalCtx, _: *const RehashArgsC) c_int {
         assert(!is_supported_platform);
-        assert(!build_options.enable_metal or builtin.os.tag != .macos);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 1;
     }
 };
 
 pub fn is_available() bool {
-    assert(is_supported_platform ==
-        (build_options.enable_metal and builtin.os.tag == .macos and builtin.cpu.arch != .wasm32));
+    const plat_ok = build_options.enable_metal and builtin.target.os.tag == .macos and
+        builtin.target.cpu.arch != .wasm32;
+    assert(is_supported_platform == plat_ok);
     if (comptime !is_supported_platform) {
         assert(!is_supported_platform);
         return false;
@@ -226,7 +227,7 @@ pub fn device_name(buf: []u8) ?[]const u8 {
 }
 
 fn word_bytes(kind: WordKind) usize {
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     const b: usize = gpu_ir.kind_bits(kind) / 8;
     assert(b == 4 or b == 8 or b == 16 or b == 32 or b == 64);
     return b;
@@ -235,7 +236,7 @@ fn word_bytes(kind: WordKind) usize {
 fn store_word_at(kind: WordKind, dst: [*]u8, index: usize, w: WordVal) void {
     const stride = word_bytes(kind);
     assert(stride >= 4 and stride <= 64);
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     const ptr = dst + index * stride;
     switch (kind) {
         .w32 => {
@@ -252,7 +253,7 @@ fn store_word_at(kind: WordKind, dst: [*]u8, index: usize, w: WordVal) void {
 fn load_word_at(kind: WordKind, src: [*]const u8, index: usize) WordVal {
     const stride = word_bytes(kind);
     assert(stride >= 4 and stride <= 64);
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     const ptr = src + index * stride;
     var w = gpu_ir.word_zero;
     switch (kind) {
@@ -306,7 +307,7 @@ const MetalBuffers = struct {
 
     /// Empty-slot fill byte: dense bitmap 0, exact_u32 sentinel 0xFF, wide tags 0.
     fn empty_byte(prog: *const GpuProgram, mode: VisitedMode) u32 {
-        assert(@intFromEnum(mode) <= @intFromEnum(VisitedMode.dense_bitmap));
+        assert(@backingInt(mode) <= @backingInt(VisitedMode.dense_bitmap));
         assert(prog.hash_layout.word_kind == prog.word_kind);
         if (mode == .hash and prog.hash_layout.strategy == .exact_u32) return 0xFF;
         return 0x00;
@@ -576,7 +577,7 @@ fn insert_visited_slot(
     st: WordVal,
 ) ?bool {
     assert(mask > 0 and (mask & (mask + 1)) == 0);
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     const mix = gpu_ir.word_mix64(kind, st);
     var slot: usize = @as(usize, @truncate(mix ^ (mix >> 32))) & mask;
     for (0..4096) |_| {
@@ -814,7 +815,12 @@ pub fn resolve_archive_path(
         .{ home, ".cache/ttla/metal" }
     else
         return null;
-    return std.fmt.bufPrintZ(buf, "{s}/{s}/{s}.metalarchive", .{ base, sub, key_hex }) catch
+    return std.fmt.bufPrintSentinel(
+        buf,
+        "{s}/{s}/{s}.metalarchive",
+        .{ base, sub, key_hex },
+        0,
+    ) catch
         error.NameTooLong;
 }
 
@@ -837,8 +843,8 @@ fn archive_path_for(buf: []u8, msl_source: []const u8) ?[:0]const u8 {
 
 fn cache_status_of(ctx: *const MetalCtx) CacheStatus {
     const raw = MetalBridge.ttla_metal_cache_status(ctx);
-    assert(raw >= 0 and raw <= @intFromEnum(CacheStatus.write_failed));
-    return @enumFromInt(raw);
+    assert(raw >= 0 and raw <= @backingInt(CacheStatus.write_failed));
+    return @fromBackingInt(@intCast(raw));
 }
 
 /// Where the MTLBinaryArchive lives: resolved from the environment, disabled, or explicit.
@@ -1103,7 +1109,7 @@ fn run_commit_rounds(
         use_active = 1;
     }
     if (active_len > 0 and vflag.* == 0) {
-        vflag.* = @intFromEnum(gpu_sim.GpuViolationKind.table_full);
+        vflag.* = @backingInt(gpu_sim.GpuViolationKind.table_full);
     }
 }
 
@@ -1145,7 +1151,7 @@ fn commit_wide_candidates(
     return out_cnt.*;
 }
 
-const viol_frontier_overflow: u32 = @intFromEnum(gpu_sim.GpuViolationKind.frontier_overflow);
+const viol_frontier_overflow: u32 = @backingInt(gpu_sim.GpuViolationKind.frontier_overflow);
 
 /// Wide-state wave: expands `cur_in` in chunks so the candidate staging buffer never
 /// overflows. An overflowing chunk is retried at half size; this is exact because the wide
@@ -1486,7 +1492,7 @@ test "gpu_metal: archive cache key and path honor XDG_CACHE_HOME, HOME, TTLA_NO_
     try testing.expect((try resolve_archive_path(&buf, zero_env, &k1)) != null);
     try testing.expect((try resolve_archive_path(&buf, .{}, &k1)) == null);
     var small: [128]u8 = undefined;
-    const long_home = "/" ++ "a" ** 120;
+    const long_home = "/" ++ @as([120]u8, @splat('a'));
     const long_env: CacheEnv = .{ .home = long_home };
     try testing.expectError(error.NameTooLong, resolve_archive_path(&small, long_env, &k1));
 }
@@ -1705,9 +1711,12 @@ test "gpu_metal: MTLBinaryArchive cache writes on miss, hits on reuse, rebuilds 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var path_buf: [512]u8 = undefined;
-    const path = try std.fmt.bufPrintZ(&path_buf, ".zig-cache/tmp/{s}/m/k.metalarchive", .{
-        &tmp.sub_path,
-    });
+    const path = try std.fmt.bufPrintSentinel(
+        &path_buf,
+        ".zig-cache/tmp/{s}/m/k.metalarchive",
+        .{&tmp.sub_path},
+        0,
+    );
     var loaded: gpu_ir.LoadedEnv = undefined;
     try loaded.load_buffers(gpa, testing.io, test_wide50_tla, test_wide50_cfg);
     defer loaded.deinit(gpa);

@@ -62,7 +62,7 @@ pub const WinnerKind = enum(u8) {
     ic3,
 
     pub fn label(self: WinnerKind) []const u8 {
-        assert(@intFromEnum(self) <= @intFromEnum(WinnerKind.ic3));
+        assert(@backingInt(self) <= @backingInt(WinnerKind.ic3));
         const name: []const u8 = switch (self) {
             .none => "none",
             .bfs => "bfs",
@@ -111,7 +111,7 @@ pub const PortfolioOutcome = struct {
     hunter_traces: u64 = 0,
 
     pub fn deinit(self: *PortfolioOutcome, gpa: Allocator) void {
-        assert(@intFromEnum(self.winner) <= @intFromEnum(WinnerKind.ic3));
+        assert(@backingInt(self.winner) <= @backingInt(WinnerKind.ic3));
         assert(self.hunters_launched <= max_hunters);
         self.result.deinit(gpa);
         self.* = .{ .result = .{} };
@@ -225,7 +225,7 @@ const RaceState = enum(u8) {
 };
 
 const RaceCoord = struct {
-    done: std.atomic.Value(u8) = .init(@intFromEnum(RaceState.running)),
+    done: std.atomic.Value(u8) = .init(@backingInt(RaceState.running)),
     stop_bfs: ?*bool = null,
     manifest: ObligationManifest = .{},
     lock: std.atomic.Mutex = .unlocked,
@@ -237,8 +237,8 @@ const RaceCoord = struct {
 
     fn is_done(self: *const RaceCoord) bool {
         const s = self.done.load(.acquire);
-        assert(s <= @intFromEnum(RaceState.ic3_done));
-        return s != @intFromEnum(RaceState.running);
+        assert(s <= @backingInt(RaceState.ic3_done));
+        return s != @backingInt(RaceState.running);
     }
 
     fn signal_stop_bfs(self: *RaceCoord) void {
@@ -260,8 +260,8 @@ const RaceCoord = struct {
         assert(kind == .hunter_walk or kind == .hunter_beam);
         assert(res.status != .ok);
         if (self.done.cmpxchgStrong(
-            @intFromEnum(RaceState.running),
-            @intFromEnum(RaceState.hunter_bug),
+            @backingInt(RaceState.running),
+            @backingInt(RaceState.hunter_bug),
             .acq_rel,
             .acquire,
         ) != null) {
@@ -290,8 +290,8 @@ const RaceCoord = struct {
             return false;
         }
         if (self.done.cmpxchgStrong(
-            @intFromEnum(RaceState.running),
-            @intFromEnum(RaceState.bfs_done),
+            @backingInt(RaceState.running),
+            @backingInt(RaceState.bfs_done),
             .acq_rel,
             .acquire,
         ) != null) {
@@ -328,8 +328,8 @@ const RaceCoord = struct {
             return false;
         }
         if (self.done.cmpxchgStrong(
-            @intFromEnum(RaceState.running),
-            @intFromEnum(RaceState.ic3_done),
+            @backingInt(RaceState.running),
+            @backingInt(RaceState.ic3_done),
             .acq_rel,
             .acquire,
         ) != null) {
@@ -531,7 +531,7 @@ const IsolatedModel = struct {
             root_mod,
             &self.cfg,
             &err_buf,
-            if (comptime builtin.os.tag == .freestanding) null else io,
+            if (comptime builtin.target.os.tag == .freestanding) null else io,
         ) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             const detail = if (err_buf.items.len > 0) err_buf.items else @errorName(err);
@@ -1683,7 +1683,7 @@ fn run_portfolio_core(
     if (bfs_model.cfg.spec_name == invalid and bfs_model.cfg.init_name == invalid) {
         return .{ .result = run_pipeline_fallback(gpa, io, src, opts.check_opts), .winner = .bfs };
     }
-    if (comptime builtin.os.tag == .freestanding or builtin.single_threaded) {
+    if (comptime builtin.target.os.tag == .freestanding or builtin.single_threaded) {
         return run_portfolio_single_threaded(gpa, io, bfs_model, src, opts);
     }
     return run_portfolio_threaded(gpa, io, bfs_model, src, opts);
@@ -1726,7 +1726,7 @@ fn run_portfolio_threaded(
     src: SpecSource,
     opts: PortfolioOptions,
 ) error{OutOfMemory}!PortfolioOutcome {
-    if (comptime builtin.os.tag == .freestanding or builtin.single_threaded) unreachable;
+    if (comptime builtin.target.os.tag == .freestanding or builtin.single_threaded) unreachable;
     assert(bfs_model.env_ready);
     const n_hunters = opts.resolved_hunters();
     assert(n_hunters >= 1 and n_hunters <= max_hunters);
@@ -1769,8 +1769,8 @@ fn run_portfolio_threaded(
     // via atomic store when they find and replay-verify a bug, cancelling BFS immediately.
     run_exhaustive_bfs(gpa, io, bfs_model, src, opts, &coord) catch |err| {
         _ = coord.done.cmpxchgStrong(
-            @intFromEnum(RaceState.running),
-            @intFromEnum(RaceState.bfs_done),
+            @backingInt(RaceState.running),
+            @backingInt(RaceState.bfs_done),
             .acq_rel,
             .acquire,
         );

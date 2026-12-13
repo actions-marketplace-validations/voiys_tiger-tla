@@ -131,7 +131,7 @@ pub const RecBitSlot = extern struct {
 };
 
 pub const RecShape = struct {
-    names: [8]StrId = .{0} ** 8,
+    names: [8]StrId = @splat(0),
     n_fields: u8 = 0,
 };
 
@@ -403,11 +403,11 @@ pub const PackedSchema = struct {
     active: bool = false,
     n_vars: u16 = 0,
     total_slots: u16 = 0,
-    var_roots: [max_vars]u16 = .{0} ** max_vars,
-    var_slot_start: [max_vars]u16 = .{0} ** max_vars,
-    var_slot_count: [max_vars]u16 = .{0} ** max_vars,
-    slot_var_idx: [max_flat_slots]u8 = .{0} ** max_flat_slots,
-    slot_is_raw: [max_flat_slots]bool = .{false} ** max_flat_slots,
+    var_roots: [max_vars]u16 = @splat(0),
+    var_slot_start: [max_vars]u16 = @splat(0),
+    var_slot_count: [max_vars]u16 = @splat(0),
+    slot_var_idx: [max_flat_slots]u8 = @splat(0),
+    slot_is_raw: [max_flat_slots]bool = @splat(false),
     has_raw_slots: bool = false,
     view_var_mask: u64 = std.math.maxInt(u64),
     nodes: []ShapeNode = &.{},
@@ -2884,7 +2884,7 @@ pub const WorkerOpCache = struct {
         assert(@sizeOf(Entry) == 16);
     }
 
-    entries: [size]Entry = .{Entry{}} ** size,
+    entries: [size]Entry = @splat(Entry{}),
 
     pub const op_tail: u8 = 1;
     pub const op_append: u8 = 2;
@@ -2950,7 +2950,7 @@ pub const LeafRangeCache = struct {
     pub const is_member: u8 = 2;
     pub const fallback: u8 = 3;
 
-    rows: [max_range_caches]std.ArrayList(u8) = .{std.ArrayList(u8).empty} ** max_range_caches,
+    rows: [max_range_caches]std.ArrayList(u8) = @splat(std.ArrayList(u8).empty),
     num_sets: usize = 0,
 
     pub const empty: LeafRangeCache = .{};
@@ -3074,7 +3074,7 @@ pub const PackedRowStore = struct {
             .w16
         else
             .w8;
-        if (@intFromEnum(want) <= @intFromEnum(self.width)) return;
+        if (@backingInt(want) <= @backingInt(self.width)) return;
         try self.widen_to(gpa, want);
     }
 
@@ -3083,7 +3083,7 @@ pub const PackedRowStore = struct {
         gpa: std.mem.Allocator,
         target: Width,
     ) error{OutOfMemory}!void {
-        assert(@intFromEnum(target) > @intFromEnum(self.width));
+        assert(@backingInt(target) > @backingInt(self.width));
         const total = @as(usize, self.count) * self.stride;
         switch (target) {
             .w16 => {
@@ -3372,10 +3372,10 @@ test "packed_row: LeafRangeCache.sync handles shorter EvalFailed err_msg without
     const lid = try leaves.intern_perm(gpa, &pool, rec);
 
     // Seed a stale err_msg longer than cmp_fail writes (~55 bytes) before sync runs.
-    try pool.msg_text("x" ** 140);
+    try pool.msg_text(&@as([140]u8, @splat('x')));
     var cache: LeafRangeCache = .empty;
     defer cache.deinit(gpa);
-    const zero_masks: [max_range_caches]u64 = .{0} ** max_range_caches;
+    const zero_masks: [max_range_caches]u64 = @splat(0);
     try cache.sync(gpa, &pool, &leaves, &.{str_set}, &zero_masks);
     try testing.expectEqual(LeafRangeCache.fallback, cache.query(0, lid));
 }

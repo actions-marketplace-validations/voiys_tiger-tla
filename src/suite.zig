@@ -49,19 +49,19 @@ pub const ExpectVerdict = enum(u8) {
     pub fn label(self: ExpectVerdict) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(ExpectVerdict.conform_divergence));
+        assert(@backingInt(self) <= @backingInt(ExpectVerdict.conform_divergence));
         return s;
     }
 
     pub fn is_conform(self: ExpectVerdict) bool {
-        assert(@intFromEnum(self) <= @intFromEnum(ExpectVerdict.conform_divergence));
+        assert(@backingInt(self) <= @backingInt(ExpectVerdict.conform_divergence));
         assert(@sizeOf(ExpectVerdict) == 1);
         return self == .conform_ok or self == .conform_divergence;
     }
 
     pub fn parse(text: []const u8) ?ExpectVerdict {
         assert(text.len < std.math.maxInt(u32));
-        assert(@typeInfo(ExpectVerdict).@"enum".fields.len == 13);
+        assert(@typeInfo(ExpectVerdict).@"enum".field_names.len == 13);
         return verdict_map.get(text);
     }
 };
@@ -104,7 +104,7 @@ pub const SuiteCase = struct {
 
     pub fn deinit(self: *SuiteCase, gpa: Allocator) void {
         assert(self.observations.items.len <= vacuity.observations_cap);
-        assert(@intFromEnum(self.expect) <= @intFromEnum(ExpectVerdict.conform_divergence));
+        assert(@backingInt(self.expect) <= @backingInt(ExpectVerdict.conform_divergence));
         if (self.name.len > 0) gpa.free(self.name);
         if (self.spec.len > 0) gpa.free(self.spec);
         if (self.config) |c| gpa.free(c);
@@ -142,7 +142,7 @@ pub const CaseOutcome = enum(u8) {
     pub fn label(self: CaseOutcome) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(CaseOutcome.skipped));
+        assert(@backingInt(self) <= @backingInt(CaseOutcome.skipped));
         return s;
     }
 };
@@ -190,7 +190,7 @@ pub const SuiteStatus = enum(u8) {
     pub fn label(self: SuiteStatus) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(SuiteStatus.manifest_error));
+        assert(@backingInt(self) <= @backingInt(SuiteStatus.manifest_error));
         return s;
     }
 };
@@ -209,7 +209,7 @@ pub const SuiteResult = struct {
     pub fn exit_code(self: *const SuiteResult) u8 {
         assert(self.passed + self.failed + self.inconclusive == self.results.items.len or
             self.status == .manifest_error);
-        assert(@intFromEnum(self.status) <= @intFromEnum(SuiteStatus.manifest_error));
+        assert(@backingInt(self.status) <= @backingInt(SuiteStatus.manifest_error));
         return switch (self.status) {
             .ok => 0,
             .fail, .inconclusive => exit_gate_failed,
@@ -748,7 +748,7 @@ fn parse_toml_string_list(
 // ==================================================================== runner
 
 fn elapsed_ms_since(io: std.Io, start: std.Io.Timestamp) u64 {
-    if (comptime builtin.os.tag == .freestanding) return 0;
+    if (comptime builtin.target.os.tag == .freestanding) return 0;
     const ms = start.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
     assert(ms < 1 << 50);
     assert(start.nanoseconds >= 0);
@@ -1129,7 +1129,7 @@ fn check_distinct_bounds(gpa: Allocator, c: *const SuiteCase, cr: *CaseResult) !
 }
 
 fn map_conform_verdict(kind: conform.ConformKind) ExpectVerdict {
-    assert(@intFromEnum(kind) <= @intFromEnum(conform.ConformKind.runtime_error));
+    assert(@backingInt(kind) <= @backingInt(conform.ConformKind.runtime_error));
     assert(@sizeOf(conform.ConformKind) == 1);
     return switch (kind) {
         .ok => .conform_ok,
@@ -1336,7 +1336,7 @@ fn run_case_mutation_gate(
 }
 
 fn map_check_verdict(st: types.CheckStatus) ExpectVerdict {
-    assert(@intFromEnum(st) <= @intFromEnum(types.CheckStatus.tautology));
+    assert(@backingInt(st) <= @backingInt(types.CheckStatus.tautology));
     assert(@sizeOf(types.CheckStatus) == 1);
     return switch (st) {
         .ok => .ok,
@@ -1615,7 +1615,7 @@ fn parse_suite_valued(
 fn append_libs(gpa: Allocator, list: *std.ArrayList([]const u8), raw: []const u8) !void {
     assert(list.items.len <= 256);
     assert(raw.len < std.math.maxInt(u32));
-    const sep: u8 = if (comptime builtin.os.tag == .windows) ';' else ':';
+    const sep: u8 = if (comptime builtin.target.os.tag == .windows) ';' else ':';
     var it = std.mem.splitScalar(u8, raw, sep);
     while (it.next()) |item| {
         if (item.len > 0 and list.items.len < 256) try list.append(gpa, item);

@@ -65,7 +65,7 @@ const Polarity = enum(u8) {
     both,
 
     fn flip(self: Polarity) Polarity {
-        comptime assert(@typeInfo(Polarity).@"enum".fields.len == 3);
+        comptime assert(@typeInfo(Polarity).@"enum".field_names.len == 3);
         return switch (self) {
             .pos => .neg,
             .neg => .pos,
@@ -5742,7 +5742,7 @@ const Lowerer = struct {
     // ---------------------------------------------------------------- Finite-domain set encoding
 
     fn is_set_sym(v: SymVal) bool {
-        comptime assert(@typeInfo(SymVal).@"union".fields.len >= 13);
+        comptime assert(@typeInfo(SymVal).@"union".field_names.len >= 13);
         assert(@sizeOf(SymVal) > 0);
         return switch (v) {
             .set_const,
@@ -8013,11 +8013,11 @@ const Lowerer = struct {
             .imp => try self.push_bin_op(.imp_step, args, f, f.pol.flip(), f.pol, 0),
             .eqv => try self.push_bin_op(.eqv_step, args, f, .both, .both, 0),
             .eq, .ne, .lt, .le, .gt, .ge => {
-                try self.push_bin_op(.cmp_step, args, f, .both, .both, @intFromEnum(kind));
+                try self.push_bin_op(.cmp_step, args, f, .both, .both, @backingInt(kind));
             },
             .neg => try self.push_unary_op(.neg_op, args[0], f, .both),
             .add, .sub, .mul, .div_floor, .mod_op, .pow_op, .dot_dot => {
-                try self.push_bin_op(.arith_step, args, f, .both, .both, @intFromEnum(kind));
+                try self.push_bin_op(.arith_step, args, f, .both, .both, @backingInt(kind));
             },
             .in_set, .not_in_set => {
                 const neg_f: u32 = @intFromBool(kind == .not_in_set);
@@ -8058,7 +8058,7 @@ const Lowerer = struct {
                     .set_diff => .diff,
                     else => unreachable,
                 };
-                try self.push_bin_op(.set_bin_step, args, f, .both, .both, @intFromEnum(sbk));
+                try self.push_bin_op(.set_bin_step, args, f, .both, .both, @backingInt(sbk));
             },
             .fcn_set => try self.push_bin_op(.fcn_set_step, args, f, .both, .both, 0),
             .subseteq => try self.push_bin_op(.subseteq_step, args, f, .both, .both, 0),
@@ -8188,7 +8188,7 @@ const Lowerer = struct {
             try self.push_eval(fc.node, fc.env, fc.bind, .both, fc.primed);
             return;
         }
-        const kind: ast.OpKind = @enumFromInt(f.a);
+        const kind: ast.OpKind = @fromBackingInt(@intCast(f.a));
         _ = self.frames.pop();
         const rhs = self.vstack.pop().?;
         const lhs = self.vstack.pop().?;
@@ -8238,7 +8238,7 @@ const Lowerer = struct {
             try self.push_eval(fc.node, fc.env, fc.bind, .both, fc.primed);
             return;
         }
-        const kind: ast.OpKind = @enumFromInt(f.a);
+        const kind: ast.OpKind = @fromBackingInt(@intCast(f.a));
         _ = self.frames.pop();
         const rhs = self.vstack.pop().?;
         const lhs = self.vstack.pop().?;
@@ -8547,7 +8547,7 @@ const Lowerer = struct {
             try self.push_eval(fc.node, fc.env, fc.bind, .both, fc.primed);
             return;
         }
-        const sbk: SetBinKind = @enumFromInt(f.a);
+        const sbk: SetBinKind = @fromBackingInt(@intCast(f.a));
         _ = self.frames.pop();
         const b = self.vstack.pop().?;
         const a = self.vstack.pop().?;
@@ -12239,8 +12239,8 @@ pub const CtiTriage = enum(u8) {
     unknown,
 
     pub fn label(self: CtiTriage) []const u8 {
-        comptime assert(@typeInfo(CtiTriage).@"enum".fields.len == 5);
-        assert(@intFromEnum(self) < 5);
+        comptime assert(@typeInfo(CtiTriage).@"enum".field_names.len == 5);
+        assert(@backingInt(self) < 5);
         return switch (self) {
             .proved => "proved",
             .init_violated => "init_violated",
@@ -12389,7 +12389,7 @@ fn append_prove_text(
     diff_trace: bool,
 ) error{OutOfMemory}!void {
     assert(out.items.len < invalid);
-    assert(@intFromEnum(res.triage) < 5);
+    assert(@backingInt(res.triage) < 5);
     const header = switch (res.triage) {
         .proved => "Inductive Proof (--prove): PROVED",
         .init_violated => "Inductive Proof (--prove): INITIATION VIOLATED",
@@ -12444,7 +12444,7 @@ fn append_triage_footer(
     triage: CtiTriage,
 ) error{OutOfMemory}!void {
     assert(cti.violated_invariant.len > 0);
-    assert(@intFromEnum(triage) < 5);
+    assert(@backingInt(triage) < 5);
     if (triage == .reachable_bug) {
         if (cti.reach_depth) |rd| {
             try out.print(gpa, "Triage: REACHABLE from Init in {d} step(s).\n", .{rd});
@@ -12544,7 +12544,7 @@ fn append_prove_json(
     res: *const ProveResult,
 ) error{OutOfMemory}!void {
     assert(out.items.len < invalid);
-    assert(@intFromEnum(res.triage) < 5);
+    assert(@backingInt(res.triage) < 5);
     try out.appendSlice(gpa, "{\"triage\":");
     try append_json_str(gpa, out, res.triage.label());
     try out.print(
@@ -14450,7 +14450,7 @@ fn check_fuzz_instance(
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, js, .{});
     defer parsed.deinit();
 
-    counts[@intFromEnum(pr.triage)] += 1;
+    counts[@backingInt(pr.triage)] += 1;
     switch (pr.triage) {
         .proved => {
             // ZERO FALSE PROOFS: explicit BFS must NEVER find a violation!
@@ -14514,10 +14514,10 @@ test "prove: differential randomized fuzz test vs explicit BFS (0 false proofs, 
     }
 
     // Verify all four substantive verdicts were exercised by the randomized suite!
-    try testing.expect(counts[@intFromEnum(CtiTriage.proved)] > 0);
-    try testing.expect(counts[@intFromEnum(CtiTriage.init_violated)] > 0);
-    try testing.expect(counts[@intFromEnum(CtiTriage.reachable_bug)] > 0);
-    try testing.expect(counts[@intFromEnum(CtiTriage.unreachable_strengthen_inv)] > 0);
+    try testing.expect(counts[@backingInt(CtiTriage.proved)] > 0);
+    try testing.expect(counts[@backingInt(CtiTriage.init_violated)] > 0);
+    try testing.expect(counts[@backingInt(CtiTriage.reachable_bug)] > 0);
+    try testing.expect(counts[@backingInt(CtiTriage.unreachable_strengthen_inv)] > 0);
 }
 
 fn gen_fuzz_rec_spec(gpa: Allocator, rng: std.Random) ![]u8 {

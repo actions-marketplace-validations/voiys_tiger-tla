@@ -185,7 +185,7 @@ fn scan_extra_term(
 
 fn is_bound_cmp(k: ast.OpKind) bool {
     const ok = k == .le or k == .lt or k == .ge or k == .gt;
-    assert(@intFromEnum(k) <= 255);
+    assert(@backingInt(k) <= 255);
     return ok;
 }
 

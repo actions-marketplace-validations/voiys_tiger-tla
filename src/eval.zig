@@ -2840,7 +2840,7 @@ pub const ModelEnv = struct {
             else => community.is_impure(id),
         };
         assert(!impure or stdlib.table[stdlib.index_of(id)].info.kind == .impure);
-        assert(@intFromEnum(id) < std.enums.values(stdlib.Fn).len);
+        assert(@backingInt(id) < std.enums.values(stdlib.Fn).len);
         return impure;
     }
 
@@ -7669,11 +7669,11 @@ pub const ModelEnv = struct {
             .node = cdef.body,
             .env = self.scopes.items[res.scope].root,
             .n_params = @intCast(cprms.len),
-            .pnames = .{invalid} ** 4,
-            .pbits = .{0} ** 4,
+            .pnames = @splat(invalid),
+            .pbits = @splat(0),
             .n_lets = 0,
-            .lnames = .{invalid} ** 6,
-            .lnodes = .{invalid} ** 6,
+            .lnames = @splat(invalid),
+            .lnodes = @splat(invalid),
             .depth = cur.depth + 1,
         };
         var any: u8 = 0;
@@ -7783,11 +7783,11 @@ pub const ModelEnv = struct {
             .node = self.def_of(d).body,
             .env = denv,
             .n_params = @intCast(prms.len),
-            .pnames = .{invalid} ** 4,
+            .pnames = @splat(invalid),
             .pbits = .{ 1, 2, 4, 8 },
             .n_lets = 0,
-            .lnames = .{invalid} ** 6,
-            .lnodes = .{invalid} ** 6,
+            .lnames = @splat(invalid),
+            .lnodes = @splat(invalid),
             .depth = 0,
         };
         for (prms, 0..) |prm, j| root.pnames[j] = prm.name;

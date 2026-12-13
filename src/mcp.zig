@@ -26,7 +26,7 @@ const unicode_norm = @import("unicode_norm.zig");
 
 pub const server_version = "0.12.0";
 const default_protocol_version = "2025-03-26";
-const allow_os_io = builtin.cpu.arch != .wasm32 and builtin.os.tag != .freestanding;
+const allow_os_io = builtin.target.cpu.arch != .wasm32 and builtin.target.os.tag != .freestanding;
 const max_rpc_bytes: usize = 16 * 1024 * 1024;
 const max_file_bytes: usize = 16 * 1024 * 1024;
 const max_headers: u32 = 64;

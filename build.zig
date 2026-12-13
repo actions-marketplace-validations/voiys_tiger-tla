@@ -6,15 +6,15 @@ const pkg_version = "0.12.0";
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.option(
-        std.builtin.OptimizeMode,
+        std.lang.Optimize,
         "optimize",
-        "Prioritize performance, safety, or binary size (default: ReleaseSafe)",
-    ) orelse .ReleaseSafe;
+        "Prioritize performance, safety, or binary size (default: safe)",
+    ) orelse .safe;
     const strip = b.option(
         bool,
         "strip",
         "Strip debug info from artifacts (keeps ReleaseSafe checks; default: non-Debug)",
-    ) orelse (optimize != .Debug);
+    ) orelse (optimize != .debug);
     const enable_metal = b.option(
         bool,
         "metal",
@@ -43,10 +43,10 @@ pub fn build(b: *std.Build) void {
         "Link Metal.framework into tiger_tla SDK (macOS only; default false)",
     ) orelse false;
     const wasm_optimize = b.option(
-        std.builtin.OptimizeMode,
+        std.lang.Optimize,
         "wasm-optimize",
-        "Optimization mode for WASM artifacts (default: ReleaseSmall)",
-    ) orelse .ReleaseSmall;
+        "Optimization mode for WASM artifacts (default: small)",
+    ) orelse .small;
 
     if (sdk_metal and target.result.os.tag != .macos) {
         std.debug.panic("-Dsdk-metal=true is only supported for macOS targets", .{});
@@ -168,7 +168,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(&install_exe.step);
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run ttla (tiger-tla)");
     run_step.dependOn(&run_cmd.step);
 
@@ -181,12 +181,12 @@ pub fn build(b: *std.Build) void {
 fn make_engine_mod(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     enable_metal: bool,
     enable_threads: bool,
     enable_jit: bool,
 ) *std.Build.Module {
-    std.debug.assert(b.install_prefix.len > 0);
+    std.debug.assert(b.graph.host.result.os.tag != .freestanding);
     const opts = b.addOptions();
     opts.addOption(bool, "enable_metal", enable_metal);
     opts.addOption(bool, "enable_threads", enable_threads);
@@ -238,14 +238,14 @@ fn add_pkgconfig_install(
 fn add_tests(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     cli_engine_mod: *std.Build.Module,
     cli_pub_mod: *std.Build.Module,
     sdk_engine_mod: *std.Build.Module,
     pub_mod: *std.Build.Module,
     c_lib: *std.Build.Step.Compile,
 ) void {
-    std.debug.assert(b.install_prefix.len > 0);
+    std.debug.assert(b.graph.host.result.os.tag != .freestanding);
     const lib_tests = b.addTest(.{ .root_module = cli_engine_mod });
     const run_lib_tests = b.addRunArtifact(lib_tests);
 
@@ -278,7 +278,7 @@ fn add_tests(
         }),
     });
     const run_fuzz = b.addRunArtifact(fuzz_exe);
-    if (b.args) |args| run_fuzz.addArgs(args);
+    run_fuzz.addPassthruArgs();
     const fuzz_step = b.step(
         "fuzz",
         "Run the differential fuzzer (-- --seed N --iters M --tlc /abs/path/to/tlc)",
@@ -325,12 +325,12 @@ fn add_tests(
 fn add_embed_targets(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     pub_mod: *std.Build.Module,
     c_lib: *std.Build.Step.Compile,
     c_shared: *std.Build.Step.Compile,
 ) void {
-    std.debug.assert(b.install_prefix.len > 0);
+    std.debug.assert(b.graph.host.result.os.tag != .freestanding);
     const zig_smoke = b.addExecutable(.{
         .name = "embed_zig_smoke",
         .root_module = b.createModule(.{
@@ -439,7 +439,7 @@ fn add_embed_targets(
     const install_bench = b.addInstallArtifact(bench_exe, .{});
     const run_bench = b.addRunArtifact(bench_exe);
     run_bench.step.dependOn(&install_bench.step);
-    if (b.args) |args| run_bench.addArgs(args);
+    run_bench.addPassthruArgs();
     const bench_step = b.step(
         "bench-embed",
         "Run the 10,000-trace embedding benchmark (-- --ttla /path/to/ttla)",
@@ -464,7 +464,7 @@ fn add_embed_targets(
     const install_dst = b.addInstallArtifact(dst_exe, .{});
     const run_dst = b.addRunArtifact(dst_exe);
     run_dst.step.dependOn(&install_dst.step);
-    if (b.args) |args| run_dst.addArgs(args);
+    run_dst.addPassthruArgs();
     const dst_step = b.step(
         "dst-demo",
         "Run the live online TraceSession DST simulator demo (-- --seeds N --steps K)",
@@ -472,8 +472,8 @@ fn add_embed_targets(
     dst_step.dependOn(&run_dst.step);
 }
 
-fn add_wasm_targets(b: *std.Build, wasm_optimize: std.builtin.OptimizeMode) void {
-    std.debug.assert(b.install_prefix.len > 0);
+fn add_wasm_targets(b: *std.Build, wasm_optimize: std.lang.Optimize) void {
+    std.debug.assert(b.graph.host.result.os.tag != .freestanding);
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
@@ -494,7 +494,7 @@ fn add_wasm_targets(b: *std.Build, wasm_optimize: std.builtin.OptimizeMode) void
             .root_source_file = b.path("src/wasm.zig"),
             .target = wasm_target,
             .optimize = wasm_optimize,
-            .strip = wasm_optimize != .Debug,
+            .strip = wasm_optimize != .debug,
             .imports = &.{
                 .{ .name = "tiger_tla", .module = wasm_pub_mod },
                 .{ .name = "tiger_tla_internal", .module = wasm_engine_mod },
@@ -513,7 +513,7 @@ fn add_wasm_targets(b: *std.Build, wasm_optimize: std.builtin.OptimizeMode) void
             .root_source_file = b.path("src/wasm_core.zig"),
             .target = wasm_target,
             .optimize = wasm_optimize,
-            .strip = wasm_optimize != .Debug,
+            .strip = wasm_optimize != .debug,
             .imports = &.{
                 .{ .name = "tiger_tla", .module = wasm_pub_mod },
             },
@@ -542,13 +542,13 @@ fn add_wasm_targets(b: *std.Build, wasm_optimize: std.builtin.OptimizeMode) void
 }
 
 fn add_style_check(b: *std.Build) void {
-    std.debug.assert(b.install_prefix.len > 0);
+    std.debug.assert(b.graph.host.result.os.tag != .freestanding);
     const style_exe = b.addExecutable(.{
         .name = "style_check",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/style_check.zig"),
             .target = b.graph.host,
-            .optimize = .Debug,
+            .optimize = .debug,
         }),
     });
     const run_style = b.addRunArtifact(style_exe);
@@ -567,7 +567,7 @@ fn attach_metal_bridge(
     target: std.Build.ResolvedTarget,
 ) void {
     std.debug.assert(mod.resolved_target == null or mod.resolved_target.?.result.os.tag == .macos);
-    std.debug.assert(b.install_prefix.len > 0);
+    std.debug.assert(b.graph.host.result.os.tag != .freestanding);
     mod.link_libc = true;
     if (!target.query.isNative() and b.graph.host.result.os.tag == .macos) {
         const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--show-sdk-path" }), " \r\n\t");

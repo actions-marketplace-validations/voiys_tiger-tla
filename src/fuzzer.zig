@@ -40,7 +40,7 @@ const message_capacity: usize = 240;
 const tlc_output_max: usize = 64 << 20;
 const tlc_timeout_s: i64 = 600;
 const module_name = "FuzzSpec";
-const status_count = @typeInfo(CheckStatus).@"enum".fields.len;
+const status_count = @typeInfo(CheckStatus).@"enum".field_names.len;
 
 comptime {
     assert(vars_max < 64);
@@ -59,7 +59,7 @@ pub const Family = enum(u8) {
     negative,
 };
 
-const family_count = @typeInfo(Family).@"enum".fields.len;
+const family_count = @typeInfo(Family).@"enum".field_names.len;
 
 const Kind = enum(u8) {
     boolean,
@@ -1229,8 +1229,8 @@ pub const Stats = struct {
         assert(case.bits <= packed_bits_max);
         const a = &v.compare_w1;
         stats.cases += 1;
-        stats.families[@intFromEnum(case.family)] += 1;
-        stats.statuses[@intFromEnum(a.status)] += 1;
+        stats.families[@backingInt(case.family)] += 1;
+        stats.statuses[@backingInt(a.status)] += 1;
         stats.distinct += a.distinct;
         if (case.expect != null) stats.expected += 1;
         if (v.tlc != null) stats.tlc += 1;
@@ -1314,11 +1314,14 @@ fn print_summary(w: *Writer, config: *const Config, stats: *const Stats) Writer.
     });
     try w.writeAll("  families:");
     for (stats.families, 0..) |n, f| {
-        try w.print(" {s} {d}", .{ @tagName(@as(Family, @enumFromInt(f))), n });
+        try w.print(" {s} {d}", .{ @tagName(@as(Family, @fromBackingInt(@intCast(f)))), n });
     }
     try w.writeAll("\n  verdicts:");
     for (stats.statuses, 0..) |n, s| {
-        if (n > 0) try w.print(" {s} {d}", .{ @as(CheckStatus, @enumFromInt(s)).label(), n });
+        if (n > 0) {
+            const st: CheckStatus = @fromBackingInt(@intCast(s));
+            try w.print(" {s} {d}", .{ st.label(), n });
+        }
     }
     try w.print("\n  bitpack accepted {d} cases; {d} of {d} >127-bit layouts packed ", .{
         stats.bitpack, stats.wide_packed_total(), stats.wide,
@@ -1831,7 +1834,7 @@ fn fuzz_por(
     var index: u32 = 0;
     while (index < config.por_iters) : (index += 1) {
         const case = try generate_por_case(bufs, config.seed +% index);
-        var debug: std.heap.DebugAllocator(.{}) = .init;
+        var debug: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
         const why_opt = try check_por_case(
             debug.allocator(),
             io,
@@ -1840,7 +1843,7 @@ fn fuzz_por(
             &stats,
             stats_gpa,
         );
-        const leaked = debug.deinit() == .leak;
+        const leaked = debug.deinit() != 0;
         const why = if (leaked) "Mode B (--por) leaked memory" else why_opt;
         if (why) |reason| {
             try out.print("\nPOR FUZZ FAILURE (seed {d}): {s}\n{s}\n", .{
@@ -1907,9 +1910,9 @@ fn fuzz_disk(
     while (index < config.disk_iters) : (index += 1) {
         const fam = config.family orelse families[index % families.len];
         const case = try generate(bufs, config.seed +% index, fam);
-        var debug: std.heap.DebugAllocator(.{}) = .init;
+        var debug: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
         const why_opt = try check_disk_case(debug.allocator(), io, &case, config.work_dir);
-        const leaked = debug.deinit() == .leak;
+        const leaked = debug.deinit() != 0;
         const why = if (leaked) "forced-spill -store leaked memory" else why_opt;
         if (why) |reason| {
             try out.print("\nDISK FUZZ FAILURE (seed {d}, {s}): {s}\n{s}\n{s}\n", .{
@@ -1974,7 +1977,8 @@ fn generate_sym_case(bufs: *Buffers, seed: u64) Writer.Error!SymCase {
     assert(bufs.tla.len >= 4096 and bufs.cfg.len >= 256);
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
-    const fam: SymFamily = @enumFromInt(seed % @typeInfo(SymFamily).@"enum".fields.len);
+    const n_fam = @typeInfo(SymFamily).@"enum".field_names.len;
+    const fam: SymFamily = @fromBackingInt(@intCast(seed % n_fam));
     var tw = Writer.fixed(&bufs.tla);
     var cw = Writer.fixed(&bufs.cfg);
     const check_dl = switch (fam) {
@@ -2195,9 +2199,9 @@ fn fuzz_symbolic(
     var index: u32 = 0;
     while (index < config.symbolic_iters) : (index += 1) {
         const case = try generate_sym_case(bufs, config.seed +% index);
-        var debug: std.heap.DebugAllocator(.{}) = .init;
+        var debug: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
         const why_opt = check_sym_case(debug.allocator(), io, &case, &stats);
-        const leaked = debug.deinit() == .leak;
+        const leaked = debug.deinit() != 0;
         const why = if (leaked) "Mode C (--symbolic) leaked memory" else why_opt;
         if (why) |reason| {
             try out.print("\nSYMBOLIC FUZZ FAILURE (seed {d}, {s}): {s}\n{s}\n{s}\n", .{
@@ -2228,7 +2232,7 @@ const AutoSymFamily = enum(u8) {
     sym_cex_replay,
 };
 
-const auto_sym_family_count = @typeInfo(AutoSymFamily).@"enum".fields.len;
+const auto_sym_family_count = @typeInfo(AutoSymFamily).@"enum".field_names.len;
 
 const AutoSymCase = struct {
     seed: u64,
@@ -2269,7 +2273,7 @@ fn generate_auto_sym_case(bufs: *Buffers, seed: u64) !AutoSymCase {
     assert(bufs.cfg.len >= 256);
     var prng = Random.DefaultPrng.init(seed);
     const rng = prng.random();
-    const fam: AutoSymFamily = @enumFromInt(seed % auto_sym_family_count);
+    const fam: AutoSymFamily = @fromBackingInt(@intCast(seed % auto_sym_family_count));
     var tla_w = Writer.fixed(&bufs.tla);
     var cfg_w = Writer.fixed(&bufs.cfg);
     const expect_active = switch (fam) {
@@ -2505,9 +2509,9 @@ fn fuzz_auto_sym(
     var index: u32 = 0;
     while (index < config.auto_sym_iters) : (index += 1) {
         const case = try generate_auto_sym_case(bufs, config.seed +% index);
-        var debug: std.heap.DebugAllocator(.{}) = .init;
+        var debug: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
         const why_opt = check_auto_sym_case(debug.allocator(), io, &case, &stats);
-        const leaked = debug.deinit() == .leak;
+        const leaked = debug.deinit() != 0;
         const why = if (leaked) "--auto-symmetry leaked memory" else why_opt;
         if (why) |reason| {
             try out.print("\nAUTO-SYMMETRY FUZZ FAILURE (seed {d}, {s}): {s}\n{s}\n{s}\n", .{
@@ -2548,7 +2552,7 @@ pub const VoprPlusFamily = enum(u8) {
     fairness_liveness,
 };
 
-const vopr_plus_family_count = @typeInfo(VoprPlusFamily).@"enum".fields.len;
+const vopr_plus_family_count = @typeInfo(VoprPlusFamily).@"enum".field_names.len;
 
 pub const VoprPlusFlags = struct {
     has_symmetry: bool = false,
@@ -2567,8 +2571,8 @@ pub const VoprPlusCase = struct {
 
 pub const VoprPlusStats = struct {
     cases: u32 = 0,
-    families: [vopr_plus_family_count]u32 = .{0} ** vopr_plus_family_count,
-    statuses: [status_count]u32 = .{0} ** status_count,
+    families: [vopr_plus_family_count]u32 = @splat(0),
+    statuses: [status_count]u32 = @splat(0),
     bitpack_hits: u32 = 0,
     auto_sym_active: u32 = 0,
     disk_checks: u32 = 0,
@@ -2591,8 +2595,8 @@ pub const VoprPlusStats = struct {
         assert(case.tla.len > 0 and case.cfg.len > 0);
         assert(ref.distinct <= ref.generated or ref.generated == 0);
         self.cases += 1;
-        self.families[@intFromEnum(case.family)] += 1;
-        self.statuses[@intFromEnum(ref.status)] += 1;
+        self.families[@backingInt(case.family)] += 1;
+        self.statuses[@backingInt(ref.status)] += 1;
         if (used_bp) self.bitpack_hits += 1;
         if (sym_on) self.auto_sym_active += 1;
         self.disk_checks += 1;
@@ -3132,7 +3136,7 @@ pub fn generate_vopr_plus(bufs: *Buffers, seed: u64) Writer.Error!VoprPlusCase {
     assert(bufs.cfg.len >= 256);
     var prng = Random.DefaultPrng.init(seed);
     const rng = prng.random();
-    const fam: VoprPlusFamily = @enumFromInt(seed % vopr_plus_family_count);
+    const fam: VoprPlusFamily = @fromBackingInt(@intCast(seed % vopr_plus_family_count));
     var tw = Writer.fixed(&bufs.tla);
     var cw = Writer.fixed(&bufs.cfg);
     const flags = switch (fam) {
@@ -3367,10 +3371,10 @@ fn print_vopr_plus_summary(w: *Writer, config: *const Config, s: *const VoprPlus
     try w.print(
         "  verdicts: ok {d}, invariant {d}, deadlock {d}, property {d}\n",
         .{
-            s.statuses[@intFromEnum(CheckStatus.ok)],
-            s.statuses[@intFromEnum(CheckStatus.invariant)],
-            s.statuses[@intFromEnum(CheckStatus.deadlock)],
-            s.statuses[@intFromEnum(CheckStatus.property)],
+            s.statuses[@backingInt(CheckStatus.ok)],
+            s.statuses[@backingInt(CheckStatus.invariant)],
+            s.statuses[@backingInt(CheckStatus.deadlock)],
+            s.statuses[@backingInt(CheckStatus.property)],
         },
     );
 }
@@ -3395,7 +3399,7 @@ fn fuzz_vopr_plus(
             index,
             stats.tlc_checks,
         );
-        var debug: std.heap.DebugAllocator(.{}) = .init;
+        var debug: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
         const tlc_opt: ?*const Tlc = if (sampled) &tlc else null;
         const why_opt = check_vopr_plus_case(
             debug.allocator(),
@@ -3411,7 +3415,7 @@ fn fuzz_vopr_plus(
             });
             return err;
         };
-        const leaked = debug.deinit() == .leak;
+        const leaked = debug.deinit() != 0;
         const why = if (leaked) "VOPR++ leaked memory" else why_opt;
         if (why) |reason| {
             try out.print("\nVOPR++ FAILURE (seed {d}, {s}): {s}\n{s}\n{s}\n", .{
@@ -3573,7 +3577,7 @@ fn fuzz(io: std.Io, config: *const Config, bufs: *Buffers, out: *Writer) !bool {
     while (index < config.iters) : (index += 1) {
         const case = try generate(bufs, config.seed +% index, config.family);
         const sampled = tlc_sampled(config, index, stats.tlc);
-        var debug: std.heap.DebugAllocator(.{}) = .init;
+        var debug: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
         const tlc_opt: ?*const Tlc = if (sampled) &tlc else null;
         const verdict = check_case(debug.allocator(), io, &case, tlc_opt) catch |err| {
             _ = debug.deinit();
@@ -3582,7 +3586,7 @@ fn fuzz(io: std.Io, config: *const Config, bufs: *Buffers, out: *Writer) !bool {
             });
             return err;
         };
-        const leaked = debug.deinit() == .leak;
+        const leaked = debug.deinit() != 0;
         const why = if (leaked) "the engine leaked memory" else verdict.failure;
         if (why) |reason| {
             try print_failure(out, &case, &verdict, reason);
@@ -3669,7 +3673,7 @@ test "fuzzer: generation is deterministic per seed and differs across seeds" {
 }
 
 test "fuzzer: wide plans stay packable and bounded across 400 seeds" {
-    var seen = [_]bool{false} ** 4;
+    var seen: [4]bool = @splat(false);
     var seed: u64 = 0;
     while (seed < 400) : (seed += 1) {
         var prng = std.Random.DefaultPrng.init(seed);
@@ -3794,7 +3798,7 @@ test "fuzzer: 32 seeds across all families agree on every oracle without leaks" 
     var stats: Stats = .{};
     var i: u32 = 0;
     while (i < 32) : (i += 1) {
-        const family: Family = @enumFromInt(i % family_count);
+        const family: Family = @fromBackingInt(@intCast(i % family_count));
         const case = try generate(bufs, 0x5eed_0000 + i, family);
         const verdict = try check_case(gpa, testing.io, &case, null);
         if (verdict.failure) |why| {
@@ -3809,7 +3813,7 @@ test "fuzzer: 32 seeds across all families agree on every oracle without leaks" 
     for (stats.families) |n| try testing.expectEqual(@as(u32, 8), n);
     try testing.expect(stats.bitpack >= 8);
     try testing.expect(stats.wide_packed_total() >= 2);
-    try testing.expect(stats.statuses[@intFromEnum(CheckStatus.property)] >= 1);
+    try testing.expect(stats.statuses[@backingInt(CheckStatus.property)] >= 1);
     try testing.expect(stats.live_ok >= 1);
     try testing.expect(stats.expected >= 8);
 }
@@ -3906,7 +3910,7 @@ test "fuzzer: VOPR++ generator covers all families and rich constructs determini
     defer gpa.destroy(a);
     const b = try gpa.create(Buffers);
     defer gpa.destroy(b);
-    var seen_fam = [_]u32{0} ** vopr_plus_family_count;
+    var seen_fam: [vopr_plus_family_count]u32 = @splat(0);
     var seen_sym: u32 = 0;
     var seen_view: u32 = 0;
     var seen_act: u32 = 0;
@@ -3921,7 +3925,7 @@ test "fuzzer: VOPR++ generator covers all families and rich constructs determini
         const c2 = try generate_vopr_plus(b, 0x7000 + i);
         try testing.expectEqualStrings(c1.tla, c2.tla);
         try testing.expectEqualStrings(c1.cfg, c2.cfg);
-        seen_fam[@intFromEnum(c1.family)] += 1;
+        seen_fam[@backingInt(c1.family)] += 1;
         if (c1.flags.has_symmetry) seen_sym += 1;
         if (c1.flags.has_view) seen_view += 1;
         if (c1.flags.has_action_constraint) seen_act += 1;

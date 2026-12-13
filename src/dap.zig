@@ -31,7 +31,7 @@ const ValueId = value.ValueId;
 const StrId = intern.StrId;
 const invalid = intern.invalid_id;
 
-const has_native_io = builtin.cpu.arch != .wasm32 and builtin.os.tag != .freestanding;
+const has_native_io = builtin.target.cpu.arch != .wasm32 and builtin.target.os.tag != .freestanding;
 const max_dap_bytes: usize = 16 * 1024 * 1024;
 const max_history_steps: usize = 65_536;
 const max_breakpoints: usize = 256;

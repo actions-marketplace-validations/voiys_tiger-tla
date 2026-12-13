@@ -37,7 +37,7 @@ pub const Target = enum {
     }
 
     pub fn label(self: Target) []const u8 {
-        assert(@intFromEnum(self) <= 1);
+        assert(@backingInt(self) <= 1);
         const s = switch (self) {
             .msl => "Metal Shading Language (MSL 3.1)",
             .cuda => "CUDA C++ / NVRTC",
@@ -1348,28 +1348,28 @@ const Emitter = struct {
     }
 
     fn fn_qual(self: *const Emitter) []const u8 {
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         const q = if (self.target == .msl) "static inline" else "__device__ __forceinline__";
         assert(q.len > 0);
         return q;
     }
 
     fn const_qual(self: *const Emitter) []const u8 {
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         const q = if (self.target == .msl) "constant" else "static __constant__";
         assert(q.len > 0);
         return q;
     }
 
     fn thr_ref(self: *const Emitter) []const u8 {
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         const q = if (self.target == .msl) "thread " else "";
         assert(self.target != .cuda or q.len == 0);
         return q;
     }
 
     fn vis_param_type(self: *const Emitter) []const u8 {
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         if (self.target == .msl) {
             assert(self.target == .msl);
             return "device atomic_uint*";
@@ -1384,7 +1384,7 @@ const Emitter = struct {
 
     fn emit_word_lit(self: *Emitter, val: WordVal) Allocator.Error!void {
         const kind = self.prog.word_kind;
-        assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+        assert(@backingInt(kind) <= @backingInt(WordKind.w512));
         assert(self.buf.items.len <= self.buf.capacity);
         switch (kind) {
             .w32 => try self.fmt("0x{x:0>8}u", .{@as(u32, @truncate(val[0]))}),
@@ -1443,7 +1443,7 @@ const Emitter = struct {
     }
 
     fn emit_preamble(self: *Emitter) Allocator.Error!void {
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         assert(self.prog.total_bits < gpu_ir.kind_bits(self.prog.word_kind));
         if (self.target == .msl) {
             try self.str("#include <metal_stdlib>\nusing namespace metal;\n\n");
@@ -1456,7 +1456,7 @@ const Emitter = struct {
     fn emit_word_type_and_ops(self: *Emitter) Allocator.Error!void {
         const kind = self.prog.word_kind;
         const fq = self.fn_qual();
-        assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+        assert(@backingInt(kind) <= @backingInt(WordKind.w512));
         assert(fq.len > 0);
         const pop_expr = if (self.target == .msl) "(u32)popcount(v)" else "(u32)__popcll(v)";
         const ctz_expr = if (self.target == .msl)
@@ -1614,7 +1614,7 @@ const Emitter = struct {
 
     fn emit_structs_and_hash_table(self: *Emitter) Allocator.Error!void {
         const strat = self.prog.hash_layout.strategy;
-        assert(@intFromEnum(strat) <= @intFromEnum(gpu_ir.HashStrategy.fp64_verify_slot));
+        assert(@backingInt(strat) <= @backingInt(gpu_ir.HashStrategy.fp64_verify_slot));
         assert(self.buf.items.len > 0);
         try self.str(k_structs_common);
         try self.emit_violation_recorder();
@@ -1640,7 +1640,7 @@ const Emitter = struct {
     fn emit_violation_recorder(self: *Emitter) Allocator.Error!void {
         const fq = self.fn_qual();
         assert(fq.len > 0);
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         if (self.target == .msl) {
             try self.fmt(
                 "{s} void record_violation(\n" ++
@@ -2249,7 +2249,7 @@ const Emitter = struct {
         assert(self.buf.items.len <= self.buf.capacity);
         try self.emit_simple_op(
             tag,
-            @intFromEnum(l.mode),
+            @backingInt(l.mode),
             l.slot,
             l.end,
             u32_b,
@@ -2299,7 +2299,7 @@ const Emitter = struct {
             .bool_pop_grid => |r| try self.emit_rop("OP_POP_GRID", r),
             .eq => try self.emit_zop("OP_EQ"),
             .bool_not => try self.emit_zop("OP_NOT"),
-            .int_cmp => |c| try self.emit_fop("OP_INT_CMP", @intFromEnum(c)),
+            .int_cmp => |c| try self.emit_fop("OP_INT_CMP", @backingInt(c)),
             .int_add => try self.emit_zop("OP_INT_ADD"),
             .int_sub => try self.emit_zop("OP_INT_SUB"),
             .int_mul => try self.emit_zop("OP_INT_MUL"),
@@ -2645,7 +2645,7 @@ const Emitter = struct {
     /// it out of line keeps one copy instead of one inlined copy per action call site, which
     /// otherwise exhausts the Metal backend compiler's memory on specs with many VM actions.
     fn noinline_qual(self: *const Emitter) []const u8 {
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         const q = if (self.target == .msl)
             "__attribute__((noinline)) static"
         else
@@ -3128,7 +3128,7 @@ const Emitter = struct {
     fn emit_kernel_entry(self: *Emitter) Allocator.Error!void {
         const vp = self.vis_param_type();
         assert(vp.len > 0);
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         if (self.target == .msl) {
             try self.fmt(
                 "kernel void bfs_step(\n" ++
@@ -3194,7 +3194,7 @@ const Emitter = struct {
 
     /// MSL-only auxiliary kernels: wide two-phase commit and parallel visited-table rehash.
     fn emit_msl_aux_kernels(self: *Emitter) Allocator.Error!void {
-        assert(@intFromEnum(self.target) <= 1);
+        assert(@backingInt(self.target) <= 1);
         assert(self.buf.items.len > 0);
         if (self.target != .msl) return;
         const exact = self.prog.hash_layout.strategy == .exact_u32;
@@ -3305,7 +3305,7 @@ const Emitter = struct {
 };
 
 fn cmp_str(c: ir.IntCmp) []const u8 {
-    assert(@intFromEnum(c) <= @intFromEnum(ir.IntCmp.ge));
+    assert(@backingInt(c) <= @backingInt(ir.IntCmp.ge));
     const s = switch (c) {
         .eq => "==",
         .ne => "!=",

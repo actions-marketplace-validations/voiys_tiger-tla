@@ -576,7 +576,7 @@ pub const Server = struct {
 // ---- Native stdio JSON-RPC Content-Length transport (disabled on freestanding/WASM) ----
 
 pub fn run_stdio(gpa: std.mem.Allocator, io: std.Io) !u8 {
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.target.os.tag == .freestanding) {
         return 1;
     }
     var rbuf: [8192]u8 = undefined;

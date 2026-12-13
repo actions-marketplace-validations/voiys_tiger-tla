@@ -993,7 +993,7 @@ pub const MutationKind = enum(u8) {
     pub fn label(self: MutationKind) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(MutationKind.fairness_weaken));
+        assert(@backingInt(self) <= @backingInt(MutationKind.fairness_weaken));
         return s;
     }
 };
@@ -1010,7 +1010,7 @@ pub const KillKind = enum(u8) {
     pub fn label(self: KillKind) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(KillKind.assumption));
+        assert(@backingInt(self) <= @backingInt(KillKind.assumption));
         return s;
     }
 };
@@ -1027,7 +1027,7 @@ pub const MutantOutcome = enum(u8) {
     pub fn label(self: MutantOutcome) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(MutantOutcome.skipped_timeout));
+        assert(@backingInt(self) <= @backingInt(MutantOutcome.skipped_timeout));
         return s;
     }
 };
@@ -1043,7 +1043,7 @@ pub const MutateStatus = enum(u8) {
     pub fn label(self: MutateStatus) []const u8 {
         const s = @tagName(self);
         assert(s.len > 0);
-        assert(@intFromEnum(self) <= @intFromEnum(MutateStatus.spec_error));
+        assert(@backingInt(self) <= @backingInt(MutateStatus.spec_error));
         return s;
     }
 };
@@ -1085,7 +1085,7 @@ pub const MutantReport = struct {
 
     pub fn deinit(self: *MutantReport, gpa: Allocator) void {
         assert(self.elapsed_ms < 1 << 50);
-        assert(@intFromEnum(self.outcome) <= @intFromEnum(MutantOutcome.skipped_timeout));
+        assert(@backingInt(self.outcome) <= @backingInt(MutantOutcome.skipped_timeout));
         self.site.deinit(gpa);
         if (self.killed_by) |s| gpa.free(s);
         if (self.detail) |s| gpa.free(s);
@@ -1756,7 +1756,7 @@ fn emit_arith_mutants(
 // ==================================================================== runner
 
 fn elapsed_ms_since(io: std.Io, start: std.Io.Timestamp) u64 {
-    if (comptime builtin.os.tag == .freestanding) return 0;
+    if (comptime builtin.target.os.tag == .freestanding) return 0;
     const ms = start.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
     assert(ms < 1 << 50);
     assert(start.nanoseconds >= 0);
@@ -2366,7 +2366,7 @@ fn parse_valued_arg(
 fn append_lib_list(gpa: Allocator, list: *std.ArrayList([]const u8), raw: []const u8) !void {
     assert(list.items.len <= 256);
     assert(raw.len < std.math.maxInt(u32));
-    const sep: u8 = if (comptime builtin.os.tag == .windows) ';' else ':';
+    const sep: u8 = if (comptime builtin.target.os.tag == .windows) ';' else ':';
     var it = std.mem.splitScalar(u8, raw, sep);
     while (it.next()) |item| {
         if (item.len > 0 and list.items.len < 256) try list.append(gpa, item);

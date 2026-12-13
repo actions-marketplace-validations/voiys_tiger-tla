@@ -303,7 +303,9 @@ test "nested marker examples inside TLA+ comments are preserved" {
 }
 
 test "hundreds of nested statement groups are translated iteratively" {
-    const source = "(* --algorithm M { {" ++ "{" ** 512 ++ "A: skip;" ++ "}" ** 512 ++ "} } *)";
+    const open_b: [512]u8 = @splat('{');
+    const close_b: [512]u8 = @splat('}');
+    const source = "(* --algorithm M { {" ++ open_b ++ "A: skip;" ++ close_b ++ "} } *)";
     var result = try translate(testing.allocator, source, .{});
     defer result.deinit(testing.allocator);
     try contains(result.output, "A == (pc = \"A\")");

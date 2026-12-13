@@ -44,12 +44,12 @@ pub const LowerDiag = struct {
 
 pub fn kind_bits(kind: WordKind) u32 {
     comptime assert(@bitSizeOf(u32) == 32);
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
-    return @as(u32, 32) << @intFromEnum(kind);
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
+    return @as(u32, 32) << @backingInt(kind);
 }
 
 pub fn kind_lanes(kind: WordKind) u8 {
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     const lanes: u8 = switch (kind) {
         .w32, .w64 => 1,
         .w128 => 2,
@@ -94,7 +94,7 @@ pub fn word_to(comptime Word: type, v: WordVal) Word {
 }
 
 pub fn word_empty(kind: WordKind) WordVal {
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     var out = word_zero;
     if (kind == .w32) {
         out[0] = std.math.maxInt(u32);
@@ -243,7 +243,7 @@ pub fn word_popcount(kind: WordKind, value_: WordVal, mask: WordVal) u32 {
 
 /// Bit-exact match to `bitpack_ir.PackedOps(Word).mix`.
 pub fn word_mix64(kind: WordKind, value_: WordVal) u64 {
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     assert(kind_lanes(kind) <= 8);
     return switch (kind) {
         .w32 => ir.mix64(@as(u32, @truncate(value_[0]))),
@@ -256,7 +256,7 @@ pub fn word_mix64(kind: WordKind, value_: WordVal) u64 {
 
 /// Bit-exact match to `bitpack_ir.hash_word`.
 pub fn word_hash32(kind: WordKind, value_: WordVal) u32 {
-    assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+    assert(@backingInt(kind) <= @backingInt(WordKind.w512));
     const mixed = word_mix64(kind, value_);
     const folded: u32 = @truncate(mixed ^ (mixed >> 32));
     assert(kind_bits(kind) >= 32);
@@ -286,7 +286,7 @@ pub const HashLayout = struct {
     max_probe: u32 = 4096,
 
     pub fn for_word_kind(kind: WordKind) HashLayout {
-        assert(@intFromEnum(kind) <= @intFromEnum(WordKind.w512));
+        assert(@backingInt(kind) <= @backingInt(WordKind.w512));
         const layout: HashLayout = switch (kind) {
             .w32 => .{
                 .strategy = .exact_u32,
