@@ -24,4 +24,4 @@ ttla -workers auto Spec.tla
 
 ## Need the in-process JS/TS/WASM SDK instead?
 
-Use [`tiger-tla-core`](https://www.npmjs.com/package/tiger-tla-core) (zero-import WASM + online `TraceSession` DST oracle).
+Use [`@tiger-tla/core`](https://www.npmjs.com/package/@tiger-tla/core) (zero-import WASM + online `TraceSession` DST oracle).

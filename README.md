@@ -38,6 +38,10 @@ irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex
 ```
 
 ```sh
+# Homebrew (single-repo tap, no extra repo needed)
+brew tap voiys/tiger-tla https://github.com/voiys/tiger-tla.git
+brew install voiys/tiger-tla/tiger-tla
+
 # npx (zero-dependency, SHA-256 verified binary launcher)
 npx tiger-tla -workers auto Spec.tla
 
@@ -48,7 +52,7 @@ nix run github:voiys/tiger-tla -- -workers auto Spec.tla
 mise use github:voiys/tiger-tla
 
 # JS / TS zero-import WebAssembly SDK
-npm i tiger-tla-core
+npm i @tiger-tla/core
 
 # Coding agent skill (Claude Code, Cursor, Codex, OpenCode, etc. via skills.sh)
 npx skills add voiys/tiger-tla
@@ -122,7 +126,7 @@ Full same-machine CPU, AOT, GPU, embedded DST, and symbolic comparisons live in 
 
 ## Embed as a library (`libtiger_tla`)
 
-Use `libtiger_tla` directly inside Zig, C11, C++17 (`tiger_tla.hpp`), Rust/Go FFI, or zero-import WebAssembly (`tiger-tla-core.mjs`) when you want to prepare a multi-module spec once and validate execution traces in-process — either in batches (`43 µs/trace`, `0 KiB` retained RSS growth across 10,000 traces) or online step-by-step via `TraceSession` (`17 µs/push`, `58k pushes/s`, `0 KiB` RSS delta across 22,000 simulator steps), with enforced `max_states`, `max_bytes`, and cross-thread `Control` cancellation.
+Use `libtiger_tla` directly inside Zig, C11, C++17 (`tiger_tla.hpp`), Rust/Go FFI, or zero-import WebAssembly (`@tiger-tla/core`) when you want to prepare a multi-module spec once and validate execution traces in-process — either in batches (`43 µs/trace`, `0 KiB` retained RSS growth across 10,000 traces) or online step-by-step via `TraceSession` (`9.13 µs/push`, `109.5k pushes/s`, `0 KiB` RSS delta across 11,000 simulator steps), with enforced `max_states`, `max_bytes`, and cross-thread `Control` cancellation.
 
 ```sh
 zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, tiger_tla.{h,hpp}, tiger_tla.pc

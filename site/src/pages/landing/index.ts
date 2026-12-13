@@ -80,7 +80,12 @@ const INSTALL_TABS = [
   {
     id: "sdk",
     label: "JS / WASM",
-    command: "npm i tiger-tla-core",
+    command: "npm i @tiger-tla/core",
+  },
+  {
+    id: "brew",
+    label: "Homebrew",
+    command: "brew tap voiys/tiger-tla https://github.com/voiys/tiger-tla.git && brew install voiys/tiger-tla/tiger-tla",
   },
   {
     id: "windows",
@@ -97,7 +102,7 @@ const INSTALL_TABS = [
   },
 ] as const;
 type InstallTabId = (typeof INSTALL_TABS)[number]["id"];
-const InstallTabIdSchema = Schema.Literals(["curl", "npx", "sdk", "windows", "nix", "mise", "actions", "zig"]);
+const InstallTabIdSchema = Schema.Literals(["curl", "npx", "sdk", "brew", "windows", "nix", "mise", "actions", "zig"]);
 
 const JOURNEYS = [
   {
@@ -137,7 +142,7 @@ const PILLARS = [
   },
   {
     title: "Embeddable DST oracle",
-    body: "Link libtiger_tla in C11, C++17, Zig, Rust, Go or npm i tiger-tla-core. Push live simulation states through TraceSession with 0 KiB RSS growth.",
+    body: "Link libtiger_tla in C11, C++17, Zig, Rust, Go or npm i @tiger-tla/core. Push live simulation states through TraceSession with 0 KiB RSS growth.",
   },
   {
     title: "Proofs, traces and agents",

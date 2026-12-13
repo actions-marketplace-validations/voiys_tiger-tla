@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update packaging/homebrew/tiger-tla.rb and flake.nix from a release SHA256SUMS.txt."""
+"""Update Formula/tiger-tla.rb, flake.nix, and npm manifests from a release SHA256SUMS.txt."""
 
 import base64
 import json
@@ -109,7 +109,9 @@ def main() -> int:
   end
 end
 '''
-    (root / "packaging" / "homebrew" / "tiger-tla.rb").write_text(formula, encoding="utf-8")
+    formula_path = root / "Formula" / "tiger-tla.rb"
+    formula_path.parent.mkdir(parents=True, exist_ok=True)
+    formula_path.write_text(formula, encoding="utf-8")
 
     flake_path = root / "flake.nix"
     if flake_path.exists():
@@ -154,7 +156,7 @@ end
             pkg["version"] = ver
             pkg_json.write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
 
-    print(f"Updated packaging/homebrew/tiger-tla.rb, flake.nix, and npm manifests for {tag}")
+    print(f"Updated Formula/tiger-tla.rb, flake.nix, and npm manifests for {tag}")
     return 0
 
 

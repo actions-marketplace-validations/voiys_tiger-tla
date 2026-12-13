@@ -1,4 +1,4 @@
-# `tiger-tla-core`
+# `@tiger-tla/core`
 
 Zero-dependency, **0-host-import** WebAssembly build of [`tiger-tla`](https://tiger-tla.dev) (`libtiger_tla` ABI v1):
 exhaustive TLA+ safety/liveness checking, batch trace conformance, and an **online stepwise `TraceSession` oracle** for deterministic simulation testing (DST) and test suites.
@@ -10,13 +10,13 @@ exhaustive TLA+ safety/liveness checking, batch trace conformance, and an **onli
 ## Install
 
 ```sh
-npm install tiger-tla-core
+npm install @tiger-tla/core
 ```
 
 ## Online `TraceSession` DST Oracle
 
 ```js
-import { loadTigerTla } from "tiger-tla-core";
+import { loadTigerTla } from "@tiger-tla/core";
 
 const ttla = await loadTigerTla();
 const model = ttla.prepare({

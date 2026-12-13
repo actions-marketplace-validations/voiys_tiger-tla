@@ -19,7 +19,7 @@ export const embedSdk = defineDoc({
     "c++17",
     "zig",
     "wasm",
-    "tiger-tla-core",
+    "@tiger-tla/core",
   ],
   order: 6,
   relatedPaths: [
@@ -53,7 +53,7 @@ ${table(
     ["Zig", "`@import(\"tiger_tla\")`", "Native Zig package (`build.zig.zon`)"],
     ["C11 / Rust / Go", "`include/tiger_tla.h` + `libtiger_tla.{a,so,dylib}`", "Versioned C ABI v1 (`pkg-config tiger_tla`)"],
     ["C++17", "`include/tiger_tla.hpp`", "Header-only RAII wrapper over C ABI v1"],
-    ["Node / Bun / Deno / Browser", "`tiger-tla-core` (`sdk/js/tiger-tla-core.mjs`)", "Zero-import `wasm32-freestanding` module"],
+    ["Node / Bun / Deno / Browser", "`@tiger-tla/core` (`sdk/js/tiger-tla-core.mjs`)", "Zero-import `wasm32-freestanding` module"],
   ],
 )}
 `,
@@ -105,10 +105,10 @@ Every C ABI struct carries an explicit \`struct_size\` and \`abi_version\`, so h
     {
       heading: "Zero-import WebAssembly and JavaScript SDK",
       body: md`
-\`tiger-tla-core\` bundles the minimal \`tiger-tla-core.wasm\` engine (zero WASI or host imports) with typed ESM bindings for Node, Bun, Deno, Cloudflare Workers, and browsers:
+\`@tiger-tla/core\` bundles the minimal \`tiger-tla-core.wasm\` engine (zero WASI or host imports) with typed ESM bindings for Node, Bun, Deno, Cloudflare Workers, and browsers:
 
 \`\`\`js
-import { loadTigerTla } from "tiger-tla-core";
+import { loadTigerTla } from "@tiger-tla/core";
 
 const ttla = await loadTigerTla();
 const model = ttla.prepare({

@@ -54,7 +54,7 @@ ttla -version
 \`\`\`
 
 - Windows (PowerShell): \`irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex\`
-- npx (no install): \`npx tiger-tla -workers auto Spec.tla\` · JS/WASM SDK: \`npm i tiger-tla-core\`
+- npx (no install): \`npx tiger-tla -workers auto Spec.tla\` · JS/WASM SDK: \`npm i @tiger-tla/core\`
 - Nix, no install: \`nix run github:voiys/tiger-tla -- -workers auto Spec.tla\`
 - mise: \`mise use github:voiys/tiger-tla\`
 - GitHub Actions: \`uses: voiys/tiger-tla@v${SITE_VERSION}\`
