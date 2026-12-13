@@ -13,7 +13,7 @@
  *
  * DOM is only touched inside mountTraceConformanceToy (never at import time).
  */
-import type { BilingualSpec, ToyController, ToyMountContext } from "../../../contracts.ts";
+import { SITE_VERSION, type BilingualSpec, type ToyController, type ToyMountContext } from "../../../contracts.ts";
 import {
   actionButton,
   applyStamp,
@@ -254,7 +254,7 @@ export const TRACE_PRESETS: ReadonlyArray<TracePreset> = [
 ];
 
 const CI_SNIPPET = [
-  "- uses: voiys/tiger-tla@v0.10.1",
+  `- uses: voiys/tiger-tla@v${SITE_VERSION}`,
   "- run: ttla pcal BankATM.tla",
   "- run: ttla BankATM.tla",
   "- run: ttla conform BankATM.tla trace.ndjson",

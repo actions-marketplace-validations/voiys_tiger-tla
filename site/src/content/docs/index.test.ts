@@ -18,7 +18,7 @@ const withoutFences = (markdown: string): string => markdown.replace(/^```[\s\S]
 
 const EXPECTED_SLUGS: Record<DocQuadrant, ReadonlyArray<string>> = {
   tutorials: ["first-spec", "ci-verification"],
-  guides: ["migrate-from-tlc", "pluscal", "trace-conformance", "editor-lsp", "large-state-spaces"],
+  guides: ["migrate-from-tlc", "pluscal", "trace-conformance", "editor-lsp", "large-state-spaces", "embed-sdk"],
   reference: ["cli", "tla-syntax", "lsp", "wasm-api"],
   explanation: ["architecture", "benchmarks", "por-and-symbolic"],
 };
@@ -31,7 +31,7 @@ const EXPECTED_FLAGS = [
   "--por", "--symbolic", "--symbolic=ic3", "--symbolic-depth", "--export-btor2", "--ic3-solver", "--portfolio",
   "--hunters", "--prove", "--triage-depth", "--vacuity", "--observation", "--trace", "--trace-format",
   "--max-hidden-steps", "--require-all-actions", "--require-all-fields", "--max-stutters", "--cache", "--cache-dir",
-  "-DTLA-Library=", "--auto-symmetry", "--exact-keys", "--diff-trace", "--unicode", "--auto-cfg", "--help", "-version",
+  "-DTLA-Library=", "--auto-symmetry", "--exact-keys", "--diff-trace", "--unicode", "--auto-cfg", "--perf-report", "--help", "-version",
 ];
 
 describe("EXIT_CODES", () => {
@@ -49,10 +49,10 @@ describe("EXIT_CODES", () => {
 });
 
 describe("CLI_FLAGS", () => {
-  test("covers the 64 flags of the usage text, once each", () => {
+  test("covers the 65 flags of the usage text, once each", () => {
     const flags = CLI_FLAGS.map((entry) => entry.flag);
-    expect(flags.length).toBe(64);
-    expect(new Set(flags).size).toBe(64);
+    expect(flags.length).toBe(65);
+    expect(new Set(flags).size).toBe(65);
     expect([...flags].sort()).toEqual([...EXPECTED_FLAGS].sort());
   });
 
@@ -73,8 +73,8 @@ describe("CLI_FLAGS", () => {
 });
 
 describe("DOCS_CATALOG", () => {
-  test("has the 14 articles, in quadrant and order sequence", () => {
-    expect(DOCS_CATALOG.length).toBe(14);
+  test("has the 15 articles, in quadrant and order sequence", () => {
+    expect(DOCS_CATALOG.length).toBe(15);
     for (const quadrant of DOC_QUADRANTS) {
       const slugs = DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).map((doc) => doc.slug);
       expect(slugs).toEqual([...EXPECTED_SLUGS[quadrant]]);
