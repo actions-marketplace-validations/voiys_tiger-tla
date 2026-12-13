@@ -38,11 +38,17 @@ irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex
 ```
 
 ```sh
+# npx (zero-dependency, SHA-256 verified binary launcher)
+npx tiger-tla -workers auto Spec.tla
+
 # Nix
 nix run github:voiys/tiger-tla -- -workers auto Spec.tla
 
 # mise
 mise use github:voiys/tiger-tla
+
+# JS / TS zero-import WebAssembly SDK
+npm i tiger-tla-core
 
 # Coding agent skill (Claude Code, Cursor, Codex, OpenCode, etc. via skills.sh)
 npx skills add voiys/tiger-tla
@@ -101,17 +107,18 @@ pc = [w1 |-> "done", w2 |-> "done"]
 ### GitHub Actions
 
 ```yaml
-- uses: voiys/tiger-tla@v0.12.0
+- uses: voiys/tiger-tla@v0.12.1
   with:
     spec: specs/MyProtocol.tla
     args: -workers auto --diff-trace
 ```
 
-## Correctness and benchmarks
+## Correctness, privacy, and benchmarks
 
-`ttla` is included in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) differential fuzzer against Java TLC and the independent [TLA+ Leaderboard](https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html), and is tested against the TLA+ Foundation validation suites and Java TLC's regression suite. Native release binaries keep `ReleaseSafe` runtime assertions enabled (WASM defaults to `ReleaseSmall` for bundle size; pass `-Dwasm-optimize=safe` to keep assertions in WASM).
+- **Independent TLA+ Leaderboard & FuzzTLA:** `ttla` ranks **#1 in CPU time (`4.147 s` across 67 common `tlaplus/Examples` models, `158/158` results)** on the independent [TLA+ Leaderboard](https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html) and is fuzzed continuously against Java TLC in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) hardening suite. Native release binaries keep `ReleaseSafe` runtime assertions enabled (WASM defaults to `ReleaseSmall` for bundle size; pass `-Dwasm-optimize=safe` to keep assertions in WASM).
+- **Zero telemetry, zero network calls:** neither `ttla` nor `libtiger_tla` links networking or phone-home telemetry code (verified in CI via `nm -u` with 0 socket symbols). To report a slow spec without leaking source code, pass `--perf-report` to print a local-only sanitized summary and a pre-filled GitHub issue URL.
 
-Full same-machine CPU, AOT, GPU, and symbolic comparisons live in [BENCHMARKS.md](BENCHMARKS.md).
+Full same-machine CPU, AOT, GPU, embedded DST, and symbolic comparisons live in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Embed as a library (`libtiger_tla`)
 

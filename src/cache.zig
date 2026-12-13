@@ -46,7 +46,7 @@ pub const Digest = [Blake3.digest_length]u8;
 
 pub const cache_magic: [8]u8 = "TGRC0001".*;
 pub const cache_format_version: u32 = 1;
-pub const default_build_version: []const u8 = "tiger-tla-v0.12.0-cache-v2";
+pub const default_build_version: []const u8 = "tiger-tla-v0.12.1-cache-v2";
 
 const envelope_header_len: usize = 64;
 const envelope_footer_len: usize = Blake3.digest_length;

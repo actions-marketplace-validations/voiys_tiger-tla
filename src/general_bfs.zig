@@ -14858,6 +14858,7 @@ const Checker = struct {
         };
         var stutter_count: u32 = 0;
         const exp_res = try self.expand_actions_packed_master(
+            sid,
             cur_slots,
             interner,
             &stutter_count,
@@ -14868,7 +14869,7 @@ const Checker = struct {
                 self.need_restart_unpacked = true;
                 return .fallback_unpacked;
             },
-            .eval_err => |f| return .{ .failure = f },
+            .eval_err => |f| return self.finish_packed_eval_err(sid, lvl, cur_slots, f),
         }
         if (self.acts.items.len + stutter_count == 0 and deadlock) {
             return .{ .failure = .{
@@ -14893,8 +14894,35 @@ const Checker = struct {
 
     const MasterExpRes = union(enum) { ok, shape_mismatch, eval_err: Failure };
 
+    fn finish_packed_eval_err(
+        self: *Checker,
+        sid: u32,
+        lvl: u32,
+        cur_slots: []const packed_row.LeafId,
+        f: Failure,
+    ) BfsError!PackedExpandResult {
+        assert(self.packed_active);
+        assert(sid < self.total_distinct);
+        if (self.acts.items.len > 0 and !self.opts.continue_on_error) {
+            const partial = try self.commit_serial_packed_succs(sid, lvl, cur_slots);
+            switch (partial) {
+                .ok => {},
+                .failure => |vf| {
+                    if (f.message) |m| self.gpa.free(m);
+                    return .{ .failure = vf };
+                },
+                .fallback_unpacked => {
+                    if (f.message) |m| self.gpa.free(m);
+                    return .fallback_unpacked;
+                },
+            }
+        }
+        return .{ .failure = f };
+    }
+
     fn expand_actions_packed_master(
         self: *Checker,
+        sid: u32,
         cur_slots: []const packed_row.LeafId,
         interner: packed_row.LeafInterner,
         stutter_out: *u32,
@@ -14925,6 +14953,7 @@ const Checker = struct {
         };
         return self.expand_actions_packed_master_dispatch(
             cm,
+            sid,
             cur_slots,
             interner,
             &pctx,
@@ -14935,6 +14964,7 @@ const Checker = struct {
     fn expand_actions_packed_master_dispatch(
         self: *Checker,
         cm: *const general_ir.CompiledModel,
+        sid: u32,
         cur_slots: []const packed_row.LeafId,
         interner: packed_row.LeafInterner,
         pctx: *general_ir.PackedExecCtx,
@@ -14961,6 +14991,7 @@ const Checker = struct {
                 return self.run_native_action_batch_master(
                     cm,
                     p_entries,
+                    sid,
                     cur_slots,
                     interner,
                     pctx,
@@ -14975,6 +15006,7 @@ const Checker = struct {
                 const r = try self.run_one_action_packed_master(
                     cm,
                     p_entries,
+                    sid,
                     ai,
                     cur_slots,
                     interner,
@@ -14986,11 +15018,38 @@ const Checker = struct {
             }
             return .ok;
         }
+        return self.expand_actions_packed_master_wide(
+            cm,
+            p_entries,
+            sid,
+            n_acts,
+            cur_slots,
+            interner,
+            pctx,
+            bp,
+            stutter_out,
+        );
+    }
+
+    fn expand_actions_packed_master_wide(
+        self: *Checker,
+        cm: *const general_ir.CompiledModel,
+        p_entries: []const u32,
+        sid: u32,
+        n_acts: usize,
+        cur_slots: []const packed_row.LeafId,
+        interner: packed_row.LeafInterner,
+        pctx: *general_ir.PackedExecCtx,
+        bp: ?*general_ir.VmExec.PackedActionBatch,
+        stutter_out: *u32,
+    ) BfsError!MasterExpRes {
+        assert(self.packed_active and n_acts > 64);
         for (0..n_acts) |ai| {
             if (self.packed_dispatch.should_skip(ai, cur_slots)) continue;
             const r = try self.run_one_action_packed_master(
                 cm,
                 p_entries,
+                sid,
                 ai,
                 cur_slots,
                 interner,
@@ -15007,6 +15066,7 @@ const Checker = struct {
         self: *Checker,
         cm: *const general_ir.CompiledModel,
         p_entries: []const u32,
+        sid: u32,
         cur_slots: []const packed_row.LeafId,
         interner: packed_row.LeafInterner,
         pctx: *general_ir.PackedExecCtx,
@@ -15028,6 +15088,7 @@ const Checker = struct {
                     const r = try self.run_one_action_packed_master(
                         cm,
                         p_entries,
+                        sid,
                         ai,
                         cur_slots,
                         interner,
@@ -15042,12 +15103,22 @@ const Checker = struct {
                         self.packed_mismatch_mask |= pctx.mismatch_var_mask;
                         return .shape_mismatch;
                     }
-                    const r = try self.expand_action_packed_master_fb(ai, cur_slots, interner);
+                    const r = try self.expand_action_packed_master_fb(
+                        sid,
+                        ai,
+                        cur_slots,
+                        interner,
+                    );
                     if (r != .ok) return r;
                 },
                 .eval_failed => {
                     const ai = bp.vm.jit_ctx.action_id;
-                    const r = try self.expand_action_packed_master_fb(ai, cur_slots, interner);
+                    const r = try self.expand_action_packed_master_fb(
+                        sid,
+                        ai,
+                        cur_slots,
+                        interner,
+                    );
                     if (r != .ok) return r;
                 },
             }
@@ -15059,6 +15130,7 @@ const Checker = struct {
         self: *Checker,
         cm: *const general_ir.CompiledModel,
         p_entries: []const u32,
+        sid: u32,
         ai: usize,
         cur_slots: []const packed_row.LeafId,
         interner: packed_row.LeafInterner,
@@ -15093,11 +15165,12 @@ const Checker = struct {
             }
             if (ar == .done) return .ok;
         }
-        return self.expand_action_packed_master_fb(@intCast(ai), cur_slots, interner);
+        return self.expand_action_packed_master_fb(sid, @intCast(ai), cur_slots, interner);
     }
 
     noinline fn expand_action_packed_master_fb(
         self: *Checker,
+        sid: u32,
         ai: u32,
         cur_slots: []const packed_row.LeafId,
         interner: packed_row.LeafInterner,
@@ -15115,9 +15188,33 @@ const Checker = struct {
         ) catch return error.OutOfMemory;
         value.truncate_list(&self.rows, 0);
         const acts_before = self.acts.items.len;
+        var deferred_err: ?Failure = null;
+        errdefer if (deferred_err) |df| if (df.message) |m| self.gpa.free(m);
         self.env.eval_next_one(ai, cur_row, &self.rows, &self.acts) catch |err| {
-            return .{ .eval_err = try self.spec_eval_failure(err, "", self.head - 1, null, -1) };
+            deferred_err = try self.spec_eval_failure(err, "", sid, null, -1);
         };
+        const pack_res = try self.pack_fb_rows(sid, acts_before, interner);
+        if (pack_res != .ok) {
+            if (deferred_err) |df| if (df.message) |m| self.gpa.free(m);
+            value.truncate_list(&self.acts, acts_before);
+            value.truncate_list(
+                &self.packed_rows,
+                acts_before * @as(usize, self.packed_schema.total_slots),
+            );
+            return pack_res;
+        }
+        if (deferred_err) |df| return .{ .eval_err = df };
+        return .ok;
+    }
+
+    fn pack_fb_rows(
+        self: *Checker,
+        sid: u32,
+        acts_before: usize,
+        interner: packed_row.LeafInterner,
+    ) BfsError!MasterExpRes {
+        assert(self.packed_active);
+        assert(self.acts.items.len >= acts_before);
         const added = self.acts.items.len - acts_before;
         const stride: usize = self.packed_schema.total_slots;
         const n = self.n;
@@ -15150,7 +15247,7 @@ const Checker = struct {
                             .eval_err = try self.spec_eval_failure(
                                 error.EvalFailed,
                                 "",
-                                self.head - 1,
+                                sid,
                                 null,
                                 -1,
                             ),
@@ -15505,6 +15602,7 @@ const Checker = struct {
         cm: *const general_ir.CompiledModel,
         n_acts: usize,
         p_entries: []const u32,
+        sid: u32,
         cur_slots: []const packed_row.LeafId,
         interner: packed_row.LeafInterner,
         pctx: *general_ir.PackedExecCtx,
@@ -15513,7 +15611,7 @@ const Checker = struct {
     ) BfsError!MasterExpRes {
         assert(self.packed_active and cur_slots.len == self.packed_schema.total_slots);
         const bp = bp_opt orelse {
-            return self.expand_actions_packed_master(cur_slots, interner, stutters);
+            return self.expand_actions_packed_master(sid, cur_slots, interner, stutters);
         };
         pctx.cur_slots = cur_slots;
         bp.orig_cur_slots = cur_slots;
@@ -15522,6 +15620,7 @@ const Checker = struct {
         return self.run_native_action_batch_master(
             cm,
             p_entries,
+            sid,
             cur_slots,
             interner,
             pctx,
@@ -15585,6 +15684,7 @@ const Checker = struct {
                 cm,
                 n_acts,
                 p_entries,
+                sid,
                 cur_slots,
                 interner,
                 &pctx,
@@ -15594,30 +15694,66 @@ const Checker = struct {
             const extra_gen: u32 = @intCast(self.env.cdot_extra_generated);
             self.env.cdot_extra_generated = 0;
             self.env.reset_scratch();
-            if (exp_res == .shape_mismatch or exp_res == .eval_err) {
-                value.truncate_list(&self.acts, s_start);
-                value.truncate_list(&self.packed_rows, @as(usize, s_start) * stride);
-                if (exp_res == .shape_mismatch) {
-                    self.need_restart_unpacked = true;
-                } else {
-                    deferred_fail.* = exp_res.eval_err;
-                }
-                return n_states;
-            }
-            const s_end: u32 = @intCast(self.acts.items.len);
-            if ((s_end - s_start) + stutters == 0 and deadlock) {
-                deferred_fail.* = .{
-                    .status = .deadlock,
-                    .message = try self.gpa.dupe(u8, "Deadlock reached."),
-                    .trace_to = sid,
-                };
-                return n_states;
-            }
+            const step = try self.handle_batch_step_res(
+                exp_res,
+                n_states,
+                sid,
+                s_start,
+                stride,
+                stutters,
+                extra_gen,
+                deadlock,
+                deferred_fail,
+            );
+            if (!step.keep_going) return step.n_states;
             cur_sid += 1;
-            self.record_batch_slot(n_states, sid, s_start, s_end, stutters + extra_gen);
-            n_states += 1;
+            n_states = step.n_states;
         }
         return n_states;
+    }
+
+    const BatchStepOut = struct { n_states: usize, keep_going: bool };
+
+    fn handle_batch_step_res(
+        self: *Checker,
+        exp_res: MasterExpRes,
+        n_states: usize,
+        sid: u32,
+        s_start: u32,
+        stride: usize,
+        stutters: u32,
+        extra_gen: u32,
+        deadlock: bool,
+        deferred_fail: *?Failure,
+    ) BfsError!BatchStepOut {
+        assert(self.packed_active and stride > 0);
+        if (exp_res == .shape_mismatch) {
+            value.truncate_list(&self.acts, s_start);
+            value.truncate_list(&self.packed_rows, @as(usize, s_start) * stride);
+            self.need_restart_unpacked = true;
+            return .{ .n_states = n_states, .keep_going = false };
+        }
+        const s_end: u32 = @intCast(self.acts.items.len);
+        if (exp_res == .eval_err) {
+            deferred_fail.* = exp_res.eval_err;
+            if (s_end > s_start and !self.opts.continue_on_error) {
+                self.record_batch_slot(n_states, sid, s_start, s_end, stutters + extra_gen);
+                return .{ .n_states = n_states + 1, .keep_going = false };
+            }
+            value.truncate_list(&self.acts, s_start);
+            value.truncate_list(&self.packed_rows, @as(usize, s_start) * stride);
+            return .{ .n_states = n_states, .keep_going = false };
+        }
+        if ((s_end - s_start) + stutters == 0 and deadlock) {
+            deferred_fail.* = .{
+                .status = .deadlock,
+                .message = try self.gpa.dupe(u8, "Deadlock reached."),
+                .trace_to = sid,
+            };
+            return .{ .n_states = n_states, .keep_going = false };
+        }
+        self.record_batch_slot(n_states, sid, s_start, s_end, stutters + extra_gen);
+        return .{ .n_states = n_states + 1, .keep_going = true };
     }
 
     fn step_serial_packed_batch(
@@ -18087,6 +18223,13 @@ const Checker = struct {
         assert(self.metadata_valid());
         const env = self.env;
         self.sync_stats(1);
+        if (self.hooks) |h| {
+            if (h.on_init_fn) |cb| {
+                if (try cb(h.ctx, id, r, self.states.items, self.n)) |hit| {
+                    return try self.temporal_hit_failure(hit, r, -1, true);
+                }
+            }
+        }
         var which: usize = 0;
         const bad = self.first_false_compiled(
             env.invariants.items,
@@ -18120,13 +18263,6 @@ const Checker = struct {
             var f = try self.violation(.property, env.implied_inits.items[which], id, r, -1, 0);
             f.initial_violation = true;
             return f;
-        }
-        if (self.hooks) |h| {
-            if (h.on_init_fn) |cb| {
-                if (try cb(h.ctx, id, r, self.states.items, self.n)) |hit| {
-                    return try self.temporal_hit_failure(hit, r, -1, true);
-                }
-            }
         }
         return null;
     }
@@ -18239,9 +18375,13 @@ const Checker = struct {
             @memcpy(self.expand_row.items, cur);
             cur = self.expand_row.items;
         }
+        var deferred_err: ?Failure = null;
+        errdefer if (deferred_err) |df| if (df.message) |m| self.gpa.free(m);
         self.expand_actions(cur) catch |err| {
-            return try self.spec_eval_failure(err, "", sid, null, -1);
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            deferred_err = try self.spec_eval_failure(err, "", sid, null, -1);
         };
+        if (deferred_err != null and self.opts.continue_on_error) return deferred_err.?;
         self.generated += self.env.cdot_extra_generated;
         var fresh: u32 = 0;
         var k: usize = 0;
@@ -18250,8 +18390,12 @@ const Checker = struct {
             const ai: i32 = @intCast(self.acts.items[k]);
             self.generated += 1;
             const step: Succ = .{ .sid = sid, .lvl = lvl, .s = cur, .t = t, .ai = ai };
-            if (try self.successor(step, @intCast(k), &fresh)) |f| return f;
+            if (try self.successor(step, @intCast(k), &fresh)) |f| {
+                if (deferred_err) |df| if (df.message) |m| self.gpa.free(m);
+                return f;
+            }
         }
+        if (deferred_err) |df| return df;
         try self.record_outdegree(fresh);
         assert(self.outdeg_count == self.head);
         return null;

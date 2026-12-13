@@ -903,14 +903,20 @@ fn arith_name(id: Fn) []const u8 {
 fn div_floor(p: *ValuePool, x: i64, y: i64) Error!ValueId {
     assert(p.consistent());
     if (y == 0) return p.fail("The second argument of \\div is 0.", .{});
+    if (x == std.math.minInt(i64) and y == -1) {
+        return p.fail("Overflow when computing {d} \\div {d}", .{ x, y });
+    }
     const q = @divFloor(x, y);
-    assert(q * y <= x or y < 0);
+    assert(std.math.mul(i64, q, y) catch x <= x or y < 0);
     return p.check_int(q, "{d} \\div {d}", .{ x, y });
 }
 
 fn div_real(p: *ValuePool, x: i64, y: i64) Error!ValueId {
     assert(p.consistent());
     if (y == 0) return p.fail("The second argument of / is 0.", .{});
+    if (x == std.math.minInt(i64) and y == -1) {
+        return p.fail("Overflow when computing {d}/{d}", .{ x, y });
+    }
     if (@rem(x, y) != 0) return p.fail(
         "TLC cannot handle real numbers that are not integers.",
         .{},

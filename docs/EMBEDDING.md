@@ -24,7 +24,7 @@ Zero external dependencies (Zig `0.17.1`):
 
 ```sh
 zig fetch --save=tiger_tla \
-  https://github.com/voiys/tiger-tla/archive/refs/tags/v0.12.0.tar.gz
+  https://github.com/voiys/tiger-tla/archive/refs/tags/v0.12.1.tar.gz
 ```
 
 ```zig

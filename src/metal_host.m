@@ -11,6 +11,7 @@
 #ifdef __APPLE__
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <dispatch/dispatch.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,10 +55,25 @@ static void copy_err_str(char *dst, size_t cap, NSString *msg) {
 }
 
 int ttla_metal_is_available(void) {
-    @autoreleasepool {
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        return dev != nil ? 1 : 0;
-    }
+    static int cached = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        @autoreleasepool {
+            id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+            if (!dev) {
+                cached = 0;
+                return;
+            }
+            MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+            opts.languageVersion = MTLLanguageVersion3_1;
+            NSError *err = nil;
+            NSString *probe = @"#include <metal_stdlib>\nusing namespace metal;\n"
+                              @"kernel void _ttla_probe() {}\n";
+            id<MTLLibrary> lib = [dev newLibraryWithSource:probe options:opts error:&err];
+            cached = (lib != nil) ? 1 : 0;
+        }
+    });
+    return cached > 0 ? 1 : 0;
 }
 
 int ttla_metal_device_name(char *buf, size_t cap) {

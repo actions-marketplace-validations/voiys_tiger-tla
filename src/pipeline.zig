@@ -39,7 +39,7 @@ const symbolic = @import("symbolic.zig");
 const cache = @import("cache.zig");
 const trace_mod = @import("trace.zig");
 
-const cache_build_version = "0.12.0";
+const cache_build_version = "0.12.1";
 /// Stage 2 caches the full reachable state set; above this many states the encoded rows stop
 /// paying for themselves (the 256 MiB row budget in `run_cached_model` still applies).
 const cache_stage2_state_cap: u64 = 4_000_000;
@@ -887,6 +887,11 @@ fn setup_failure(
 ) OomError!types.CheckResult {
     assert(text.len < std.math.maxInt(u32));
     assert(err != error.OutOfMemory or text.len == 0);
+    if (err == error.ConfigFailed and
+        std.mem.startsWith(u8, text, "Temporal formula is a tautology"))
+    {
+        return try failure(gpa, .tautology, "{s}", .{text});
+    }
     if (err == error.ConfigFailed and
         std.mem.startsWith(u8, text, "The invariant ") and
         std.mem.indexOf(u8, text, " is not a state predicate ") != null)
@@ -3815,6 +3820,7 @@ const Lowered = struct {
     live_ir: general_ir.LiveCompiled = .empty,
     safety_mon: ?liveness.SafetyMonitor = null,
     tautology_hit: bool = false,
+    prop_atom_start: u32 = 0,
 
     /// False (with `r` filled, nothing left to free) when the formulas cannot be lowered.
     fn init_in_place(
@@ -3832,13 +3838,14 @@ const Lowered = struct {
         self.live_ir = .empty;
         self.safety_mon = null;
         self.tautology_hit = false;
+        self.prop_atom_start = 0;
         var ready = false;
         defer if (!ready) self.deinit(gpa);
         var fair: std.ArrayList(TempId) = .empty;
         defer fair.deinit(gpa);
         var props: std.ArrayList(TempId) = .empty;
         defer props.deinit(gpa);
-        lower_all(&self.lw, &fair, &props) catch |err| {
+        lower_all(&self.lw, &fair, &props, &self.prop_atom_start) catch |err| {
             try lower_failure(run, &self.lw, err, r);
             return false;
         };
@@ -4363,42 +4370,30 @@ const LiveHooksCtx = struct {
                 }
             }
         }
-        if (self.low.norm.branch_count() > 0) {
-            for (self.low.norm.groups.items) |*grp| {
-                for (grp.tableau.init.items) |pi| {
-                    for (grp.tableau.preds_of(pi)) |pred| {
-                        const ok = eval_init_pred(&self.low.pool, pred, &actx, state_id) catch |e| {
-                            if (e == error.OutOfMemory) return error.OutOfMemory;
-                            return .{
-                                .eval_error = try format_live_init_err(
-                                    self.run.gpa,
-                                    err_text.items,
-                                ),
-                            };
-                        };
-                        if (!ok) break;
-                    }
-                }
-            }
-        }
+        if (try self.eval_init_prop_atoms(&actx, state_id, &err_text)) |hit| return hit;
         return null;
     }
 
-    fn eval_init_pred(
-        pool: *const liveness.TempExprPool,
-        root: liveness.TempId,
+    fn eval_init_prop_atoms(
+        self: *LiveHooksCtx,
         actx: *const SafetyAtomCtx,
         state_id: u32,
-    ) liveness.EvalError!bool {
-        assert(root < pool.count());
-        assert(pool.level(root) <= liveness.level_state);
-        const rn = pool.node(root);
-        if (rn.kind == .bool_const) return rn.a == 1;
-        if (rn.kind == .atom) return SafetyAtomCtx.eval_atom(actx, state_id, rn.a);
-        if (rn.kind == .not_op and pool.node(rn.a).kind == .atom) {
-            return !(try SafetyAtomCtx.eval_atom(actx, state_id, pool.node(rn.a).a));
+        err_text: *const std.ArrayList(u8),
+    ) OomError!?general_bfs.TemporalHit {
+        assert(self.run.env.frozen);
+        const atoms = self.low.lw.atoms.items;
+        assert(self.low.prop_atom_start <= atoms.len);
+        for (self.low.prop_atom_start..atoms.len) |ai| {
+            const a = atoms[ai];
+            if (a.what != .pred or a.kind != .state_pred) continue;
+            _ = SafetyAtomCtx.eval_atom(actx, state_id, @intCast(ai)) catch |e| {
+                if (e == error.OutOfMemory) return error.OutOfMemory;
+                return .{
+                    .eval_error = try format_live_init_err(self.run.gpa, err_text.items),
+                };
+            };
         }
-        return true;
+        return null;
     }
 
     fn format_live_init_err(gpa: Allocator, text: []const u8) OomError![]u8 {
@@ -5273,10 +5268,12 @@ fn lower_all(
     lw: *Lowerer,
     fair: *std.ArrayList(TempId),
     props: *std.ArrayList(TempId),
+    prop_atom_start: *u32,
 ) LowerError!void {
     assert(fair.items.len == 0);
     assert(props.items.len == 0);
     for (lw.env.fairness.items) |p| try fair.append(lw.gpa, try lw.lower(p));
+    prop_atom_start.* = @intCast(lw.atoms.items.len);
     for (lw.env.live_props.items) |p| try props.append(lw.gpa, try lw.lower(p));
     assert(props.items.len == lw.env.live_props.items.len);
 }
@@ -8662,14 +8659,16 @@ test "wave30: miss_1..3/7 property constant check, tlc_bound level, and temporal
     try testing.expectEqual(types.CheckStatus.invariant, m7.status);
     try testing.expectEqual(@as(u8, 12), m7.exit_code());
 
-    // Sibling: temporal IF with failing constant guard falls back to disjunctive expansion.
+    // Sibling: temporal IF with failing constant guard falls back to disjunctive expansion
+    // (does not fail with exit 151 at config time); per ttla-005, TLC evaluates tableau
+    // initial-state predicates before invariants, so this stops with exit 75 on Init.
     var tif = w30_check(
         base ++ "Prop == IF (CHOOSE y \\in {1}: FALSE) = 0 THEN <>x ELSE FALSE",
         cfg,
     );
     defer tif.deinit(gpa);
-    try testing.expectEqual(types.CheckStatus.invariant, tif.status);
-    try testing.expectEqual(@as(u8, 12), tif.exit_code());
+    try testing.expectEqual(types.CheckStatus.runtime_error, tif.status);
+    try testing.expectEqual(@as(u8, 75), tif.exit_code());
 }
 
 test "wave30: property top-level constant FALSE, theorem, bool_lit, and 0-arity const ident" {
@@ -9342,4 +9341,249 @@ test "pipeline: cache distinguishes workers, seed, fp_index, aril, and preserves
     try testing.expectEqual(lc1.used_bitpack, lc2.used_bitpack);
     try testing.expectEqualStrings(lc1.violated_name.?, lc2.violated_name.?);
     try testing.expectEqualStrings(lc1.trace_text.?, lc2.trace_text.?);
+}
+
+fn expect_fuzztla_status(
+    gpa: Allocator,
+    io: std.Io,
+    tla: []const u8,
+    cfg: []const u8,
+    want: types.CheckStatus,
+) !void {
+    assert(tla.len > 0 and cfg.len > 0);
+    var r = check_buffers(gpa, io, tla, cfg, .{ .workers = 1, .check_deadlock = false });
+    defer r.deinit(gpa);
+    try testing.expectEqual(want, r.status);
+}
+
+test "corpus105: ttla-002, ttla-003, ttla-004, ttla-005 regressions" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    // ttla-002: R == INSTANCE RecursionTLC with LET x shadowing VARIABLE x exits 12 / 13.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "RecursionTLC.tla", .data =
+        \\---- MODULE RecursionTLC ----
+        \\EXTENDS Integers
+        \\Any(S) == CHOOSE x \in S : TRUE
+        \\RECURSIVE SetSum(_)
+        \\SetSum(S) == IF S = {} THEN 0 ELSE LET x == Any(S) IN x + SetSum(S \ {x})
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "FoldInst.tla", .data =
+        \\---- MODULE FoldInst ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\R == INSTANCE RecursionTLC
+        \\Init == x \in BOOLEAN
+        \\Next == UNCHANGED x
+        \\Inv == R!SetSum({1}) = 5
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "FoldInst.cfg",
+        .data = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+    });
+    const base = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer gpa.free(base);
+    const sp = try std.fs.path.join(gpa, &.{ base, "FoldInst.tla" });
+    defer gpa.free(sp);
+    const cp = try std.fs.path.join(gpa, &.{ base, "FoldInst.cfg" });
+    defer gpa.free(cp);
+    var r002 = check_file(gpa, io, sp, cp, .{ .workers = 1, .check_deadlock = false });
+    defer r002.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.invariant, r002.status);
+
+    // ttla-003: ApaFoldSeqLeft / ApaFoldSet returning filter over <<acc>>[1].
+    const t003 =
+        \\---- MODULE T003 ----
+        \\EXTENDS Integers, Apalache
+        \\VARIABLE x
+        \\L(acc, e) == { f \in <<acc>>[1] : TRUE }
+        \\Init == x = ApaFoldSeqLeft(L, {1}, <<1, 2>>)
+        \\Next == UNCHANGED x
+        \\Inv == ApaFoldSeqLeft(L, {1}, <<1, 2>>) = {1} /\ ApaFoldSet(L, {1}, {1, 2}) = {1}
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t003, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .ok);
+
+    // ttla-004: RECURSIVE disjunction in action evaluates every disjunct while vars unassigned.
+    const t004_a =
+        \\---- MODULE T004A ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLES x, y
+        \\RECURSIVE Sorted(_)
+        \\Sorted(s) == Len(s) <= 1 \/ (s[1] <= s[2] /\ Sorted(Tail(s)))
+        \\Init == x = 0 /\ y = 0
+        \\Next == x < 2 /\ Sorted(<<1>>) /\ x' = x + 1 /\ y' = y
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t004_a, "INIT Init\nNEXT Next\n", .runtime_error);
+    const t004_b =
+        \\---- MODULE T004B ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLES x, y
+        \\RECURSIVE Sorted(_)
+        \\Sorted(s) == Len(s) <= 1 \/ (s[1] <= s[2] /\ Sorted(Tail(s)))
+        \\Init == x = 0 /\ y = 0
+        \\Next == x < 2 /\ x' = x + 1 /\ y' = y /\ Sorted(<<1>>)
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t004_b, "INIT Init\nNEXT Next\n", .ok);
+
+    // ttla-005: property state predicates evaluated on initial state before invariants.
+    const t005_head =
+        \\---- MODULE T005 ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x \in {0, 10}
+        \\Next == x < 3 /\ x' = x + 1
+        \\Spec == Init /\ [][Next]_x
+        \\P == <<1>>[x] = 1
+        \\
+    ;
+    const t005_cfg = "SPECIFICATION Spec\nINVARIANT Inv\nPROPERTY Prop\n";
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t005_head ++ "Inv == x # 1\nProp == <>(P ~> FALSE)\n====\n",
+        t005_cfg,
+        .runtime_error,
+    );
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t005_head ++ "Inv == TRUE\nProp == <>FALSE ~> []P\n====\n",
+        t005_cfg,
+        .runtime_error,
+    );
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t005_head ++ "Inv == x > 5\nProp == <>P\n====\n",
+        t005_cfg,
+        .runtime_error,
+    );
+}
+
+test "corpus105: ttla-006, ttla-008, ttla-010 and deep recursion overflow regressions" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    // ttla-006: Variants defers payload inside tuple and VariantGetOrElse like TLC.
+    const t006_head =
+        \\---- MODULE T006 ----
+        \\EXTENDS Integers, Sequences, Variants
+        \\VARIABLE f
+        \\Init == f = [i \in {"1"} |-> FALSE]
+        \\Next == UNCHANGED f
+        \\
+    ;
+    const t006_ok = t006_head ++
+        "Inv == /\\ VariantTag(<<Variant(\"T\", f[\"ZH\"]), \"\">>[1]) = \"T\"\n" ++
+        "       /\\ VariantGetOrElse(\"U\", <<Variant(\"T\", f[\"ZH\"])>>[1], 0) = 0\n" ++
+        "       /\\ VariantGetOrElse(\"U\", Variant(\"T\", f[\"ZH\"]), [a |-> 0])[\"a\"] = 0\n" ++
+        "====\n";
+    try expect_fuzztla_status(gpa, io, t006_ok, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .ok);
+    const t006_err = t006_head ++ "Inv == VariantTag(Variant(\"T\", f[\"ZH\"])) = \"T\"\n====\n";
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t006_err,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        .runtime_error,
+    );
+    const t006_err2 = t006_head ++
+        "Inv == VariantGetOrElse(\"U\", Variant(\"T\", f[\"ZH\"]), 0) = 0\n====\n";
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t006_err2,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        .runtime_error,
+    );
+
+    // ttla-008: bounded \A property over empty set -> tautology (77); over const FALSE -> 151.
+    const t008_head =
+        \\---- MODULE T008 ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 2 /\ x' = x + 1
+        \\Spec == Init /\ [][Next]_x
+        \\
+    ;
+    const t008_cfg = "SPECIFICATION Spec\nPROPERTY Prop\n";
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t008_head ++ "Prop == \\A q \\in {} : x > 5\n====\n",
+        t008_cfg,
+        .tautology,
+    );
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t008_head ++ "Prop == \\A q \\in <<{1, 2}, [t \\in {1} |-> x]>>[1] : FALSE\n====\n",
+        t008_cfg,
+        .config_error,
+    );
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t008_head ++ "Prop == \\A q \\in {x} : FALSE\n====\n",
+        t008_cfg,
+        .property,
+    );
+
+    // ttla-010: violating earlier successor beats later disjunct/quantifier eval error.
+    const t010_a =
+        \\---- MODULE T010A ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x' = x + 1) \/ (x' = <<>>[1])
+        \\Inv == x < 1
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t010_a, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .invariant);
+    const t010_b =
+        \\---- MODULE T010B ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == \E i \in {1, 2} : x' = IF i = 1 THEN x + 1 ELSE <<>>[1]
+        \\Inv == x < 1
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t010_b, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .invariant);
+    const t010_c =
+        \\---- MODULE T010C ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x' = <<>>[1]) \/ (x' = x + 1)
+        \\Inv == x < 1
+        \\====
+    ;
+    try expect_fuzztla_status(
+        gpa,
+        io,
+        t010_c,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        .runtime_error,
+    );
+
+    // Deep recursion (>= 260 frames) must not overflow u16 def_strict_mask streak.
+    const t_rec =
+        \\---- MODULE DeepRec ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\RECURSIVE Down(_)
+        \\Down(n) == IF n <= 0 THEN 0 ELSE Down(n - 1)
+        \\Init == x = 0
+        \\Next == UNCHANGED x
+        \\Inv == Down(300) = 0
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t_rec, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .ok);
 }

@@ -1,0 +1,69 @@
+name: Perf Sentinel
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  dst-and-fast-bench:
+    name: Linux Perf Sentinel (Zig 0.17.1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build ReleaseSafe binary and DST demo
+        run: |
+          zig build -Doptimize=safe
+          zig build dst-demo -Doptimize=safe
+
+      - name: Run DST online oracle benchmark (3 trials) and enforce throughput floor
+        id: bench
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, statistics, os
+
+          rates = []
+          for i in range(3):
+              out = subprocess.check_output(
+                  ["zig", "build", "dst-demo", "-Doptimize=safe"],
+                  text=True,
+              )
+              m = re.search(r"(\d+)\s+pushes/s", out)
+              assert m, f"Missing pushes/s in output:\n{out}"
+              rates.append(int(m.group(1)))
+
+          med = int(statistics.median(rates))
+          floor = 50_000
+          print(f"DST online oracle pushes/s trials={rates} median={med} floor={floor}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"median={med}\n")
+              fh.write(f"trials={rates}\n")
+              fh.write(f"regressed={'true' if med < floor else 'false'}\n")
+          PY
+
+      - name: Verify zero network symbols in ttla binary
+        run: |
+          if nm -u zig-out/bin/ttla 2>/dev/null | grep -E '\b(socket|connect|getaddrinfo|send|recv)\b'; then
+            echo "Unexpected network symbol found in ttla binary!"
+            exit 1
+          fi
+          echo "Verified: 0 network symbols in ttla binary."
+
+      - name: Open perf regression issue if below floor
+        if: steps.bench.outputs.regressed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create \
+            --title "perf: DST online oracle throughput regressed (${{ steps.bench.outputs.median }} pushes/s)" \
+            --label "performance" \
+            --body "Nightly Perf Sentinel on \`${{ github.sha }}\` measured median **${{ steps.bench.outputs.median }} pushes/s** (trials: \`${{ steps.bench.outputs.trials }}\`), below the 50,000 pushes/s floor on \`ubuntu-latest\`."

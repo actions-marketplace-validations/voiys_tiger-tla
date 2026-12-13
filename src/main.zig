@@ -12,7 +12,7 @@ const tiger_tla = @import("tiger_tla_internal");
 const localtime = @import("localtime.zig");
 const types = tiger_tla.types;
 
-pub const version = "0.12.0";
+pub const version = "0.12.1";
 
 /// Exit code for command-line usage errors (TLC and fasttlc use 1).
 pub const exit_usage: u8 = 1;
@@ -128,6 +128,7 @@ pub const CliOptions = struct {
     aot: bool = false,
     aot_cache_dir: ?[]const u8 = null,
     no_aot_cache: bool = false,
+    perf_report: bool = false,
 
     pub fn observations(self: *const CliOptions) []const []const u8 {
         assert(self.observation_count <= observation_cap);
@@ -297,6 +298,7 @@ const usage =
     \\                        cached by BLAKE3; falls back to the default engine when declined
     \\  --aot-cache-dir DIR   AOT module cache (default: $XDG_CACHE_HOME/ttla/aot; implies --aot)
     \\  --no-aot-cache        recompile the AOT module instead of reading the cache (implies --aot)
+    \\  --perf-report         print a local anonymized perf summary + GitHub issue URL (0 network)
     \\  --por                 opt-in Mode B certified safety+deadlock partial-order reduction
     \\  --symbolic            opt-in symbolic BMC + k-induction backend (QF_LIA + Booleans)
     \\  --symbolic=ic3        BTOR2 -> external IC3/PDR checker (rIC3/pono/bitwuzla/avr/btormc)
@@ -445,6 +447,10 @@ fn apply_aot_flag(arg: []const u8, opts: *CliOptions) bool {
     if (std.mem.eql(u8, arg, "--no-aot-cache") or std.mem.eql(u8, arg, "-no-aot-cache")) {
         opts.aot = true;
         opts.no_aot_cache = true;
+        return true;
+    }
+    if (std.mem.eql(u8, arg, "--perf-report") or std.mem.eql(u8, arg, "-perf-report")) {
+        opts.perf_report = true;
         return true;
     }
     return false;
@@ -2931,13 +2937,82 @@ fn run_check(
     if (opts.por and !opts.terse) try write_por_notice(rep, &result);
     if (opts.auto_symmetry and !opts.terse) try write_auto_sym_notice(rep, &result);
     if (result.symbolic_active and !opts.terse) try write_symbolic_notice(rep, &result);
+    const elapsed_ms = elapsed_since(env.io, start);
     try write_report(rep, &result, ts);
     try rep.begin(2186, Reporter.cls_none);
     try rep.w.writeAll("Finished in ");
-    try write_duration(rep.w, elapsed_since(env.io, start), opts.tool);
+    try write_duration(rep.w, elapsed_ms, opts.tool);
     try rep.w.print(" at ({s})", .{ts});
     try rep.end(2186);
+    if (opts.perf_report) try write_perf_report(w, opts.*, env, &result, elapsed_ms);
     return result.exit_code();
+}
+
+fn write_url_encoded(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    assert(text.len < 65536);
+    assert(text.len > 0 or text.len == 0);
+    for (text) |c| {
+        const safe = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
+            (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.' or c == '~';
+        if (safe) {
+            try w.writeByte(c);
+        } else if (c == ' ') {
+            try w.writeByte('+');
+        } else {
+            try w.print("%{X:0>2}", .{c});
+        }
+    }
+}
+
+/// Prints a sanitized, zero-network local performance summary + pre-filled GitHub issue URL.
+/// Never includes spec source, filenames, variable names, or user identifiers.
+fn write_perf_report(
+    w: *std.Io.Writer,
+    opts: CliOptions,
+    env: RunEnv,
+    res: *const types.CheckResult,
+    elapsed_ms: u64,
+) std.Io.Writer.Error!void {
+    assert(env.cpu_count >= 1);
+    assert(res.distinct <= res.generated or res.generated == 0);
+    const tier: []const u8 = if (res.used_bitpack) "bitpack" else "general";
+    const sps: u64 = if (elapsed_ms > 0) (res.generated * 1000) / elapsed_ms else res.generated;
+    const por_fb = res.por_fallback_reason orelse "none";
+    const sym_fb = res.auto_sym_fallback_reason orelse "none";
+    const arch = @tagName(builtin.target.cpu.arch);
+    const os = @tagName(builtin.target.os.tag);
+    const opt = @tagName(builtin.mode);
+    var body_buf: [1024]u8 = undefined;
+    var bw = std.Io.Writer.fixed(&body_buf);
+    bw.print(
+        "version: ttla {s} ({s}-{s}, {s})\n" ++
+            "engine: tier={s} workers={d}/{d} status={s}\n" ++
+            "throughput: generated={d} distinct={d} depth={d} " ++
+            "elapsed_ms={d} states_per_sec={d}\n" ++
+            "outdegree: min={d} avg={d} p95={d} max={d}\n" ++
+            "fallbacks: por={s} auto_sym={s}\n" ++
+            "\n(0 telemetry; paste minimal reproducer below if shareable)\n",
+        .{
+            version,           arch,              os,                opt,
+            tier,              opts.workers,      env.cpu_count,     res.status.label(),
+            res.generated,     res.distinct,      res.depth,         elapsed_ms,
+            sps,               res.outdegree.min, res.outdegree.avg, res.outdegree.p95,
+            res.outdegree.max, por_fb,            sym_fb,
+        },
+    ) catch {};
+    const body = bw.buffered();
+    assert(body.len > 0);
+    try w.writeAll(
+        "\n--- tiger-tla perf report (local only; 0 network calls, 0 spec source) ---\n",
+    );
+    try w.writeAll(body);
+    try w.writeAll(
+        "issue_url: https://github.com/voiys/tiger-tla/issues/new?labels=performance&title=",
+    );
+    try write_url_encoded(w, "perf: bottleneck report");
+    try w.writeAll("&body=");
+    try write_url_encoded(w, body);
+    try w.writeByte('\n');
 }
 
 /// `--aot`: tries the AOT-compiled tier first and falls back to `inner` (the default engine)
@@ -3947,9 +4022,13 @@ test "fast_info_text matches run_cli for version and help and RunEnv defaults sk
 test "CLI v0.4.0 flags: -DTLA-Library, --prove, --trace, and --cache" {
     const gpa = testing.allocator;
     var diag: Diagnostic = .{};
+    const lib_list = if (comptime builtin.target.os.tag == .windows)
+        "-DTLA-Library=a;b"
+    else
+        "-DTLA-Library=a:b";
     const java_opts = try parse_command_line(
         "java",
-        &.{ "-DTLA-Library=a:b", "tlc2.TLC", "-DTLA-Library=c", "S.tla" },
+        &.{ lib_list, "tlc2.TLC", "-DTLA-Library=c", "S.tla" },
         4,
         &diag,
     );
@@ -4608,6 +4687,25 @@ test "parse_args: --aot, --aot-cache-dir, and --no-aot-cache" {
     try testing.expect(c.aot and c.no_aot_cache);
     const d = try parse_args(&.{"Spec"}, 4, &diag);
     try testing.expect(!d.aot);
+    const pr = try parse_args(&.{ "--perf-report", "Spec" }, 4, &diag);
+    try testing.expect(pr.perf_report);
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    const sample: types.CheckResult = .{
+        .status = .ok,
+        .generated = 5000,
+        .distinct = 1000,
+        .depth = 5,
+        .used_bitpack = true,
+    };
+    try write_perf_report(&aw.writer, pr, test_env(testing.io), &sample, 100);
+    const out = aw.written();
+    try testing.expect(has(out, "0 network calls, 0 spec source"));
+    try testing.expect(has(out, "tier=bitpack"));
+    try testing.expect(has(out, "states_per_sec=50000"));
+    const issue_prefix = "https://github.com/voiys/tiger-tla/issues/new?labels=performance";
+    try testing.expect(has(out, issue_prefix));
+    try testing.expect(!has(out, "Spec"));
 }
 
 test "cli P0: conflicting exclusive modes exit 151 while compatible modes pass" {

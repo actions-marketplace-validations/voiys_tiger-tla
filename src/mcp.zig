@@ -24,7 +24,7 @@ const trace_mod = @import("trace.zig");
 const types = @import("types.zig");
 const unicode_norm = @import("unicode_norm.zig");
 
-pub const server_version = "0.12.0";
+pub const server_version = "0.12.1";
 const default_protocol_version = "2025-03-26";
 const allow_os_io = builtin.target.cpu.arch != .wasm32 and builtin.target.os.tag != .freestanding;
 const max_rpc_bytes: usize = 16 * 1024 * 1024;
@@ -2097,8 +2097,8 @@ test "mcp P0: conform JSON exposes ignored, ambiguous, notes; unreadable cfg ret
     const req = try std.fmt.allocPrint(
         gpa,
         "{{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"tools/call\",\"params\":{{" ++
-            "\"name\":\"tlc_check\",\"arguments\":{{\"file\":\"{s}\"}}}}}}",
-        .{spec_p},
+            "\"name\":\"tlc_check\",\"arguments\":{{\"file\":{f}}}}}}}",
+        .{std.json.fmt(spec_p, .{})},
     );
     defer gpa.free(req);
     const resp = try call_rpc(&srv, req);

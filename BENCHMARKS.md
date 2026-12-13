@@ -100,8 +100,35 @@ Paired against unmodified `.tla` on the same 2026-12-10 VM (`8w`): `spock v0.15.
 
 ---
 
+## Independent TLA+ Leaderboard (`tlaplus-leaderboard.julin.ai`, 2026-12-13)
+
+Automated daily conformance + `tlaplus/Examples` CPU benchmark operated independently via [soasme/tlaplus-leaderboard](https://github.com/soasme/tlaplus-leaderboard) (run `2026-12-13`, `ttla` measured at `v0.11.0` `26669a8` prior to `v0.11.1`/`v0.12.x` fixes):
+
+| Checker | Common-67 `Examples` CPU | Relative | `Examples` Results | FuzzTLA Conformance (9,301 modules) |
+|---|---:|---:|---:|---:|
+| **`ttla` (`v0.11.0`)** | **`4.147 s`** | **1.0× (#1)** | **158 / 158** | **9,259 / 9,301 (`99.5%`, #2)** |
+| `tlx` (`v0.3.0`) | `12.544 s` | 3.0× slower | — | 9,118 / 9,301 (`98.0%`) |
+| `Manyan` (`v0.25.2`) | `16.741 s` | 4.0× slower | — | 9,301 / 9,301 (`100.0%`, #1) |
+| `everystate` | `22.797 s` | 5.5× slower | — | 8,506 / 9,301 (`91.5%`) |
+| `WarpSpec` (`v0.4.0`) | `53.528 s` | 12.9× slower | — | 8,948 / 9,301 (`96.2%`) |
+| `tla-rs` | `604.736 s` | 145.8× slower | — | 7,658 / 9,301 (`82.3%`) |
+
+---
+
+## Embedded `libtiger_tla` Online `TraceSession` DST Oracle
+
+Measured with `zig build dst-demo -Doptimize=safe` on an 8-vCPU Linux VM (2026-12-13, Zig `0.17.1` / LLVM `22.1.8`, median of 3 trials) running 1,000 simulated deterministic seeds × 10 steps (`11,000` online `push()` calls + minority-quorum fault injection caught at exact step 3, `0 KiB` steady-state RSS delta):
+
+| Mode | Workload | Wall Time | Latency / Throughput | RSS Delta |
+|---|---|---:|---:|---:|
+| Online `TraceSession.push()` (`dst_sim_demo`, Zig `0.17.1`) | 11,000 stepwise pushes (1,000 seeds × 10 steps) | **100.44 ms** | **9.13 µs/push** (**109,518 pushes/s**) | **0 KiB** |
+| Batch `Model.conform()` (`v0.12.0` Zig `0.16.0` baseline) | 10,000 full traces | 434 ms | 43.4 µs/trace (23,040 traces/s) | 0 KiB |
+
+---
+
 ## Differential Conformance (FuzzTLA)
 
+- Upstream `tlaplus/model-checker-hardening` `corpus105-ttla` (256,751 PBT modules with `RecursionTLC`, Apalache folds, and `Variants`, merged in [PR #516](https://github.com/tlaplus/model-checker-hardening/pull/516)): 472 min summed worker time vs 4,327 min for TLC (**9.2× faster**); 100% state-count agreement on all 62,110 both-pass modules and 100% trace-length agreement on all 58,371 both-counterexample modules. All 10 filed findings (`ttla-001`..`ttla-010`) and the `v0.11.0` deep-recursion `u16` streak overflow are fixed and covered by unit tests as of `v0.12.1`.
 - Official `v0.10.1` Linux x86_64 release tested with upstream `tlaplus/model-checker-hardening` (`68911d65` / Java TLC `ee917f6`, 1,000 samples, seed `4790568816555859293`, systemd 1024 MB cap): **974 / 975 agree**, **0 wrong verdicts**, **0 `ttla` crashes** (vs 25 TLC crashes), 1 parse-error differ (`35ba675b`), 10× faster summed worker time (`1m 8s` vs `11m 20s`). Included in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) harness (merged in [tlaplus/model-checker-hardening#479](https://github.com/tlaplus/model-checker-hardening/pull/479)).
 - Earlier local campaigns and TLA+ Foundation validation suites: [`tools/fuzztla/REPORT.md`](tools/fuzztla/REPORT.md) and [`tools/fuzztla/UPSTREAM_PR.md`](tools/fuzztla/UPSTREAM_PR.md).
 
