@@ -245,7 +245,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     defer io_threaded.deinit();
     const io = io_threaded.io();
     var ttla_path: ?[]const u8 = null;
-    var args = init.args.iterate();
+    var args = try init.args.iterateAllocator(gpa);
+    defer args.deinit();
     _ = args.next();
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--ttla")) {
