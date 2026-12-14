@@ -1,0 +1,37 @@
+{
+  "name": "tiger-tla",
+  "version": "0.12.1",
+  "description": "Fast, TLC-compatible TLA+ and PlusCal model checker written in Zig (zero JVM, zero telemetry)",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "tiger-tla": "./bin/ttla.mjs",
+    "ttla": "./bin/ttla.mjs"
+  },
+  "files": [
+    "bin/ttla.mjs",
+    "checksums.json",
+    "README.md"
+  ],
+  "keywords": [
+    "tla",
+    "tlaplus",
+    "pluscal",
+    "tlc",
+    "model-checker",
+    "formal-verification",
+    "zig"
+  ],
+  "homepage": "https://tiger-tla.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voiys/tiger-tla.git",
+    "directory": "packaging/npm"
+  },
+  "bugs": {
+    "url": "https://github.com/voiys/tiger-tla/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

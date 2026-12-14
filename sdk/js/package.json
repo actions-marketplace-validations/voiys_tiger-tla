@@ -1,0 +1,48 @@
+{
+  "name": "@tiger-tla/core",
+  "version": "0.12.1",
+  "description": "Zero-dependency, zero-import WebAssembly TLA+ model checker and online DST TraceSession oracle",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "./tiger-tla-core.mjs",
+  "types": "./tiger-tla-core.d.ts",
+  "exports": {
+    ".": {
+      "types": "./tiger-tla-core.d.ts",
+      "import": "./tiger-tla-core.mjs"
+    },
+    "./wasm": "./tiger-tla-core.wasm"
+  },
+  "files": [
+    "tiger-tla-core.mjs",
+    "tiger-tla-core.d.ts",
+    "tiger-tla-core.wasm",
+    "README.md"
+  ],
+  "keywords": [
+    "tla",
+    "tlaplus",
+    "model-checker",
+    "formal-verification",
+    "deterministic-simulation",
+    "dst",
+    "trace-validation",
+    "wasm",
+    "webassembly"
+  ],
+  "homepage": "https://tiger-tla.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voiys/tiger-tla.git",
+    "directory": "sdk/js"
+  },
+  "bugs": {
+    "url": "https://github.com/voiys/tiger-tla/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

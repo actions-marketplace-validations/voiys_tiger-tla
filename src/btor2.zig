@@ -6218,6 +6218,16 @@ fn ic3_assumption_failure(gpa: Allocator, env: *ModelEnv) BtorError!?types.Check
     return .{ .status = status, .message = msg };
 }
 
+fn btor2_temp_path(gpa: Allocator, tag_u64: u64) Allocator.Error![]u8 {
+    assert(builtin.target.os.tag != .freestanding);
+    const prefix = if (comptime builtin.target.os.tag == .windows)
+        "ttla_btor2_"
+    else
+        "/tmp/ttla_btor2_";
+    assert(prefix.len > 0);
+    return std.fmt.allocPrint(gpa, "{s}{x}.btor2", .{ prefix, tag_u64 });
+}
+
 fn invoke_ic3_solver(
     gpa: Allocator,
     io: std.Io,
@@ -6231,7 +6241,7 @@ fn invoke_ic3_solver(
     assert(exported.btor2_text.len > 0);
     const ts = std.Io.Timestamp.now(io, .awake).nanoseconds;
     const tag_u64: u64 = @truncate(@as(u96, @bitCast(ts)));
-    const tmp_path = try std.fmt.allocPrint(gpa, "/tmp/ttla_btor2_{x}.btor2", .{tag_u64});
+    const tmp_path = try btor2_temp_path(gpa, tag_u64);
     defer gpa.free(tmp_path);
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp_path, .data = exported.btor2_text }) catch
         return error.SolverFailed;

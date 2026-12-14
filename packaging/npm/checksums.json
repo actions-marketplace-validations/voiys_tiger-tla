@@ -1,0 +1,11 @@
+{
+  "tag": "v0.12.1",
+  "repo": "voiys/tiger-tla",
+  "sha256": {
+    "tiger-tla-aarch64-macos.tar.gz": "",
+    "tiger-tla-x86_64-macos.tar.gz": "",
+    "tiger-tla-x86_64-linux-musl.tar.gz": "",
+    "tiger-tla-aarch64-linux-musl.tar.gz": "",
+    "tiger-tla-x86_64-windows.zip": ""
+  }
+}

@@ -15,6 +15,7 @@ import { architecture } from "./explanation/architecture.ts";
 import { benchmarks } from "./explanation/benchmarks.ts";
 import { porAndSymbolic } from "./explanation/por-and-symbolic.ts";
 import { editorLsp } from "./guides/editor-lsp.ts";
+import { embedSdk } from "./guides/embed-sdk.ts";
 import { largeStateSpaces } from "./guides/large-state-spaces.ts";
 import { migrateFromTlc } from "./guides/migrate-from-tlc.ts";
 import { pluscal } from "./guides/pluscal.ts";
@@ -49,6 +50,7 @@ export const DOCS_CATALOG: ReadonlyArray<DocArticle> = [
   traceConformance,
   editorLsp,
   largeStateSpaces,
+  embedSdk,
   cliReference,
   tlaSyntax,
   lspReference,

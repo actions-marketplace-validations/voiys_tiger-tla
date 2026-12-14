@@ -357,6 +357,46 @@ const Context = struct {
         }
     }
 
+    fn is_recursive_call(self: Context, t: Term) bool {
+        assert(t.node < self.store.nodes.items.len);
+        assert(t.env < self.env.cells.items.len);
+        const name, const alias, const args_r = switch (self.expr(t)) {
+            .ident => |n| .{ n.name, n.module_alias, ast.RangeSlice{} },
+            .apply => |n| .{ n.op_name, n.module_alias, n.args },
+            else => return false,
+        };
+        const r = self.env.resolve_ref(name, alias, t.env, self.args(args_r)) catch return false;
+        return switch (r.kind) {
+            .local => blk: {
+                const c = self.env.cells.items[r.cell];
+                break :blk (c.kind == .let_val or c.kind == .op_let) and
+                    self.store.defs.items[c.a].is_recursive;
+            },
+            .sym => switch (r.sym.kind) {
+                .def => blk: {
+                    const td = (self.resolve_override_def(
+                        r.sym.id,
+                        r.scope,
+                    ) catch return false) orelse break :blk false;
+                    break :blk self.store.defs.items[td.def].is_recursive;
+                },
+                .constant => blk: {
+                    const ov = self.env.const_vals.get(r.name) orelse break :blk false;
+                    if (ov.val != value.none or ov.builtin != none or ov.def == none) {
+                        break :blk false;
+                    }
+                    const td = (self.resolve_override_def(
+                        ov.def,
+                        self.env.over_scope(ov),
+                    ) catch return false) orelse break :blk false;
+                    break :blk self.store.defs.items[td.def].is_recursive;
+                },
+                else => false,
+            },
+            else => false,
+        };
+    }
+
     fn expand(self: Context, first: Term) Error!Term {
         var t = first;
         for (0..256) |_| {
@@ -4827,6 +4867,7 @@ noinline fn Compiler(comptime Word: type) type {
             for (branch.terms, 0..) |bt, idx| {
                 if (bt.negate) continue;
                 const t = try ctx.expand(bt.term);
+                if (assigned != req and ctx.is_recursive_call(t)) return error.Bail;
                 const n = ctx.expr(t);
                 if (n == .op) switch (n.op.kind) {
                     .and_op, .conj_list => {

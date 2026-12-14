@@ -54,6 +54,7 @@ ttla -version
 \`\`\`
 
 - Windows (PowerShell): \`irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex\`
+- npx (no install): \`npx tiger-tla -workers auto Spec.tla\` · JS/WASM SDK: \`npm i @tiger-tla/core\`
 - Nix, no install: \`nix run github:voiys/tiger-tla -- -workers auto Spec.tla\`
 - mise: \`mise use github:voiys/tiger-tla\`
 - GitHub Actions: \`uses: voiys/tiger-tla@v${SITE_VERSION}\`
@@ -91,7 +92,7 @@ ttla java [jvm options] tlc2.TLC [options] SPEC[.tla]      Java TLC command line
 | State space larger than RAM / GPU / AOT | \`-store /tmp/st -fpmem 64 -checkpoint 15\` (\`-recover\`), \`--gpu\`, \`--aot\`, \`-simulate num=1000 -depth 100\` |
 | Check a real NDJSON or ITF log | \`--trace trace.ndjson Spec.tla\` (\`--trace-format auto|ndjson|itf\`, \`--require-all-actions\`, \`--require-all-fields\`, \`--max-stutters N\`) |
 | Catch vacuous specs / test witnesses | \`ttla quality --observation Op Spec.tla\`, \`--vacuity --observation Op\`, or \`ttla mutate Spec.tla\` |
-| Export diagrams / traces | \`--dump-itf\`, \`--dump-mermaid\`, \`--dump-svg\`, \`-dumpTrace cbor\` |
+| Export diagrams / traces | \`--dump-itf\`, \`--dump-mermaid\`, \`--dump-svg\`, \`-dumpTrace cbor\`, \`--perf-report\` (local-only, 0 network) |
 
 ## 6. Output contract & exit codes
 

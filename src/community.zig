@@ -146,16 +146,13 @@ pub const overrides = [_]Override{
     ov("CBOR", "CBORDeserialize", .cbor_deserialize),
     ov("Apalache", "MkSeq", .apa_mk_seq),
     ov("Apalache", "SetAsFun", .apa_set_as_fun),
-    // Apalache!FunAsSeq, Repeat, Gen, Variants!VariantGetOrElse, VariantFilter, and
-    // Option!OptionGetOrElse keep their TLA+ definitions: TLC passes arguments lazily by name,
-    // so unused default/ignored expressions (e.g. VariantGetOrElse default on match) never run.
+    // Apalache!FunAsSeq, Repeat, Gen, Variants!Variant/VariantTag/VariantGetUnsafe/
+    // VariantGetOrElse/VariantFilter, and Option!OptionGetOrElse keep their TLA+ definitions:
+    // TLC passes arguments lazily by name and defers `[t \in {tag} |-> v]` payloads in tuples.
     ov("Apalache", "Skolem", .apa_skolem),
     ov("Apalache", "Expand", .apa_expand),
     ov("Apalache", "ConstCardinality", .apa_const_cardinality),
     ov("Apalache", "Guess", .apa_guess),
-    ov("Variants", "Variant", .variant_mk),
-    ov("Variants", "VariantTag", .variant_tag),
-    ov("Variants", "VariantGetUnsafe", .variant_get_unsafe),
     ov("Option", "Some", .option_some),
     ov("Option", "None", .option_none),
     ov("Option", "IsSome", .option_is_some),
@@ -2631,7 +2628,7 @@ fn dyadic_reduce_parts(p: *ValuePool, num: i64, den: i64, hint: DyadicParts) Err
     assert(p.consistent());
     if (num == 0 and den == 0) return p.fail("Reduce: division by zero (the gcd of 0 and 0).", .{});
     const g = std.math.gcd(@abs(num), @abs(den));
-    const gi: i64 = @intCast(g);
+    const gi = std.math.cast(i64, g) orelse return p.fail("Overflow when reducing dyadic.", .{});
     assert(gi >= 1);
     return mk_dyadic(p, @divTrunc(num, gi), @divTrunc(den, gi), hint);
 }
@@ -2646,7 +2643,7 @@ fn dyadic_reduce(p: *ValuePool, r: ValueId) Error!ValueId {
     }
     const g = std.math.gcd(@abs(dp.num), @abs(dp.den));
     if (g == 1) return r;
-    const gi: i64 = @intCast(g);
+    const gi = std.math.cast(i64, g) orelse return p.fail("Overflow when reducing dyadic.", .{});
     assert(gi > 1);
     return mk_dyadic(p, @divTrunc(dp.num, gi), @divTrunc(dp.den, gi), dp);
 }
@@ -2678,13 +2675,18 @@ fn dyadic_add_parts(p: *ValuePool, pa: DyadicParts, pb: DyadicParts) Error!Value
     assert(p.consistent());
     const lcn = @max(pa.den, pb.den);
     if (pa.den == 0 or pb.den == 0) return p.fail("Division by zero.", .{});
+    if ((lcn == std.math.minInt(i64) and (pa.den == -1 or pb.den == -1))) {
+        return p.fail("Overflow when computing dyadic Add.", .{});
+    }
     const qd = @divFloor(lcn, pb.den);
     const pd = @divFloor(lcn, pa.den);
     const qn = try dyadic_check_mul(p, pb.num, qd);
     _ = try dyadic_check_mul(p, pb.den, qd);
     const pn = try dyadic_check_mul(p, pa.num, pd);
     _ = try dyadic_check_mul(p, pa.den, pd);
-    const sum = qn + pn;
+    const sum = std.math.add(i64, qn, pn) catch {
+        return p.fail("Overflow when computing {d}+{d}", .{ qn, pn });
+    };
     if (sum < value.tlc_int_min or sum > value.tlc_int_max) {
         return p.fail("Overflow when computing {d}+{d}", .{ qn, pn });
     }

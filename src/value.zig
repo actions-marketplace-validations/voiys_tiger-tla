@@ -5608,12 +5608,28 @@ pub const ValuePool = struct {
         return is_inf(t) or t == .seq_set;
     }
 
+    /// True when `v` is a lazy `.filter_set` whose underlying base set is enumerable.
+    pub fn is_enumerable_filter_set(self: *const ValuePool, v: ValueId) bool {
+        assert(v != none);
+        assert(self.empty_set != none);
+        var cur = v;
+        var depth: u32 = 0;
+        while (depth < 64) : (depth += 1) {
+            const e = self.get(cur);
+            if (e.tag != .filter_set) return depth > 0 and self.enumerable(cur);
+            cur = e.a;
+        }
+        return false;
+    }
+
     inline fn has_lazy_one(self: *const ValuePool, v: ValueId) bool {
         assert(v != none);
         assert(self.empty_set != none);
         if (self.perm_lazy_end == 0 and self.scratch_lazy_end == 0) return false;
         const e = self.get(v);
-        return e.tag == .lazy_fcn or ((e.tag == .tuple or e.tag == .record) and e.i != 0);
+        return e.tag == .lazy_fcn or
+            (e.tag == .filter_set and self.is_enumerable_filter_set(v)) or
+            ((e.tag == .tuple or e.tag == .record) and e.i != 0);
     }
 
     inline fn any_has_lazy(self: *const ValuePool, items: []const ValueId) bool {

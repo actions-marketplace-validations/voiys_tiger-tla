@@ -80,6 +80,9 @@ export const CLI_JSON_FIELDS =
 export const INSTALLERS: ReadonlyArray<{ readonly label: string; readonly command: string }> = [
   { label: "macOS / Linux", command: "curl -fsSL https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh | sh" },
   { label: "Windows (PowerShell)", command: "irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex" },
+  { label: "npx (no install)", command: "npx tiger-tla -workers auto Spec.tla" },
+  { label: "JS / WASM SDK", command: "npm i @tiger-tla/core" },
+  { label: "Homebrew", command: "brew tap voiys/tiger-tla https://github.com/voiys/tiger-tla.git && brew install voiys/tiger-tla/tiger-tla" },
   { label: "Nix", command: "nix run github:voiys/tiger-tla -- -workers auto Spec.tla" },
   { label: "mise", command: "mise use github:voiys/tiger-tla" },
   { label: "GitHub Actions", command: `uses: voiys/tiger-tla@v${SITE_VERSION}` },
@@ -102,4 +105,4 @@ export const BENCHMARK = {
   ],
 } as const;
 
-export const RELEASE = { version: `v${SITE_VERSION}`, zig: "0.16.0", license: "MIT", repo: GITHUB_REPO_URL } as const;
+export const RELEASE = { version: `v${SITE_VERSION}`, zig: "0.17.1", license: "MIT", repo: GITHUB_REPO_URL } as const;

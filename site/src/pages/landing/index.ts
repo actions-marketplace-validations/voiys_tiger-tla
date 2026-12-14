@@ -73,6 +73,21 @@ const INSTALL_TABS = [
     command: "curl -fsSL https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh | sh",
   },
   {
+    id: "npx",
+    label: "npx",
+    command: "npx tiger-tla -workers auto Spec.tla",
+  },
+  {
+    id: "sdk",
+    label: "JS / WASM",
+    command: "npm i @tiger-tla/core",
+  },
+  {
+    id: "brew",
+    label: "Homebrew",
+    command: "brew tap voiys/tiger-tla https://github.com/voiys/tiger-tla.git && brew install voiys/tiger-tla/tiger-tla",
+  },
+  {
     id: "windows",
     label: "Windows",
     command: "irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex",
@@ -83,11 +98,11 @@ const INSTALL_TABS = [
   {
     id: "zig",
     label: "Source",
-    command: "git clone https://github.com/voiys/tiger-tla.git && cd tiger-tla && zig build -Doptimize=ReleaseSafe",
+    command: "git clone https://github.com/voiys/tiger-tla.git && cd tiger-tla && zig build -Doptimize=safe",
   },
 ] as const;
 type InstallTabId = (typeof INSTALL_TABS)[number]["id"];
-const InstallTabIdSchema = Schema.Literals(["curl", "windows", "nix", "mise", "actions", "zig"]);
+const InstallTabIdSchema = Schema.Literals(["curl", "npx", "sdk", "brew", "windows", "nix", "mise", "actions", "zig"]);
 
 const JOURNEYS = [
   {
@@ -99,7 +114,7 @@ const JOURNEYS = [
   {
     href: "/docs",
     title: "Docs",
-    body: "Every flag, exit code and JSON field. Guides for CI, trace validation and the LSP.",
+    body: "Every flag, exit code and JSON field. Guides for CI, trace validation, libtiger_tla embedding and the LSP.",
     cta: "Read the docs",
   },
   {
@@ -117,16 +132,22 @@ const JOURNEYS = [
 ] as const;
 
 const PILLARS = [
-  { title: "One binary, no JVM", body: "Static binary with x86_64 and ARM64 JITs. No ahead-of-time compile step." },
   {
-    title: "Takes your TLC setup",
-    body: "Same .tla and .cfg. ttla java … tlc2.TLC accepts your existing command line. PlusCal and an LSP 3.17 server are in the same binary.",
+    title: "One binary, zero telemetry",
+    body: "Static binary with x86_64 and ARM64 JITs plus zero-import WASM. Zero network calls or phone-home telemetry, verifiable with nm or otool.",
   },
   {
-    title: "Induction and traces",
-    body: "--prove checks that an invariant is inductive. conform replays an NDJSON trace from a running system against the spec.",
+    title: "#1 CPU speed, TLC parity",
+    body: "Ranks #1 in CPU time (4.147 s) with 158/158 Examples on the independent TLA+ Leaderboard. Accepts your .tla, .cfg and java tlc2.TLC flags unchanged.",
   },
-  { title: "Scriptable", body: "-json verdicts, a documented exit code for every outcome, and /skill.md for coding agents." },
+  {
+    title: "Embeddable DST oracle",
+    body: "Link libtiger_tla in C11, C++17, Zig, Rust, Go or npm i @tiger-tla/core. Push live simulation states through TraceSession with 0 KiB RSS growth.",
+  },
+  {
+    title: "Proofs, traces and agents",
+    body: "--prove checks induction, --trace replays NDJSON/ITF logs, and PlusCal, LSP 3.17, DAP debugger, MCP and /skill.md ship in the same binary.",
+  },
 ] as const;
 
 const ACTION_LABEL: Readonly<Record<HeroAction, string>> = {
@@ -1350,7 +1371,16 @@ const viewBenchTable = (h: H, stats: Stats): Html => {
       h.p(
         [h.Class("lb-source")],
         [
-          `${BENCH_SOURCE}. Included in the TLA+ Foundation's `,
+          `${BENCH_SOURCE}. Ranked #1 in CPU time (4.147 s, 158/158 Examples) on the `,
+          h.a(
+            [
+              h.Href("https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html"),
+              h.Target("_blank"),
+              h.Rel("noopener noreferrer"),
+            ],
+            ["TLA+ Leaderboard"],
+          ),
+          " and included in the TLA+ Foundation's ",
           h.a(
             [
               h.Href("https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml"),

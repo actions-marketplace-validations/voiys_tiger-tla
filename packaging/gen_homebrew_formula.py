@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Update packaging/homebrew/tiger-tla.rb and flake.nix from a release SHA256SUMS.txt."""
+"""Update Formula/tiger-tla.rb, flake.nix, and npm manifests from a release SHA256SUMS.txt."""
 
 import base64
+import json
 import re
 import sys
 import urllib.request
@@ -38,6 +39,7 @@ def main() -> int:
         "tiger-tla-x86_64-macos.tar.gz",
         "tiger-tla-aarch64-linux-musl.tar.gz",
         "tiger-tla-x86_64-linux-musl.tar.gz",
+        "tiger-tla-x86_64-windows.zip",
     ]
     for name in required:
         if name not in sums:
@@ -107,7 +109,9 @@ def main() -> int:
   end
 end
 '''
-    (root / "packaging" / "homebrew" / "tiger-tla.rb").write_text(formula, encoding="utf-8")
+    formula_path = root / "Formula" / "tiger-tla.rb"
+    formula_path.parent.mkdir(parents=True, exist_ok=True)
+    formula_path.write_text(formula, encoding="utf-8")
 
     flake_path = root / "flake.nix"
     if flake_path.exists():
@@ -128,7 +132,31 @@ end
             )
         flake_path.write_text(flake, encoding="utf-8")
 
-    print(f"Updated packaging/homebrew/tiger-tla.rb and flake.nix for {tag}")
+    npm_checksums = root / "packaging" / "npm" / "checksums.json"
+    if npm_checksums.exists():
+        npm_checksums.write_text(
+            json.dumps(
+                {
+                    "tag": tag,
+                    "repo": "voiys/tiger-tla",
+                    "sha256": {name: sums[name] for name in required},
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    for pkg_json in (
+        root / "packaging" / "npm" / "package.json",
+        root / "sdk" / "js" / "package.json",
+    ):
+        if pkg_json.exists():
+            pkg = json.loads(pkg_json.read_text(encoding="utf-8"))
+            pkg["version"] = ver
+            pkg_json.write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
+
+    print(f"Updated Formula/tiger-tla.rb, flake.nix, and npm manifests for {tag}")
     return 0
 
 

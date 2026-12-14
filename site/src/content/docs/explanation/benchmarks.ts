@@ -16,12 +16,18 @@ export const benchmarks = defineDoc({
   slug: "benchmarks",
   title: "Benchmarks and methodology",
   description:
-    "What tiger-tla CPU and GPU benchmarks measure, how same-machine runs are set up, the recorded v0.10.1 CPU leaderboard, separate Metal GPU scaling, and limits.",
+    "What tiger-tla CPU, GPU, and embedded DST benchmarks measure, same-machine methodology, TLA+ Leaderboard #1 CPU speed, Metal GPU scaling, and limits.",
   directAnswer:
     `On an ${B.host}, tiger-tla ${FACTS.version} checks 12 models from tlaplus/Examples on CPU in ${B.suite2} using ${B.suite2Ram} of peak memory, the fastest instant-start time and lowest RAM in the suite. On Apple Silicon, opt-in Metal GPU BFS is benchmarked separately up to 60.5 million states.`,
   keywords: ["benchmarks", "performance", "methodology", "amd epyc", "m4 max", "metal", "gpu", "warpspec", "java tlc", "peak memory", "speedup", "tlaplus/Examples"],
   order: 2,
-  relatedPaths: ["/docs/explanation/architecture", "/docs/explanation/por-and-symbolic", "/docs/guides/large-state-spaces", "/docs/guides/migrate-from-tlc"],
+  relatedPaths: [
+    "/docs/explanation/architecture",
+    "/docs/explanation/por-and-symbolic",
+    "/docs/guides/large-state-spaces",
+    "/docs/guides/migrate-from-tlc",
+    "/docs/guides/embed-sdk",
+  ],
   sections: [
     {
       heading: "What is being measured",
@@ -118,6 +124,11 @@ ${table(
 )}
 
 "Geomean vs Java TLC" is the geometric mean of per-model speedups, so every model counts equally. "Total" is a sum, so the slowest models dominate it. Non-TLA+ frontends such as \`spock\` (Bucket 5, 4/13 passing on paired \`.spock\` translations) and symbolic/reduction/incremental-cache runs (Buckets 4A/4B/2B, 36/36 parity in \`bench/SYMBOLIC_PROGRESSION.md\`) are logged separately in the repository.
+
+### Independent TLA+ Leaderboard & Embedded DST Oracle
+
+- **Independent [TLA+ Leaderboard](${FACTS.leaderboard.url}) (2026-12-13 snapshot):** \`ttla\` ranks **#1 in CPU time** at **${FACTS.leaderboard.cpuTime}** across the ${FACTS.leaderboard.commonModels} common \`tlaplus/Examples\` models every measured checker solves, with **${FACTS.leaderboard.examples}** Examples results and **${FACTS.leaderboard.fuzztlaAgreement}** FuzzTLA agreement (v0.12.1 resolves all 7 open \`corpus105\` findings and the deep-recursion overflow panics).
+- **In-process \`libtiger_tla\` online DST oracle (\`zig build dst-demo -Doptimize=safe\`):** 1,000 simulation seeds × 10 steps (11,000 \`TraceSession.push\` calls) complete in **100.44 ms** (**9.13 µs/push**, **109,518 pushes/s**, median of 3) with **0 KiB** retained RSS growth across all 1,000 seeds. See [Embed libtiger_tla as an online DST oracle](/docs/guides/embed-sdk).
 `,
     },
     {

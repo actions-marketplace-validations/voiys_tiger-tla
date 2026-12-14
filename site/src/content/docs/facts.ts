@@ -9,7 +9,7 @@ export const FACTS = {
   version: SITE_VERSION,
   release: `v${SITE_VERSION}`,
   /** mise.toml / README "Build from Source". */
-  zig: "0.16.0",
+  zig: "0.17.1",
   license: "MIT",
   repo: GITHUB_REPO_URL,
   releases: `${GITHUB_REPO_URL}/releases/latest`,
@@ -17,9 +17,19 @@ export const FACTS = {
   install: {
     unix: "curl -fsSL https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh | sh",
     windows: "irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex",
+    npx: "npx tiger-tla -workers auto Spec.tla",
+    npmSdk: "npm i @tiger-tla/core",
+    brew: "brew tap voiys/tiger-tla https://github.com/voiys/tiger-tla.git && brew install voiys/tiger-tla/tiger-tla",
     nix: "nix run github:voiys/tiger-tla -- -workers auto Spec.tla",
     mise: "mise use github:voiys/tiger-tla",
     action: `voiys/tiger-tla@v${SITE_VERSION}`,
+  },
+  leaderboard: {
+    url: "https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html",
+    cpuTime: "4.147 s",
+    commonModels: 67,
+    examples: "158/158",
+    fuzztlaAgreement: "99.5%",
   },
   /**
    * bench/PROGRESSION.md, run 17 `w29-full-gates-aot` (2026-12-09T20:20:04Z), raw

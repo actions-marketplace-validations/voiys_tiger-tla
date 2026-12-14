@@ -184,5 +184,5 @@ export declare class TigerTla {
 }
 
 export declare function loadTigerTla(
-  source: WebAssembly.Module | BufferSource | Response,
+  source?: WebAssembly.Module | BufferSource | Response | URL,
 ): Promise<TigerTla>;

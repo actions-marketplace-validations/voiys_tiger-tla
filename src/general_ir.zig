@@ -8302,8 +8302,7 @@ const Compiler = struct {
                         }
                     }
                 }
-                if (t.step == 0 and try self.try_inline_call(ti, true)) return;
-                try self.compile_action_guard(ti);
+                try self.finish_action_call(ti, t);
             },
             .apply => |a| {
                 if (t.step == 0 and a.module_alias == invalid) {
@@ -8330,11 +8329,60 @@ const Compiler = struct {
                         }
                     }
                 }
-                if (t.step == 0 and try self.try_inline_call(ti, true)) return;
-                try self.compile_action_guard(ti);
+                try self.finish_action_call(ti, t);
             },
             else => try self.compile_action_guard(ti),
         }
+    }
+
+    fn finish_action_call(self: *Compiler, ti: usize, t: Task) error{OutOfMemory}!void {
+        assert(ti < self.tasks.items.len);
+        assert(t.kind == .action);
+        if (t.step == 0 and try self.try_inline_call(ti, true)) return;
+        if (t.step == 0 and self.is_recursive_action_call(t)) {
+            self.aborted = true;
+            return;
+        }
+        try self.compile_action_guard(ti);
+    }
+
+    /// True when an action-position `.ident`/`.apply` resolves to a `RECURSIVE` operator.
+    /// TLC evaluates every disjunct in a recursive operator body while any primed variable is
+    /// still unassigned, so compiled actions cannot lower it to a short-circuiting guard.
+    fn is_recursive_action_call(self: *const Compiler, t: Task) bool {
+        assert(t.kind == .action);
+        assert(t.node != invalid);
+        const name, const alias, const args_r = switch (self.env.node(t.node)) {
+            .ident => |i| .{ i.name, i.module_alias, ast.RangeSlice{} },
+            .apply => |a| .{ a.op_name, a.module_alias, a.args },
+            else => return false,
+        };
+        if (alias == invalid) {
+            if (self.lookup_bind(name, t.bind_limit)) |lb| {
+                if (lb.kind == .let_def or lb.kind == .op_def) {
+                    return self.env.def_of(lb.def_id).is_recursive;
+                }
+                return false;
+            }
+        }
+        const all_args = self.env.node_ids(args_r);
+        const res = self.env.resolve_ref(name, alias, t.env, all_args) catch return false;
+        const args = all_args[res.skip..];
+        if (res.kind == .local) {
+            const cell = self.env.cells.items[res.cell];
+            if (cell.kind == .let_val or cell.kind == .op_let or cell.kind == .op_def) {
+                return self.env.def_of(cell.a).is_recursive;
+            }
+            return false;
+        }
+        const resolved = self.resolve_inline_sym_def(
+            res,
+            true,
+            args.len,
+            self.env.scope_of(t.env),
+            alias != invalid,
+        ) orelse return false;
+        return resolved.const_val == none and self.env.def_of(resolved.def_id).is_recursive;
     }
 
     fn inline_action_thunk(self: *Compiler, lb: LexBind) error{OutOfMemory}!void {
@@ -28687,14 +28735,18 @@ pub const VmExec = struct {
                 .gt => pool.mk_bool(ea.i > eb.i),
                 .ge => pool.mk_bool(ea.i >= eb.i),
                 .add => blk: {
-                    const sum = ea.i + eb.i;
+                    const sum = std.math.add(i64, ea.i, eb.i) catch {
+                        return self.exec_arith_slow(op, pool, sp);
+                    };
                     if (sum < value.tlc_int_min or sum > value.tlc_int_max) {
                         return self.exec_arith_slow(op, pool, sp);
                     }
                     break :blk pool.mk_int(sum) catch |err| return map_err(err);
                 },
                 .sub => blk: {
-                    const diff = ea.i - eb.i;
+                    const diff = std.math.sub(i64, ea.i, eb.i) catch {
+                        return self.exec_arith_slow(op, pool, sp);
+                    };
                     if (diff < value.tlc_int_min or diff > value.tlc_int_max) {
                         return self.exec_arith_slow(op, pool, sp);
                     }

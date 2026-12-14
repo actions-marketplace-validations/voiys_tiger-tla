@@ -339,28 +339,50 @@ export class TigerTla {
   }
 }
 
+async function readDefaultWasmBytes() {
+  const url = new URL("./tiger-tla-core.wasm", import.meta.url);
+  if (url.protocol === "file:") {
+    const { readFile } = await import("node:fs/promises");
+    return readFile(url);
+  }
+  return fetch(url);
+}
+
 /**
- * Loads `tiger-tla-core.wasm` from a `WebAssembly.Module`, `BufferSource` (`Uint8Array` /
- * `ArrayBuffer`), or fetch `Response` (0 host imports required).
+ * Loads `tiger-tla-core.wasm` (0 host imports required).
+ * When `source` is omitted, loads the bundled `./tiger-tla-core.wasm` next to this module.
+ * Also accepts a `WebAssembly.Module`, `BufferSource` (`Uint8Array` / `ArrayBuffer`),
+ * `URL`, or fetch `Response`.
  */
 export async function loadTigerTla(source) {
+  let resolved = source;
+  if (resolved === undefined) {
+    resolved = await readDefaultWasmBytes();
+  } else if (resolved instanceof URL) {
+    if (resolved.protocol === "file:") {
+      const { readFile } = await import("node:fs/promises");
+      resolved = await readFile(resolved);
+    } else {
+      resolved = await fetch(resolved);
+    }
+  }
   let instance;
-  if (source instanceof WebAssembly.Module) {
-    instance = await WebAssembly.instantiate(source, {});
-  } else if (typeof Response !== "undefined" && source instanceof Response) {
+  if (resolved instanceof WebAssembly.Module) {
+    instance = await WebAssembly.instantiate(resolved, {});
+  } else if (typeof Response !== "undefined" && resolved instanceof Response) {
     if (typeof WebAssembly.instantiateStreaming === "function") {
       try {
-        ({ instance } = await WebAssembly.instantiateStreaming(source.clone(), {}));
+        ({ instance } = await WebAssembly.instantiateStreaming(resolved.clone(), {}));
       } catch {
-        const bytes = await source.arrayBuffer();
+        const bytes = await resolved.arrayBuffer();
         ({ instance } = await WebAssembly.instantiate(bytes, {}));
       }
     } else {
-      const bytes = await source.arrayBuffer();
+      const bytes = await resolved.arrayBuffer();
       ({ instance } = await WebAssembly.instantiate(bytes, {}));
     }
   } else {
-    ({ instance } = await WebAssembly.instantiate(source, {}));
+    ({ instance } = await WebAssembly.instantiate(resolved, {}));
   }
   return new TigerTla(instance);
 }

@@ -250,7 +250,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
     var seeds: u32 = 1000;
     var steps: u32 = 10;
-    var args = init.args.iterate();
+    var args = try init.args.iterateAllocator(gpa);
+    defer args.deinit();
     _ = args.next();
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--seeds")) {

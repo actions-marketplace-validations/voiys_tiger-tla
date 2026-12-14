@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.2.0)'
+        description: 'Release tag (e.g. v0.12.1)'
         required: true
         type: string
+      publish_npm:
+        description: 'Publish @tiger-tla/core and tiger-tla to npm via OIDC Trusted Publishers'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -275,6 +280,11 @@ jobs:
           sha256sum tiger-tla-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: dist/SHA256SUMS.txt
+
       - name: Sync packaging & playground metadata for release
         env:
           TAG_NAME: ${{ inputs.tag }}
@@ -330,7 +340,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add flake.nix packaging/homebrew/tiger-tla.rb docs/stats.json
+          git add flake.nix Formula/tiger-tla.rb packaging/npm/checksums.json packaging/npm/package.json sdk/js/package.json docs/stats.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): sync packaging & playground metadata for ${TAG_NAME}"
             git fetch origin main
@@ -339,3 +349,49 @@ jobs:
           else
             echo "No packaging or playground updates needed."
           fi
+
+  publish-npm:
+    name: Publish npm packages (OIDC)
+    needs: publish
+    if: ${{ inputs.publish_npm }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: npm install -g npm@latest && npm --version
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tiger-tla-wasm32
+          path: wasm-dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-checksums
+          path: checksums
+
+      - name: Sync npm manifests and bundle tiger-tla-core.wasm
+        env:
+          TAG_NAME: ${{ inputs.tag }}
+        run: |
+          python3 packaging/gen_homebrew_formula.py "$TAG_NAME" checksums/SHA256SUMS.txt
+          tar -xzf wasm-dist/tiger-tla-wasm32.tar.gz -C wasm-dist
+          cp wasm-dist/tiger-tla-wasm32/tiger-tla-core.wasm sdk/js/tiger-tla-core.wasm
+          node sdk/js/smoke_test.mjs
+
+      - name: Publish @tiger-tla/core
+        working-directory: sdk/js
+        run: npm publish --provenance --access public
+
+      - name: Publish tiger-tla CLI
+        working-directory: packaging/npm
+        run: npm publish --provenance

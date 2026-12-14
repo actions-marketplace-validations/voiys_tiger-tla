@@ -3,7 +3,7 @@
  * the 14 exit codes it lists. The interactive command builder (P-04b), the
  * `/docs/reference/cli` article and the agent skill all read from here.
  *
- * Checked against `ttla 0.10.1 (tiger-tla)`: each `example` parses, and every exit
+ * Checked against `ttla 0.12.1 (tiger-tla)`: each `example` parses, and every exit
  * code below was produced by a real run.
  */
 import type { CliFlagDef, ExitCodeEntry } from "../../contracts.ts";
@@ -153,7 +153,7 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "-version",
     category: "core",
-    summary: "Print `ttla 0.10.1 (tiger-tla)` and exit 0. Alias: `--version`.",
+    summary: "Print `ttla 0.12.1 (tiger-tla)` and exit 0. Alias: `--version`.",
     example: "ttla -version",
   },
 
@@ -243,6 +243,12 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     category: "output",
     summary: "Suppress warnings.",
     example: "ttla -nowarning Spec.tla",
+  },
+  {
+    flag: "--perf-report",
+    category: "output",
+    summary: "Print a local-only sanitized performance summary and pre-filled GitHub issue URL (zero network calls, zero spec source).",
+    example: "ttla --perf-report Spec.tla",
   },
 
   // --- storage ------------------------------------------------------------

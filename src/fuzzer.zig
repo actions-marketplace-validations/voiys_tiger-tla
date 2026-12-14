@@ -15,6 +15,7 @@
 //! replays one case. Nothing here recurses: generation and checking are straight-line loops.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const tiger_tla = @import("tiger_tla_internal");
 const types = tiger_tla.types;
@@ -3431,6 +3432,11 @@ fn fuzz_vopr_plus(
 
 // ==================================================================== driver
 
+const default_work_dir: []const u8 = if (builtin.os.tag == .windows)
+    "C:\\Windows\\Temp\\tiger-tla-fuzz"
+else
+    "/tmp/tiger-tla-fuzz";
+
 pub const Config = struct {
     seed: u64 = 1,
     iters: u32 = 100,
@@ -3443,7 +3449,7 @@ pub const Config = struct {
     family: ?Family = null,
     tlc_path: ?[]const u8 = null,
     tlc_max: u32 = 15,
-    work_dir: []const u8 = "/tmp/tiger-tla-fuzz",
+    work_dir: []const u8 = default_work_dir,
     verbose: bool = false,
     /// Print every generated module and configuration (implies `verbose`).
     dump: bool = false,
