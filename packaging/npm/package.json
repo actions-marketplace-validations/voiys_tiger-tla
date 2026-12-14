@@ -5,8 +5,8 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "tiger-tla": "./bin/ttla.mjs",
-    "ttla": "./bin/ttla.mjs"
+    "tiger-tla": "bin/ttla.mjs",
+    "ttla": "bin/ttla.mjs"
   },
   "files": [
     "bin/ttla.mjs",

@@ -1,6 +1,6 @@
 # `tiger-tla` (`ttla`)
 
-Drop-in, JVM-free **TLA+ and PlusCal model checker** written in Zig — `#1` CPU speed on the [TLA+ Leaderboard](https://tlaplus-leaderboard.julin.ai/), 158/158 `tlaplus/Examples` parity, and **0 telemetry / 0 network calls** inside the checker binary.
+Drop-in, JVM-free **TLA+ and PlusCal model checker** written in Zig — `#1` CPU speed on [TLA⁺ Arena](https://tlaplus-arena.julin.ai/), 158/158 `tlaplus/Examples` parity, and **0 telemetry / 0 network calls** inside the checker binary.
 
 ## Quick start
 

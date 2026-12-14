@@ -67,10 +67,17 @@ int ttla_metal_is_available(void) {
             MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
             opts.languageVersion = MTLLanguageVersion3_1;
             NSError *err = nil;
-            NSString *probe = @"#include <metal_stdlib>\nusing namespace metal;\n"
-                              @"kernel void _ttla_probe() {}\n";
+            NSString *probe =
+                @"#include <metal_stdlib>\nusing namespace metal;\n"
+                @"kernel void _ttla_probe(device atomic_uint* b [[buffer(0)]]) {\n"
+                @"    atomic_fetch_add_explicit(b, 1u, memory_order_relaxed);\n"
+                @"}\n";
             id<MTLLibrary> lib = [dev newLibraryWithSource:probe options:opts error:&err];
-            cached = (lib != nil) ? 1 : 0;
+            id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"_ttla_probe"] : nil;
+            id<MTLComputePipelineState> pso =
+                fn ? [dev newComputePipelineStateWithFunction:fn error:&err] : nil;
+            id<MTLCommandQueue> queue = pso ? [dev newCommandQueue] : nil;
+            cached = (queue != nil) ? 1 : 0;
         }
     });
     return cached > 0 ? 1 : 0;

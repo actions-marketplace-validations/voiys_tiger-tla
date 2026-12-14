@@ -100,18 +100,19 @@ Paired against unmodified `.tla` on the same 2026-12-10 VM (`8w`): `spock v0.15.
 
 ---
 
-## Independent TLA+ Leaderboard (`tlaplus-leaderboard.julin.ai`, 2026-12-13)
+## Independent TLA⁺ Arena (`tlaplus-arena.julin.ai`, 2026-12-14)
 
-Automated daily conformance + `tlaplus/Examples` CPU benchmark operated independently via [soasme/tlaplus-leaderboard](https://github.com/soasme/tlaplus-leaderboard) (run `2026-12-13`, `ttla` measured at `v0.11.0` `26669a8` prior to `v0.11.1`/`v0.12.x` fixes):
+Automated conformance + `tlaplus/Examples` CPU & memory benchmark operated independently via [soasme/tlaplus-arena](https://github.com/soasme/tlaplus-arena) (run `2026-12-14`, `ttla` measured at `v0.11.0` `26669a8` prior to `v0.11.1`/`v0.12.x` fixes; timed checkers solving ≥90% of `Examples`, 154 shared models):
 
-| Checker | Common-67 `Examples` CPU | Relative | `Examples` Results | FuzzTLA Conformance (9,301 modules) |
-|---|---:|---:|---:|---:|
-| **`ttla` (`v0.11.0`)** | **`4.147 s`** | **1.0× (#1)** | **158 / 158** | **9,259 / 9,301 (`99.5%`, #2)** |
-| `tlx` (`v0.3.0`) | `12.544 s` | 3.0× slower | — | 9,118 / 9,301 (`98.0%`) |
-| `Manyan` (`v0.25.2`) | `16.741 s` | 4.0× slower | — | 9,301 / 9,301 (`100.0%`, #1) |
-| `everystate` | `22.797 s` | 5.5× slower | — | 8,506 / 9,301 (`91.5%`) |
-| `WarpSpec` (`v0.4.0`) | `53.528 s` | 12.9× slower | — | 8,948 / 9,301 (`96.2%`) |
-| `tla-rs` | `604.736 s` | 145.8× slower | — | 7,658 / 9,301 (`82.3%`) |
+| Checker | Shared-154 `Examples` CPU | Relative | Median Peak RAM | `Examples` Results | FuzzTLA Unresolved / 1k |
+|---|---:|---:|---:|---:|---:|
+| **`ttla` (`v0.11.0`)** | **`83.7 s`** | **1.0× (#1)** | **`25 MB`** | **158 / 158** | `0.32` (`99.5%` agree) |
+| `tlx` | `140.5 s` | 1.7× slower | `76 MB` | 157 / 158 | `0.00` |
+| `Manyan` | `277.1 s` | 3.3× slower | `25 MB` | 158 / 158 | `0.00` |
+| `everystate` | `483.8 s` | 5.8× slower | `25 MB` | 158 / 158 | `0.22` |
+| `WarpSpec` | `944.4 s` | 11.3× slower | `38 MB` | 156 / 158 | `0.00` |
+| `TLC` | `2,379.1 s` | 28.4× slower | `219 MB` | 157 / 158 | `4.57` |
+| `tla-rs` | — (<90% solved) | — | — | 67 / 158 | `26.88` |
 
 ---
 

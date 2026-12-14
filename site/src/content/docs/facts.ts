@@ -25,9 +25,10 @@ export const FACTS = {
     action: `voiys/tiger-tla@v${SITE_VERSION}`,
   },
   leaderboard: {
-    url: "https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html",
-    cpuTime: "4.147 s",
-    commonModels: 67,
+    url: "https://tlaplus-arena.julin.ai/checkers/ttla/index.html",
+    cpuTime: "83.7 s",
+    medianRam: "25 MB",
+    commonModels: 154,
     examples: "158/158",
     fuzztlaAgreement: "99.5%",
   },

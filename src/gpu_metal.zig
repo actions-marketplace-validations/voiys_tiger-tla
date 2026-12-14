@@ -884,7 +884,12 @@ fn create_metal_ctx(
         if (err_out) |eo| {
             eo.* = try gpa.dupe(u8, err_buf[0..len]);
         } else {
-            std.debug.print("ttla-metal: MSL compile failed: {s}\n", .{err_buf[0..len]});
+            const stage = if (rc == -4) "pipeline creation" else "MSL compile";
+            std.debug.print("ttla-metal: {s} failed (rc={d}): {s}\n", .{
+                stage,
+                rc,
+                err_buf[0..len],
+            });
         }
         return error.MetalCompileFailed;
     }

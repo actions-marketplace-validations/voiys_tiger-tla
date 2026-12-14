@@ -138,7 +138,7 @@ const PILLARS = [
   },
   {
     title: "#1 CPU speed, TLC parity",
-    body: "Ranks #1 in CPU time (4.147 s) with 158/158 Examples on the independent TLA+ Leaderboard. Accepts your .tla, .cfg and java tlc2.TLC flags unchanged.",
+    body: "Ranks #1 in CPU time (83.7 s, 25 MB RAM) with 158/158 Examples on the independent TLA⁺ Arena. Accepts your .tla, .cfg and java tlc2.TLC flags unchanged.",
   },
   {
     title: "Embeddable DST oracle",
@@ -1371,14 +1371,14 @@ const viewBenchTable = (h: H, stats: Stats): Html => {
       h.p(
         [h.Class("lb-source")],
         [
-          `${BENCH_SOURCE}. Ranked #1 in CPU time (4.147 s, 158/158 Examples) on the `,
+          `${BENCH_SOURCE}. Ranked #1 in CPU time (83.7 s across 154 shared models, 158/158 Examples) on `,
           h.a(
             [
-              h.Href("https://tlaplus-leaderboard.julin.ai/checkers/ttla/index.html"),
+              h.Href("https://tlaplus-arena.julin.ai/checkers/ttla/index.html"),
               h.Target("_blank"),
               h.Rel("noopener noreferrer"),
             ],
-            ["TLA+ Leaderboard"],
+            ["TLA⁺ Arena"],
           ),
           " and included in the TLA+ Foundation's ",
           h.a(
