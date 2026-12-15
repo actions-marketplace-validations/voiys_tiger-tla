@@ -252,7 +252,7 @@ const DownloadsPageNoDeps = Html.component({
                   // `inert` would also hide the stacked no-JS panels from assistive technology; with
                   // scripting on, a hidden panel is invisible anyway (visibility: hidden in tokens.css).
                   ?.attrs({ class: "ui-tabpanel", inert: undefined })
-                  .children(...(panels[index]?.children ?? []).map(recurse)),
+                  .children(...(panels[index]?.children ?? []).map((child) => recurse(child))),
               ),
             ),
       });
@@ -265,7 +265,7 @@ const DownloadsPageNoDeps = Html.component({
           .onMount(AttachFigure()),
       );
 
-    const content = fromTree(h, TREE, (node, recurse) => {
+    const content = fromTree(h, TREE, { swap: (node, recurse) => {
       const copy = copyActionOf(node);
       if (copy !== undefined) return CopyButton(node, copy);
       if (node.attrs.id === INSTALL_TABS_ID) return Tabs(node, recurse);
@@ -277,7 +277,7 @@ const DownloadsPageNoDeps = Html.component({
           .children(...swappedChildren, Figure());
       }
       return undefined;
-    });
+    } });
     return content as never;
   },
 });
