@@ -136,7 +136,7 @@ const predictionCell = (chapter: LearnChapterPage, interactive: boolean, state: 
 /** The narrative sections; under a lesson they sit below one "Read it through" heading (h2), so they are h3. */
 const proseCell = (chapter: LearnChapterPage, level: 2 | 3): UiElement =>
   cell(level === 3 ? { as: "section", labelledBy: "learn-read-title", class: "learn-block learn-steps" } : { class: "learn-block learn-steps" }, [
-    level === 3 ? col(1, 8, [heading(2, [C.readThrough], { id: "learn-read-title" })]) : null,
+    level === 3 ? col(1, 8, [heading(2, [C.readThrough], { id: "learn-read-title" }), lead(inline(chapter.directAnswerLead))]) : null,
     col(
       1,
       8,
@@ -197,9 +197,11 @@ export interface LearnChapterTreeOptions {
 }
 
 /**
- * A chapter with a lesson: the title and the lead, then the lesson as the first thing on the first
- * screen (nothing between), then the narrative as the read-through, then previous and next. No
- * prediction, toy, studio or challenge (LEARN.md).
+ * A chapter with a lesson: the title, then the lesson as the first thing on the first screen (nothing
+ * between), then the narrative as the read-through, then previous and next. No prediction, toy, studio
+ * or challenge (LEARN.md). The chapter's lead opens the read-through, not the page: above the lesson
+ * it gave the ending away ("...both of them get it") before the reader pressed anything, and on a
+ * phone its four lines pushed the lesson's button off the first screen.
  */
 const lessonChapterTree = (chapter: LearnChapterPage, opts: LearnChapterTreeOptions, lessons: LessonSource, pager: UiElement): UiElement => {
   const lesson = lessons.tree(chapter.slug);
@@ -207,7 +209,6 @@ const lessonChapterTree = (chapter: LearnChapterPage, opts: LearnChapterTreeOpti
     cell({ as: "section", labelledBy: "learn-chapter-title", pad: "tight", class: "learn-head learn-head--lesson" }, [
       col(1, 9, [
         el("div", { class: "learn-title-row" }, [heading(1, [chapter.title], { id: "learn-chapter-title" }), progressTag(opts.progress)]),
-        lead(inline(chapter.directAnswerLead)),
       ]),
     ]),
     cell({ pad: "flush", class: "learn-lesson-cell" }, [

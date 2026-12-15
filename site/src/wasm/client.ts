@@ -1,6 +1,6 @@
 /**
  * Singleton Dedicated Web Worker client for `/worker.js` + `/tiger-tla.wasm`
- * (model checker + LSP 3.17). Owned by P-01.
+ * (model checker + language server).
  *
  * - `createWasmClient()` returns the process-wide ROOT client. Its `dispose()`
  *   terminates the worker (hard stop, e.g. to abort a runaway check); the next

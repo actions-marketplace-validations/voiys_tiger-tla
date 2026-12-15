@@ -184,7 +184,7 @@ describe("static trees", () => {
     }
   });
 
-  test("a chapter with a lesson: title and lead, the lesson first, the read-through, the pager, and nothing else", async () => {
+  test("a chapter with a lesson: the title, the lesson first, the read-through opening with the lead, the pager, and nothing else", async () => {
     const { learnChapterTree } = await import("./tree.ts");
     const { el, toHtml } = await import("../../ui/tree.ts");
     const chapter = CHAPTERS[1];
@@ -204,12 +204,12 @@ describe("static trees", () => {
       const leadAt = html.indexOf('class="ui-lead"');
       const readAt = html.indexOf('id="learn-read-title"');
       const pagerAt = html.indexOf('class="learn-pager"');
-      expect(leadAt, label).toBeGreaterThan(html.indexOf('id="learn-chapter-title"'));
-      expect(lessonAt, `${label}: the lesson comes right after the lead`).toBeGreaterThan(leadAt);
+      expect(lessonAt, `${label}: the lesson comes right after the title`).toBeGreaterThan(html.indexOf('id="learn-chapter-title"'));
       expect(readAt, `${label}: the read-through comes after the lesson`).toBeGreaterThan(lessonAt);
+      expect(leadAt, `${label}: the lead opens the read-through (above the lesson it gives the ending away)`).toBeGreaterThan(readAt);
       expect(pagerAt, label).toBeGreaterThan(readAt);
-      // Only the title and the lead (and the progress tag) come before the lesson.
-      expect(html.slice(0, lessonAt).match(/<(h[1-6]|p|button|a)\b/g), `${label}: before the lesson`).toEqual(["<h1", "<p"]);
+      // Only the title (and the progress tag) comes before the lesson.
+      expect(html.slice(0, lessonAt).match(/<(h[1-6]|p|button|a)\b/g), `${label}: before the lesson`).toEqual(["<h1"]);
       for (const section of chapter.narrativeSections) expect(html).toContain(section.heading.replace(/&/g, "&amp;"));
       expect(html).toContain(">Viewed<");
     }
