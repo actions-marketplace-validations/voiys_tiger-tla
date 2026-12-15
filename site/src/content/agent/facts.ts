@@ -10,8 +10,19 @@
  */
 import { CLAIMS, FACTS, fmt, type Installer } from "../../facts.ts";
 
-/** One-line description used at the top of /llms.txt and /index.md. */
+/** The headline plus the lead, used at the top of /llms.txt. */
 export const TAGLINE = CLAIMS.description;
+
+/** Where every benchmark number lives (DESIGN.md §6 v3): summaries link here instead of quoting numbers. */
+export const BENCHMARKS_PATH = "/docs/explanation/benchmarks";
+
+/** `CLAIMS.benchmarkPointer` split into its lead-in and the words that carry the link. */
+export const BENCHMARK_POINTER: { readonly before: string; readonly linkText: string } = (() => {
+  const text = CLAIMS.benchmarkPointer;
+  const at = text.indexOf(". ");
+  if (at === -1) throw new Error(`CLAIMS.benchmarkPointer has no second sentence: ${text}`);
+  return { before: text.slice(0, at + 1), linkText: text.slice(at + 2).replace(/\.$/, "") };
+})();
 
 /** Meta description for the home page and its Markdown mirror. */
 export const SITE_DESCRIPTION = CLAIMS.metaDescription;

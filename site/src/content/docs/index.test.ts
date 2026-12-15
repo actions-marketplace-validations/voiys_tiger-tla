@@ -20,7 +20,7 @@ const EXPECTED_SLUGS: Record<DocQuadrant, ReadonlyArray<string>> = {
   tutorials: ["first-spec", "ci-verification"],
   guides: ["migrate-from-tlc", "pluscal", "trace-conformance", "editor-lsp", "large-state-spaces", "embed-sdk"],
   reference: ["cli", "tla-syntax", "lsp", "wasm-api"],
-  explanation: ["architecture", "benchmarks", "por-and-symbolic"],
+  explanation: ["architecture", "benchmarks", "por-and-symbolic", "limits"],
 };
 
 const EXPECTED_FLAGS = [
@@ -86,8 +86,8 @@ describe("CLI_FLAGS", () => {
 });
 
 describe("DOCS_CATALOG", () => {
-  test("has the 15 articles, in quadrant and order sequence", () => {
-    expect(DOCS_CATALOG.length).toBe(15);
+  test("has the 16 articles, in quadrant and order sequence", () => {
+    expect(DOCS_CATALOG.length).toBe(16);
     for (const quadrant of DOC_QUADRANTS) {
       const slugs = DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).map((doc) => doc.slug);
       expect(slugs).toEqual([...EXPECTED_SLUGS[quadrant]]);

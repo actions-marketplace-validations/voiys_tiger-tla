@@ -122,9 +122,9 @@ The rules interact. Zero dependencies and zero recursion together are what make 
     {
       heading: "The WebAssembly build",
       body: md`
-The browser playground does not talk to a server. It runs the same checker, compiled for \`wasm32-freestanding\`, with an import list that is empty: the module asks the host for nothing, not a clock, not a file, not a random number.
+The browser playground runs the same checker in the page, compiled for \`wasm32-freestanding\`, with an import list that is empty: the module asks the host for nothing, not a clock, not a file, not a random number.
 
-That is a direct consequence of the design above, and it was also a goal. A module with no imports cannot read or send anything, so running someone's spec in a browser tab has no access to anything but the text it was given. It can be cached forever, and it behaves identically everywhere.
+That is a direct consequence of the design above, and it was also a goal. A module with no imports works only on the text it is given. It can be cached forever, and it behaves identically everywhere.
 
 What it leaves out is what a browser sandbox cannot offer or does not need:
 

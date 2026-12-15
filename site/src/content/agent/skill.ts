@@ -24,7 +24,7 @@ version: ${FACTS.version}
 
 # tiger-tla
 
-Single-binary TLA+ model checker for finding real-code edge cases before they ship. Model any stateful flow with interleavings, retries, timeouts, stale callbacks, or partial failures, search its state space without Java, and read minimal counterexample traces. Also ships a PlusCal translator, MCP server, DAP time-travel debugger, Snowcat typechecker, mutation/vacuity checks, trace validation (NDJSON + ITF), symbolic k-induction / BTOR2 IC3 bridge, Apple Silicon Metal GPU BFS, and an LSP ${FACTS.lspVersion} server.
+${CLAIMS.headline} ${CLAIMS.subhead} Use it to check a design for an order of events that breaks a rule. Model any stateful flow with interleavings, retries, timeouts, stale callbacks, or partial failures, search its state space without Java, and read minimal counterexample traces. Also ships a PlusCal translator, MCP server, DAP time-travel debugger, Snowcat typechecker, mutation/vacuity checks, trace validation (NDJSON + ITF), symbolic k-induction / BTOR2 IC3 bridge, Apple Silicon Metal GPU BFS, and an LSP ${FACTS.lspVersion} server.
 
 ## 1. Edge-case workflow
 
@@ -92,7 +92,7 @@ ttla java [jvm options] tlc2.TLC [options] SPEC[.tla]      Java TLC command line
 | State space larger than RAM / GPU / AOT | \`-store /tmp/st -fpmem 64 -checkpoint 15\` (\`-recover\`), \`--gpu\`, \`--aot\`, \`-simulate num=1000 -depth 100\` |
 | Check a real NDJSON or ITF log | \`--trace trace.ndjson Spec.tla\` (\`--trace-format auto|ndjson|itf\`, \`--require-all-actions\`, \`--require-all-fields\`, \`--max-stutters N\`) |
 | Catch vacuous specs / test witnesses | \`ttla quality --observation Op Spec.tla\`, \`--vacuity --observation Op\`, or \`ttla mutate Spec.tla\` |
-| Export diagrams / traces | \`--dump-itf\`, \`--dump-mermaid\`, \`--dump-svg\`, \`-dumpTrace cbor\`, \`--perf-report\` (local-only, 0 network) |
+| Export diagrams / traces | \`--dump-itf\`, \`--dump-mermaid\`, \`--dump-svg\`, \`-dumpTrace cbor\`, \`--perf-report\` (local summary + issue URL) |
 
 ## 6. Output contract & exit codes
 
@@ -163,6 +163,5 @@ CHECK_DEADLOCK FALSE
 - \`/llms.txt\`: index of every page as Markdown; \`/llms-full.txt\`: all of it in one file
 - \`/docs/reference/cli.md\`: every flag, exit code and JSON field
 - \`/learn/01-states.md\`: the interactive course, chapter 1 of 8
-- Evidence: ${CLAIMS.arenaShort} ${CLAIMS.fuzztla}
-- Privacy: ${CLAIMS.privacy}
+- Benchmarks: ${CLAIMS.benchmarkPointer} \`/docs/explanation/benchmarks.md\` (results: ${FACTS.arena.url})
 `;

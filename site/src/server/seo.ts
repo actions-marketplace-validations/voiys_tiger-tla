@@ -36,7 +36,7 @@ import {
   type ShareRecord,
   type SiteRoute,
 } from "../contracts.ts";
-import { CLI_SUBCOMMANDS, INSTALLERS, SITE_DESCRIPTION, TAGLINE } from "../content/agent/facts.ts";
+import { BENCHMARK_POINTER, BENCHMARKS_PATH, CLI_SUBCOMMANDS, INSTALLERS, SITE_DESCRIPTION } from "../content/agent/facts.ts";
 import { CLAIMS, FACTS, fmt } from "../facts.ts";
 import { loadPresetCatalog, type PresetCatalog } from "../content/agent/presets.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
@@ -320,22 +320,14 @@ const docsListHtml = (headingTag: "h2" | "h3"): string =>
     )}</section>`;
   }).join("");
 
-/** Independent evidence, stated exactly as the fact ledger allows (src/facts.ts CLAIMS). Never a rank. */
-const benchmarkHtml = (): string =>
-  `<p>${escapeHtml(CLAIMS.arena)} ${escapeHtml(CLAIMS.arenaConditions)}</p>` +
-  `<p>${escapeHtml(CLAIMS.arenaResults)} ${escapeHtml(CLAIMS.arenaPerModel)} ${escapeHtml(CLAIMS.arenaRatio)}</p>` +
-  `<table><caption>${escapeHtml(`TLA+ Arena, ${fmt.arenaDate()}: ${FACTS.arena.sharedModels} tlaplus/Examples models every timed checker solves`)}</caption><thead><tr><th>Checker</th><th>Total CPU</th><th>Examples solved</th><th>Median peak memory</th></tr></thead><tbody>${FACTS.arena.checkers
-    .map(
-      (checker) =>
-        `<tr><td>${escapeHtml(checker.name)}</td><td>${escapeHtml(fmt.seconds(checker.cpuSeconds))}</td><td>${escapeHtml(fmt.arenaSolved(checker.id))}</td><td>${escapeHtml(fmt.megabytes(checker.medianPeakMemoryMb))}</td></tr>`,
-    )
-    .join("")}</tbody></table>` +
-  `<p>${link(FACTS.arena.performanceUrl, "Arena performance page")} · ${link(FACTS.arena.methodologyUrl, "Arena methodology")}</p>`;
-
-const evidenceSections = (): string =>
-  section("Independent benchmark", benchmarkHtml()) +
-  section("Differential testing", `<p>${escapeHtml(CLAIMS.fuzztla)} ${link(FACTS.fuzztla.findingsUrl, "FuzzTLA findings for ttla")}</p>`) +
-  section("Privacy", `<p>${escapeHtml(CLAIMS.privacyDetail)}</p>`);
+/**
+ * The headline claim with its receipts one click away (DESIGN.md §6 v3): no
+ * benchmark numerals here; every number lives on the benchmarks article.
+ */
+const headlineHtml = (): string =>
+  `<h1>${escapeHtml(CLAIMS.headline)} <span>${escapeHtml(CLAIMS.subhead)}</span></h1>` +
+  `<p>${escapeHtml(CLAIMS.lead)}</p>` +
+  `<p>${escapeHtml(BENCHMARK_POINTER.before)} ${link(BENCHMARKS_PATH, BENCHMARK_POINTER.linkText)}. ${link(FACTS.arena.url, "Results on the TLA+ Arena")}.</p>`;
 
 /** One install path: inline code, or a block for multi-line snippets (the Action). */
 const installerHtml = (installer: (typeof INSTALLERS)[number]): string => {
@@ -357,10 +349,9 @@ const AGENT_SECTION = section(
 
 const homeHtml = (): string =>
   fallbackPage(
-    `<h1>Find the interleaving before production does.</h1><p>${escapeHtml(TAGLINE)} ${escapeHtml(CLAIMS.binary)}</p>` +
+    headlineHtml() +
       section("Install", listHtml(INSTALLERS.map(installerHtml))) +
       section("Commands", listHtml(CLI_SUBCOMMANDS.map((command) => `<code>${escapeHtml(command.usage)}</code> — ${escapeHtml(command.summary)}`))) +
-      evidenceSections() +
       section("Learn TLA+", `<p>Eight interactive chapters, checked live in the browser.</p>${chapterListHtml()}`) +
       section("Documentation", docsListHtml("h3") || `<p>${link("/docs", "Browse the docs")}</p>`) +
       section("Playground", `<p>${link("/playground", "Open the playground")} to write TLA+, run the checker as WebAssembly and step through counterexamples on the state graph.</p>`) +

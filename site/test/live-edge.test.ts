@@ -12,7 +12,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { FACTS, fmt } from "../src/facts.ts";
+import { CLAIMS, FACTS, fmt } from "../src/facts.ts";
 
 const BASE = process.env.V01_BASE_URL ?? "";
 const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
@@ -36,7 +36,14 @@ const SUBCOMMANDS = ["ttla", "mcp", "skill", "explain", "fix", "pcal", "conform"
 /** Every exit status the binary returns, including 14, 75, 76 and 77, which the usage text omits. */
 const EXIT_CODES = ["0", "1", "10", "11", "12", "13", "14", "20", "21", "22", "23", "24", "75", "76", "77", "150", "151", "255"] as const;
 /** Old or false claims (fact ledger Part 6) that no served page may carry; the full list is in test/facts.test.ts. */
-const NEVER_SERVED = ["tlaplus-leaderboard", "7 open", "#1 in CPU", "Ranks #1", "ranked #1", "zero network symbols", "nm -u"] as const;
+const NEVER_SERVED = ["tlaplus-leaderboard", "7 open", "#1 in CPU", "Ranks #1", "ranked #1", "zero network", "nm -u", "otool", "telemetry", "outbound connection", "phone home"] as const;
+/** Arena numbers that belong on the benchmarks article only, never in a summary (DESIGN.md §6 v3). */
+const ARENA_NUMERALS: ReadonlyArray<string> = [
+  FACTS.arena.runDate,
+  fmt.arenaDate(),
+  `${FACTS.arena.sharedModels} shared`,
+  ...FACTS.arena.checkers.flatMap((checker) => [fmt.seconds(checker.cpuSeconds), fmt.arenaSolved(checker.id)]),
+];
 /** The old self-run numbers: allowed only in the benchmarks article's provenance sections. */
 const OLD_SELF_RUN = ["27.5×", "51.2 ms", "3.46 s", "3,463.7", "v0.10.1"] as const;
 
@@ -286,33 +293,39 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       for (const code of EXIT_CODES) expect({ code, present: new RegExp(`(^|[^0-9])${code}([^0-9]|$)`, "m").test(text) }).toEqual({ code, present: true });
     });
 
-    test("served text carries the current version and the dated Arena result, and nothing stale", async () => {
+    test("summaries carry the headline and a benchmarks link; the receipts live on the benchmarks article", async () => {
       const md = { headers: { Accept: "text/markdown" } };
+      // [path, init, summary]: a summary has the headline and no Arena numeral; the others carry the numbers.
       const pages: ReadonlyArray<readonly [string, RequestInit, boolean]> = [
         ["/", { headers: { Accept: BROWSER_ACCEPT } }, true],
         ["/", md, true],
         ["/index.md", {}, true],
         ["/llms.txt", {}, true],
-        ["/llms-full.txt", {}, false],
         ["/skill.md", {}, true],
+        ["/llms-full.txt", {}, false],
         ["/docs/explanation/benchmarks.md", {}, false],
       ];
-      for (const [path, init, strict] of pages) {
+      for (const [path, init, summary] of pages) {
         const res = await get(path, init);
         expect({ path, status: res.status }).toEqual({ path, status: 200 });
         const text = decodeEntities(await res.text());
         expect({ path, version: text.includes(FACTS.version) }).toEqual({ path, version: true });
-        expect({ path, arenaDate: text.includes(fmt.arenaDate()) }).toEqual({ path, arenaDate: true });
-        expect({ path, measured: text.includes(`ttla ${FACTS.arena.measuredVersion}`) }).toEqual({ path, measured: true });
-        // index.html's own font links are on the facts guard's PENDING list (test/facts.test.ts).
         const never = NEVER_SERVED.filter((needle) => text.toLowerCase().includes(needle.toLowerCase()));
         expect({ path, never }).toEqual({ path, never: [] });
-        // llms-full.txt and the benchmarks article keep the old self-run tables under provenance headings.
-        if (strict) {
+        if (summary) {
+          expect({ path, headline: text.includes(CLAIMS.headline), link: text.includes("/docs/explanation/benchmarks") }).toEqual({ path, headline: true, link: true });
+          const numerals = ARENA_NUMERALS.filter((needle) => text.includes(needle));
+          expect({ path, numerals }).toEqual({ path, numerals: [] });
           const old = OLD_SELF_RUN.filter((needle) => text.includes(needle));
           expect({ path, old }).toEqual({ path, old: [] });
+        } else {
+          // llms-full.txt concatenates the docs, so it carries the benchmarks article too.
+          expect({ path, arenaDate: text.includes(fmt.arenaDate()), measured: text.includes(`ttla ${FACTS.arena.measuredVersion}`) }).toEqual({ path, arenaDate: true, measured: true });
         }
       }
+      const limits = await get("/docs/explanation/limits.md");
+      expect(limits.status).toBe(200);
+      expect(await limits.text()).toContain("# What ttla does not do");
     });
 
     test("robots.txt allows crawl and points at the sitemap", async () => {

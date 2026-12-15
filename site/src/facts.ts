@@ -38,6 +38,8 @@ export const FACTS = {
   /** LSP 3.17 server on stdio (`src/lsp.zig:1`; live `initialize` response, checked 2026-12-15). */
   lspVersion: "3.17",
   repo: {
+    /** `gh api repos/voiys/tiger-tla/contributors`: one human contributor plus a bot (ledger row 4, checked 2026-12-15). */
+    maintainers: 1,
     slug: REPO_SLUG,
     url: REPO_URL,
     releasesUrl: `${REPO_URL}/releases`,
@@ -410,6 +412,22 @@ export const fmt = {
   /** "All 10 findings FuzzTLA filed against ttla are closed (as of v0.12.1)." */
   fuzztlaLine: (): string =>
     `All ${FACTS.fuzztla.filed} findings FuzzTLA filed against ttla are closed (as of v${FACTS.fuzztla.closedAsOfVersion}).`,
+  /** "3 December 2026" */
+  longDate: (iso: string): string => longDate(iso),
+  /** "six" for 6: small counts in prose. Throws above twelve so a large number is never spelled. */
+  word: (n: number): string => {
+    const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"] as const;
+    const w = words[n];
+    if (!Number.isInteger(n) || w === undefined) throw new Error(`facts: no word for ${n}`);
+    return w;
+  },
+  /** "2³¹" for 2 ** 31. Throws when n is not a power of two. */
+  powerOfTwo: (n: number): string => {
+    const exp = Math.log2(n);
+    if (!Number.isInteger(exp)) throw new Error(`facts: ${n} is not a power of two`);
+    const sup = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+    return `2${[...String(exp)].map((d) => sup[Number(d)]).join("")}`;
+  },
 } as const;
 
 /**
@@ -421,15 +439,35 @@ const ttlaArena = arenaChecker("ttla");
 const tlcArena = arenaChecker("tlc");
 const tlxArena = arenaChecker("tlx");
 
+const HEADLINE = "The fastest TLA+ model checker.";
+/** COPY.md v4, Home, Hero, Lead (the bold `ttla` is markup, not text). */
+const LEAD =
+  "ttla runs your design's steps in every order and shows you the shortest one that breaks it. You write the steps and a rule in TLA+, a small language for exactly that. ttla does the search.";
+
 export const CLAIMS = {
-  /** One-line product description for meta tags and the top of /llms.txt. */
-  description: `tiger-tla is a TLA+ and PlusCal model checker in one native binary, with no JVM. It reads your existing .tla and .cfg files and accepts TLC command lines. It ships an LSP ${FACTS.lspVersion} server, a debugger and a WebAssembly playground.`,
-  /** Meta description: the first two sentences of `description`, under the 160 characters seo.ts keeps. */
-  metaDescription: `tiger-tla is a TLA+ and PlusCal model checker in one native binary, with no JVM. It reads your existing .tla and .cfg files and accepts TLC command lines.`,
+  /**
+   * COPY.md v4 H1. The headline claim, in the project's own voice. It always
+   * sits near a link to the benchmarks (`benchmarkPointer`). Never "#1 on the
+   * Arena" or "ranked first": the Arena does not rank. Summaries (home, cards,
+   * meta, /llms.txt, /skill.md) carry no Arena numerals; the numbers live on
+   * /docs/explanation/benchmarks.
+   */
+  headline: HEADLINE,
+  /** COPY.md v4, second line of the H1. */
+  subhead: "One binary, no Java.",
+  /** COPY.md v4 hero lead, verbatim. */
+  lead: LEAD,
+  /** COPY.md v4 link under the lead; it goes to the benchmarks. */
+  benchmarkPointer: "Don't take our word for it. Check the benchmarks.",
+  /** The headline plus the lead: the top of /llms.txt, /index.md and the Worker HTML. */
+  description: `${HEADLINE} ${LEAD}`,
+  /** COPY.md v4 home meta description, verbatim (143 characters). */
+  metaDescription:
+    "The fastest TLA+ model checker. One binary, no Java. It runs your design's steps in every order and shows the shortest one that breaks your rule.",
+  /** The plain answer to "is it really the fastest", without numerals. Opens the benchmarks article. */
+  fastestBasis: `On the TLA+ Arena, an independent benchmark, ttla used the lowest total CPU time of the ${fmt.word(FACTS.arena.checkers.length)} checkers it timed.`,
   /** The Arena result, with its date, measured version and conditions. Never a rank. */
   arena: `On the independent TLA+ Arena run of ${fmt.arenaDate()}, ttla used the lowest total CPU time of the six timed checkers: ${fmt.seconds(ttlaArena.cpuSeconds)} over the ${FACTS.arena.sharedModels} tlaplus/Examples models every timed checker solves (TLC: ${fmt.seconds(tlcArena.cpuSeconds)}; tlx: ${fmt.seconds(tlxArena.cpuSeconds)}). The run measured ttla ${FACTS.arena.measuredVersion}, not the current ${FACTS.version}.`,
-  /** Short Arena line for cards and lists. */
-  arenaShort: `Lowest total CPU time of six timed checkers on the TLA+ Arena run of ${fmt.arenaDate()}: ${fmt.seconds(ttlaArena.cpuSeconds)} over ${FACTS.arena.sharedModels} shared models (measured ttla ${FACTS.arena.measuredVersion}).`,
   /** Conditions that must travel with any Arena number. */
   arenaConditions: `Conditions: ${FACTS.arena.runner}. The Arena treats differences under about ${FACTS.arena.noisePercent}% as noise.`,
   /** Results and memory, with the ties stated. */
@@ -444,10 +482,6 @@ export const CLAIMS = {
   arenaOrdering: `The Arena orders checkers by confirmed defects, then by unresolved disputes. On that ordering ttla is ${FACTS.arena.defaultOrder.position}th of ${FACTS.arena.defaultOrder.checkersListed}.`,
   /** FuzzTLA status. */
   fuzztla: `ttla runs in the TLA+ Foundation's FuzzTLA differential-testing harness as a generic checker. All ${FACTS.fuzztla.filed} findings FuzzTLA filed against it are closed: ${FACTS.fuzztla.earlyFixes} fixed in v${FACTS.fuzztla.earlyFixVersion}, ${FACTS.fuzztla.lateFixes} fixed in v${FACTS.fuzztla.closedAsOfVersion} and closed by the FuzzTLA maintainer on ${longDate(FACTS.fuzztla.closedDate)}.`,
-  /** Privacy, as the source supports it. */
-  privacy: `No telemetry and no outbound connections. The only socket ttla opens is the debugger's loopback listener.`,
-  /** Privacy with the how-to. */
-  privacyDetail: `No telemetry and no outbound connections. The only socket ttla opens is the debugger's loopback listener (ttla debug, ${FACTS.debugger.host}:${FACTS.debugger.port}); pass --stdio to avoid it. The WebAssembly builds import nothing from the host.`,
   /** Single binary, static only where true. */
   binary: `One file with no runtime to install (static on Linux).`,
   /** JIT, qualified by platform. */

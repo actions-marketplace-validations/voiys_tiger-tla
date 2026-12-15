@@ -9,7 +9,7 @@ import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, markdownPathFor, parseSitePath, typ
 import { DOCS_CATALOG } from "../docs/index.ts";
 import { LEARN_CHAPTERS } from "../../pages/learn/chapters/index.ts";
 import { CLAIMS, FACTS, fmt } from "../../facts.ts";
-import { CLI_SUBCOMMANDS, EXIT_STATUS, INSTALLERS, RELEASE, TAGLINE } from "./facts.ts";
+import { BENCHMARK_POINTER, BENCHMARKS_PATH, CLI_SUBCOMMANDS, EXIT_STATUS, INSTALLERS, RELEASE } from "./facts.ts";
 import type { PresetCatalog } from "./presets.ts";
 
 export const QUADRANT_TITLES: Readonly<Record<DocQuadrant, string>> = {
@@ -92,35 +92,22 @@ const installerMarkdown = (installer: (typeof INSTALLERS)[number]): string => {
   return `- ${installer.label}:${note}\n\n${block}`;
 };
 
-/** Independent evidence, stated exactly as the fact ledger allows (src/facts.ts CLAIMS). */
-export const evidenceMarkdown = (): string =>
+/**
+ * The headline claim with its receipts one link away (DESIGN.md §6 v3): no
+ * benchmark numerals in a summary; every number lives on the benchmarks article.
+ */
+export const headlineMarkdown = (origin: string): string =>
   [
-    "## Independent benchmark (TLA+ Arena)",
+    `**${CLAIMS.headline}** ${CLAIMS.subhead}`,
     "",
-    `${CLAIMS.arena} ${CLAIMS.arenaConditions}`,
+    CLAIMS.lead,
     "",
-    `${CLAIMS.arenaResults} ${CLAIMS.arenaPerModel} ${CLAIMS.arenaRatio}`,
-    "",
-    "| Checker | Total CPU, shared models | Examples solved | Median peak memory |",
-    "|---|---:|---:|---:|",
-    ...FACTS.arena.checkers.map(
-      (checker) => `| ${checker.name} | ${fmt.seconds(checker.cpuSeconds)} | ${fmt.arenaSolved(checker.id)} | ${fmt.megabytes(checker.medianPeakMemoryMb)} |`,
-    ),
-    "",
-    `Source: ${FACTS.arena.performanceUrl} (method: ${FACTS.arena.methodologyUrl}).`,
-    "",
-    "## Differential testing (FuzzTLA)",
-    "",
-    `${CLAIMS.fuzztla} Findings: ${FACTS.fuzztla.findingsUrl}`,
-    "",
-    "## Privacy",
-    "",
-    CLAIMS.privacyDetail,
+    `${BENCHMARK_POINTER.before} [${BENCHMARK_POINTER.linkText}](${origin}${BENCHMARKS_PATH}.md). Results on the [TLA+ Arena](${FACTS.arena.url}).`,
   ].join("\n");
 
 export const homeMarkdown = (origin: string): string =>
   [
-    `${TAGLINE} ${CLAIMS.binary}`,
+    headlineMarkdown(origin),
     "",
     "## Install",
     "",
@@ -137,8 +124,6 @@ export const homeMarkdown = (origin: string): string =>
     "| Exit | `-json` status | Meaning |",
     "|---:|---|---|",
     ...EXIT_STATUS.map((entry) => `| ${entry.code} | ${cell(entry.status)} | ${cell(entry.meaning)} |`),
-    "",
-    evidenceMarkdown(),
     "",
     "## Learn TLA+",
     "",

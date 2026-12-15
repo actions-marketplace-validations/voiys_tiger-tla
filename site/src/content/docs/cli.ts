@@ -252,7 +252,7 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "--perf-report",
     category: "output",
-    summary: "Print a local, sanitized performance summary and a pre-filled GitHub issue URL. Nothing is sent over the network and no spec source is included.",
+    summary: "Print a sanitized performance summary and a pre-filled GitHub issue URL to attach it to. No spec source is included.",
     example: "ttla --perf-report Spec.tla",
   },
 

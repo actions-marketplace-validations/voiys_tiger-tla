@@ -1,7 +1,6 @@
-import { CLAIMS, FACTS, fmt } from "../../../facts.ts";
+import { FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md, table } from "../support.ts";
 
-const T = FACTS.traceSession;
 const SDK = FACTS.sdk.npmPackage;
 
 export const embedSdk = defineDoc({
@@ -68,7 +67,7 @@ Deterministic simulation tests (DST) execute thousands of seeds per second. Spaw
 With \`libtiger_tla\`, you call \`prepare\` once to parse and lower your multi-module spec into an immutable \`PreparedModel\`, then open a \`TraceSession\` per simulation seed. Every simulator tick pushes a state directly into the session, checking invariants and transition legality online and failing on the exact divergent tick:
 
 - **Prepare once, reuse everywhere:** a single \`PreparedModel\` can validate thousands of concurrent or sequential seeds without reparsing.
-- **No retained memory growth in the demo:** reusing or closing sessions returns their scratch memory. The bundled \`dst-demo\` pushes ${fmt.count(T.pushes)} states in ${T.wallMs} ms (${fmt.traceSessionPush()}, ${fmt.count(T.pushesPerSecond)} pushes/s, median of 3) with ${T.rssDeltaKiB} KiB RSS growth. Conditions: ${T.conditions}; a self-reported run of the native Zig API. The WebAssembly SDK costs more per push.
+- **No retained memory growth in the demo:** reusing or closing sessions returns their scratch memory. The bundled \`dst-demo\` measures the cost of one push; the numbers and the machine they come from are in [Benchmarks and methodology](/docs/explanation/benchmarks#embedded-trace-validation-cost).
 - **Early divergence detection:** the moment an injected bug or schedule violates \`Next\` or an \`INVARIANT\`, \`push\` returns the divergent step, candidate actions, and variable diffs immediately so the simulator can halt and print the seed.
 
 For batch replay of recorded NDJSON logs from production or integration tests, see [Check a real execution against a spec](/docs/guides/trace-conformance).
@@ -140,16 +139,16 @@ You can also pass explicit \`Uint8Array\`, \`ArrayBuffer\`, \`URL\`, or \`Respon
 `,
     },
     {
-      heading: "In-process safety and privacy",
+      heading: "In-process safety",
       body: md`
 Embedding a model checker inside a long-lived server, test runner, or simulator needs host isolation. \`libtiger_tla\` gives three guarantees and has one limit:
 
-1. **No ambient I/O or process side effects:** the core library never reads the filesystem, opens sockets, installs signal handlers, writes to \`stdout\`/\`stderr\`, or calls \`exit()\`. Multi-module specs are passed in memory as named source buffers.
+1. **No ambient I/O or process side effects:** the core library never reads the filesystem, installs signal handlers, writes to \`stdout\`/\`stderr\`, or calls \`exit()\`. Multi-module specs are passed in memory as named source buffers.
 2. **Hard resource budgets:** every check and trace call accepts \`max_states\` and \`max_bytes\` caps, returning a typed limit error instead of exhausting host memory.
 3. **Cross-thread cancellation:** pass a shared \`Control\` handle to abort a running check cleanly from a watchdog thread or timeout handler.
 4. **Limit: engine bugs abort the host.** An internal engine bug can still abort the process. Isolate untrusted specs in a subprocess or a dedicated WebAssembly Worker.
 
-${CLAIMS.privacyDetail} To share a slow run, use the local-only \`--perf-report\` flag documented in the [CLI reference](/docs/reference/cli).
+To share a slow run, use the \`--perf-report\` flag documented in the [CLI reference](/docs/reference/cli).
 `,
     },
   ],

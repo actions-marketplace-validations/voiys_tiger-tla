@@ -7,7 +7,7 @@
  */
 import { LEARN_CHAPTER_SLUGS, type BuildAgentText } from "../../contracts.ts";
 import { CLAIMS, FACTS } from "../../facts.ts";
-import { TAGLINE } from "./facts.ts";
+import { BENCHMARK_POINTER, BENCHMARKS_PATH } from "./facts.ts";
 import {
   QUADRANT_TITLES,
   chapterMarkdown,
@@ -67,20 +67,16 @@ export const buildLlmsTxt: BuildAgentText = (origin) =>
   [
     "# tiger-tla",
     "",
-    `> ${TAGLINE} Version ${FACTS.version}, ${FACTS.license} licensed. Every page below is Markdown; every HTML page also answers \`Accept: text/markdown\`.`,
+    `> ${CLAIMS.headline} ${CLAIMS.subhead} ${CLAIMS.lead} Version ${FACTS.version}, ${FACTS.license} licensed. Every page below is Markdown; every HTML page also answers \`Accept: text/markdown\`.`,
     "",
-    "## Facts",
-    "",
-    `- Independent benchmark: ${CLAIMS.arenaShort} Details: ${FACTS.arena.performanceUrl}`,
-    `- Differential testing: ${CLAIMS.fuzztla}`,
-    `- Privacy: ${CLAIMS.privacy}`,
+    `${BENCHMARK_POINTER.before} [${BENCHMARK_POINTER.linkText}](${origin}${BENCHMARKS_PATH}.md). Results on the [TLA+ Arena](${FACTS.arena.url}).`,
     "",
     "## Start here",
     "",
     `- [skill.md](${origin}/skill.md): cold-start skill for coding agents (install, commands, flags, -json contract, exit codes, check loop, pitfalls)`,
     `- [Agent Skills index](${origin}/.well-known/agent-skills/index.json): RFC 8615 discovery catalog with SHA-256 digest`,
     `- [llms-full.txt](${origin}/llms-full.txt): this whole site in one file`,
-    `- [Home](${origin}/index.md): what tiger-tla is, install, commands, exit codes, independent benchmark`,
+    `- [Home](${origin}/index.md): what tiger-tla is, install, commands, exit codes`,
     "",
     "## Learn TLA+ (interactive course)",
     "",
@@ -114,7 +110,7 @@ export const buildLlmsFullTxt: BuildAgentText = (origin) => {
   return [
     `# tiger-tla: complete documentation (v${FACTS.version})`,
     "",
-    `> Generated from the live site at ${origin}. Sections are separated by \`<!-- source: URL -->\` comments. Index: ${origin}/llms.txt`,
+    `> ${CLAIMS.headline} ${CLAIMS.subhead} Generated from the live site at ${origin}. Sections are separated by \`<!-- source: URL -->\` comments. Index: ${origin}/llms.txt. Every benchmark number, with its date, version and conditions: ${origin}${BENCHMARKS_PATH}.md`,
     "",
     // Drop the skill's frontmatter and its own `# tiger-tla` H1: part() supplies the heading.
     part(origin, "/skill.md", "Agent skill (skill.md)", SKILL_MD.replace(/^---\n[\s\S]*?\n---\n+/, "").replace(/^# tiger-tla\n+/, "")),

@@ -56,7 +56,8 @@ const needle = (text: string, from: string, flags = ""): Needle => {
  * `v0.10.1` and the self-run numbers live only in FACTS.history.
  */
 const STALE: ReadonlyArray<string> = [
-  "27.5",
+  // The old geomean with its sign: a bare 27.5 is also a coordinate in figure geometry.
+  "27.5×",
   "51.2 ms",
   "3.46 s",
   "3,463.7",
@@ -70,9 +71,17 @@ const STALE: ReadonlyArray<string> = [
   "nm -u",
   "fonts.googleapis.com",
   "fonts.gstatic.com",
+  // (v4) Nothing about telemetry, network symbols or outbound connections, anywhere.
+  "zero network",
+  "otool",
+  "telemetry",
+  "outbound connection",
+  "phone home",
+  "phones home",
+  "phone-home",
 ];
 /** The STALE needles that describe history; only FACTS.history may produce them. */
-const HISTORY_STALE: ReadonlySet<string> = new Set(["27.5", "51.2 ms", "3.46 s", "3,463.7", "v0.10.1"]);
+const HISTORY_STALE: ReadonlySet<string> = new Set(["27.5×", "51.2 ms", "3.46 s", "3,463.7", "v0.10.1"]);
 
 /**
  * FACTS leaves that are names or labels, not facts: typing "Zig", "TLC",
@@ -82,6 +91,8 @@ const NOT_A_NEEDLE: ReadonlyArray<RegExp> = [
   /^binary$/,
   /^license$/,
   /^sdk\.cliNpmPackage$/,
+  // An import specifier or a mention of the package is not a claim; the install command (install.npmSdk) stays a needle.
+  /^sdk\.npmPackage$/,
   /^sdk\.languages\.\d+$/,
   /^sdk\.ffiRecipes\.\d+$/,
   /^arena\.checkers\.\d+\.(id|name)$/,
@@ -136,6 +147,19 @@ const stringNeedle = (text: string): boolean => text.length >= 5 || /^\d+\.\d+$/
 const outputLines = (text: string): ReadonlyArray<string> =>
   text.includes("\n") ? text.split("\n").map((line) => line.trim()).filter((line) => line.length >= 16) : [text];
 
+/** The unit a FACTS.history number is written with, from its leaf name. */
+const historyUnit = (path: string): string | undefined => {
+  const leaf = path.slice(path.lastIndexOf(".") + 1);
+  if (/Ms$|^ms$/.test(leaf)) return " ms";
+  if (/RamMb$|Mb$/.test(leaf)) return " MB";
+  if (/Gb$/.test(leaf)) return " GB";
+  if (/Seconds$/.test(leaf)) return " s";
+  if (/Minutes$/.test(leaf)) return " min";
+  if (/PerTrace$/.test(leaf)) return " µs";
+  if (/VsTlc$/.test(leaf)) return "×";
+  return undefined;
+};
+
 const buildNeedles = (): ReadonlyArray<Needle> => {
   const out = new Map<string, Needle>();
   const add = (text: string, from: string, flags = ""): void => {
@@ -143,6 +167,12 @@ const buildNeedles = (): ReadonlyArray<Needle> => {
   };
   for (const [path, value] of FACT_LEAVES) {
     if (NOT_A_NEEDLE.some((re) => re.test(path))) continue;
+    // History numbers match only with their unit ("17.2 MB", "27.5×"): bare, they collide with figure geometry.
+    const unit = path.startsWith("history.") ? historyUnit(path) : undefined;
+    if (typeof value === "number" && unit !== undefined) {
+      for (const form of new Set([String(value), value.toLocaleString("en-US", { maximumFractionDigits: 6 })])) add(`${form}${unit}`, `FACTS.${path}`);
+      continue;
+    }
     // Percentages match with their sign, so 99.5 % does not flag a 99.5 ms timing.
     if (typeof value === "number" && /Percent$/.test(path)) {
       if (!Number.isInteger(value)) add(`${value}%`, `FACTS.${path}`);
@@ -199,9 +229,11 @@ const skipped = (path: string): boolean =>
  */
 const PENDING: ReadonlyArray<string> = [
   "src/pages/landing/**",
+  "src/pages/docs/index.ts",
+  "src/ui/components.ts",
+  // Clean in the working tree; listed until the shell commit (tokens, layout, index.html) lands.
   "src/layout.ts",
   "index.html",
-  "src/pages/docs/index.ts",
   // Found by this guard outside the facts task's ownership (2026-12-15):
   "src/pages/docs/cliBuilder.ts",
   "src/pages/learn/chapters/ch08.ts",
@@ -464,10 +496,12 @@ describe("facts match the product's own sources", () => {
     // The long date round-trips to the ISO run date.
     const parsed = new Date(`${fmt.arenaDate()} UTC`);
     expect(parsed.toISOString().slice(0, 10)).toBe(FACTS.arena.runDate);
-    expect(CLAIMS.description.startsWith(CLAIMS.metaDescription)).toBe(true);
+    // COPY.md v4: the description is the headline plus the lead; the meta description opens with headline and subhead.
+    expect(CLAIMS.description).toBe(`${CLAIMS.headline} ${CLAIMS.lead}`);
+    expect(CLAIMS.metaDescription.startsWith(`${CLAIMS.headline} ${CLAIMS.subhead} `)).toBe(true);
     expect(CLAIMS.metaDescription.length).toBeLessThanOrEqual(160);
-    // No rank anywhere in the module.
-    expect(JSON.stringify({ FACTS, CLAIMS })).not.toMatch(/#1\b|\brank|fastest|leaderboard/i);
+    // "Fastest" is the headline, in the project's own voice; a rank never is.
+    expect(JSON.stringify({ FACTS, CLAIMS })).not.toMatch(/#1\b|\brank(ed|s)?\b|leaderboard|telemetry|outbound/i);
   });
 });
 
@@ -489,8 +523,60 @@ const edgeFor = (path: string): EdgeContext => {
 /** The Worker's own markers around a bare document; index.html's static head is checked by the source walk. */
 const SHELL = `<!doctype html><html><head>${SHELL_MARKERS.HEAD_START}<title>x</title>${SHELL_MARKERS.HEAD_END}</head><body><div id="root">${SHELL_MARKERS.ROOT_FALLBACK}</div></body></html>`;
 
-/** Claims the ledger (Part 2) forbids in anything a crawler or an agent reads. */
-const FORBIDDEN_CLAIMS: ReadonlyArray<RegExp> = [/#1\b/, /\bfastest\b/i, /zero network/i, /\botool\b/, /static binary/i, /native JIT/i, /\bleaderboard\b/i];
+/**
+ * Claims forbidden in anything a crawler or an agent reads (ledger Part 2;
+ * DESIGN.md §6 v3). "Fastest" is allowed: it is the headline, in the
+ * project's own voice. A rank, or anything about telemetry or networking, is not.
+ */
+const FORBIDDEN_CLAIMS: ReadonlyArray<RegExp> = [
+  /#1\b/,
+  /\branked\b/i,
+  /\bleaderboard\b/i,
+  /zero network/i,
+  /\bnm -u\b/,
+  /\botool\b/,
+  /telemetry/i,
+  /outbound connection/i,
+  /\bphones?[- ]home\b/i,
+  /static binary/i,
+  /native JIT/i,
+];
+
+/**
+ * Arena numerals that must never appear in a summary (home HTML, /index.md,
+ * /llms.txt, /skill.md, OG cards, meta descriptions): every checker's CPU
+ * total in both forms, the run date in both forms, the measured version, the
+ * shared model count, the memory figures, the solved counts, the derived
+ * ratio, the conformance counts and the per-push timing. The benchmarks
+ * article carries them all.
+ */
+const ARENA_NUMERALS: ReadonlyArray<Needle> = (() => {
+  const a = FACTS.arena;
+  const texts = new Set<string>([
+    a.runDate,
+    fmt.arenaDate(),
+    a.measuredVersion,
+    `${a.sharedModels} shared`,
+    fmt.arenaTimesLessCpuThanTlc(),
+    fmt.count(a.conformance.modules),
+    fmt.count(a.conformance.agreed),
+    `${a.conformance.agreePercent}%`,
+    String(FACTS.traceSession.microsecondsPerPush),
+    fmt.count(FACTS.traceSession.pushesPerSecond),
+    String(FACTS.traceSession.pushesPerSecond),
+  ]);
+  for (const checker of a.checkers) {
+    texts.add(String(checker.cpuSeconds));
+    texts.add(checker.cpuSeconds.toLocaleString("en-US", { maximumFractionDigits: 6 }));
+    texts.add(fmt.megabytes(checker.medianPeakMemoryMb));
+    texts.add(fmt.arenaSolved(checker.id));
+    texts.add(`${checker.solved} of ${a.examplesTotal}`);
+  }
+  return [...texts].map((text) => needle(text, "FACTS.arena"));
+})();
+
+const arenaNumeralsIn = (text: string): ReadonlyArray<string> =>
+  ARENA_NUMERALS.filter((n) => n.pattern.test(text)).map((n) => n.text);
 
 const staleNeedles = NEEDLES.filter((n) => n.from === "STALE");
 
@@ -547,18 +633,47 @@ describe("served outputs carry the current facts and nothing stale", () => {
     ];
   };
 
-  test("each names the current version and the Arena run date", async () => {
+  /** The summaries: they carry the headline and a link to the receipts, never the receipts themselves. */
+  const summaries = async (): Promise<ReadonlyArray<readonly [string, string]>> =>
+    (await served()).filter(([name]) => name !== "/llms-full.txt");
+
+  test("each names the current version", async () => {
     for (const [name, text] of await served()) {
       expect({ name, version: text.includes(FACTS.version) }).toEqual({ name, version: true });
-      expect({ name, arenaDate: text.includes(fmt.arenaDate()) }).toEqual({ name, arenaDate: true });
     }
   });
 
-  test("each states the Arena result with its measured version and never as a rank", async () => {
-    for (const [name, text] of await served()) {
-      expect({ name, measured: text.includes(`ttla ${FACTS.arena.measuredVersion}`) }).toEqual({ name, measured: true });
-      expect({ name, cpu: text.includes(fmt.arenaCpu("ttla")) }).toEqual({ name, cpu: true });
+  test("summaries state the headline and link to the benchmarks, with no Arena numeral and nothing about networking", async () => {
+    for (const [name, text] of await summaries()) {
+      expect({ name, headline: text.includes(CLAIMS.headline) }).toEqual({ name, headline: true });
+      expect({ name, benchmarksLink: text.includes("/docs/explanation/benchmarks") }).toEqual({ name, benchmarksLink: true });
+      expect({ name, numerals: arenaNumeralsIn(text) }).toEqual({ name, numerals: [] });
+      expect({ name, forbidden: forbiddenIn(text) }).toEqual({ name, forbidden: [] });
     }
+  });
+
+  test("the benchmarks article carries every receipt: date, measured version, each CPU total, conformance counts", () => {
+    const doc = DOCS_CATALOG.find((entry) => entry.path === "/docs/explanation/benchmarks");
+    if (doc === undefined) throw new Error("the benchmarks article is missing from DOCS_CATALOG");
+    const text = `${doc.directAnswer}\n${doc.markdown}`;
+    expect(doc.directAnswer.startsWith(CLAIMS.fastestBasis)).toBe(true);
+    expect(text).toContain(fmt.arenaDate());
+    expect(text).toContain(`ttla ${FACTS.arena.measuredVersion}`);
+    expect(text).toContain(FACTS.arena.measuredRevision);
+    for (const checker of FACTS.arena.checkers) expect({ checker: checker.id, cpu: text.includes(fmt.seconds(checker.cpuSeconds)) }).toEqual({ checker: checker.id, cpu: true });
+    const c = FACTS.arena.conformance;
+    expect(text).toContain(`${fmt.count(c.agreed)} of ${fmt.count(c.modules)}`);
+    expect(text).toContain(`crashed on ${c.crashes}`);
+    expect(text).toContain(`${c.unresolvedDisputes} disagreements are unresolved`);
+    expect(text).toContain(CLAIMS.arenaOrdering);
+    expect(text).toContain(CLAIMS.arenaConditions);
+  });
+
+  test("the limits article exists, with no Arena numeral", () => {
+    const doc = DOCS_CATALOG.find((entry) => entry.path === "/docs/explanation/limits");
+    if (doc === undefined) throw new Error("the limits article is missing from DOCS_CATALOG");
+    expect(arenaNumeralsIn(`${doc.directAnswer}\n${doc.markdown}`)).toEqual([]);
+    expect(forbiddenIn(doc.markdown)).toEqual([]);
   });
 
   test("none contains a STALE needle or a forbidden claim", async () => {
@@ -583,7 +698,7 @@ describe("served outputs carry the current facts and nothing stale", () => {
     }
   });
 
-  test("OG card text has no STALE needle or forbidden claim", async () => {
+  test("OG card text has no STALE needle, forbidden claim or Arena numeral", async () => {
     // og.ts statically imports the workerd build, which cannot initialise under bun.
     mock.module("@cf-wasm/og/workerd", () => ({ ImageResponse: { async: async () => new Response(null) } }));
     const { pageCardFor } = await import("../src/server/og.ts");
@@ -599,7 +714,14 @@ describe("served outputs carry the current facts and nothing stale", () => {
       const page = pageCardFor(slug);
       expect({ slug, found: page !== null }).toEqual({ slug, found: true });
       const text = `${page?.card.title ?? ""}\n${page?.card.subtitle ?? ""}`;
-      expect({ slug, stale: staleIn(text), forbidden: forbiddenIn(text) }).toEqual({ slug, stale: [], forbidden: [] });
+      expect({ slug, stale: staleIn(text), forbidden: forbiddenIn(text), numerals: arenaNumeralsIn(text) }).toEqual({
+        slug,
+        stale: [],
+        forbidden: [],
+        numerals: [],
+      });
     }
+    // The home card carries the headline (COPY.md v4).
+    expect(pageCardFor("home")?.card.title).toBe(CLAIMS.headline);
   });
 });

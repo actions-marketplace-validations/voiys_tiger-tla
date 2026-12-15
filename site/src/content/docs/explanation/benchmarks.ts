@@ -22,7 +22,7 @@ export const benchmarks = defineDoc({
   title: "Benchmarks and methodology",
   description:
     "Independent TLA+ Arena CPU and memory results with their conditions, FuzzTLA findings, the TraceSession cost, and older self-run CPU and GPU tables.",
-  directAnswer: `The independent TLA+ Arena run of ${fmt.arenaDate()} measured ttla ${A.measuredVersion} at ${fmt.arenaCpu("ttla")} of total CPU over ${A.sharedModels} shared tlaplus/Examples models, the lowest of six timed checkers; TLC used ${fmt.arenaCpu("tlc")}. All ${FACTS.fuzztla.filed} FuzzTLA findings filed against ttla are closed. Older self-run tables are kept with their provenance.`,
+  directAnswer: `${CLAIMS.fastestBasis} On its run of ${fmt.arenaDate()}, ttla ${A.measuredVersion} used ${fmt.arenaCpu("ttla")} over ${A.sharedModels} shared tlaplus/Examples models; TLC used ${fmt.arenaCpu("tlc")}. All ${FACTS.fuzztla.filed} FuzzTLA findings filed against ttla are closed. Older self-run tables follow, with their provenance.`,
   keywords: ["benchmarks", "tla+ arena", "fuzztla", "methodology", "cpu time", "peak memory", "java tlc", "tlaplus/Examples", "metal", "gpu", "tracesession"],
   order: 2,
   relatedPaths: [
@@ -46,7 +46,7 @@ This page keeps two kinds of evidence apart. Independent results come first: the
       body: md`
 ${CLAIMS.arena}
 
-${CLAIMS.arenaConditions} Each model has a ${A.timeoutSeconds} s timeout. The Arena orders checkers by confirmed defects first, so this table is one column of its results, not a rank.
+${CLAIMS.arenaConditions} Each model has a ${A.timeoutSeconds} s timeout. ${CLAIMS.arenaOrdering} The table is one column of its results, the CPU time, and not a rank.
 
 ${table(
   ["Checker", `Total CPU, ${A.sharedModels} shared models`, "Examples solved", "Median peak memory"],

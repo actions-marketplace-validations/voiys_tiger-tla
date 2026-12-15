@@ -128,7 +128,7 @@ describe("llms.txt / llms-full.txt", () => {
     const text = buildLlmsFullTxt(ORIGIN);
     expect(text).toContain("## 1. Edge-case workflow");
     // No back-to-back H1s: the skill's own `# tiger-tla` is dropped under the part heading.
-    expect(text).toContain("# Agent skill (skill.md)\n\nSingle-binary TLA+ model checker");
+    expect(text).toContain(`# Agent skill (skill.md)\n\n${CLAIMS.headline} ${CLAIMS.subhead}`);
     expect(text).not.toMatch(/^# [^\n]*\n+# /m);
     for (const slug of LEARN_CHAPTER_SLUGS) expect(text).toContain(`<!-- source: ${ORIGIN}/learn/${slug} -->`);
     for (const doc of DOCS_CATALOG) expect(text).toContain(`<!-- source: ${ORIGIN}${doc.path} -->`);
@@ -229,13 +229,14 @@ describe("Edge meta", () => {
     expect(html).toContain(`<link rel="canonical" href="${ORIGIN}/" />`);
     expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}/index.md" />`);
     expect(meta.jsonLd["@type"]).toBe("SoftwareApplication");
-    // The independent Arena result with its date and measured version, never the old self-run.
-    expect(meta.semanticFallbackHtml).toContain(fmt.arenaDate());
-    expect(meta.semanticFallbackHtml).toContain(`ttla ${FACTS.arena.measuredVersion}, not the current ${FACTS.version}`);
-    expect(meta.semanticFallbackHtml).toContain(fmt.arenaCpu("ttla"));
-    expect(meta.semanticFallbackHtml).toContain(CLAIMS.privacy.split(". ")[0] ?? "");
+    // The headline claim and a link to the receipts; the numbers stay on the benchmarks article.
+    expect(meta.semanticFallbackHtml).toContain(`<h1>${CLAIMS.headline} <span>${CLAIMS.subhead}</span></h1>`);
+    expect(meta.semanticFallbackHtml).toContain('href="/docs/explanation/benchmarks"');
+    expect(meta.semanticFallbackHtml).not.toContain(fmt.arenaDate());
+    expect(meta.semanticFallbackHtml).not.toContain(fmt.arenaCpu("ttla"));
+    expect(meta.semanticFallbackHtml).not.toContain(FACTS.arena.runDate);
     expect(meta.semanticFallbackHtml).not.toContain("27.5");
-    expect(meta.semanticFallbackHtml).not.toMatch(/#1\b|fastest|zero network/i);
+    expect(meta.semanticFallbackHtml).not.toMatch(/#1\b|ranked|telemetry|zero network/i);
   });
 
   test("chapter meta uses chapter data when present, 200 for every closed slug", async () => {
@@ -425,21 +426,21 @@ describe("OG text hygiene", () => {
       expect(page?.card.eyebrow).toBe("");
       expect(page?.card.badge).toBeUndefined();
       expect(page?.card.stats).toBeUndefined();
-      // No speed claims or benchmark numbers on any card.
+      // "Fastest" is the headline claim (COPY.md v4); a rank or a benchmark number is not.
       const copy = `${page?.card.title} ${page?.card.subtitle}`;
-      expect(copy).not.toMatch(/fastest|least resource/i);
+      expect(copy).not.toMatch(/#1\b|\branked\b|least resource/i);
       expect(copy).not.toMatch(/27\.3|4\.49|227|\bMB\b|×/);
     }
 
     // Home: the poster. Every string in the card spec is drawn, nothing else is.
     const home = pageCardFor("home");
     if (home === null) throw new Error("expected home card");
-    expect(home.card.title).toBe("TLA+ model checker. No JVM.");
-    expect(home.card.subtitle).toBe("The bug is in the interleaving you didn't test.");
+    expect(home.card.title).toBe(CLAIMS.headline);
+    expect(home.card.subtitle).toBe(CLAIMS.subhead);
     const homeElement = buildOgElement(home.card);
     const homeJson = JSON.stringify(homeElement);
     const homeTexts = textsOf(homeElement);
-    expect(homeTexts).toEqual(["tiger-tla", "TLA+ model checker.\u00a0", "No JVM.", home.card.subtitle]);
+    expect(homeTexts).toEqual(["tiger-tla", CLAIMS.headline, CLAIMS.subhead]);
     expect(homeJson).toContain(BRAND_MARK_URI);
     expect(homeJson).toContain(STATE_SPACE_MARK_URI);
     expect(homeJson).not.toContain(STATE_SPACE_ICON_URI);

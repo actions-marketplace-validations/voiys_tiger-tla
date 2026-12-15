@@ -641,7 +641,7 @@ export interface SiteEventMap {
  * preset, share); `fallbackTitleForRoute` covers the no-data case.
  */
 export const SITE_TITLES = {
-  home: "tiger-tla: a TLA+ model checker in one binary, no JVM",
+  home: "tiger-tla: the fastest TLA+ model checker",
   learnIndex: "Learn TLA+ in eight chapters · tiger-tla",
   chapter: (chapterTitle: string): string => `${chapterTitle} · Learn TLA+ · tiger-tla`,
   docsIndex: "Documentation · tiger-tla",

@@ -19,6 +19,7 @@ import { ImageResponse } from "@cf-wasm/og/workerd";
 import { OG_FONT_FAMILY, OG_FONTS } from "../assets/fonts/index.ts";
 import { STATE_SPACE_MARK_URI } from "../assets/og/index.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
+import { CLAIMS } from "../facts.ts";
 import {
   DOC_QUADRANTS,
   LEARN_CHAPTER_SLUGS,
@@ -60,7 +61,7 @@ const img = (src: string, width: number, height: number, style: Style): OgNode =
 // ----------------------------------------------------------------------------
 // Palette + geometry: one poster frame for every card. Obsidian matte, a flat
 // Warm Paper panel on the left, a 4px obsidian gutter, artwork or code on the
-// right. Vermilion is reserved for the torn rip, the "No JVM." statement and
+// right. Vermilion is reserved for the torn rip and
 // TLA+ operators / primed variables.
 // ----------------------------------------------------------------------------
 
@@ -70,7 +71,6 @@ const CHALK = "#fbf6eb";
 const INK = "#121211";
 const INK_SECONDARY = "#4a453e";
 /** Vermilion on paper (matches the tear in the State-Space Mark). */
-const VERMILION_ON_PAPER = "#e8320a";
 /** Vermilion on obsidian (code panel). */
 const VERMILION_ON_OBSIDIAN = "#ff4d24";
 
@@ -487,9 +487,9 @@ const copyBlock = (title: string, titleSize: number, subtitle: string, subtitleS
 // ----------------------------------------------------------------------------
 
 const WORDMARK = "tiger-tla";
-const HOME_STATEMENT = "TLA+ model checker.";
-const HOME_STATEMENT_ACCENT = "No JVM.";
-const HOME_TAGLINE = "The bug is in the interleaving you didn't test.";
+/** COPY.md v4: the headline and its muted second line; no benchmark numerals on any card. */
+const HOME_STATEMENT = CLAIMS.headline;
+const HOME_SUBHEAD = CLAIMS.subhead;
 const SHARE_SUBTITLE = "A TLA+ spec shared from the tiger-tla playground.";
 
 /** Home: uniform poster grid. Brand mark top-left; wordmark + statement bottom-left; 1:1 mark right. */
@@ -505,22 +505,14 @@ const landingCard = (): OgNode =>
         div(
           {
             display: "flex",
-            alignItems: "baseline",
+            flexDirection: "column",
             marginTop: "20px",
-            whiteSpace: "nowrap",
             fontWeight: 700,
             fontSize: "28px",
             lineHeight: 1.2,
             letterSpacing: "-0.02em",
           },
-          [
-            div({ display: "flex", color: INK }, `${HOME_STATEMENT}\u00a0`),
-            div({ display: "flex", color: VERMILION_ON_PAPER }, HOME_STATEMENT_ACCENT),
-          ],
-        ),
-        div(
-          { display: "flex", marginTop: "12px", whiteSpace: "nowrap", fontWeight: 400, fontSize: "20px", lineHeight: 1.4, color: INK_SECONDARY },
-          HOME_TAGLINE,
+          [div({ display: "flex", color: INK }, HOME_STATEMENT), div({ display: "flex", color: INK_SECONDARY }, HOME_SUBHEAD)],
         ),
       ]),
     ]),
@@ -606,8 +598,8 @@ export const pageCardFor = (slug: string): PageCard | null => {
         card: {
           kind: "landing",
           eyebrow: "",
-          title: `${HOME_STATEMENT} ${HOME_STATEMENT_ACCENT}`,
-          subtitle: HOME_TAGLINE,
+          title: HOME_STATEMENT,
+          subtitle: HOME_SUBHEAD,
         },
       };
     case "learn":
