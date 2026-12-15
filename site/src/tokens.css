@@ -479,6 +479,8 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 tiger-legacy { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
 /* Its page sits in a slot the host removes whole on a restart; the slot draws no box of its own. */
 tiger-legacy > .page-slot { display: contents; }
+/* A figure host (src/figures) is a block, as the div.fig-host it replaces: a custom element is inline. */
+tiger-figure { display: block; }
 /* Main always fills the first screen below the header, mounted or not, loading or empty, so the
    footer never starts on screen and then leaves (100vh, not dvh: a phone's toolbar never moves it).
    +1px: the footer's rule overlaps main by 1px, and its top edge must start below the screen too. */
@@ -1622,6 +1624,8 @@ html[data-navigating="true"] .site-main { cursor: progress; }
   [data-requires-js] { display: none !important; }
   /* Copy needs the client: without it the buttons would do nothing. */
   .ui-copy { display: none; }
+  /* A bar with no title holds only the copy button: without it the bar would be an empty 32px strip. */
+  .ui-code-bar--untitled { display: none; }
   .ui-cmd { grid-template-columns: auto minmax(0, 1fr); }
   .ui-cmd-text { padding-right: var(--s3); }
   /* The tab row cannot switch panels: hide it and show every static panel, stacked, under its own title. */
