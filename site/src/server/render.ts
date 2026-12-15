@@ -49,9 +49,12 @@ export const fillHosts = (html: string, inputs: RenderInputs): string => {
  * path (RouteMeta.canonicalPath), never the raw request: a query the site does not know (an unknown
  * `?preset=`) is then never reflected into the page or its state.
  */
-export const renderAppHtml = async (url: string, inputs: RenderInputs = {}): Promise<string> => {
+export const renderAppHtml = (url: string, inputs: RenderInputs = {}): Promise<string> => renderRootHtml(SiteApp, url, inputs);
+
+/** The same for any routed root (tests pass a root whose view fails). */
+export const renderRootHtml = async (root: typeof SiteApp, url: string, inputs: RenderInputs = {}): Promise<string> => {
   const rendered = await Effect.runPromise(
-    HtmlServer.renderToHtml(SiteApp, Router.props(AppRoute), { budget: "2 seconds" }).pipe(Effect.provide(Router.static({ routes: AppRoute, url }))),
+    HtmlServer.renderToHtml(root, Router.props(AppRoute), { budget: "2 seconds" }).pipe(Effect.provide(Router.static({ routes: AppRoute, url }))),
   );
   if (rendered.failures.length > 0) {
     throw new RenderFailure(`[render] ${url} failed on the server: ${JSON.stringify(rendered.failures)}`);
