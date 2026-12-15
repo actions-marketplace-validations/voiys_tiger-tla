@@ -24,17 +24,28 @@ import { Command, Dom, Mount, Port, Runtime, Subscription, type Update } from "f
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 
-import { SHARE_LIMITS, SITE_TITLES, setPageTitle, type PageContext, type PageView, type ShareFlags, type SiteRoute } from "../../contracts.ts";
+import {
+  SHARE_LIMITS,
+  SITE_TITLES,
+  setPageTitle,
+  type PageContext,
+  type PageView,
+  type ShareFlags,
+  type ShareRecord,
+  type SiteRoute,
+} from "../../contracts.ts";
 import { announce } from "../../ui/behaviors.ts";
 import { button, checkbox, input as textInput } from "../../ui/components.ts";
 import { toFoldkit } from "../../ui/foldkit.ts";
 import { el, type Child, type UiElement } from "../../ui/tree.ts";
-import { START_EXAMPLES, START_GROUP, startExampleById } from "./examples.ts";
+import { START_EXAMPLES, START_GROUP, startExampleById, type StartExample } from "./examples.ts";
 import type { PresetCatalog } from "./legacy.ts";
 import { createShare, fetchShare, measureShare, readEmbeddedShare, readHashSource, shareOverLimit, type ShareFetch } from "./source.ts";
 import { resultCopy, resultStateOf, type ResultState } from "./states.ts";
 import { EDITOR_HINT_ID, Studio, type ResultSummary, type StudioEvent } from "./studio.ts";
 import {
+  WAIT_REASON_ID,
+  nameFromTitle,
   FIXED_DESCRIPTION,
   PG_ACTIONS,
   PG_INPUTS,
@@ -80,6 +91,8 @@ type RouteState = typeof RouteState.Type;
 const SourceState = Schema.Union([
   Schema.TaggedStruct("None", {}),
   Schema.TaggedStruct("Preset", { id: Schema.String, name: Schema.String, note: Schema.String }),
+  /** A synced preset named by the route before /presets.js is in: its name if the Edge's title gave it. */
+  Schema.TaggedStruct("Pending", { id: Schema.String, name: Schema.NullOr(Schema.String) }),
   Schema.TaggedStruct("Share", { id: Schema.String, title: Schema.String }),
   Schema.TaggedStruct("Link", {}),
 ]);
@@ -156,6 +169,10 @@ const Model = Schema.Struct({
   loadSeq: Schema.Number,
   edited: Schema.Boolean,
   notes: Schema.Array(Schema.String),
+  /** The heading's box held from the first frame for a sentence still on its way (see tree.ts HeadInput). */
+  headReserve: Schema.Literals(["none", "preset", "share"]),
+  /** Check was pressed before the editor was ready: it runs once the example is in. */
+  pendingCheck: Schema.Boolean,
   /** Start here examples: which of the two files is in the editor. */
   variant: Schema.Literals(["buggy", "fixed"]),
   tab: Schema.Literals(["tla", "cfg"]),
@@ -255,6 +272,57 @@ const START_PRESETS: ReadonlyArray<PresetInfo> = START_EXAMPLES.map((example) =>
   flags: DEFAULT_FLAGS,
 }));
 
+interface FirstHead {
+  readonly source: SourceState;
+  readonly notes: ReadonlyArray<string>;
+  readonly reserve: "none" | "preset" | "share";
+  readonly flags: Flags;
+}
+
+const startSource = (example: StartExample): SourceState => ({ _tag: "Preset", id: example.id, name: example.title, note: example.description });
+
+/**
+ * What the heading shows on the very first frame, before the editor and /presets.js are in: the five
+ * Start here examples, the default example, a legacy #spec= link and an embedded share are all known
+ * locally; a synced preset or a share fetched later get a reserved box instead (tree.ts HeadInput).
+ */
+const firstHead = (route: RouteState, hash: string, doc: Document): FirstHead => {
+  const fallback = START_EXAMPLES[0];
+  if (fallback === undefined) throw new Error("playground: no Start here example");
+  const plain = { notes: [], reserve: "none", flags: DEFAULT_FLAGS } as const;
+  const byId = (id: string): FirstHead => {
+    const start = startExampleById(id);
+    return start !== undefined
+      ? { ...plain, source: startSource(start) }
+      : { ...plain, source: { _tag: "Pending", id, name: nameFromTitle(doc.title, id) }, reserve: "preset" };
+  };
+  if (route._tag === "Shared") {
+    let record: ShareRecord | null = null;
+    try {
+      record = readEmbeddedShare(doc, route.id);
+    } catch (error) {
+      // A broken embedded payload is a server bug: LoadShare reads it again and shows the failure.
+      console.error("[tiger-tla] the embedded share could not be read:", error);
+    }
+    return record === null
+      ? { ...plain, source: { _tag: "None" }, reserve: "share" }
+      : { ...plain, source: { _tag: "Share", id: record.id, title: record.title }, flags: record.flags };
+  }
+  if (route.presetId !== null) return byId(route.presetId);
+  const parsed = readHashSource(hash);
+  switch (parsed._tag) {
+    case "Preset":
+      return byId(parsed.id);
+    case "Spec":
+      return { ...plain, source: { _tag: "Link" }, flags: parsed.spec.flags };
+    case "BadSpec":
+      // (not in COPY.md)
+      return { ...plain, source: startSource(fallback), notes: [`This shared link could not be read (${parsed.reason}). Showing the first example instead.`] };
+    case "None":
+      return { ...plain, source: startSource(fallback) };
+  }
+};
+
 const toRouteState = (route: SiteRoute): RouteState =>
   route._tag === "SharedPlayground"
     ? { _tag: "Shared", id: route.id }
@@ -279,6 +347,8 @@ const sourceLabel = (source: SourceState): string => {
       return "Untitled spec";
     case "Preset":
       return source.name;
+    case "Pending":
+      return source.name ?? source.id;
     case "Share":
       return source.title;
     case "Link":
@@ -724,12 +794,18 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
   });
 
   const startCheck = (model: Model, byReader: boolean): UpdateReturn => {
-    if (model.assets !== "ready" || model.wasm === "failed") return { model };
+    if (model.wasm === "failed" || model.assets === "failed") return { model };
+    // Pressed before the editor is in: kept, and run once the example's files are in the editor.
+    if (model.assets !== "ready") return { model: { ...model, pendingCheck: true, checkByReader: byReader } };
     return { model: { ...model, pickerOpen: false, checkByReader: byReader }, commands: [PrepareCheck()] };
   };
 
   /** Loads an example by id (the route already says so); unknown ids fall back to the default with a note. */
-  const loadPreset = (model: Model, id: string, opts: { readonly arrival: boolean; readonly notes?: ReadonlyArray<string> }): UpdateReturn => {
+  const loadPreset = (
+    model: Model,
+    id: string,
+    opts: { readonly arrival: boolean; readonly notes?: ReadonlyArray<string>; readonly variant?: "buggy" | "fixed" },
+  ): UpdateReturn => {
     const preset = findPresetInfo(model, id);
     const fallback = findPresetInfo(model, model.defaultPresetId);
     const target = preset ?? fallback;
@@ -742,14 +818,14 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
       source: { _tag: "Preset", id: target.id, name: target.name, note: target.note },
       load: { _tag: "Idle" },
       lastSharedId: null,
-      variant: "buggy",
+      variant: preset !== undefined ? (opts.variant ?? "buggy") : "buggy",
       flags: target.flags,
       notes: [...(opts.notes ?? []), ...extraNotes],
       pickerOpen: false,
     };
     // Arrival checks at once only when the checker was already loaded; otherwise the reader presses Check.
     const run = opts.arrival && warmAtMount();
-    return { model: next, commands: [ApplyPreset({ id: target.id, variant: "buggy", run }), SetTitle({ title: titleFor(next) })] };
+    return { model: next, commands: [ApplyPreset({ id: target.id, variant: next.variant, run }), SetTitle({ title: titleFor(next) })] };
   };
 
   /** Resolve what to show for a route once the assets are in. */
@@ -771,7 +847,7 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
       if (!isBoot && model.source._tag === "Preset" && model.source.id === route.presetId && !model.edited) {
         return { model: withRoute, commands: [SetTitle({ title: titleFor(withRoute) })] };
       }
-      return loadPreset(withRoute, route.presetId, { arrival: isBoot });
+      return loadPreset(withRoute, route.presetId, { arrival: isBoot, ...(isBoot ? { variant: keptVariant(model, route.presetId) } : {}) });
     }
     if (!isBoot && model.source._tag !== "None") {
       // Plain /playground after client navigation: keep whatever is in the editors.
@@ -782,7 +858,7 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
     const hash = readHashSource(window.location.hash);
     switch (hash._tag) {
       case "Preset":
-        return loadPreset(withRoute, hash.id, { arrival: true });
+        return loadPreset(withRoute, hash.id, { arrival: true, variant: keptVariant(model, hash.id) });
       case "Spec": {
         const next: Model = { ...cleared(withRoute), source: { _tag: "Link" }, flags: hash.spec.flags, notes: [] };
         return { model: next, commands: [ApplyDocs({ tla: hash.spec.tla, cfg: hash.spec.cfg, run: warmAtMount() }), SetTitle({ title: titleFor(next) })] };
@@ -794,9 +870,13 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
           notes: [`This shared link could not be read (${hash.reason}). Showing the first example instead.`],
         });
       case "None":
-        return loadPreset(withRoute, model.defaultPresetId, { arrival: true });
+        return loadPreset(withRoute, model.defaultPresetId, { arrival: true, variant: keptVariant(model, model.defaultPresetId) });
     }
   };
+
+  /** The variant the reader chose on the first frame (before the editor was in) for example `id`. */
+  const keptVariant = (model: Model, id: string): "buggy" | "fixed" =>
+    model.source._tag === "Preset" && model.source.id === id ? model.variant : "buggy";
 
   /** The editors hold share `id` (we just created it): adopt it as the source without refetching. */
   const ownShare = (model: Model, id: string, shareTitle: string): Model => ({
@@ -882,6 +962,8 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
       case PG_ACTIONS.variant: {
         if (arg !== "buggy" && arg !== "fixed") throw new Error(`playground: unknown variant ${arg}`);
         if (model.source._tag !== "Preset" || startExampleById(model.source.id) === undefined) return { model };
+        // Before the editor is in, the choice is kept and applied when the example loads (enterRoute).
+        if (model.assets !== "ready") return { model: { ...model, variant: arg } };
         const next: Model = { ...cleared(model), variant: arg, notes: [] };
         return { model: next, commands: [ApplyPreset({ id: model.source.id, variant: arg, run: false })] };
       }
@@ -955,11 +1037,14 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
         return { model: next, commands: said === null ? [] : [Announce({ text: said })] };
       },
       ChangedRoute: ({ route }) => {
-        if (model.assets !== "ready") return { model: { ...model, route } };
-        return enterRoute({ ...model, share: model.share.phase === "done" ? model.share : CLOSED_SHARE }, route, false);
+        // A press kept for the page the reader is leaving does not carry over; the reserved box goes too.
+        const moved: Model = { ...model, pendingCheck: false, headReserve: "none" };
+        if (model.assets !== "ready") return { model: { ...moved, route } };
+        return enterRoute({ ...moved, share: model.share.phase === "done" ? model.share : CLOSED_SHARE }, route, false);
       },
       GotStudioEvent: ({ event }) => onStudioEvent(model, event),
-      AppliedDocs: ({ run }) => (run ? startCheck(model, false) : { model }),
+      AppliedDocs: ({ run }) =>
+        run || model.pendingCheck ? startCheck({ ...model, pendingCheck: false }, model.pendingCheck && model.checkByReader) : { model },
       Clicked: ({ name, arg }) => onClick(model, name, arg),
       Typed: ({ name, value }) => {
         if (name === PG_INPUTS.pickerQuery) return { model: { ...model, pickerQuery: value } };
@@ -1011,7 +1096,7 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
       },
       FailedCreateShare: ({ message: reason }) => ({ model: { ...model, share: { ...model.share, phase: "failed", error: reason } } }),
       CopiedLink: ({ ok }) => ({ model: { ...model, share: { ...model.share, copy: ok ? "copied" : "failed" } } }),
-      LoadedShare: ({ seq, id, title, spec, cfg, flags, presetId }) => {
+      LoadedShare: ({ seq, id, title, spec, cfg, flags }) => {
         if (!isCurrentLoad(model, seq, id)) return { model };
         const next: Model = {
           ...cleared(model),
@@ -1019,8 +1104,8 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
           load: { _tag: "Idle" },
           lastSharedId: null,
           flags,
-          // (not in COPY.md)
-          notes: presetId === null ? [] : [`Shared from the “${findPresetInfo(model, presetId)?.name ?? presetId}” example.`],
+          // The heading already showed this share on the first frame: nothing may be added under it now.
+          notes: [],
         };
         return { model: next, commands: [ApplyDocs({ tla: spec, cfg, run: warmAtMount() }), SetTitle({ title: titleFor(next) })] };
       },
@@ -1082,8 +1167,7 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
 
   const init = (): UpdateReturn => {
     const route = toRouteState(ctx.route);
-    // A Start here example is local: its heading shows before the editor has loaded.
-    const start = route._tag === "Playground" && route.presetId !== null ? startExampleById(route.presetId) : undefined;
+    const first = firstHead(route, window.location.hash, document);
     return {
       model: {
         assets: "loading",
@@ -1094,14 +1178,16 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
         groups: [],
         defaultPresetId: "",
         route,
-        source: start === undefined ? { _tag: "None" } : { _tag: "Preset", id: start.id, name: start.title, note: start.description },
+        source: first.source,
         load: route._tag === "Shared" ? { _tag: "LoadingShare", id: route.id } : { _tag: "Idle" },
         loadSeq: 0,
         edited: false,
-        notes: [],
+        notes: [...first.notes],
+        headReserve: first.reserve,
+        pendingCheck: false,
         variant: "buggy",
         tab: "tla",
-        flags: DEFAULT_FLAGS,
+        flags: first.flags,
         optionsOpen: false,
         checkPhase: "idle",
         checkSeq: 0,
@@ -1149,11 +1235,18 @@ interface Mounts {
 
 const headInputFor = (model: Model): HeadInput => {
   const notes: Array<string> = [...model.notes];
-  const base = { edited: model.edited, notes };
+  const base = {
+    edited: model.edited,
+    notes,
+    waiting: model.assets === "loading",
+    ...(model.headReserve === "none" ? {} : { reserve: model.headReserve }),
+  };
   switch (model.load._tag) {
     case "LoadingShare":
-      // (not in COPY.md)
-      return { ...base, title: null, description: `Loading the shared spec ${model.load.id}.`, variant: null };
+      // The Edge embedded this share: its heading is final from the first frame.
+      if (model.source._tag === "Share" && model.source.id === model.load.id) break;
+      // (not in COPY.md) Replaced in place by the share's title and sentence.
+      return { ...base, title: "Shared spec", description: `Loading the shared spec ${model.load.id}.`, variant: null };
     case "MissingShare":
       // (not in COPY.md)
       return { ...base, title: "No such shared spec", description: `There is no shared spec called ${model.load.id}. Check the link, or pick an example.`, variant: null };
@@ -1171,6 +1264,9 @@ const headInputFor = (model: Model): HeadInput => {
       }
       return { ...base, title: model.source.name, description: model.source.note, variant: null };
     }
+    case "Pending":
+      // (not in COPY.md) Only when the Edge's title did not name the preset (a legacy #preset= link).
+      return { ...base, title: model.source.name ?? "Loading the example", description: null, variant: null };
     case "Share":
       // (not in COPY.md)
       return { ...base, title: model.source.title, description: "Opened from a shared link. Your edits stay in this tab until you press Share.", variant: null };
@@ -1216,8 +1312,10 @@ const toolbarTree = (model: Model, headTitle: string | null): UiElement => {
           class: "ui-btn ui-btn--solid pg-check",
           type: "button",
           "aria-keyshortcuts": "Control+Enter Meta+Enter",
-          // A checker that failed to load cannot check: the result pane says why.
-          ...(ready && model.wasm !== "failed" ? {} : { "aria-disabled": "true" }),
+          // A checker that failed to load cannot check: the result pane says why. While the editor loads
+          // the button is inert too, says why, and a press is kept (startCheck).
+          ...(model.wasm === "failed" || model.assets === "failed" ? { "aria-disabled": "true" } : {}),
+          ...(model.assets === "loading" && model.wasm !== "failed" ? { "aria-disabled": "true", "aria-describedby": WAIT_REASON_ID } : {}),
           on: { click: [PG_ACTIONS.check, ""] },
         },
         ["Check"],
@@ -1290,20 +1388,24 @@ const editorTree = (model: Model): UiElement => {
       [text, diag === null ? null : el("span", { class: "pg-diag" }, [diag])],
     );
   };
+  // One block that keeps its own height: beside a long result it stays in view (sticky in its pane)
+  // instead of stretching into an empty editor.
   return el("section", { class: "pg-pane pg-editor", "aria-label": "Editor" }, [
-    el("div", { class: "ui-tablist pg-tabs", role: "tablist", "aria-label": "Files" }, [tab("tla", "Spec", model.diagTla), tab("cfg", "Config", model.diagCfg)]),
-    el("div", {
-      class: "pg-editor-host",
-      id: "pg-editor-panel",
-      role: "tabpanel",
-      "aria-labelledby": `pg-tab-${model.tab}`,
-      "data-tab": model.tab,
-      "data-mount": PG_MOUNTS.editor,
-      key: "pg-editor-host",
-    }),
-    model.widgetError === "" ? null : el("p", { class: "ui-small pg-widget-error", role: "status" }, [model.widgetError]),
-    // (not in COPY.md) The editor keeps Tab for indenting.
-    el("p", { class: "ui-small pg-editor-hint", id: EDITOR_HINT_ID }, ["In the editor, Tab indents. Press Escape, then Tab, to move on."]),
+    el("div", { class: "pg-editor-body" }, [
+      el("div", { class: "ui-tablist pg-tabs", role: "tablist", "aria-label": "Files" }, [tab("tla", "Spec", model.diagTla), tab("cfg", "Config", model.diagCfg)]),
+      el("div", {
+        class: "pg-editor-host",
+        id: "pg-editor-panel",
+        role: "tabpanel",
+        "aria-labelledby": `pg-tab-${model.tab}`,
+        "data-tab": model.tab,
+        "data-mount": PG_MOUNTS.editor,
+        key: "pg-editor-host",
+      }),
+      // (not in COPY.md) The editor keeps Tab for indenting.
+      el("p", { class: "ui-small pg-editor-hint", id: EDITOR_HINT_ID }, ["In the editor, Tab indents. Press Escape, then Tab, to move on."]),
+      model.widgetError === "" ? null : el("p", { class: "ui-small pg-widget-error", role: "status" }, [model.widgetError]),
+    ]),
   ]);
 };
 

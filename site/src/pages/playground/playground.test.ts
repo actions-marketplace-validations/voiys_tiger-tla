@@ -323,3 +323,30 @@ describe("the example's figure in the trace", () => {
     expect(elements(unparsed, "div").some((node) => node.attrs["data-mount"] !== undefined)).toBe(false);
   });
 });
+
+describe("the first frame holds the heading's box", () => {
+  test("a synced preset's name comes from the Edge's title, never from the router's id title", async () => {
+    const { nameFromTitle } = await import("./tree.ts");
+    const { SITE_TITLES } = await import("../../contracts.ts");
+    expect(nameFromTitle(SITE_TITLES.preset("Two buyers, one last ticket"), "last-ticket")).toBe("Two buyers, one last ticket");
+    expect(nameFromTitle(SITE_TITLES.preset("last-ticket"), "last-ticket")).toBeNull();
+    expect(nameFromTitle(SITE_TITLES.playground, "last-ticket")).toBeNull();
+  });
+
+  test("a reserved sentence renders its box before the text arrives; waiting makes the variant button inert and say why", async () => {
+    const { WAIT_REASON, WAIT_REASON_ID } = await import("./tree.ts");
+    const pending = headTree({ title: "Two buyers, one last ticket", description: null, variant: null, edited: false, notes: [], reserve: "preset", waiting: true });
+    const desc = elements(pending, "p").find((node) => (node.attrs.class ?? "").includes("pg-desc"));
+    expect(desc?.attrs.class).toContain("pg-desc--reserve-preset");
+    const landed = headTree({ title: "Two buyers, one last ticket", description: "Both buyers see 1 ticket left.", variant: null, edited: false, notes: [], reserve: "preset" });
+    expect(elements(landed, "p").find((node) => (node.attrs.class ?? "").includes("pg-desc"))?.attrs.class).toContain("pg-desc--reserve-preset");
+    const start = headTree({ title: "One item, two buyers", description: "One item left.", variant: "buggy", edited: false, notes: [], waiting: true });
+    const button = elements(start, "button")[0];
+    expect(button?.attrs["aria-disabled"]).toBe("true");
+    expect(button?.attrs["aria-describedby"]).toBe(WAIT_REASON_ID);
+    expect(elements(start, "p").find((node) => node.attrs.id === WAIT_REASON_ID) !== undefined).toBe(true);
+    expect(textOf(start)).toContain(WAIT_REASON);
+    const ready = headTree({ title: "One item, two buyers", description: "One item left.", variant: "buggy", edited: false, notes: [] });
+    expect(elements(ready, "button")[0]?.attrs["aria-disabled"]).toBeUndefined();
+  });
+});

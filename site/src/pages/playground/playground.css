@@ -40,6 +40,14 @@
 .pg-head > .pg-variant { margin-top: var(--s3); }
 .pg-head > .pg-note { margin-top: var(--s2); }
 .pg-edited { color: var(--muted); font-weight: 400; }
+/* A sentence still on its way (a synced preset's, a fetched share's) keeps its box from the first frame,
+   and after it lands, so nothing under the heading moves. Lines of 24px: the longest synced note fits. */
+.pg-desc--reserve-preset { min-height: 48px; }
+.pg-desc--reserve-share { min-height: 24px; }
+@media (max-width: 639px) {
+  .pg-desc--reserve-preset { min-height: 96px; }
+  .pg-desc--reserve-share { min-height: 48px; }
+}
 .pg-head-cell > .ui-btn { justify-self: start; }
 
 /* --- toolbar (48px) --------------------------------------------------------------------------- */
@@ -122,7 +130,8 @@
 
 /* --- editor ----------------------------------------------------------------------------------- */
 
-.pg-editor { display: flex; flex-direction: column; }
+.pg-editor { min-width: 0; }
+.pg-editor-body { display: flex; flex-direction: column; background: var(--paper); }
 .pg-tabs { padding-inline: var(--s2); }
 .pg-diag {
   margin-left: var(--s2);
@@ -141,8 +150,10 @@
 }
 .pg-widget-error { color: var(--ink); }
 @media (min-width: 1024px) {
-  /* Beside the result, the editor fills the row (the result pane may be taller). */
-  .pg-editor-host { flex: 1 0 auto; }
+  /* Beside a long result (a trace, a figure) the editor keeps its height and stays in view while the
+     reader steps through the trace below; the pane's ground shows under it. The header is not sticky,
+     so nothing covers it. */
+  .pg-editor-body { position: sticky; top: 0; }
 }
 
 /* --- result ----------------------------------------------------------------------------------- */

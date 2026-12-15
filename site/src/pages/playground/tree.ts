@@ -8,6 +8,7 @@
  * DOM-free and CSS-free: the Worker imports `playgroundTree` from here.
  */
 import { cell, codeBlock, srOnly, tag } from "../../ui/components.ts";
+import { SITE_TITLES } from "../../contracts.ts";
 import { cx, el, trusted, type UiElement } from "../../ui/tree.ts";
 import { fileNames, type StartExample } from "./examples.ts";
 import { formatCount, resultCopy, stepsOf, type ResultState } from "./states.ts";
@@ -62,7 +63,30 @@ export interface HeadInput {
   readonly variant: "buggy" | "fixed" | null;
   readonly edited: boolean;
   readonly notes: ReadonlyArray<string>;
+  /**
+   * What is still on its way when the page first paints: a synced preset's sentence (from /presets.js)
+   * or a share's. Its box is held from the first frame (and kept), so its arrival moves nothing below.
+   */
+  readonly reserve?: "preset" | "share";
+  /** The editor is not ready yet: the variant button is inert and says why (a press is kept, not lost). */
+  readonly waiting?: boolean;
 }
+
+/**
+ * A synced preset's name from the Edge's `<title>` (`SITE_TITLES.preset(name)`, the contract both sides
+ * build titles with). Only a cold load has it: after a client navigation the router's title names the id.
+ */
+export const nameFromTitle = (title: string, id: string): string | null => {
+  const suffix = SITE_TITLES.preset("");
+  if (!title.endsWith(suffix)) return null;
+  const name = title.slice(0, title.length - suffix.length).trim();
+  return name === "" || name === id ? null : name;
+};
+
+/** id of the visually hidden line that says why the controls are inert while the editor loads. */
+export const WAIT_REASON_ID = "pg-wait-reason";
+/** (not in COPY.md) */
+export const WAIT_REASON = "The editor is still loading. A press now takes effect when it is ready.";
 
 /** (not in COPY.md) Shown under a Start here example once its fixed version is loaded. */
 export const FIXED_DESCRIPTION = "This is the fixed version. Press Check to run the same rule again.";
@@ -83,7 +107,9 @@ export const headTree = (input: HeadInput): UiElement =>
           // (not in COPY.md)
           input.edited ? el("span", { class: "pg-edited" }, [" · edited"]) : null,
         ]),
-    input.description === null ? null : el("p", { class: "pg-desc" }, [input.description]),
+    input.description === null && input.reserve === undefined
+      ? null
+      : el("p", { class: cx("pg-desc", input.reserve !== undefined && `pg-desc--reserve-${input.reserve}`) }, [input.description ?? ""]),
     input.variant === null
       ? null
       : el(
@@ -92,11 +118,13 @@ export const headTree = (input: HeadInput): UiElement =>
             class: "ui-btn ui-btn--line pg-variant",
             type: "button",
             "data-variant": input.variant,
+            ...(input.waiting === true ? { "aria-disabled": "true", "aria-describedby": WAIT_REASON_ID } : {}),
             on: { click: [PG_ACTIONS.variant, input.variant === "buggy" ? "fixed" : "buggy"] },
           },
           [VARIANT_LABELS[input.variant]],
         ),
     ...input.notes.map((note) => el("p", { class: "ui-small pg-note" }, [note])),
+    input.waiting === true ? srOnly([WAIT_REASON], "p", { id: WAIT_REASON_ID }) : null,
   ]);
 
 // ---------------------------------------------------------------------------------------------

@@ -124,6 +124,8 @@
 /* "Select a next state to walk from Init" promises the asset's own walk readout, which the page does not show. */
 .pg-graph-host .viz-cue { display: none; }
 .pg-graph-host .viz-sym { border-radius: 0; }
+/* The small states-per-level histogram it pins over a large graph has no words: an unlabeled ink block. */
+.pg-graph-host .viz-readout .viz-wave.is-compact { display: none; }
 .pg-graph-host .viz-wave-bar { background: var(--rule); }
 .pg-graph-host :is(.viz-wave-bar.is-mark, .viz-wave-bar.is-current) { background: var(--ink); }
 
