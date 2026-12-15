@@ -20,7 +20,7 @@ import { Schema } from "effect";
 import { kitFor } from "../../components/ui/kit.ts";
 import { AppRoute } from "../../routes.ts";
 import { Announce } from "../../status/Announce.ts";
-import { ClearResult, CopyShareLink, CreateShare, GoStep, GotoLine, MarkFix, PeekChecker, ReadLink, ResultHeading, ResultPane, RetryShare, RunCheck, SetPlaying, WatchChecker, refocusExample, revealResult } from "./commands.ts";
+import { AwaitNavigationFocus, ClearResult, CopyShareLink, CreateShare, GoStep, GotoLine, MarkFix, PeekChecker, ReadLink, ResultHeading, ResultPane, RetryShare, RunCheck, SetPlaying, WatchChecker, refocusExample, revealResult } from "./commands.ts";
 import { EMPTY_SPEC } from "./commands.ts";
 import { badLinkNote, widgetFailure } from "./copy.ts";
 import { isStartExampleId, startExampleById } from "./examples.ts";
@@ -199,7 +199,7 @@ export const PlaygroundPageNoDeps = Html.component({
     ChangedRoute: ($, { route: next }) => {
       const route = playgroundRoute(next);
       // A pick navigated here: the App put focus on main, it goes back to the example button.
-      const refocus = $.model.refocusExample ? [refocusExample()] : [];
+      const refocus = $.model.refocusExample ? [AwaitNavigationFocus.make()] : [];
       const model: Model = { ...$.model, refocusExample: false };
       const data = dataOf($.queries);
       if (route._tag === "SharedPlayground") {
@@ -403,6 +403,7 @@ export const PlaygroundPageNoDeps = Html.component({
     FailedCreateShare: ($, { message }) => $.evolve({ share: { ...$.model.share, phase: "failed", error: message } }),
     ClickedCopyLink: ($) => ($.model.share.url === "" ? $.model : $.run(CopyShareLink.make({ url: $.model.share.url }))),
     CopiedLink: ($, { ok }) => $.evolve({ share: { ...$.model.share, copy: ok ? "copied" : "failed" } }),
+    SettledNavigationFocus: ($) => $.set($.model).run(refocusExample()),
     ClickedRetryShare: ($) => ($.model.source._tag === "Share" ? $.set($.model).run(RetryShare.make({ id: $.model.source.id })) : $.model),
     ChangedWidth: ($, { wide }) => $.evolve({ wide }),
   },

@@ -10,6 +10,7 @@ import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 
+import { SHELL_IDS } from "../../layout.ts";
 import { Clipboard } from "../../ui/Clipboard.ts";
 import { SHARE } from "./copy.ts";
 import { EditorFile, FlagsSchema, Variant } from "./model.ts";
@@ -136,8 +137,23 @@ export const ReadLink = Command.make("ReadLink", {}, () =>
 export const ResultPane = Html.ref("pg-result", "section");
 export const ExampleButton = Html.ref("pg-example-btn", "button");
 
-/** After a pick navigated (the App puts focus on main): focus goes back to the example button. */
+/** Focus back on the example button (after a pick navigated: see `AwaitNavigationFocus`). */
 export const refocusExample = () => HtmlCommand.focus(ExampleButton, () => Component.noop, { preventScroll: true });
+
+/**
+ * After a pick navigated. Once a route has changed the App puts focus on main (App.ts `SettleNavigation`),
+ * after this page has drawn the new example; this waits for that move (or 400 ms, when the App leaves focus
+ * where it is) and says so, so the page puts focus back on the example button the reader picked from.
+ */
+export const AwaitNavigationFocus = Command.make("AwaitNavigationFocus", {}, () =>
+  Effect.callback<void>((resume) => {
+    const main = document.getElementById(SHELL_IDS.main);
+    if (main === null) throw new Error(`[playground] no #${SHELL_IDS.main} to watch after a pick`);
+    const moved = () => resume(Effect.void);
+    main.addEventListener("focus", moved, { once: true });
+    return Effect.sync(() => main.removeEventListener("focus", moved));
+  }).pipe(Effect.timeoutOption("400 millis"), Effect.as(Msg.SettledNavigationFocus())),
+);
 
 /** Asks for a share again after it failed to load (its query is watched, so it refetches at once). */
 export const RetryShare = Command.make("RetryShare", { args: { id: Schema.String } }, ({ id }) => GetShare.invalidate({ id }).pipe(Effect.as(Component.noop)));

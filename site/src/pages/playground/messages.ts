@@ -73,6 +73,8 @@ export const PlaygroundMessage = UiSchema.TaggedEnum({
   ClickedCopyLink: {},
   CopiedLink: { ok: Schema.Boolean },
   ClickedRetryShare: {},
+  /** After a pick navigated: the App has settled focus (on main), so the page can put it back. */
+  SettledNavigationFocus: {},
   // Layout
   ChangedWidth: { wide: Schema.Boolean },
 });

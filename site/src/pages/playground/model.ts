@@ -209,6 +209,17 @@ export const arrivalOf = (route: PlaygroundRoute): Arrival => {
 
 export const sourceOfRoute = (route: PlaygroundRoute): Source => arrivalOf(route).source;
 
+/**
+ * The URL the Worker renders a playground request at: its canonical path (which never carries a spec, so
+ * a spec link is not a page of its own), plus the `spec` the request carried, so a cold load of a spec
+ * link is served with that spec (and nothing moves when the app takes over). Other paths are unchanged.
+ */
+export const playgroundRenderPath = (canonicalPath: string, search: string): string => {
+  const spec = new URLSearchParams(search).get("spec");
+  if (spec === null || new URL(canonicalPath, "http://x").pathname !== "/playground") return canonicalPath;
+  return `${canonicalPath}${canonicalPath.includes("?") ? "&" : "?"}${new URLSearchParams({ spec }).toString()}`;
+};
+
 export const initialModel = (route: PlaygroundRoute): Model => ({
   source: sourceOfRoute(route),
   docs: null,

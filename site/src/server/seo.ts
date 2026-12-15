@@ -39,6 +39,7 @@ import { LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
 import { START_EXAMPLES, startExampleById, type StartExample } from "../pages/playground/examples.ts";
 import { SHARE_DESCRIPTION } from "../pages/playground/copy.ts";
 import { staticExampleOf, type StaticExample } from "../pages/playground/examples.ts";
+import { playgroundRenderPath } from "../pages/playground/model.ts";
 import { plainText } from "../markdown/plainText.ts";
 import { Layer } from "effect";
 import { presetSourceForWorker, shareSourceFromKv } from "./dataSources.ts";
@@ -243,7 +244,7 @@ export const resolveRouteMeta: ResolveRouteMeta = async (edge, route) => {
   const meta = await resolveMetaFields(edge, route);
   // The reader's chosen theme (the toggle's cookie): the page is rendered in it, `<html data-theme>` too.
   const theme = themeFromCookie(edge.request.headers.get("cookie"));
-  return { ...meta, ...(theme === null ? {} : { theme }), semanticFallbackHtml: await renderAppHtml(meta.canonicalPath, Layer.mergeAll(shareSourceFromKv(edge.env), presetSourceForWorker(edge.env, edge.request.url), SiteOrigin.at(edge.origin), ChosenTheme.at(theme))) };
+  return { ...meta, ...(theme === null ? {} : { theme }), semanticFallbackHtml: await renderAppHtml(playgroundRenderPath(meta.canonicalPath, edge.url.search), Layer.mergeAll(shareSourceFromKv(edge.env), presetSourceForWorker(edge.env, edge.request.url), SiteOrigin.at(edge.origin), ChosenTheme.at(theme))) };
 };
 
 const resolveMetaFields = async (edge: Parameters<ResolveRouteMeta>[0], route: Parameters<ResolveRouteMeta>[1]): Promise<MetaFields> => {

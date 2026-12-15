@@ -12,7 +12,7 @@ import { Story } from "effect/ui/testing";
 import { SPECS } from "../../figures/specs.gen.ts";
 import { AppRoute } from "../../routes.ts";
 import { Announce } from "../../status/Announce.ts";
-import { ClearResult, CopyShareLink, CreateShare, GoStep, GotoLine, MarkFix, PeekChecker, ReadLink, RunCheck, SetPlaying, WatchChecker } from "./commands.ts";
+import { AwaitNavigationFocus, ClearResult, CopyShareLink, CreateShare, GoStep, GotoLine, MarkFix, PeekChecker, ReadLink, RunCheck, SetPlaying, WatchChecker } from "./commands.ts";
 import { DEFAULT_START_ID } from "./model.ts";
 import { Summary } from "./model.ts";
 import { PlaygroundMessage as Msg } from "./messages.ts";
@@ -617,8 +617,12 @@ describe("PlaygroundPage: the picker", () => {
     expect(s.model.refocusExample).toBe(true);
     silence(s, [N.RouterPush]);
     s.props({ route: AppRoute.Playground({ search: { preset: "retry" } }) });
-    expect(names(s)).toEqual([N.ClearResult, N.Focus]);
+    // The App moves focus to main after a navigation: the page waits for that, then puts it back.
+    expect(names(s)).toEqual([N.ClearResult, "AwaitNavigationFocus"]);
     expect(s.model).toMatchObject({ refocusExample: false, source: { _tag: "Start", id: "retry" } });
+    silenceOne(s, N.ClearResult);
+    s.resolve(AwaitNavigationFocus, Msg.SettledNavigationFocus());
+    expect(names(s)).toEqual([N.Focus]);
   });
 
   test("a route change nobody picked moves no focus", () => {

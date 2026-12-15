@@ -11,7 +11,9 @@ import { parsePresetCatalog } from "../../content/agent/presets.ts";
 import { playgroundMarkdown } from "../../content/agent/pages.ts";
 import { SITE_TITLES } from "../../contracts.ts";
 import { START_EXAMPLES, isStartExampleId, ruleOf, startExampleById, startExampleHref, type StartExampleId } from "./examples.ts";
-import { nameFromTitle } from "./model.ts";
+import { nameFromTitle, playgroundRenderPath } from "./model.ts";
+import { encodeLegacySpec } from "./source.ts";
+import { NO_SHARES_OR_PRESETS, renderAppHtml } from "../../server/render.ts";
 import { SAMPLE_STATES, parseErrorOf, plainOf, resultCopy, resultStateOf, type ResultInput, type ResultState } from "./states.ts";
 import { graphSummary, stepAnnouncement } from "./trace.ts";
 
@@ -214,5 +216,21 @@ describe("the /playground.md mirror", () => {
     const catalog = parsePresetCatalog(await Bun.file(new URL("../../../public/presets.js", import.meta.url)).text());
     const golden = await Bun.file(new URL("./playground.golden.md", import.meta.url)).text();
     expect(playgroundMarkdown("https://tiger-tla.dev", catalog)).toBe(golden);
+  });
+});
+
+describe("a spec link on the server", () => {
+  test("the Worker renders /playground at its canonical path plus the spec the request carried", () => {
+    expect(playgroundRenderPath("/playground", "?spec=abc_-")).toBe("/playground?spec=abc_-");
+    expect(playgroundRenderPath("/playground?preset=lease", "?preset=lease&spec=abc")).toBe("/playground?preset=lease&spec=abc");
+    expect(playgroundRenderPath("/playground", "?preset=nope")).toBe("/playground");
+    expect(playgroundRenderPath("/docs", "?spec=abc")).toBe("/docs");
+  });
+
+  test("and serves the spec it carries, its files in the editor's box", async () => {
+    const spec = encodeLegacySpec({ tla: "---- MODULE Linked ----\nVARIABLE x\n====\n", cfg: "INIT Init\n", flags: { deadlock: false, symbolic: false, symmetry: false } });
+    const html = await renderAppHtml(playgroundRenderPath("/playground", `?spec=${spec}`), NO_SHARES_OR_PRESETS);
+    expect(html).toContain("Linked.tla");
+    expect(html).not.toContain("Oversell.tla");
   });
 });
