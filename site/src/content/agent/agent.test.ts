@@ -230,21 +230,22 @@ describe("Edge meta", () => {
     expect(meta.jsonLd["@type"]).toBe("SoftwareApplication");
     // The headline claim and a link to the receipts; the numbers stay on the benchmarks article.
     // The home page's own tree: its h1 is the headline with the subhead as its muted second line.
-    expect(meta.semanticFallbackHtml).toContain(`id="home-title">${CLAIMS.headline} <span class="ui-heading-second">${CLAIMS.subhead}</span></h1>`);
+    expect(meta.semanticFallbackHtml).toContain(
+      `id="home-title">${CLAIMS.headline.replace("TLA+", '<span class="ui-tlaplus">TLA<sup>+</sup></span>')} <span class="ui-heading-second">${CLAIMS.subhead}</span></h1>`,
+    );
     expect(meta.semanticFallbackHtml).toContain('href="/docs/explanation/benchmarks"');
-    // The head carries no benchmark numeral; the page carries the bar values only as visually hidden
-    // text inside its bar table (COPY.md "The benchmark"), which a reader never sees.
+    // Neither the head nor the page carries a benchmark numeral, visually hidden text included
+    // (POLISH.md, package H item 8: the chart is described as drawn).
     const head = `${meta.title} ${meta.description}`;
-    // Drawings are SVG coordinates, not claims: only the text a reader can see counts.
-    const visible = meta.semanticFallbackHtml.replace(/<svg\b[\s\S]*?<\/svg>/g, "").replace(/<span class="sr-only">[^<]*<\/span>/g, "");
-    for (const text of [head, visible]) {
+    // Drawings are SVG coordinates, not claims.
+    const page = meta.semanticFallbackHtml.replace(/<svg\b[\s\S]*?<\/svg>/g, "");
+    for (const text of [head, page]) {
       expect(text).not.toContain(fmt.arenaDate());
       expect(text).not.toContain(fmt.arenaCpu("ttla"));
       expect(text).not.toContain(FACTS.arena.runDate);
       expect(text).not.toContain("27.5");
       expect(text).not.toMatch(/#1\b|ranked|telemetry|zero network/i);
     }
-    expect(meta.semanticFallbackHtml).toContain(`<span class="sr-only">${fmt.arenaCpu("ttla")}</span>`);
   });
 
   test("downloads meta: canonical, markdown alternate, WebPage + breadcrumb, and the page's own tree as the no-JS HTML", async () => {
@@ -264,7 +265,7 @@ describe("Edge meta", () => {
     expect(fallback).toContain('<header class="site-header">');
     expect(fallback).toContain('<footer class="site-footer">');
     expect(fallback).toContain('aria-current="page"');
-    expect(fallback).toContain(">Downloads.</h1>");
+    expect(fallback).toContain(">Downloads</h1>");
     for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect(fallback).toContain(command.replace(/&/g, "&amp;"));
     // The Worker's page selects the neutral tab.
     expect(fallback).toMatch(/<button class="ui-tab" id="install-method-tab-shell"[^>]* aria-selected="true"/);
@@ -424,7 +425,9 @@ describe("OG text hygiene", () => {
     for (const slug of ["home", "learn", "docs", "playground", "downloads", "learn-01-states", "docs-reference-cli"]) {
       const page = pageCardFor(slug);
       if (page === null) throw new Error(`expected a ${slug} card`);
-      expect(page.card.eyebrow.length).toBeGreaterThan(0);
+      // The home card has no section label: its title is the headline, and a label would repeat it.
+      if (slug === "home") expect(page.card.eyebrow).toBe("");
+      else expect(page.card.eyebrow.length).toBeGreaterThan(0);
       expect(page.card.badge).toBeUndefined();
       expect(page.card.stats).toBeUndefined();
       // "Fastest" is the headline claim (COPY.md v4); a rank or a benchmark number is not.
@@ -440,10 +443,10 @@ describe("OG text hygiene", () => {
       expect(json).toContain('"borderBottom":"1px solid #171612"');
     }
 
-    // Home: the wordmark, the hero's label, the headline and its muted second line. Nothing else.
+    // Home: the wordmark, the headline and its muted second line. Nothing else.
     const home = pageCardFor("home");
     if (home === null) throw new Error("expected home card");
-    expect(textsOf(buildOgElement(home.card))).toEqual(["tiger-tla", "TLA+ MODEL CHECKER", CLAIMS.headline, CLAIMS.subhead]);
+    expect(textsOf(buildOgElement(home.card))).toEqual(["tiger-tla", CLAIMS.headline, CLAIMS.subhead]);
 
     // Section cards: the page's own H1 and lead (clamped).
     const words = (slug: string): ReadonlyArray<string> => {

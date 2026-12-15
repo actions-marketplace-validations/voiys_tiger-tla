@@ -61,7 +61,7 @@ export const AGENT_CALLOUT =
 const chapterList = (origin: string): string =>
   LEARN_CHAPTER_SLUGS.map((slug, index) => {
     const chapter = findChapter(slug);
-    const detail = chapter === undefined ? "" : ` — ${chapter.subtitle} (~${chapter.estimatedMinutes} min)`;
+    const detail = chapter === undefined ? "" : `: ${chapter.subtitle} (about ${chapter.estimatedMinutes} min)`;
     return `${index + 1}. [${chapterTitle(slug)}](${origin}/learn/${slug}.md)${detail}`;
   }).join("\n");
 
@@ -100,7 +100,7 @@ export const chapterMarkdown = (origin: string, slug: string): string => {
   const fixed = chapter.fixedSpec.lines.map((line) => line.tla).join("\n");
   const english = chapter.starterSpec.lines.filter((line) => line.en.trim() !== "").map((line) => `| ${line.line} | \`${cell(line.tla.trim() || " ")}\` | ${cell(line.en)} |`);
   return [
-    `*Chapter ${chapter.index} of ${LEARN_CHAPTER_SLUGS.length} · ~${chapter.estimatedMinutes} min · ${chapter.subtitle}*`,
+    `*Chapter ${chapter.index} of ${LEARN_CHAPTER_SLUGS.length} · about ${chapter.estimatedMinutes} min · ${chapter.subtitle}*`,
     "",
     chapter.directAnswerLead,
     "",
@@ -196,7 +196,7 @@ export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): stri
     "",
     ...START_EXAMPLES.map((example) => `- [${cell(example.title)}](${origin}/playground?preset=${example.id}): ${example.description}`),
     "",
-    `## All ${catalog.presets.length} presets`,
+    `## All ${catalog.presets.length} examples`,
     "",
     ...catalog.groups.flatMap((group) => {
       const presets = catalog.presets.filter((preset) => preset.group === group.id);
@@ -204,7 +204,7 @@ export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): stri
       return [
         `### ${group.label}`,
         "",
-        "| Preset | Flags | What it shows |",
+        "| Example | Flags | What it shows |",
         "|---|---|---|",
         ...presets.map((preset) => {
           const flags = [preset.deadlock ? "deadlock check" : "", preset.symbolic ? "symbolic" : "", preset.symmetry ? "symmetry" : ""].filter((flag) => flag !== "").join(", ");

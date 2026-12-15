@@ -11,11 +11,14 @@
  *   the tab row is hidden and every panel shows under its title, so every method is listed.
  * - `selected`: the Worker's page and any render that does not know the visitor use NEUTRAL_INSTALL_TAB
  *   (Shell); the client passes the visitor's tab (installChoice.ts) at its first render.
+ * - Each panel ends with its next step (POLISH H11): "Then run the example:", the command that runs
+ *   Oversell.tla for that channel, and the two files. The library and agent tabs install no command, so
+ *   they show only their own note (copy.ts `nextStepCommand`).
  */
 import { fmt, type Channel, type ChannelId } from "../../facts.ts";
 import { code, commandRow, link, small, tabs } from "../../ui/components.ts";
 import { el, type Child, type UiElement } from "../../ui/tree.ts";
-import { INSTALL_TABS, type Inline, type Rich } from "./copy.ts";
+import { INSTALL_TABS, nextStepCommand, promptOf, type Inline, type Rich } from "./copy.ts";
 
 /** The tab the static HTML selects: no visitor is known there. */
 export const NEUTRAL_INSTALL_TAB: ChannelId = "shell";
@@ -56,11 +59,23 @@ export const noteNodes = (note: string): ReadonlyArray<Child> => {
 export const notePlain = (note: string): string =>
   note.replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1");
 
-const panel = (channel: Channel & { readonly tab: { readonly note?: string } }): ReadonlyArray<Child> => [
-  // A tab is the quick start: the channel's first command. Its row on /downloads lists every command.
-  ...channel.commands.slice(0, 1).map((command) => commandRow({ command })),
-  channel.tab.note === undefined ? null : small(noteNodes(channel.tab.note)),
-];
+/** The step after installing: run the example, and the two files it needs. */
+const nextStep = (command: string, prompt: "$" | "PS>"): UiElement =>
+  el("div", { class: "dl-next" }, [
+    el("p", { class: "dl-next-lead" }, [INSTALL_TABS.nextStep]),
+    commandRow({ command, prompt }),
+    small(richNodes(INSTALL_TABS.exampleFiles)),
+  ]);
+
+const panel = (channel: Channel & { readonly tab: { readonly note?: string } }): ReadonlyArray<Child> => {
+  const next = nextStepCommand(channel);
+  return [
+    // A tab is the quick start: the channel's first command. Its row on /downloads lists every command.
+    ...channel.commands.slice(0, 1).map((command) => commandRow({ command, prompt: promptOf(channel) })),
+    channel.tab.note === undefined ? null : small(noteNodes(channel.tab.note)),
+    next === null ? null : nextStep(next, promptOf(channel)),
+  ];
+};
 
 export interface InstallTabsOptions {
   /** The selected tab. Must be a live install tab. */
@@ -90,16 +105,15 @@ export const richNodes = (parts: Rich): ReadonlyArray<Child> =>
     if (typeof part === "string") return part;
     if ("code" in part) return code(part.code);
     if ("strong" in part) return el("strong", {}, [part.strong]);
-    return link({ href: part.link.href, label: part.link.label });
+    return link({ href: part.link.href, label: part.link.code === true ? [code(part.link.label)] : part.link.label });
   });
 
 /**
- * The tabs with what goes under them: on the home page the "All downloads" link, then the small line
- * that explains `Spec.tla`. The wrapper class is for page layout only.
+ * The tabs with, on the home page, the "All downloads" link under them. (The line that explained
+ * `Spec.tla` is gone: each tab now ends with its next step.) The wrapper class is for page layout only.
  */
 export const installTabsBlock = (options: InstallTabsOptions & { readonly allDownloads?: boolean }): UiElement =>
   el("div", { class: "dl-install" }, [
     installTabsTree(options),
     options.allDownloads === true ? el("p", { class: "dl-install-more" }, [link({ href: INSTALL_TABS.allDownloads.href, label: INSTALL_TABS.allDownloads.label })]) : null,
-    small(richNodes(INSTALL_TABS.note)),
   ]);

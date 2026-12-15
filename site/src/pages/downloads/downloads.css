@@ -16,6 +16,9 @@
 .dl-install > .ui-tabs { min-width: 0; }
 /* Inside a panel: the command, then its one line. */
 .dl-install .ui-tabpanel > .ui-small { margin: var(--s2) 0 0; }
+/* Then the next step: a line, the command that runs the example, the two files (rows 8px apart). */
+.dl-install .ui-tabpanel > .dl-next { display: grid; gap: var(--s2); margin-top: var(--s4); }
+.dl-next > * { margin: 0; }
 
 /* --- intro: the heading and lead left (cols 1-4), the tabs right (cols 5-12, the rows' column) ---- */
 /* Stacked below 1024 the cell's 32px row gap is the lead-to-commands step of the rhythm. */

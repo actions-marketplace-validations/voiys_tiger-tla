@@ -575,8 +575,8 @@ const DEFAULT_EXAMPLE = START_EXAMPLES[0];
 export const pageCardFor = (slug: string): PageCard | null => {
   switch (slug) {
     case "home":
-      // The hero's label (src/pages/landing/copy.ts HERO.label starts with it); no version on a cached card.
-      return { path: "/", card: { kind: "landing", eyebrow: "TLA+ model checker", title: CLAIMS.headline, subtitle: CLAIMS.subhead } };
+      // No section label: the wordmark is in the bar and the title already says what this is.
+      return { path: "/", card: { kind: "landing", eyebrow: "", title: CLAIMS.headline, subtitle: CLAIMS.subhead } };
     case "learn":
       return { path: "/learn", card: { kind: "learn", eyebrow: navLabel("/learn"), title: LEARN_INDEX_COPY.h1, subtitle: LEARN_INDEX_COPY.lead } };
     case "docs":

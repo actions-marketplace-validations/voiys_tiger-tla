@@ -8,7 +8,7 @@
  */
 import { LEARN_CHAPTER_SLUGS, sitePathFor } from "../../contracts.ts";
 import { CLAIMS, FACTS, fmt } from "../../facts.ts";
-import { SEARCH as LEASE_SEARCH, TRACES as LEASE } from "../../figures/lease/trace.gen.ts";
+import { TRACES as LEASE } from "../../figures/lease/trace.gen.ts";
 import { RUNS } from "../../figures/oracle/session.gen.ts";
 import { TRACES as OVERSELL } from "../../figures/oversell/trace.gen.ts";
 import { TRACES as RETRY } from "../../figures/retry/trace.gen.ts";
@@ -78,25 +78,6 @@ const LEASE_TRACE = LEASE.buggy;
 const OVERSELL_STEPS = stepsOf(OVERSELL_TRACE);
 const LEASE_STEPS = stepsOf(LEASE_TRACE);
 
-/** The search behind the late save (Fig 3), level by level, straight from the checker. */
-const LEVELS = LEASE_SEARCH.buggy.levels.map((level) => level.distinct);
-const CHAIN = LEASE_SEARCH.buggy.violatingChain;
-if (CHAIN === undefined || CHAIN === null) throw new Error("[home] SEARCH.buggy of the lease spec has no violating chain");
-const SHELVES = LEVELS.length;
-const BACK = CHAIN.length - 1;
-const level = (n: number): number => {
-  const value = LEVELS[n - 1];
-  if (value === undefined) throw new Error(`[home] the lease search has no level ${n}`);
-  return value;
-};
-const FILED = LEVELS.reduce<number[]>((acc, n) => [...acc, (acc[acc.length - 1] ?? 0) + n], []);
-const filed = (n: number): number => {
-  const value = FILED[n - 1];
-  if (value === undefined) throw new Error(`[home] the lease search has no level ${n}`);
-  return value;
-};
-if (BACK !== LEASE_STEPS) throw new Error(`[home] the search found ${BACK} steps back, the lease trace has ${LEASE_STEPS}`);
-
 /** The log check behind Fig 4 (the run with two charges). */
 const RUN = RUNS.diverging;
 const RUN_LINES = RUN.log.length;
@@ -150,107 +131,34 @@ export const HERO_COMMAND = `npx ${FACTS.sdk.cliNpmPackage} -workers auto --diff
 
 export type HomeFigureId = "oversell" | "lease" | "checker" | "oracle";
 
+/**
+ * What this page says about a figure. Every other word on a card (title, step sentences, legend,
+ * caption) lives in the figure's own model and reaches the page through src/figures/manifest.gen.ts:
+ * one copy, read wherever the page needs a sentence.
+ */
 export interface FigureWords {
   readonly id: HomeFigureId;
+  /** The page's label for the figure (`Fig 1`), by its place on the page. */
   readonly fig: string;
-  readonly title: string;
-  readonly caption: string;
-  readonly keys: ReadonlyArray<string>;
-  /** The readout of the last step (first paint shows the last step). */
-  readonly lastReadout: string;
-  /** Every step as "{position}: {sentence}", the same story the figure tells. */
-  readonly steps: ReadonlyArray<{ readonly position: string; readonly sentence: string }>;
+  /** This page's caption for the card, in place of the figure's own (POLISH H13: the page tells the rest). */
+  readonly pageCaption?: string;
 }
-
-const stepPositions = (count: number): ReadonlyArray<string> =>
-  Array.from({ length: count + 1 }, (_, n) => (n === 0 ? "Start" : `Step ${n} of ${count}`));
-
-const withPositions = (positions: ReadonlyArray<string>, sentences: ReadonlyArray<string>): FigureWords["steps"] => {
-  if (positions.length !== sentences.length) throw new Error(`[home] ${sentences.length} step sentences for ${positions.length} positions`);
-  return sentences.map((sentence, index) => ({ position: positions[index] ?? "", sentence }));
-};
 
 /** Figure labels, by place on this page. */
 export const FIG: Readonly<Record<HomeFigureId, string>> = { oversell: "Fig 1", lease: "Fig 2", checker: "Fig 3", oracle: "Fig 4" };
 
 export const FIGURES: Readonly<Record<HomeFigureId, FigureWords>> = {
-  oversell: {
-    id: "oversell",
-    fig: FIG.oversell,
-    title: "One item, two shoppers",
-    caption: `Both checkouts looked at the stock before either one paid, so both sold the last item. ttla tried every order and found this one in ${OVERSELL_STEPS} steps.`,
-    keys: ["number on a reader: what that checkout last saw", "red receipt: a charge for an item that was already sold"],
-    lastReadout: `${lastAction(OVERSELL_TRACE)} · ${ruleOf(OVERSELL_TRACE)} broken`,
-    steps: withPositions(stepPositions(OVERSELL_STEPS), [
-      "One item is left and nobody has paid yet.",
-      "Alice's checkout sees one item left.",
-      "Bob's checkout sees one left too, because Alice's order hasn't gone through yet.",
-      "Alice's checkout marks the last item sold and charges her card.",
-      "Bob's checkout trusts the old count and sells the item again, so both shoppers pay for it.",
-    ]),
-  },
-  lease: {
-    id: "lease",
-    fig: FIG.lease,
-    title: "Two servers, one ticket at a time",
-    caption: `Server 1 checks its ticket and then freezes. The ticket runs out, server 2 gets a new one and saves, and server 1's old save lands on top. ttla found these ${LEASE_STEPS} steps. No shorter order breaks the rule.`,
-    keys: ["lit cartridge: server 1's save, still on its way", "red digit: an older ticket saved after a newer one"],
-    lastReadout: `${lastAction(LEASE_TRACE)} · ${ruleOf(LEASE_TRACE)} broken`,
-    steps: withPositions(stepPositions(LEASE_STEPS), [
-      "Neither server has a ticket yet, and nothing has been saved.",
-      "Server 1 gets ticket 1, good until the clock hits 1.",
-      "Server 1 checks its ticket, sees the clock is still at 0 and starts saving.",
-      "While server 1 is frozen, the clock hits 1 and its ticket expires without it noticing.",
-      "Ticket 1 has expired, so the dispenser gives server 2 ticket 2.",
-      "Server 2 checks that its ticket is still good and starts saving.",
-      "Server 2's changes arrive first and are saved with ticket 2.",
-      "Server 1's changes arrive late and are saved after server 2's, so the tickets read 2, then 1.",
-    ]),
-  },
-  checker: {
-    id: "checker",
-    fig: FIG.checker,
-    title: "The search behind the late save",
-    caption: `Each card is one snapshot of the two servers in ${FIG.lease}. The top shelf is the start, and each shelf below it is one more step. The first bad save is on shelf ${SHELVES}, which is ${BACK} steps from the start.`,
-    keys: [
-      "number on a shelf: how many new snapshots are on it",
-      "bin: steps that led somewhere already on file",
-      "lit line: the way from the start to the bad save",
-    ],
-    lastReadout: `${BACK} steps back to the start`,
-    steps: withPositions(
-      ["Start", ...Array.from({ length: SHELVES - 1 }, (_, n) => `After ${n + 1} ${n === 0 ? "step" : "steps"}`), "Shortest way found"],
-      [
-        "The starting snapshot goes on the top shelf: no tickets, nothing saved.",
-        `Only ${fmt.word(level(2))} things can happen first: time passes, server 1 gets a ticket, or server 2 does.`,
-        `From each of those, ttla tries every next step and files the ${level(3)} snapshots it has not seen before.`,
-        `${level(4)} more are new, and anything already on file goes in the bin.`,
-        `${level(5)} more, and every snapshot so far follows the rule.`,
-        `${level(6)} more, among them one where both servers have started saving.`,
-        `${level(7)} more, among them one where server 2's save is in and server 1's is still on its way.`,
-        `One of the ${level(8)} new snapshots has ticket 2 saved and then ticket 1, so the rule is broken and the search stops.`,
-        `ttla follows the broken snapshot back through one snapshot on each shelf to the start, and those ${BACK} steps are the replay in ${FIG.lease}.`,
-      ],
-    ),
-  },
+  oversell: { id: "oversell", fig: FIG.oversell },
+  // The card's own caption retells what the lead and the card's step line already say: here it keeps its last two sentences.
+  lease: { id: "lease", fig: FIG.lease, pageCaption: `ttla found these ${LEASE_STEPS} steps. No shorter order breaks the rule.` },
+  // The next two keep the opening of the card's own caption (landing.test.ts checks each is a prefix of it):
+  // what the caption says after that, the card's last step line and the points beside it already say.
+  checker: { id: "checker", fig: FIG.checker, pageCaption: "Each card is one snapshot of the two servers in the late save. The top shelf is the start, and each shelf below it is one more step." },
   oracle: {
     id: "oracle",
     fig: FIG.oracle,
-    title: "One payment, checked line by line",
-    caption: `The tape is the app's log, one line per frame. Each raised pin is one way things could be right now, after every line read so far. The log does not record everything, so sometimes two pins are up. Line ${DIVERGED.line} shows a second charge for the same payment. Every pin drops and ttla stops there.`,
-    keys: ["raised pins: ways things could be right now", "clamp: the first line that is not allowed"],
-    lastReadout: `${DIFF.variable}: expected ${DIFF.expected}, observed ${DIFF.observed}`,
-    steps: withPositions(
-      RUN.lines.map((line) => `Line ${line.line} of ${RUN_LINES}`),
-      [
-        "The app hasn't tried to pay yet and no money has been taken, so one pin is up.",
-        "The app asks the service to take payment, and one pin stays up.",
-        "The app stops waiting, but the request is still on its way, and one pin stays up.",
-        "The app tries again, and the one raised pin now means both requests are on the way.",
-        "The service charges once, but either request could have reached it first, so two pins are up.",
-        `Line ${DIVERGED.line} shows a second charge for the same payment, so every pin drops and ttla stops here.`,
-      ],
-    ),
+    pageCaption:
+      "The tape is the app's log, one line per frame. Each raised pin is one way things could be right now, after every line read so far. The log does not record everything, so sometimes two pins are up.",
   },
 };
 
@@ -273,32 +181,42 @@ export const HERO = {
   primary: { label: "Try this bug in your browser", href: LINKS.tryOversell },
   benchmarks: a(`#${ANCHORS.benchmarks}`, CLAIMS.benchmarkPointer),
   command: HERO_COMMAND,
+  // POLISH H1: the hero carries five things. "Install ttla" and the TLC line left it (cells 8 and 9 say them).
   files: [
     "Get ",
     a(specHref("oversell", "tla"), [c(specName("oversell", "tla"))], true),
     " and ",
     a(specHref("oversell", "cfg"), [c(specName("oversell", "cfg"))], true),
-    " · ",
-    a(`#${ANCHORS.install}`, "Install ttla"),
-  ] as Rich,
-  tlc: [
-    "Coming from TLC: ttla reads the same ",
-    c(".tla"),
-    " and ",
-    c(".cfg"),
-    " files and runs your ",
-    c("java ... tlc2.TLC"),
-    " command line as it is. ",
-    a(LINKS.migrate, "Moving from TLC"),
   ] as Rich,
 } as const;
 
-/** "State 5: <Checkout(bob) ...>" to the end of the real output. */
-const lastStepOutput = (): string => {
-  const output = OVERSELL_DIFF_TRACE.output;
-  const at = output.lastIndexOf(`State ${OVERSELL_STEPS + 1}: <${lastAction(OVERSELL_TRACE)}`);
+/**
+ * "What ttla printed" (POLISH H3): the real output's first line (`Error: ...`), then the last state
+ * block ("State 5: <Checkout(bob) ...>") to the end. Ranges of real lines, 1-based and inclusive.
+ */
+const printedRanges = (): ReadonlyArray<readonly [number, number]> => {
+  const lines = OVERSELL_DIFF_TRACE.output.split("\n");
+  const at = lines.findIndex((line) => line.startsWith(`State ${OVERSELL_STEPS + 1}: <${lastAction(OVERSELL_TRACE)}`));
   if (at < 0) throw new Error("[home] the oversell output has no last state block");
-  return output.slice(at);
+  if (!(lines[0] ?? "").startsWith("Error:")) throw new Error("[home] the oversell output does not start with its Error: line");
+  return [
+    [1, 1],
+    [at + 1, lines.length],
+  ];
+};
+
+/** The code tab's excerpt (POLISH H2): the step that breaks the rule and the rule's line, at their real line numbers. */
+const specExcerpt = (source: string, step: string, rule: string): ReadonlyArray<readonly [number, number]> => {
+  const stepLines = definitionLines(source, step);
+  const first = stepLines[0];
+  const last = stepLines[stepLines.length - 1];
+  if (first === undefined || last === undefined) throw new Error(`[home] no lines for ${step}`);
+  const ruleLine = specLineOf(source, `${rule} ==`);
+  if (ruleLine <= last) throw new Error(`[home] the rule ${rule} is not after the step ${step}`);
+  return [
+    [first, last],
+    [ruleLine, ruleLine],
+  ];
 };
 
 /** 1-based number of the first output line equal to `text` (throws when it is not there). */
@@ -337,6 +255,8 @@ const BUG_LINE = (() => {
 
 export const WRITE = {
   h2: "You write the steps and one rule.",
+  /** POLISH H4: moved here from the closing block, where the reader needs it. */
+  lead: "You don't paste in your code. You describe the part you want to check.",
   points: [
     { lead: "The rule.", body: ["Never charge more people than there are items. In the file it is one line, named ", c(ruleOf(OVERSELL_TRACE)), "."] as Rich },
     { lead: "The start.", body: ["One item in stock. Alice and Bob are browsing. Nobody has paid."] as Rich },
@@ -361,18 +281,29 @@ export const WRITE = {
   printedLabel: "What ttla printed",
   printed: {
     command: OVERSELL_DIFF_TRACE.command,
-    output: lastStepOutput(),
+    output: OVERSELL_DIFF_TRACE.output,
+    ranges: printedRanges(),
     bugLine: BUG_LINE,
     bugNote: "Both paid. That is the bug.",
   },
-  printedNote: ["The full output starts with ", c("Error:"), ". That is good news here: ttla found the bug this example was built to show."] as Rich,
+  printedNote: [
+    c("Error:"),
+    ` is good news here: ttla found the bug this example was built to show. The starting snapshot counts as state 1, so step ${OVERSELL_STEPS} is State ${OVERSELL_STEPS + 1}.`,
+  ] as Rich,
   tabsLabel: "The two files and the full output",
+  /** The full output's region name: the short excerpt above is "What ttla printed" (two regions, two names). */
+  fullOutputRegion: `Full output of ${OVERSELL_DIFF_TRACE.command}`,
   tabs: {
     tla: specName("oversell", "tla"),
     cfg: specName("oversell", "cfg"),
     output: "Full output",
   },
   files: SPEC_FILES.oversell,
+  excerpt: specExcerpt(SPEC_FILES.oversell.tla, actionName(OVERSELL_TRACE, OVERSELL_STEPS), ruleOf(OVERSELL_TRACE)),
+  /** The excerpt's region name (the whole file's is the file name): not in COPY.md. */
+  excerptRegion: `Part of ${specName("oversell", "tla")}`,
+  /** The control that opens the whole file in place (POLISH H2). */
+  showAll: `Show all ${SPEC_FILES.oversell.tla.split("\n").length - 1} lines`,
   fullOutput: OVERSELL_DIFF_TRACE,
   open: a(LINKS.tryOversell, "Open in the playground"),
   runNote: `To run it yourself, save both files in one folder and run the command at the top of the page. The command exits with code ${OVERSELL_DIFF_TRACE.exitCode} when a rule is broken, so an automated check fails on it.`,
@@ -399,15 +330,15 @@ const bug = (id: string, title: string, body: string, trace: Trace, open: string
 });
 
 export const BUGS = {
-  h2: "More bugs you can try in your browser.",
+  h2: "More bugs you can try in your browser",
   open: "Open in the playground",
   cards: [
-    bug("double-charge", "Double charge.", "The app didn't get a reply, so it tried again. The payment went through twice.", RETRY.buggy, LINKS.retry),
-    bug("stale-price", "Stale price.", "The price is now $20. The shop still shows $10, because a slow request put the old price back.", CACHE.buggy, LINKS.cache),
-    bug("lost-transfer", "Lost transfer.", "The app takes 10 from Alice's balance and crashes before adding it to Bob's. When it restarts, the money is missing.", CRASH.buggy, LINKS.crash),
+    bug("double-charge", "Double charge", "The app didn't get a reply, so it tried again. The payment went through twice.", RETRY.buggy, LINKS.retry),
+    bug("stale-price", "Stale price", "The price is now $20. The shop still shows $10, because a slow request put the old price back.", CACHE.buggy, LINKS.cache),
+    bug("lost-transfer", "Lost transfer", "The app takes 10 from Alice's balance and crashes before adding it to Bob's. When it restarts, the money is missing.", CRASH.buggy, LINKS.crash),
     bug(
       "late-save",
-      "Late save.",
+      "Late save",
       "Two servers take turns saving. One freezes, its turn runs out, and its old save lands on top of a newer one.",
       LEASE.buggy,
       LINKS.lease,
@@ -415,7 +346,9 @@ export const BUGS = {
     ),
   ] as ReadonlyArray<BugCard>,
   /** `ChargedAtMostOnce · 5 steps` */
-  ruleLine: (card: BugCard): string => `${card.rule} · ${card.steps} steps`,
+  ruleLine: (card: BugCard): string => `${card.rule} · ${BUGS.stepsText(card)}`,
+  /** `5 steps` */
+  stepsText: (card: BugCard): string => `${card.steps} steps`,
 } as const;
 
 export const HARDER = {
@@ -465,26 +398,36 @@ export const RUN_CELL = {
   ],
 } as const;
 
+/**
+ * The bars, shortest first, as the chart draws them. A sighted reader sees lengths and no numbers, so
+ * the hidden text says the same thing in words (POLISH H8): which bar is shortest, which is longest,
+ * and the order between them. The owner's rule is no benchmark numbers on this page.
+ */
+const BAR_ORDER = ["Shortest bar", "Second shortest bar", "Third shortest bar", "Fourth shortest bar", "Fifth shortest bar"] as const;
+const benchRows = (): ReadonlyArray<{ readonly name: string; readonly value: number; readonly valueText: string; readonly ours: boolean }> => {
+  const checkers = [...FACTS.arena.checkers].sort((p, q) => p.cpuSeconds - q.cpuSeconds);
+  if (checkers[0]?.id !== "ttla") throw new Error("[home] the benchmark cell says ttla used the least CPU time, but its bar is not the shortest");
+  return checkers.map((checker, index) => {
+    const valueText = index === checkers.length - 1 ? "Longest bar" : BAR_ORDER[index];
+    if (valueText === undefined) throw new Error(`[home] no words for bar ${index + 1} of ${checkers.length}`);
+    return { name: checker.name, value: checker.cpuSeconds, valueText, ours: checker.id === "ttla" };
+  });
+};
+
 export const BENCH = {
   h2: "ttla used the least CPU time.",
   text: "The TLA⁺ Arena is an independent test. It runs every checker on the same examples and adds up the CPU time. A shorter bar is less time.",
-  // Not in COPY.md (DESIGN 7: listed in the report): the bar table's caption and its two hidden column heads.
+  // Not in COPY.md (listed in the report): the bar table's caption and its two hidden column heads.
   caption: "CPU time per checker",
   nameHeader: "Checker",
   valueHeader: "CPU time",
-  rows: FACTS.arena.checkers.map((checker) => ({
-    name: checker.name,
-    value: checker.cpuSeconds,
-    valueText: fmt.seconds(checker.cpuSeconds),
-    ours: checker.id === "ttla",
-  })),
-  source: "Source: TLA⁺ Arena.",
+  rows: benchRows(),
   arena: { label: "See the results on the TLA⁺ Arena", href: LINKS.arena },
   how: { label: "How we benchmark", href: LINKS.benchmarks },
 } as const;
 
 export const COMMANDS = {
-  h2: "Other commands.",
+  h2: "Other commands",
   note: "You don't need any of these to start.",
   caption: "Other commands",
   head: ["Command", "What it does"],
@@ -501,7 +444,7 @@ export const COMMANDS = {
 } as const;
 
 export const TLC = {
-  h2: "Coming from TLC.",
+  h2: "Coming from TLC",
   text: [
     "Keep your specs and your scripts. ttla reads the same ",
     c(".tla"),
@@ -521,13 +464,12 @@ export const TLC = {
  * src/pages/downloads/copy.ts), built from FACTS.channels.
  */
 export const INSTALL = {
-  h2: "Install.",
+  h2: "Install",
 } as const;
 
 export const CLOSE = {
   h2: "Start with an example that already has a bug in it.",
   lines: [
-    "You don't paste in your code. You describe the part you want to check.",
     "The example opens filled in. Change one line and check again.",
     "A pass means ttla found no way to break the rule inside the limits you set.",
   ],

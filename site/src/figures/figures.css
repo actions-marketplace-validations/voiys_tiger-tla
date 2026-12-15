@@ -271,6 +271,9 @@
 .fig-root:not([data-mounted]) .fig-hint { visibility: hidden; }
 @media (scripting: none) {
   .fig-root:not([data-mounted]) .fig-js { display: none; }
+  /* A card served with a reserved box and no drawing (the drawing arrives by script): without scripting the
+     empty box goes, and the card is its title, its sentence, its legend and its caption. */
+  .fig-stage:has(> svg[data-reserve]) { display: none; }
 }
 
 /* A drawing that did not load: a real line and a Reload button over the reserved box (nothing moves). */

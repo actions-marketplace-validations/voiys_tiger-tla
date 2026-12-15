@@ -106,13 +106,46 @@ const order = (predicate: (node: UiElement) => boolean): number => {
 };
 
 describe("phone order", () => {
-  test("hero: label, H1, lead, primary button, Fig 1, then the benchmarks link and the command", () => {
+  test("hero: label, H1, lead, the button with the benchmarks line under it, Fig 1, then the command and the two files", () => {
     const h1 = order((node) => node.tag === "h1");
     const button = order((node) => node.tag === "a" && node.attrs.href === HERO.primary.href && hasClass(node, "ui-btn"));
     const figure = order((node) => node.attrs["data-figure-slot"] === "oversell");
     const benchmarks = order((node) => node.tag === "a" && node.attrs.href === "#benchmarks");
     const command = order((node) => hasClass(node, "ui-cmd"));
-    expect([h1 < button, button < figure, figure < benchmarks, benchmarks < command]).toEqual([true, true, true, true]);
+    expect([h1 < button, button < benchmarks, benchmarks < figure, figure < command]).toEqual([true, true, true, true]);
+    // Five things (POLISH H1): no TLC line and no "Install ttla" in the hero any more.
+    const hero = elements(ALL.find((node) => node.tag === "section" && hasClass(node, "home-hero"))!);
+    expect(hero.filter((node) => node.tag === "a").map((node) => node.attrs.href)).toEqual([
+      HERO.primary.href,
+      "#benchmarks",
+      COPY.specHref("oversell", "tla"),
+      COPY.specHref("oversell", "cfg"),
+    ]);
+    expect(textOf(ALL.find((node) => hasClass(node, "home-hero"))!)).not.toContain("Coming from TLC");
+  });
+
+  test("what you write: the code tab opens on the breaking step and the rule at their real numbers; Show all opens the file", () => {
+    const write = ALL.find((node) => hasClass(node, "home-write"))!;
+    const excerpt = elements(write).find((node) => hasClass(node, "home-code-excerpt"))!;
+    const numbers = elements(excerpt).filter((node) => hasClass(node, "ui-code-ln")).map((node) => textOf(node));
+    const tla = COPY.WRITE.files.tla;
+    const step = COPY.definitionLines(tla, COPY.WRITE.breakingStep).map(String);
+    expect(numbers).toEqual([...step, "⋯", String(COPY.specLineOf(tla, `${COPY.WRITE.rule} ==`))]);
+    expect(numbers.length).toBeLessThanOrEqual(14);
+    const all = elements(write).find((node) => node.tag === "details" && hasClass(node, "home-code-all"))!;
+    expect(textOf(elements(all).find((node) => node.tag === "summary")!)).toBe(`Show all ${tla.split("\n").length - 1} lines`);
+    expect(elements(all).filter((node) => hasClass(node, "ui-code-ln")).length).toBe(tla.split("\n").length - 1);
+    // The tab names the file, so the code bars carry no title (the copy button stays).
+    expect(elements(write).filter((node) => hasClass(node, "ui-code-title") && textOf(node) === COPY.WRITE.tabs.tla)).toEqual([]);
+  });
+
+  test("what ttla printed starts with the Error: line, then the last state block, real lines only", () => {
+    const printed = elements(ALL.find((node) => hasClass(node, "home-write-printed"))!);
+    const lines = printed.filter((node) => hasClass(node, "ui-code-line")).map((node) => textOf(node).replace(/\n$/, ""));
+    expect(lines[0]).toBe(OVERSELL_DIFF_TRACE.output.split("\n")[0]!);
+    expect(lines[1]).toBe("⋯");
+    expect(lines.some((line) => line.startsWith(COPY.WRITE.printed.bugLine))).toBe(true);
+    expect(textOf(ALL.find((node) => hasClass(node, "home-write-notes"))!)).toContain(`The starting snapshot counts as state 1, so step ${OVERSELL.buggy.states.length - 1} is State ${OVERSELL.buggy.states.length}.`);
   });
 
   test("what you write: the points come before the files", () => {
@@ -121,12 +154,15 @@ describe("phone order", () => {
     expect(points).toBeLessThan(files);
   });
 
-  test("how the search works: the first point comes before Fig 3, the others after it", () => {
-    const head = order((node) => hasClass(node, "home-search-head"));
-    const figure = order((node) => node.attrs["data-figure-slot"] === "checker");
-    const rest = order((node) => hasClass(node, "home-search-rest"));
-    expect([head < figure, figure < rest]).toEqual([true, true]);
-    expect(textOf(ALL[head]!)).toContain(COPY.SEARCH_CELL.points[0].lead);
+  test("the late save and its search share a row; on a phone the three points come before Fig 3", () => {
+    const harder = order((node) => node.attrs.id === COPY.ANCHORS.harder);
+    const lease = order((node) => node.attrs["data-figure-slot"] === "lease");
+    const search = order((node) => hasClass(node, "home-search"));
+    const pointsAt = order((node) => hasClass(node, "ui-points") && textOf(node).includes(COPY.SEARCH_CELL.points[0].lead));
+    const checker = order((node) => node.attrs["data-figure-slot"] === "checker");
+    expect([harder < lease, lease < search, search < pointsAt, pointsAt < checker]).toEqual([true, true, true, true]);
+    const row = ALL.find((node) => hasClass(node, "home-pair"))!;
+    expect(row.children.filter((child) => child.kind === "el").map((child) => (child as UiElement).attrs["aria-labelledby"])).toEqual(["home-harder", "home-search"]);
   });
 });
 
@@ -161,13 +197,13 @@ describe("figures", () => {
         expect(html).toContain(`<svg class="iso-svg" viewBox="${entry.viewBox}" aria-hidden="true" focusable="false" data-reserve=""></svg>`);
       }
       expect(html).toContain(entry.card.title);
-      expect(html).toContain(entry.card.caption);
+      expect(html).toContain(FIGURES[id].pageCaption ?? entry.card.caption);
       expect(html).toContain(`data-stepcount>${last.position}</span>`);
       expect(html).toMatch(/data-control="play" data-playing="false" disabled>Replay<\/button>/);
     }
   });
 
-  test("edge: every figure is its full static card, posed at the last step", () => {
+  test("edge: every figure is its full static card, posed at the last step, nothing to press", () => {
     const edge = elements(landingTree({ target: "edge" }));
     const hosts = edge.filter((node) => node.attrs["data-mount"] !== undefined);
     expect(hosts.length).toBe(4);
@@ -175,25 +211,17 @@ describe("figures", () => {
       expect(host.attrs.inner!.html).toContain('<g data-part="');
       expect(host.attrs.inner!.html).not.toContain("data-reserve");
     }
-    // The step list is one markup for every target now: its buttons are in the served page, off until the app mounts.
-    expect(edge.filter((node) => node.attrs.class === "fig-steps-host").map((node) => node.attrs.inner!.html.includes("<button"))).toEqual([true]);
   });
 
-  test("the step list follows Fig 2: every step of both variants as position and sentence, the last one current", () => {
-    const lists = ALL.filter((node) => node.attrs.class === "fig-steps-host");
-    expect(lists.map((node) => node.attrs.key)).toEqual(["figure-steps:lease"]);
-    for (const list of lists) {
-      const id = list.attrs.key!.slice("figure-steps:".length) as COPY.HomeFigureId;
-      const html = list.attrs.inner!.html;
-      const steps = MANIFEST[id]!.steps.default;
-      expect(html.match(/<button type="button" class="fig-step"/g)?.length).toBe(steps.length + (MANIFEST[id]!.steps.fixed?.length ?? 0));
-      expect(html.match(/aria-current="step"/g)?.length).toBe(1 + (MANIFEST[id]!.steps.fixed ? 1 : 0));
-      for (const step of steps) expect(html).toContain(step.spoken.replace(/"/g, "&quot;").replace(/'/g, "'"));
-      expect(html).toContain(`data-figure-steps="${id}"`);
+  test("no step list beside any figure: each card says its step; Fig 2 carries this page's short caption", () => {
+    for (const target of ["client", "edge"] as const) {
+      const nodes = elements(landingTree({ target }));
+      expect(nodes.filter((node) => node.attrs.class === "fig-steps-host" || hasClass(node, "home-figure-steps")).length).toBe(0);
+      const lease = nodes.find((node) => node.attrs["data-mount"] === "figure:lease")!;
+      expect(lease.attrs.inner!.html).toContain(FIGURES.lease.pageCaption!);
+      expect(lease.attrs.inner!.html).not.toContain(MANIFEST.lease!.card.caption);
     }
-    // Below 1024 the lease list comes after the figure (DOM order), so it sits under it.
-    const order = (match: (node: UiElement) => boolean): number => ALL.findIndex(match);
-    expect(order((node) => node.attrs["data-figure-slot"] === "lease")).toBeLessThan(order((node) => node.attrs.key === "figure-steps:lease"));
+    expect(FIGURES.lease.pageCaption).toBe(`ttla found these ${LEASE.buggy.states.length - 1} steps. No shorter order breaks the rule.`);
   });
 
   test("no figure is a plate placeholder any more", () => {
@@ -201,12 +229,12 @@ describe("figures", () => {
     expect(readFileSync(new URL("./tree.ts", import.meta.url), "utf8")).not.toContain("platePlaceholder");
   });
 
-  test("a figure that is not ready keeps its story: the step sentences as an ordered list", () => {
+  test("a figure the API calls not ready keeps its story, in its model's words: the step sentences as an ordered list", () => {
     const FALLBACK = elements(landingTree({ figures: FIGURE_FALLBACK }));
     const expected: Record<string, number> = {
       oversell: OVERSELL.buggy.states.length,
       lease: LEASE.buggy.states.length,
-      checker: FIGURES.checker.steps.length,
+      checker: MANIFEST.checker!.steps.default.length,
       oracle: RUNS.diverging.lines.length,
     };
     for (const id of COPY.FIGURE_ORDER) {
@@ -214,7 +242,8 @@ describe("figures", () => {
       expect(slot).toBeDefined();
       const list = elements(slot!).find((node) => node.tag === "ol");
       expect({ id, items: list?.children.length }).toEqual({ id, items: expected[id] });
-      expect(textOf(slot!)).toContain(FIGURES[id].caption);
+      expect(textOf(list!)).toContain(MANIFEST[id]!.steps.default.at(-1)!.spoken);
+      expect(textOf(slot!)).toContain(FIGURES[id].pageCaption ?? MANIFEST[id]!.card.caption);
       expect(textOf(slot!)).toContain(FIGURES[id].fig);
     }
     expect(FALLBACK.some((node) => node.attrs.class === "fig-steps-host")).toBe(false);
@@ -233,7 +262,6 @@ describe("figures", () => {
           calls.push(`${id}:${fig}:${eager ? "eager" : "lazy"}:${at}`);
           return el("div", { "data-mount": `figure:${id}`, key: id }, [fig]);
         },
-        figureStepsTree: (id, { target: at }) => el("div", { key: `steps:${id}` }, [`${id}:${at}`]),
       };
       const withFigures = elements(landingTree({ target, figures: ready }));
       expect(calls).toEqual([`oversell:Fig 1:eager:${target}`, `lease:Fig 2:lazy:${target}`, `checker:Fig 3:lazy:${target}`, `oracle:Fig 4:lazy:${target}`]);
@@ -243,16 +271,21 @@ describe("figures", () => {
     const ready: FigureStaticApi = {
       isFigureReady: () => true,
       figureHostTree: (id, { fig }) => el("div", { "data-mount": `figure:${id}`, key: id }, [fig]),
-      figureStepsTree: (id) => el("div", { key: `steps:${id}` }, [id]),
     };
     const withFigures = elements(landingTree({ figures: ready }));
     expect(withFigures.filter((node) => node.attrs["data-mount"] !== undefined).length).toBe(4);
     expect(withFigures.some((node) => hasClass(node, "home-steps"))).toBe(false);
   });
 
+  test("the page keeps no copy of a figure's words: its own are the label and Fig 2's short caption", () => {
+    expect(Object.values(FIGURES).map((words) => Object.keys(words).sort())).toEqual([["fig", "id"], ["fig", "id", "pageCaption"], ["fig", "id", "pageCaption"], ["fig", "id", "pageCaption"]]);
+    // A page caption that opens the card's own caption is checked against it, so the two cannot drift.
+    for (const id of ["checker", "oracle"] as const) expect(MANIFEST[id]!.card.caption.startsWith(FIGURES[id].pageCaption!)).toBe(true);
+    const source = readFileSync(new URL("./copy.ts", import.meta.url), "utf8");
+    for (const id of COPY.FIGURE_ORDER) for (const step of MANIFEST[id]!.steps.default) expect({ id, copied: source.includes(step.spoken) }).toEqual({ id, copied: false });
+  });
+
   test("step counts and rule names come from the traces", () => {
-    expect(FIGURES.oversell.steps.length - 1).toBe(OVERSELL.buggy.states.length - 1);
-    expect(FIGURES.oversell.lastReadout).toBe(`${OVERSELL.buggy.states.at(-1)!.action} · ${OVERSELL.buggy.violated} broken`);
     expect(COPY.BUGS.cards.at(-1)!.rule).toBe(LEASE.buggy.violated!);
     expect(COPY.BUGS.cards.at(-1)!.steps).toBe(LEASE.buggy.states.length - 1);
   });
@@ -319,24 +352,30 @@ const withoutHiddenBarValues = (node: UiNode): UiNode | null => {
 
 describe("no benchmark numerals on the home page", () => {
   const needles = arenaNeedles();
-  // Drawings are geometry: their coordinates are not text a reader sees.
-  const visible = toHtml(withoutHiddenBarValues(tree)!).replace(/<svg[\s\S]*?<\/svg>/g, "");
+  // Drawings are geometry: their coordinates are not text a reader sees. The whole page is checked,
+  // the bar table's visually hidden text included (POLISH H8: it carries no number either).
+  const visible = toHtml(tree).replace(/<svg[\s\S]*?<\/svg>/g, "");
 
   test("the needles cover the Arena run", () => {
     for (const text of ["83.7", "2,379.1", fmt.arenaDate(), FACTS.arena.runDate, fmt.arenaMeasuredVersion(), FACTS.arena.measuredRevision])
       expect(needles).toContain(text);
   });
 
-  test("no Arena numeral, run date or measured version appears outside the hidden bar values", () => {
+  test("no Arena numeral, run date or measured version appears anywhere on the page", () => {
     expect(needles.filter((text) => containsNeedle(visible, text))).toEqual([]);
   });
 
-  test("the bar values exist only as visually hidden text inside the bar table", () => {
+  test("the bar table's hidden text describes the chart as drawn: shortest first, ttla's the shortest, no number", () => {
     const bars = ALL.find((node) => hasClass(node, "ui-bars"));
     expect(bars).toBeDefined();
-    const hidden = elements(bars!).filter((node) => hasClass(node, "sr-only")).map((node) => textOf(node));
-    expect(hidden).toEqual(FACTS.arena.checkers.map((checker) => fmt.seconds(checker.cpuSeconds)));
-    expect(toHtml(tree).split(fmt.arenaCpu("ttla")).length - 1).toBe(1);
+    const names = elements(bars!).filter((node) => node.tag === "th" && node.attrs.scope === "row").map((node) => textOf(node));
+    const hidden = elements(bars!).filter((node) => hasClass(node, "sr-only") && node.tag === "span").map((node) => textOf(node));
+    const byTime = [...FACTS.arena.checkers].sort((p, q) => p.cpuSeconds - q.cpuSeconds).map((checker) => checker.name);
+    expect(names).toEqual(byTime);
+    expect(names[0]).toBe("ttla");
+    expect(hidden).toEqual(["Shortest bar", "Second shortest bar", "Third shortest bar", "Fourth shortest bar", "Fifth shortest bar", "Longest bar"]);
+    expect(hidden.filter((text) => /\d/.test(text))).toEqual([]);
+    expect(toHtml(tree)).not.toContain(fmt.arenaCpu("ttla"));
   });
 });
 
@@ -378,6 +417,28 @@ describe("words", () => {
   test("copy.ts holds the page's words", () => {
     expect(strings.length).toBeGreaterThan(150);
     for (const heading of HEADINGS) expect(page).toContain(heading);
+  });
+
+  test("a heading that is not a full sentence carries no full stop (POLISH site-wide)", () => {
+    const h = headings.filter((node) => node.tag === "h2" || node.tag === "h3").map((node) => textOf(node));
+    const bare = ["More bugs you can try in your browser", "Other commands", "Coming from TLC", "Install", "Double charge", "Stale price", "Lost transfer", "Late save"];
+    for (const text of bare) expect(h).toContain(text);
+    expect(h.filter((text) => text.endsWith(".") && bare.includes(text.slice(0, -1)))).toEqual([]);
+  });
+
+  test("TLA+ in visible text is set with the kit's raised plus (headings, leads, paragraphs, table cells, buttons); code aside", () => {
+    const plainPlus: string[] = [];
+    const visit = (node: UiNode, inCode: boolean): void => {
+      if (node.kind === "text") {
+        if (/TLA[+⁺]/.test(node.text) && !inCode) plainPlus.push(node.text);
+        return;
+      }
+      const next = inCode || node.tag === "code" || node.tag === "pre" || hasClass(node, "ui-tlaplus");
+      for (const child of node.children) visit(child, next);
+    };
+    visit(tree, false);
+    expect(plainPlus).toEqual([]);
+    expect(ALL.filter((node) => hasClass(node, "ui-tlaplus")).length).toBeGreaterThanOrEqual(4);
   });
 
   test("no banned word in copy.ts or on the page", () => {
@@ -458,9 +519,13 @@ describe("fixtures", () => {
   });
 
   test("the printed excerpt and the marked line are real lines of that output", () => {
-    expect(OVERSELL_DIFF_TRACE.output.endsWith(WRITE.printed.output)).toBe(true);
-    expect(WRITE.printed.output.split("\n")).toContain(WRITE.printed.bugLine);
-    expect(WRITE.printed.output.startsWith(`State ${OVERSELL.buggy.states.length}: <${OVERSELL.buggy.states.at(-1)!.action}`)).toBe(true);
+    const lines = OVERSELL_DIFF_TRACE.output.split("\n");
+    const [first, last] = WRITE.printed.ranges;
+    expect(first).toEqual([1, 1]);
+    expect(lines[0]).toStartWith("Error: Invariant");
+    expect(lines[last![0] - 1]).toStartWith(`State ${OVERSELL.buggy.states.length}: <${OVERSELL.buggy.states.at(-1)!.action}`);
+    expect(last![1]).toBe(lines.length);
+    expect(lines.slice(last![0] - 1)).toContain(WRITE.printed.bugLine);
   });
 
   test("the trace check output agrees with the real TraceSession run", () => {
@@ -536,7 +601,7 @@ describe("links", () => {
     expect(HERO.command).toBe(`npx ${FACTS.sdk.cliNpmPackage} -workers auto --diff-trace ${SPECS.oversell.buggy.module}.tla`);
   });
 
-  test("the install half is the shared install tabs (live channels only), the link to /downloads and the Spec.tla line", () => {
+  test("the install half is the shared install tabs (live channels only), each with its next step, and the link to /downloads", () => {
     const cell = byId.get(COPY.ANCHORS.install);
     if (cell === undefined) throw new Error("no install cell");
     const inside = elements(cell);
@@ -545,7 +610,9 @@ describe("links", () => {
     expect(inside.find((node) => node.attrs.role === "tablist")?.attrs["aria-label"]).toBe("Install method");
     expect(inside.some((node) => node.tag === "details")).toBe(false);
     expect(inside.some((node) => node.tag === "a" && node.attrs.href === "/downloads" && textOf(node) === "All downloads")).toBe(true);
-    expect(textOf(cell)).toContain("Run ttla Spec.tla, with your own file's name where Spec.tla is.");
+    // Each install tab ends with its next step (POLISH H11), not a line about Spec.tla.
+    expect(textOf(cell)).toContain("Then run the example:");
+    expect(textOf(cell)).not.toContain("where Spec.tla is");
     // The client selects the visitor's tab; the default (and the Worker's HTML) is Shell.
     const selected = (tree: UiElement): ReadonlyArray<string> =>
       elements(tree)
@@ -554,7 +621,5 @@ describe("links", () => {
     expect(selected(tree)).toEqual(["Shell"]);
     expect(selected(landingTree({ installTab: "homebrew" }))).toEqual(["Homebrew"]);
     expect(selected(landingTree({ target: "edge", figures: FIGURE_FALLBACK, installTab: "homebrew" }))).toEqual(["Shell"]);
-    // The hero's "Install ttla" still jumps to this cell.
-    expect(links).toContain(`#${COPY.ANCHORS.install}`);
   });
 });

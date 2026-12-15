@@ -13,7 +13,7 @@
 import { FACTS, fmt, type Channel, type ChannelGroup, type ChannelId } from "../../facts.ts";
 import { cell, code, codeBlock, col, commandRow, heading, label, lead, link, ruledList, small, table } from "../../ui/components.ts";
 import { el, type Child, type UiElement } from "../../ui/tree.ts";
-import { DOWNLOADS, channelAnchor } from "./copy.ts";
+import { DOWNLOADS, channelAnchor, promptOf } from "./copy.ts";
 import { NEUTRAL_INSTALL_TAB, installTabsBlock, noteNodes, richNodes } from "./installTabs.ts";
 
 /** Where the page is rendered: the Worker's no-JS HTML, or the browser. */
@@ -44,8 +44,9 @@ const linksLine = (channel: Channel): UiElement | null =>
 
 /** One channel's row. */
 const row = (channel: Channel): ReadonlyArray<Child> => [
-  label([channel.label], { as: "h3", tone: "ink", id: channelAnchor(channel.id) }),
-  ...channel.commands.map((command) => commandRow({ command })),
+  // A sub-label is muted like every other label on the site (POLISH H11).
+  label([channel.label], { as: "h3", id: channelAnchor(channel.id) }),
+  ...channel.commands.map((command) => commandRow({ command, prompt: promptOf(channel) })),
   channel.note === undefined ? null : small(noteNodes(channel.note)),
   channel.snippet === undefined ? null : codeBlock({ title: channel.snippet.title, code: channel.snippet.code, lang: channel.snippet.lang }),
   linksLine(channel),
@@ -58,7 +59,7 @@ const group = (id: ChannelGroup): UiElement | null => {
   const words = DOWNLOADS.groups[id];
   const last = id === DOWNLOADS.groupOrder[DOWNLOADS.groupOrder.length - 1];
   return cell({ as: "section", labelledBy: words.id, class: "dl-group" }, [
-    col(1, 4, [heading(2, [words.h2], { id: words.id })], { class: "dl-group-head" }),
+    col(1, 4, [heading(2, [words.h2], { id: words.id }), el("p", { class: "ui-muted" }, richNodes(words.lead))], { class: "dl-group-head" }),
     col(5, 12, [ruledList(channels.map(row), { class: "dl-rows" }), last ? small(richNodes(DOWNLOADS.missing), { class: "dl-missing" }) : null], {
       class: "dl-group-rows",
     }),

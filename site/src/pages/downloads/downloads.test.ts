@@ -17,7 +17,8 @@ import { DOCS_CATALOG } from "../../content/docs/index.ts";
 import { downloadsMarkdown } from "../../content/agent/pages.ts";
 import { FACTS, fmt, type ChannelId, type VisitorOs } from "../../facts.ts";
 import { textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
-import { DOWNLOADS, INSTALL_TABS, channelAnchor, plain } from "./copy.ts";
+import { SPECS } from "../../figures/specs.gen.ts";
+import { DOWNLOADS, INSTALL_TABS, channelAnchor, exampleHref, exampleName, plain } from "./copy.ts";
 import { INSTALL_TABS_ID, NEUTRAL_INSTALL_TAB, installTabIdOf, installTabsBlock, installTabsTree, noteNodes, notePlain } from "./installTabs.ts";
 import { detectOs, type OsProbe } from "./os.ts";
 import { downloadsTree } from "./tree.ts";
@@ -46,7 +47,9 @@ describe("downloads structure", () => {
   test("one h1, then the three groups' h2s in COPY.md's order", () => {
     const h1 = ALL.filter((node) => node.tag === "h1");
     expect(h1.map((node) => textOf(node))).toEqual([DOWNLOADS.h1]);
-    expect(ALL.filter((node) => node.tag === "h2").map((node) => textOf(node))).toEqual(["Install the command.", "Use it from code.", "In CI, editors and agents."]);
+    expect(ALL.filter((node) => node.tag === "h2").map((node) => textOf(node))).toEqual(DOWNLOADS.groupOrder.map((group) => DOWNLOADS.groups[group].h2));
+    // POLISH site-wide: a heading that is not a full sentence carries no full stop.
+    expect([DOWNLOADS.h1, DOWNLOADS.groups.tools.h2]).toEqual(["Downloads", "In CI, editors and agents"]);
   });
 
   test("every section is labelled by a heading that exists", () => {
@@ -148,6 +151,8 @@ describe("only channels that really exist", () => {
     expect(hrefs.length).toBeGreaterThan(15);
     for (const href of hrefs) {
       if (/^https:\/\//.test(href)) continue;
+      // The example files the tabs offer are published by scripts/sync-assets.ts (named after their module).
+      if (href === exampleHref("tla") || href === exampleHref("cfg")) continue;
       const [path = "", hash] = href.split("#");
       const route = parseSitePath(path);
       const ok = route._tag === "DocsArticle" ? docs.has(path) : route._tag !== "NotFound";
@@ -226,16 +231,46 @@ describe("install tabs", () => {
     for (const [os, id] of expected) expect({ os, id: fmt.defaultChannelFor(os) }).toEqual({ os, id });
   });
 
-  test("the home block adds \"All downloads\" and the Spec.tla line; the tab commands use that placeholder", () => {
+  test("the home block adds \"All downloads\" under the tabs; no line about Spec.tla under them any more", () => {
     const block = installTabsBlock({ selected: "shell", allDownloads: true });
     const text = textOf(block);
     expect(text).toContain(INSTALL_TABS.allDownloads.label);
-    expect(text).toContain(plain(INSTALL_TABS.note));
+    expect(text).not.toMatch(/where Spec\.tla is/);
     expect(elements(block).some((node) => node.tag === "a" && node.attrs.href === "/downloads")).toBe(true);
     expect(textOf(installTabsBlock({ selected: "shell" }))).not.toContain(INSTALL_TABS.allDownloads.label);
     for (const tab of fmt.installTabs()) {
       for (const command of tab.commands) if (/\.tla\b/.test(command)) expect(command).toContain(INSTALL_TABS.placeholder);
     }
+  });
+
+  test("each install tab ends with its next step: run the example, then the two files; the WASM SDK and MCP tabs do not", () => {
+    const panels = elements(installTabsTree({ selected: "shell" })).filter((node) => node.attrs.role === "tabpanel");
+    const next: Record<string, string | null> = {};
+    for (const panel of panels) {
+      const id = panel.attrs.id?.replace(`${INSTALL_TABS_ID}-panel-`, "") ?? "";
+      const step = elements(panel).find((node) => hasClass(node, "dl-next"));
+      next[id] = step === undefined ? null : (elements(step).find((node) => hasClass(node, "ui-cmd"))?.children.length ?? 0) > 0 ? textOf(elements(step).find((node) => node.tag === "code")!) : null;
+      if (step !== undefined) {
+        expect(textOf(step)).toContain(INSTALL_TABS.nextStep);
+        expect(elements(step).filter((node) => node.tag === "a").map((node) => node.attrs.href)).toEqual([exampleHref("tla"), exampleHref("cfg")]);
+      }
+    }
+    const npx = fmt.installTabs().find((tab) => tab.id === "npm")!.commands[0]!;
+    const nix = fmt.installTabs().find((tab) => tab.id === "nix")!.commands[0]!;
+    expect(next).toEqual({
+      homebrew: `${FACTS.binary} ${exampleName("tla")}`,
+      shell: `${FACTS.binary} ${exampleName("tla")}`,
+      powershell: `${FACTS.binary} ${exampleName("tla")}`,
+      npm: npx.replace(INSTALL_TABS.placeholder, exampleName("tla")),
+      nix: nix.replace(INSTALL_TABS.placeholder, exampleName("tla")),
+      mcp: null,
+      "js-sdk": null,
+    });
+  });
+
+  test("the example files are the ones sync-assets publishes, named after their module", () => {
+    expect(exampleName("tla")).toBe(`${SPECS.oversell.buggy.module}.tla`);
+    expect(exampleHref("cfg")).toBe(`/specs/${SPECS.oversell.buggy.module}.cfg`);
   });
 });
 

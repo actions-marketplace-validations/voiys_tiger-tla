@@ -56,8 +56,7 @@ import { loadPresetCatalog } from "../content/agent/presets.ts";
 import { DOCS_COPY } from "../pages/docs/copy.ts";
 import { DOWNLOADS } from "../pages/downloads/copy.ts";
 import { LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
-import { START_EXAMPLES } from "../pages/playground/examples.ts";
-import { plainText } from "./seo.ts";
+import { LEARN_META_DESCRIPTION, plainText } from "./seo.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 
 // ----------------------------------------------------------------------------
@@ -243,7 +242,7 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
         markdownDocument(origin, route, {
           title: SITE_TITLES.learnIndex,
           heading: LEARN_INDEX_COPY.h1,
-          description: LEARN_INDEX_COPY.lead,
+          description: LEARN_META_DESCRIPTION,
           body: learnIndexMarkdown(origin),
         }),
         origin,
@@ -292,7 +291,7 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
         markdownDocument(origin, page, {
           title: SITE_TITLES.playground,
           heading: "Playground",
-          description: START_EXAMPLES[0]?.description ?? "",
+          description: "Edit a TLA+ spec and check it in the browser tab. ttla runs as WebAssembly and prints the shortest trace that breaks a rule.",
           body: playgroundMarkdown(origin, catalog),
         }),
         origin,

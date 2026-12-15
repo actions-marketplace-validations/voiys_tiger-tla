@@ -1,8 +1,11 @@
 /**
  * The home page's seam to the figures API (DOM-free, Worker-safe):
  *
- *   src/figures/host.ts   isFigureReady(id), figureHostTree(id, { fig, eager, target }), figureStepsTree(id, { target }),
+ *   src/figures/host.ts   isFigureReady(id), figureHostTree(id, { fig, eager, target, caption }),
  *                         mountFigureHost(host) (client Mount), provideFigure(id, parts)
+ *
+ * Each card says its current step in a sentence under the drawing (the figures' own step line), so the
+ * page shows no separate step list beside any figure.
  *
  * Fig 1 (oversell) is in the first paint, so its drawing ships in this chunk (provided below). Figs 2 to 4
  * render every word with their drawing's box reserved, and load the drawing when they come near.
@@ -10,7 +13,7 @@
  * src/figures/static.ts, which provides every drawing. A figure that is not ready renders its fallback
  * (tree.ts): its title, caption and step sentences as text. Tests pass FIGURE_FALLBACK or a fake API.
  */
-import { figureHostTree, figureStepsTree, isFigureReady, provideFigure } from "../../figures/host.ts";
+import { figureHostTree, isFigureReady, provideFigure } from "../../figures/host.ts";
 import { CARD as OVERSELL_CARD, MODELS as OVERSELL_MODELS } from "../../figures/oversell/model.ts";
 import { ART as OVERSELL_ART } from "../../figures/oversell/oversell.art.ts";
 import { el, type UiElement } from "../../ui/tree.ts";
@@ -26,17 +29,17 @@ provideFigure("oversell", { art: OVERSELL_ART, card: OVERSELL_CARD, models: OVER
 /** The part of the figures API the tree uses. */
 export interface FigureStaticApi {
   readonly isFigureReady: (id: HomeFigureId) => boolean;
-  /** A keyed `div[data-mount="figure:<id>"]` holding the card posed at the last step. */
-  readonly figureHostTree: (id: HomeFigureId, options: { readonly fig: string; readonly eager: boolean; readonly target: LandingTarget }) => UiElement;
-  /** The figure's step list (position and sentence per step), kept in step by mountFigureHost. */
-  readonly figureStepsTree: (id: HomeFigureId, options: { readonly target: LandingTarget }) => UiElement;
+  /** A keyed `div[data-mount="figure:<id>"]` holding the card posed at the last step; `caption` replaces the card's own on this page. */
+  readonly figureHostTree: (
+    id: HomeFigureId,
+    options: { readonly fig: string; readonly eager: boolean; readonly target: LandingTarget; readonly caption?: string },
+  ) => UiElement;
 }
 
 /** The real figures API. */
 export const FIGURES_API: FigureStaticApi = {
   isFigureReady,
-  figureHostTree: (id, { fig, eager, target }) => figureHostTree(id, { fig, eager, target }),
-  figureStepsTree: (id, { target }) => figureStepsTree(id, { target }),
+  figureHostTree: (id, { fig, eager, target, caption }) => figureHostTree(id, { fig, eager, target, ...(caption === undefined ? {} : { caption }) }),
 };
 
 /** No figure is ready: every figure cell renders its fallback. */
@@ -44,9 +47,6 @@ export const FIGURE_FALLBACK: FigureStaticApi = {
   isFigureReady: () => false,
   figureHostTree: (id) => {
     throw new Error(`[home] figureHostTree("${id}") called on the fallback API (isFigureReady said false)`);
-  },
-  figureStepsTree: (id) => {
-    throw new Error(`[home] figureStepsTree("${id}") called on the fallback API (isFigureReady said false)`);
   },
 };
 
