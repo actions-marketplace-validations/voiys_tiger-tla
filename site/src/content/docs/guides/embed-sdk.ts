@@ -3,12 +3,19 @@ import { defineDoc, md, table } from "../support.ts";
 
 const SDK = FACTS.sdk.npmPackage;
 
+/**
+ * Sources: docs/EMBEDDING.md (safety contract, concurrency), include/tiger_tla.hpp
+ * (the C++ calls below are its real signatures), sdk/js/tiger-tla-core.d.ts, and
+ * a run of the JavaScript example against the published package at
+ * FACTS.version. The sample spec needs `EXTENDS Naturals`:
+ * without it `prepare` rejects the module ("Operator + is not defined").
+ */
 export const embedSdk = defineDoc({
   quadrant: "guides",
   slug: "embed-sdk",
-  title: "Embed libtiger_tla as an online DST oracle",
-  description: `Embed libtiger_tla from ${fmt.sdkLanguages()} to validate deterministic simulation traces online with TraceSession.`,
-  directAnswer: `Embed libtiger_tla from ${fmt.sdkLanguages()}; Rust and Go work through the C ABI. Prepare a multi-module TLA+ spec once, then validate execution traces in the same process. Push simulator states one at a time through TraceSession, or check whole NDJSON traces in batches, with state limits, byte caps and cross-thread cancellation.`,
+  title: "Embed ttla in a test or simulator",
+  description: `Call the checker from ${fmt.sdkLanguages()}: prepare a spec once, then check each step of a test or simulator run with TraceSession.`,
+  directAnswer: `Link libtiger_tla from ${fmt.sdkLanguages()}; Rust and Go work through the C ABI. Prepare a spec, open a TraceSession, and call \`push\` with the observed state after each step of a test or simulator. \`push\` reports the first step the spec does not allow. Calls take a state limit, a byte limit and a cancel handle.`,
   keywords: [
     "libtiger_tla",
     "embedding",
@@ -27,34 +34,37 @@ export const embedSdk = defineDoc({
     "/docs/reference/wasm-api",
     "/docs/reference/cli",
     "/docs/explanation/benchmarks",
+    "/docs/explanation/limits",
   ],
   sections: [
     {
       heading: "Build or download the SDK",
       body: md`
-Prebuilt macOS and Linux release archives bundle the native CLI alongside \`libtiger_tla\` (\`.a\` and \`.dylib\`/\`.so\`), \`tiger_tla.h\`, \`tiger_tla.hpp\`, and \`tiger_tla.pc\`. For JavaScript and TypeScript runtimes, install the zero-import WebAssembly package:
+\`libtiger_tla\` is the checker as a library. Use it when a test or a simulator must check many runs in one process. For a log file on disk, the command line is enough: see [Check a real execution against a spec](/docs/guides/trace-conformance).
+
+The macOS and Linux release archives contain \`ttla\`, the static library \`libtiger_tla.a\`, the headers \`tiger_tla.h\` and \`tiger_tla.hpp\`, and \`tiger_tla.pc\`. The macOS archive also has the shared library. For JavaScript and TypeScript, install the WebAssembly package (Node ${FACTS.sdk.nodeMin} or later):
 
 \`\`\`sh
 ${FACTS.install.npmSdk}
 \`\`\`
 
-To build every SDK artifact from source (Zig ${FACTS.zig}):
+To build every SDK artifact from source you need Zig ${FACTS.zig}:
 
 \`\`\`sh
 zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, tiger_tla.{h,hpp}, tiger_tla.pc
-zig build wasm-core        # minimal zero-import tiger-tla-core.wasm + tiger-tla-core.{mjs,d.ts}
-zig build dst-demo         # online TraceSession simulator (1,000 seeds by default) + fault-injection demo
-zig build test-embed       # Zig, C11 static/shared, C++17, POSIX host-safety, and DST smoke tests
+zig build wasm-core        # tiger-tla-core.wasm and tiger-tla-core.{mjs,d.ts}
+zig build dst-demo         # a simulator that checks 1,000 seeds with TraceSession
+zig build test-embed       # Zig, C11, C++17 and host-safety tests
 \`\`\`
 
 ${table(
-  ["Host language", "Entry point", "Transport"],
+  ["Host language", "Entry point", "How it links"],
   [
-    ["Zig", "`@import(\"tiger_tla\")`", "Native Zig package (`build.zig.zon`)"],
-    ["C11", "`include/tiger_tla.h` + `libtiger_tla.{a,so,dylib}`", `Versioned C ABI v${FACTS.sdk.cAbiVersion} (\`pkg-config tiger_tla\`)`],
-    ["C++17", "`include/tiger_tla.hpp`", `Header-only RAII wrapper over C ABI v${FACTS.sdk.cAbiVersion}`],
-    ["JavaScript (WebAssembly)", `\`${SDK}\` (\`sdk/js/tiger-tla-core.mjs\`)`, "Zero-import `wasm32-freestanding` module"],
-    ["Rust, Go", "`include/tiger_tla.h` through `bindgen` or `cgo`", "FFI recipes in the repository docs, not shipped bindings"],
+    ["Zig", "`@import(\"tiger_tla\")`", "Zig package (`build.zig.zon`)"],
+    ["C11", "`include/tiger_tla.h` and `libtiger_tla.{a,so,dylib}`", `C ABI v${FACTS.sdk.cAbiVersion} (\`pkg-config tiger_tla\`)`],
+    ["C++17", "`include/tiger_tla.hpp`", `Header-only wrapper over C ABI v${FACTS.sdk.cAbiVersion}`],
+    ["JavaScript (WebAssembly)", `\`${SDK}\``, "A `wasm32-freestanding` module with no imports"],
+    ["Rust, Go", "`include/tiger_tla.h` through `bindgen` or `cgo`", "No shipped bindings. The repository docs have recipes."],
   ],
 )}
 `,
@@ -62,51 +72,74 @@ ${table(
     {
       heading: "Online TraceSession for deterministic simulation",
       body: md`
-Deterministic simulation tests (DST) execute thousands of seeds per second. Spawning a CLI subprocess per seed or writing gigabytes of NDJSON files to disk quickly bottlenecks the test harness.
+A deterministic simulation test runs your system under many seeds and replays any of them exactly. \`TraceSession\` checks such a run against a spec while it happens. A spec is a short file that lists the steps and the rules. A state is one snapshot of every variable in it.
 
-With \`libtiger_tla\`, you call \`prepare\` once to parse and lower your multi-module spec into an immutable \`PreparedModel\`, then open a \`TraceSession\` per simulation seed. Every simulator tick pushes a state directly into the session, checking invariants and transition legality online and failing on the exact divergent tick:
+The order of work:
 
-- **Prepare once, reuse everywhere:** a single \`PreparedModel\` can validate thousands of concurrent or sequential seeds without reparsing.
-- **No retained memory growth in the demo:** reusing or closing sessions returns their scratch memory. The bundled \`dst-demo\` measures the cost of one push; the numbers and the machine they come from are in [Benchmarks and methodology](/docs/explanation/benchmarks#embedded-trace-validation-cost).
-- **Early divergence detection:** the moment an injected bug or schedule violates \`Next\` or an \`INVARIANT\`, \`push\` returns the divergent step, candidate actions, and variable diffs immediately so the simulator can halt and print the seed.
+1. **Prepare once.** \`prepare\` parses the spec and its \`.cfg\` and returns a model. The spec may span several modules. You pass each one in memory, by name.
+2. **Open a session.** \`startTraceSession\` (\`start_trace_session\` in C++) returns a session. It holds the model until you close it.
+3. **Push each step.** After every simulator step, call \`push\` with the observed state as JSON. Leave out the variables you cannot observe.
+4. **Stop on a divergence.** \`push\` returns \`status\` \`"ok"\` while the spec allows the run. On the first step it does not allow, \`status\` is \`"diverged"\`. The result then carries the \`step\`, the \`diffs\` (variable, expected, observed) and the \`candidate_actions\` the spec allowed. Print the seed and stop.
+5. **Reuse the session.** Call \`reset\` before the next seed. After a divergence, \`finish\` returns an error until you call \`reset\`.
 
-For batch replay of recorded NDJSON logs from production or integration tests, see [Check a real execution against a spec](/docs/guides/trace-conformance).
+\`push\` also checks each \`INVARIANT\` entry, a rule that must hold in every state.
+
+A model takes one call at a time, and a live session holds its model. To check seeds on several threads, prepare one model per thread.
+
+The cost of one \`push\`, with the machine it was measured on, is in [Benchmarks and methodology](/docs/explanation/benchmarks#embedded-trace-validation-cost).
 `,
     },
     {
       heading: "C11 and C++17 RAII handles",
       body: md`
-Link against \`libtiger_tla\` with \`pkg-config --cflags --libs tiger_tla\`, or include the header-only C++17 RAII wrapper \`tiger_tla.hpp\`:
+Link with \`pkg-config --cflags --libs tiger_tla\`. In C++17, include \`tiger_tla.hpp\`. Its \`Model\`, \`TraceSession\` and \`Result\` types free their handles when they go out of scope.
 
 \`\`\`cpp
 #include <tiger_tla.hpp>
+#include <cstdio>
 
 int main() {
-  tiger_tla::Model model = tiger_tla::Model::prepare(
-      "Counter",
-      "---- MODULE Counter ----\n"
-      "VARIABLE x\n"
-      "Init == x = 0\n"
-      "Next == x' = x + 1\n"
-      "Safe == x <= 3\n"
-      "====\n",
-      "INIT Init\nNEXT Next\nINVARIANT Safe\n");
+  tiger_tla::Workspace ws{
+      {"Counter",
+       "---- MODULE Counter ----\n"
+       "EXTENDS Naturals\n"
+       "VARIABLE x\n"
+       "Init == x = 0\n"
+       "Next == x' = x + 1\n"
+       "Safe == x <= 3\n"
+       "====\n"},
+      "INIT Init\nNEXT Next\nINVARIANT Safe\n"};
 
-  auto session = model.start_trace_session();
-  auto r1 = session.push("{\"x\": 0}");
-  auto r2 = session.push("{\"x\": 1}");
-  auto summary = session.finish();
-  return (r1.ok() && r2.ok() && summary.states_matched == 2) ? 0 : 1;
+  tiger_tla::Model model;
+  tiger_tla::Result diag;
+  if (tiger_tla::Model::prepare(ws, model, &diag) != TIGER_TLA_V1_OK) {
+    std::fprintf(stderr, "%.*s\n", (int)diag.json().size(), diag.json().data());
+    return 1;
+  }
+
+  tiger_tla::TraceSession session;
+  if (model.start_trace_session(session) != TIGER_TLA_V1_OK) return 1;
+
+  tiger_tla::Result step;
+  session.push("{\"x\": 0}", step);
+  session.push("{\"x\": 1}", step);
+  std::printf("%.*s\n", (int)step.json().size(), step.json().data());
+
+  tiger_tla::Result summary;
+  session.finish(summary);
+  return 0;
 }
 \`\`\`
 
-Every C ABI struct carries an explicit \`struct_size\` and \`abi_version\`, so headers and shared libraries reject mismatches cleanly instead of corrupting memory. Rust (\`bindgen\` / \`cc\`) and Go (\`cgo\`) bind to the same \`tiger_tla.h\` symbols.
+Every call returns a status code, and \`TIGER_TLA_V1_OK\` means it ran. The verdict is in the result: \`Result::json()\` returns the same JSON object the JavaScript \`push\` returns.
+
+The C functions carry the same names with a \`_v1\` suffix: \`tiger_tla_prepare_v1\`, \`tiger_tla_session_create_v1\`, \`tiger_tla_session_push_v1\`, \`tiger_tla_session_finish_v1\`, \`tiger_tla_session_reset_v1\` and \`tiger_tla_session_free_v1\`. Every struct you pass has a \`struct_size\` field. A header and a library that disagree on it return an error code. Rust (\`bindgen\`) and Go (\`cgo\`) bind to the same symbols.
 `,
     },
     {
       heading: "Zero-import WebAssembly and JavaScript SDK",
       body: md`
-\`${SDK}\` bundles the minimal \`tiger-tla-core.wasm\` engine (zero WASI or host imports) with typed ESM bindings for Node, Bun, Deno, Cloudflare Workers, and browsers:
+\`${SDK}\` contains \`tiger-tla-core.wasm\` and typed ESM bindings. The module imports nothing from its host. The package requires Node ${FACTS.sdk.nodeMin} or later, and its README also lists Bun, Deno, Cloudflare Workers and browsers.
 
 \`\`\`js
 import { loadTigerTla } from "${SDK}";
@@ -117,6 +150,7 @@ const model = ttla.prepare({
     name: "Counter",
     source: [
       "---- MODULE Counter ----",
+      "EXTENDS Naturals",
       "VARIABLE x",
       "Init == x = 0",
       "Next == x' = x + 1",
@@ -135,20 +169,25 @@ session.close();
 model.close();
 \`\`\`
 
-You can also pass explicit \`Uint8Array\`, \`ArrayBuffer\`, \`URL\`, or \`Response\` bytes to \`loadTigerTla(source)\` when running inside edge workers or browser bundlers. See the [WASM API reference](/docs/reference/wasm-api) for the browser playground exports.
+\`step0.status\` and \`step1.status\` are \`"ok"\`. Pushing \`{ x: 5 }\` next would return \`"diverged"\`, because the spec allows only \`x = 2\` after \`x = 1\`.
+
+To pass more modules, add \`modules: [{ name, source }]\` beside \`root\`. To load the module yourself, pass a \`Uint8Array\`, \`ArrayBuffer\`, \`URL\` or \`Response\` to \`loadTigerTla\`.
+
+This is not the module the playground runs. That one is \`tiger-tla.wasm\`, documented in the [WASM API reference](/docs/reference/wasm-api).
 `,
     },
     {
       heading: "In-process safety",
       body: md`
-Embedding a model checker inside a long-lived server, test runner, or simulator needs host isolation. \`libtiger_tla\` gives three guarantees and has one limit:
+The library runs inside your process. What it does and does not do there:
 
-1. **No ambient I/O or process side effects:** the core library never reads the filesystem, installs signal handlers, writes to \`stdout\`/\`stderr\`, or calls \`exit()\`. Multi-module specs are passed in memory as named source buffers.
-2. **Hard resource budgets:** every check and trace call accepts \`max_states\` and \`max_bytes\` caps, returning a typed limit error instead of exhausting host memory.
-3. **Cross-thread cancellation:** pass a shared \`Control\` handle to abort a running check cleanly from a watchdog thread or timeout handler.
-4. **Limit: engine bugs abort the host.** An internal engine bug can still abort the process. Isolate untrusted specs in a subprocess or a dedicated WebAssembly Worker.
+- **No I/O.** It reads no files, writes nothing to \`stdout\` or \`stderr\`, and leaves your signal handlers alone.
+- **Limits.** Every check and trace call accepts \`max_states\` and \`max_bytes\`. A call that reaches one stops with status \`state_limit\` or \`memory_limit\`. The model stays usable.
+- **Cancellation.** Pass a \`Control\` handle to a call and cancel it from another thread. The call stops with status \`cancelled\`.
+- **A bug in the checker can abort your process.** For a spec you do not trust, run the check in a subprocess or a dedicated WebAssembly worker.
+- **Smaller engine by default.** The default SDK build leaves out the JIT, worker threads and the Metal GPU code. Build with \`-Dsdk-profile=native\` to include them.
 
-To share a slow run, use the \`--perf-report\` flag documented in the [CLI reference](/docs/reference/cli).
+[What ttla does not do](/docs/explanation/limits) lists the other limits.
 `,
     },
   ],

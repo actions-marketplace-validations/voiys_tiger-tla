@@ -28,7 +28,7 @@ const EXPECTED_FLAGS = [
   "--dump-itf", "--dump-mermaid", "--mermaid-style", "--dump-svg", "--svg-theme", "-json", "-tool", "-terse",
   "-nowarning", "-cleanup", "-noGenerateSpecTE", "-metadir", "-store", "-fpmem", "-checkpoint", "--checkpoint-levels",
   "-recover", "-dfid", "-fp", "-fpbits", "-coverage", "-lncheck", "--tier", "--gpu", "--gpu-sim", "--dump-gpu-kernel",
-  "--por", "--symbolic", "--symbolic=ic3", "--symbolic-depth", "--export-btor2", "--ic3-solver", "--portfolio",
+  "--aot", "--aot-cache-dir", "--no-aot-cache", "--por", "--symbolic", "--symbolic=ic3", "--symbolic-depth", "--export-btor2", "--ic3-solver", "--portfolio",
   "--hunters", "--prove", "--triage-depth", "--vacuity", "--observation", "--trace", "--trace-format",
   "--max-hidden-steps", "--require-all-actions", "--require-all-fields", "--max-stutters", "--cache", "--cache-dir",
   "-DTLA-Library=", "--auto-symmetry", "--exact-keys", "--diff-trace", "--unicode", "--auto-cfg", "--perf-report", "--help", "-version",
@@ -62,10 +62,10 @@ describe("EXIT_CODES", () => {
 });
 
 describe("CLI_FLAGS", () => {
-  test("covers the 65 flags of the usage text, once each", () => {
+  test("covers the 68 flags of the usage text, once each", () => {
     const flags = CLI_FLAGS.map((entry) => entry.flag);
-    expect(flags.length).toBe(65);
-    expect(new Set(flags).size).toBe(65);
+    expect(flags.length).toBe(68);
+    expect(new Set(flags).size).toBe(68);
     expect([...flags].sort()).toEqual([...EXPECTED_FLAGS].sort());
   });
 

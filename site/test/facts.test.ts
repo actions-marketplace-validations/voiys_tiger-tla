@@ -234,9 +234,6 @@ const PENDING: ReadonlyArray<string> = [
   "src/pages/docs/cliBuilder.ts",
   "src/pages/learn/chapters/ch08.ts",
   "src/pages/learn/toys/ch08-conform.ts",
-  "src/content/docs/reference/lsp.ts",
-  "src/content/docs/support.ts",
-  "src/content/docs/tutorials/ci-verification.ts",
   "src/wasm/client.ts",
 ];
 

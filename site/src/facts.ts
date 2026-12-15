@@ -475,7 +475,7 @@ export const CLAIMS = {
   /** Not fastest everywhere. */
   arenaPerModel: `It was not the lowest on every model: tlx used less CPU on ${FACTS.arena.modelsWhereRivalUsedLessCpu.tlx} of the ${FACTS.arena.sharedModels} models and Manyan on ${FACTS.arena.modelsWhereRivalUsedLessCpu.manyan}.`,
   /** The derived ratio, always attributed. */
-  arenaRatio: `By our division of the Arena's totals, ttla used ${fmt.arenaTimesLessCpuThanTlc()} less CPU than TLC on those models; the Arena itself publishes no ratios.`,
+  arenaRatio: `Dividing the Arena's two totals, ttla used ${fmt.arenaTimesLessCpuThanTlc()} less CPU than TLC on those models; the Arena itself publishes no ratios.`,
   /** Arena conformance. */
   arenaConformance: `In the same run ttla ${FACTS.arena.measuredVersion} gave TLC's result on ${fmt.count(FACTS.arena.conformance.agreed)} of ${fmt.count(FACTS.arena.conformance.modules)} generated modules. It crashed on ${FACTS.arena.conformance.crashes} where TLC reported an error, and ${FACTS.arena.conformance.unresolvedDisputes} disagreements are unresolved.`,
   /** How the Arena itself orders checkers, and where ttla sits on that ordering. */

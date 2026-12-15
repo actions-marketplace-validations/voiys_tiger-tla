@@ -1,7 +1,7 @@
 import { defineDoc, md, table } from "../support.ts";
 
 /**
- * Every row below was evaluated by tiger-tla 0.9.0 in a spec whose `ASSUME`
+ * Every row below was evaluated by ttla (release 0.9.0) in a spec whose `ASSUME`
  * states the example, so a wrong row would have failed the run.
  */
 const rows = (items: ReadonlyArray<readonly [string, string, string]>): string =>
@@ -15,9 +15,9 @@ export const tlaSyntax = defineDoc({
   slug: "tla-syntax",
   title: "TLA+ and .cfg quick reference",
   description:
-    "Lookup tables for TLA+ as tiger-tla reads it: logic, sets, functions, records, sequences, actions and temporal operators, plus every .cfg directive and value.",
+    "Lookup tables for TLA+ as ttla reads it: logic, sets, functions, records, sequences, actions and temporal operators, plus every .cfg directive and value.",
   directAnswer:
-    "This page lists the TLA+ syntax tiger-tla accepts, in ASCII form, with one evaluated example per row: module structure, logic, sets, functions, records, sequences, actions and temporal operators. The second half lists every directive of the `.cfg` configuration file, such as `INVARIANT`, `CONSTANT` and `CHECK_DEADLOCK`, and the value forms a constant can take.",
+    "This page lists the TLA+ syntax ttla accepts, in ASCII form, with one evaluated example per row: module structure, logic, sets, functions, records, sequences, actions and temporal operators. The second half lists every directive of the `.cfg` configuration file, such as `INVARIANT`, `CONSTANT` and `CHECK_DEADLOCK`, and the value forms a constant can take.",
   keywords: ["tla+", "syntax", "operators", "cheat sheet", "cfg", "configuration", "invariant", "constant", "except", "quantifier", "temporal"],
   order: 2,
   relatedPaths: ["/docs/reference/cli", "/docs/tutorials/first-spec", "/learn/01-states", "/docs/guides/pluscal"],
@@ -25,6 +25,8 @@ export const tlaSyntax = defineDoc({
     {
       heading: "Module structure",
       body: md`
+A spec is a module: a file that lists the steps a system can take and the rules it must keep. A state is one snapshot of every variable the module declares.
+
 \`\`\`tla
 ---- MODULE Name ----
 EXTENDS Integers, Sequences
@@ -181,7 +183,7 @@ ${rows([
     {
       heading: "Actions",
       body: md`
-An action is a formula over the current state and the next state.
+An action is a formula over the current state and the next state. It describes one kind of step.
 
 ${rows([
   ["v'", "The value of v in the next state.", "x' = x + 1"],
@@ -195,7 +197,7 @@ ${rows([
     {
       heading: "Temporal operators",
       body: md`
-Used in the formula named by \`SPECIFICATION\` and in \`PROPERTY\` entries.
+Used in the formula named by \`SPECIFICATION\` and in \`PROPERTY\` entries. A property built with \`<>\` or \`~>\` is a liveness rule: it says something eventually happens.
 
 ${rows([
   ["[]P", "P holds in every state of the behaviour.", "[]TypeOK"],
@@ -206,7 +208,7 @@ ${rows([
   ["[][A]_v", "Every step is an A step or leaves v unchanged.", "[][x' >= x]_vars"],
   ["WF_v(A)", "Weak fairness: A cannot stay enabled forever without happening.", "WF_vars(Next)"],
   ["SF_v(A)", "Strong fairness: A cannot be enabled infinitely often without happening.", "SF_vars(Work(p))"],
-  ["Init /\\ [][Next]_v /\\ F", "The usual shape of a specification with fairness F.", "Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)"],
+  ["Init /\\ [][Next]_v /\\ F", "The usual shape of a spec formula with fairness F.", "Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)"],
 ])}
 `,
     },
@@ -232,7 +234,7 @@ ${table(
     {
       heading: "Configuration file directives",
       body: md`
-The \`.cfg\` file names what to check. Directives may appear in any order. Plural forms take the same arguments as singular ones and several names may follow one keyword.
+The \`.cfg\` file names what to check. Directives may appear in any order. A plural form takes the same arguments as its singular. Several names may follow one keyword.
 
 \`\`\`cfg
 \* a comment
@@ -253,14 +255,14 @@ ${table(
     ["`SPECIFICATION`", "formula name", "The behaviour spec, usually `Init /\\ [][Next]_vars` plus fairness. Use this or `INIT` + `NEXT`."],
     ["`INIT`", "predicate name", "Initial-state predicate."],
     ["`NEXT`", "action name", "Next-state relation."],
-    ["`INVARIANT`, `INVARIANTS`", "predicate names", "State predicates that must hold in every reachable state. Violation: exit code 12."],
+    ["`INVARIANT`, `INVARIANTS`", "predicate names", "Invariants: state predicates that must hold in every reachable state. Violation: exit code 12."],
     ["`PROPERTY`, `PROPERTIES`", "formula names", "Temporal formulas that must hold for every behaviour. Violation: exit code 13."],
     ["`CONSTANT`, `CONSTANTS`", "assignments", "Values for the module's `CONSTANT` parameters. An unassigned constant: exit code 151."],
     ["`CONSTRAINT`, `CONSTRAINTS`", "predicate names", "States that fail the predicate are not explored further."],
     ["`ACTION_CONSTRAINT`, `ACTION_CONSTRAINTS`", "action names", "Steps that fail the action formula are not taken."],
     ["`SYMMETRY`", "operator name", "A set of permutations, such as `Permutations(Procs)`, under which states are identified."],
     ["`VIEW`", "operator name", "States are identified by the value of this expression instead of by all variables."],
-    ["`ALIAS`", "operator name", "A record expression printed in place of the variables in counterexample states."],
+    ["`ALIAS`", "operator name", "A record expression printed in place of the variables in the states of a trace."],
     ["`POSTCONDITION`, `POSTCONDITIONS`", "operator names", "Constant-level predicates evaluated once after the search. False: exit code 10."],
     ["`CHECK_DEADLOCK`", "`TRUE` or `FALSE`", "Whether a state with no successor is an error. Default `TRUE`. `-deadlock` on the command line sets it to `FALSE`."],
   ],

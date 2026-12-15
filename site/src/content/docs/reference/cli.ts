@@ -22,9 +22,9 @@ export const cliReference = defineDoc({
   slug: "cli",
   title: "CLI reference",
   description:
-    `Every tiger-tla subcommand and option, the ${EXIT_CODES.length} exit codes, environment variables, and the JSON printed by -json for checks, --prove, --trace and conform.`,
+    `Every ttla subcommand and option, the ${EXIT_CODES.length} exit codes, environment variables, and the JSON printed by -json for checks, --prove, --trace and conform.`,
   directAnswer:
-    `tiger-tla ${FACTS.version} has fourteen command forms: check, \`mcp\`, \`skill\`, \`explain\`, \`fix\`, \`pcal\`, \`conform\`, \`mutate\`, \`quality\`, \`suite\`, \`typecheck\`, \`lsp\`, \`debug\` and the \`java\` shim. It takes ${CLI_FLAGS.length} documented options and reports the verdict through ${EXIT_CODES.length} exit codes, where 0 is success and 12 is a violated invariant. \`-json\` prints one JSON object.`,
+    `ttla ${FACTS.version} has fourteen command forms: check, \`mcp\`, \`skill\`, \`explain\`, \`fix\`, \`pcal\`, \`conform\`, \`mutate\`, \`quality\`, \`suite\`, \`typecheck\`, \`lsp\`, \`debug\` and the \`java\` shim. A check takes ${CLI_FLAGS.length} options and reports its verdict through ${EXIT_CODES.length} exit codes: 0 means nothing was violated, 12 means an invariant was. \`-json\` prints one JSON object.`,
   keywords: ["cli", "flags", "options", "exit codes", "json", "subcommands", "mcp", "debug", "mutate", "typecheck", "pcal", "conform", "lsp", "usage", "environment variables"],
   order: 1,
   relatedPaths: ["/docs/reference/tla-syntax", "/docs/reference/wasm-api", "/docs/reference/lsp", "/docs/guides/migrate-from-tlc"],
@@ -36,8 +36,8 @@ export const cliReference = defineDoc({
 ttla [options] SPEC[.tla]
 ttla mcp
 ttla skill [--json]
-ttla explain <CODE|EXIT|--list> [-json]
-ttla fix [--write] [--auto-cfg] [-json] SPEC[.tla]
+ttla explain <CODE|EXIT|SLUG|--list> [-json]
+ttla fix [--write] [--unicode-only] [--auto-cfg] [-json] SPEC[.tla]
 ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]
 ttla conform [options] SPEC[.tla] TRACE
 ttla mutate [options] SPEC[.tla]
@@ -52,24 +52,24 @@ ttla java [jvm options] tlc2.TLC [options] SPEC[.tla]
 ${table(
   ["Form", "Purpose"],
   [
-    ["`ttla SPEC`", "Model-check a TLA+ module against its configuration file."],
-    ["`ttla mcp`", `Run the built-in MCP server (JSON-RPC 2.0 on stdio, ${FACTS.mcp.tools} tools + \`ttla://skill\`).`],
-    ["`ttla skill`", "Emit the built-in agent skill prompt in Markdown or JSON (`--json`)."],
-    ["`ttla explain CODE`", "Explain any RFC #15 error code (`E1001`–`E5005`) or exit code."],
-    ["`ttla fix SPEC`", "Preview or apply (`--write`) safe mechanical fixes and optional `--auto-cfg`."],
+    ["`ttla SPEC`", "Check a spec against its `.cfg` file. A spec is a TLA+ module that lists the steps and the rules."],
+    ["`ttla mcp`", `Run the MCP server for coding agents: JSON-RPC 2.0 on stdio, ${FACTS.mcp.tools} tools and the resource \`ttla://skill\`.`],
+    ["`ttla skill`", "Print the instruction file for coding agents, as Markdown or as JSON (`--json`)."],
+    ["`ttla explain CODE`", "Explain an error code (`E1001` to `E5005`), an exit code or an error slug."],
+    ["`ttla fix SPEC`", "Preview mechanical fixes to a module, or apply them with `--write`."],
     ["`ttla pcal FILE`", "Translate the PlusCal algorithm in a module to TLA+."],
-    ["`ttla conform SPEC TRACE`", "Decide whether a recorded execution is a behaviour of the spec."],
-    ["`ttla mutate SPEC`", "Run spec mutation testing to verify invariants catch injected faults."],
-    ["`ttla quality SPEC`", "Run vacuity, dead-action, and observation reachability checks (use `ttla mutate` or `ttla suite` for mutation testing)."],
-    ["`ttla suite FILE`", "Execute a multi-spec verification manifest (`.json`, `.toml`, `.cfg`)."],
-    ["`ttla typecheck SPEC`", "Run the Snowcat Type System 1.2 static typechecker for `@type:` annotations."],
-    ["`ttla lsp`", `Run the Language Server Protocol ${FACTS.lspVersion} server on stdio.`],
-    ["`ttla debug [SPEC]`", `Start the time-travel DAP debugger (\`stepBack\`, conditional breakpoints, live \`evaluate\`). It listens on ${fmt.debuggerAddress()} unless you pass \`--stdio\`.`],
-    ["`ttla java ... tlc2.TLC ...`", "Accept a Java TLC command line and run it as a check."],
+    ["`ttla conform SPEC TRACE`", "Decide whether the spec allows a recorded run."],
+    ["`ttla mutate SPEC`", "Plant small bugs in the spec and report which ones its invariants and properties miss."],
+    ["`ttla quality SPEC`", "Check for vacuous invariants, `Next` actions that never run, and predicates that are never reached."],
+    ["`ttla suite FILE`", "Run every case in a manifest (`.json`, `.toml` or `.cfg`) and compare each verdict with the expected one."],
+    ["`ttla typecheck SPEC`", "Check `@type:` annotations (Snowcat Type System 1.2, the Apalache annotation syntax)."],
+    ["`ttla lsp`", `Run the language server (LSP ${FACTS.lspVersion}) on stdio.`],
+    ["`ttla debug [SPEC]`", `Start a Debug Adapter Protocol debugger that can step backwards. It listens on ${fmt.debuggerAddress()} unless you pass \`--stdio\`.`],
+    ["`ttla java ... tlc2.TLC ...`", "Run a TLC command line as a check. TLC is the Java model checker most TLA+ users run."],
   ],
 )}
 
-Options and the spec may appear in any order. Exactly one spec is accepted. Installers also link \`tiger-tla\` to \`ttla\` as a compatibility alias.
+Options and the spec may appear in any order. Exactly one spec is accepted. The installers also link \`tiger-tla\` to \`ttla\`.
 `,
     },
     {
@@ -122,7 +122,7 @@ Any other option ends the run with \`Error: unsupported option NAME\`, the usage
     {
       heading: "Mode precedence",
       body: md`
-Execution modes (\`--prove\`, \`--trace\`, \`--vacuity\`/\`--observation\`, \`--gpu\`, \`--gpu-sim\`, \`--dump-gpu-kernel\`, \`--export-btor2\`, \`--portfolio\`, \`--symbolic\`, \`--symbolic=ic3\`, and \`-simulate\`) are mutually exclusive and fail with exit code 151 when combined. Only \`--portfolio --symbolic=ic3\` (racing IC3 alongside guided hunters and BFS) and \`--vacuity --observation\` may be combined.
+These options each select a mode: \`--prove\`, \`--trace\`, \`--vacuity\` or \`--observation\`, \`--gpu\`, \`--gpu-sim\`, \`--dump-gpu-kernel\`, \`--export-btor2\`, \`--portfolio\`, \`--symbolic\`, \`--symbolic=ic3\` and \`-simulate\`. Two modes in one command exit 151. Two pairs are allowed: \`--portfolio --symbolic=ic3\` and \`--vacuity --observation\`.
 
 Value limits: \`-workers\` 1 to 1024; \`-fp\` 0 to 130; \`--triage-depth\` and \`--max-hidden-steps\` at most 1024; \`-depth\`, \`-dfid\`, \`-maxSetSize\`, \`--checkpoint-levels\` and \`conform -limit\` at least 1; \`-fpmem\` an integer from 1 to 1,048,576 (MiB) or a fraction above 0.
 `,
@@ -179,7 +179,7 @@ Exit codes: 0 conforms; 20 no initial state or step matches; 21 unreadable or ma
       body: md`
 \`ttla java [jvm options] tlc2.TLC [options] SPEC[.tla]\`
 
-The same behaviour is selected when the executable itself is named \`java\` or starts with \`ttla-java\` (or legacy \`tiger-tla-java\`).
+The shim is also selected when the executable itself is named \`java\`, or its name starts with \`ttla-java\` or \`tiger-tla-java\`.
 
 ${table(
   ["Argument before the main class", "Handling"],
@@ -194,6 +194,110 @@ ${table(
 `,
     },
     {
+      heading: "mutate",
+      body: md`
+\`ttla mutate [options] SPEC[.tla]\`
+
+Plants one small bug at a time in the spec and checks each changed copy. A copy that still passes is a bug your invariants and properties miss. The mutation score is the share of copies that failed.
+
+${table(
+  ["Option", "Description"],
+  [
+    ["`-config FILE`", "Configuration file. Default: `SPEC.cfg`."],
+    ["`--max-mutants N`", "Most copies to check. Default: 128. `0` checks all."],
+    ["`--timeout-ms M`", "Time budget in milliseconds. Default: 0, no limit."],
+    ["`--depth-limit D`", "Search depth per copy. Default: the depth of the unchanged spec plus 4."],
+    ["`--workers W`", "Worker threads. `-workers N|auto` is accepted too. Default: 1."],
+    ["`--min-score P`", "Exit 24 when the mutation score is below P (0 to 100)."],
+    ["`-deadlock`", "Do not check for deadlock."],
+    ["`-DTLA-Library=DIRS`", "Extra module search directories."],
+    ["`-json`", "Print a JSON report."],
+  ],
+)}
+
+Without \`--min-score\` the command exits 0 whatever the score is.
+`,
+    },
+    {
+      heading: "quality",
+      body: md`
+\`ttla quality [options] SPEC[.tla]\`
+
+Checks for vacuous invariants and \`Next\` actions that never run. With \`--observation\` it also checks that a predicate is reached. It does not run mutation testing. A failed check exits 24.
+
+${table(
+  ["Option", "Description"],
+  [
+    ["`-config FILE`", "Configuration file. Default: `SPEC.cfg`."],
+    ["`--observation OP`", "Require that some reachable state satisfies the predicate `OP`. Repeatable."],
+    ["`--no-vacuity`", "Skip the vacuity and dead-action checks. Run the observations only."],
+    ["`--workers W`", "Worker threads. `-workers N|auto` is accepted too. Default: 1."],
+    ["`-deadlock`", "Do not check for deadlock."],
+    ["`-DTLA-Library=DIRS`", "Extra module search directories."],
+    ["`-json`", "Print a JSON report."],
+  ],
+)}
+`,
+    },
+    {
+      heading: "suite",
+      body: md`
+\`ttla suite [options] SUITE.(json|toml|cfg)\`
+
+Runs every case in a manifest. Each case names a spec and the verdict it should produce. A case that produces another verdict exits 24.
+
+${table(
+  ["Option", "Description"],
+  [
+    ["`--workers W`", "Default worker threads for each case. `-workers N|auto` is accepted too. Default: 1."],
+    ["`--fail-fast`", "Stop after the first failing case."],
+    ["`--filter SUBSTR`", "Run only the cases whose name or spec contains SUBSTR."],
+    ["`-DTLA-Library=DIRS`", "Extra module search directories."],
+    ["`-json`", "Print a JSON report."],
+  ],
+)}
+`,
+    },
+    {
+      heading: "explain and fix",
+      body: md`
+\`ttla explain <CODE|EXIT|SLUG|--list> [-json]\` prints what an error means, its usual cause and a fix. The argument is an error code such as \`E5003\`, an exit code such as \`12\`, or a slug such as \`invariant-violated\`. \`--list\` prints every registered code with its exit code.
+
+\`\`\`text
+E5003 (invariant-violated) - Safety invariant violated
+Category:  verdict
+Exit code: 12
+\`\`\`
+
+\`ttla fix [--write] [--unicode-only] [--auto-cfg] [-json] SPEC[.tla]\` rewrites Unicode operators and repairs common syntax mistakes. Without \`--write\` it prints the changes and leaves the file alone. \`--auto-cfg\` also writes an inferred \`.cfg\`.
+`,
+    },
+    {
+      heading: "debug",
+      body: md`
+\`ttla debug [--stdio | --port ${FACTS.debugger.port}] [-config FILE] [--explore] [SPEC[.tla]]\`
+
+Starts a Debug Adapter Protocol server for an editor to connect to. It has two modes. By default it runs the check and loads the trace that breaks a rule, which you step through forwards and backwards. With \`--explore\`, or when the check finds no violation, it starts at \`Init\` and computes next states as you ask for them.
+
+${table(
+  ["Option", "Description"],
+  [
+    ["(none)", `Listen for one debugger client on TCP ${fmt.debuggerAddress()}.`],
+    ["`--port N`", `Listen on port N of ${FACTS.debugger.host}.`],
+    ["`--stdio`", "Speak the protocol on stdin and stdout. No socket is opened."],
+    ["`--explore`", "Explore from `Init` step by step, without running the check first."],
+    ["`-config FILE`", "Configuration file. Default: `SPEC.cfg`."],
+  ],
+)}
+`,
+    },
+    {
+      heading: "mcp",
+      body: md`
+\`ttla mcp\` takes no options. It is a Model Context Protocol server on stdin and stdout, for coding agents. It offers one resource, \`ttla://skill\`, the instruction file for agents, and ${FACTS.mcp.tools} tools: ${FACTS.mcp.toolNames.map((name) => `\`${name}\``).join(", ")}.
+`,
+    },
+    {
       heading: "Environment variables",
       body: md`
 ${table(
@@ -201,6 +305,8 @@ ${table(
   [
     ["`TLA_LIBRARY`", "Additional module search directories, separated by `:` (`;` on Windows). Added to the `-DTLA-Library=` directories."],
     ["`TZ`", "Time zone of the `Starting...` and `Finished` timestamps in text output."],
+    ["`CC`", "The C compiler `--aot` runs. Default: `cc`."],
+    ["`XDG_CACHE_HOME`", "Parent of the `--aot` module cache, `$XDG_CACHE_HOME/ttla/aot`."],
   ],
 )}
 
@@ -212,20 +318,7 @@ The installer script reads \`TIGER_TLA_INSTALL_DIR\` (default \`$HOME/.local/bin
       body: md`
 ${exitCodeTable}
 
-Four more codes follow Java TLC and are not in the usage text:
-
-${table(
-  ["Code", "Meaning"],
-  [
-    ["14", "An `Assert` in the spec evaluated to `FALSE`. JSON status `assertion`."],
-    ["75", "Evaluating the spec, `Init`, `Next`, a property or a constraint failed, or any evaluation error reported with a nested-call stack. JSON status `runtime_error`."],
-    ["76", "Evaluating an invariant failed directly, with no nested-call stack. JSON status `runtime_error`."],
-    ["77", "A temporal property is a tautology. JSON status `tautology`."],
-  ],
-  ["right"],
-)}
-
-With \`-json\` the exit code is the same as without it.
+Codes 0, 10 to 14, 75 to 77, 150, 151 and 255 follow TLC. Codes 20 to 24 are ttla's own. \`ttla --help\` leaves out 14, 75, 76 and 77. With \`-json\` the exit code is the same as without it. \`ttla explain 12\` prints what a code means.
 `,
     },
     {
@@ -238,7 +331,7 @@ With \`-json\` the exit code is the same as without it.
 Printed by \`ttla -json SPEC\`, including \`-simulate\`, \`--symbolic\`, \`--por\`, \`--auto-symmetry\` and \`--cache\` runs.
 
 \`\`\`json
-{"status":"invariant","name":"NoLostUpdate","message":"Invariant NoLostUpdate is violated.","generated":13,"distinct":12,"queue":3,"depth":5,"init_generated":1,"init_distinct":1,"outdegree":{"min":1,"avg":1,"p95":2,"max":2}}
+{"status":"invariant","name":"NoOversell","message":"Invariant NoOversell is violated.","generated":13,"distinct":12,"queue":3,"depth":5,"init_generated":1,"init_distinct":1,"outdegree":{"min":1,"avg":2,"p95":2,"max":2},"error_code":"E5003","hints":["Re-run without \`-json\` using \`--diff-trace\` to inspect the shortest counterexample.","For \`--prove\`, check whether the CTI is reachable (real bug) or needs strengthening."]}
 \`\`\`
 
 ${table(
@@ -253,6 +346,8 @@ ${table(
     ["`depth`", "integer", "always", "Depth of the search."],
     ["`init_generated`, `init_distinct`", "integer", "always", "Initial states generated and distinct."],
     ["`outdegree`", "object", "always", "`min`, `avg`, `p95`, `max` successors per state. All 0 on a `--cache` hit."],
+    ["`error_code`", "string", "non-`ok`", "The error code, such as `E5003`. `ttla explain` describes it."],
+    ["`hints`", "array of strings", "non-`ok`", "Suggested next steps for that error code."],
     ["`traces`, `avg_depth`, `seed`", "integer", "`-simulate`", "Behaviours simulated, their mean length, and the PRNG seed used."],
     ["`loop_to`, `loopTo`", "integer", "liveness violations", "Zero-based index of the state the lasso returns to; -1 when the behaviour ends in stuttering. Both spellings carry the same value."],
     ["`por_active`", "boolean", "`--por`", "Whether partial-order reduction was applied."],
@@ -267,7 +362,7 @@ ${table(
   ],
 )}
 
-The counterexample states are not part of this object. They are printed in text mode only.
+The trace, the list of steps from the start to the state that breaks the rule, is not part of this object. To get it in a file, add \`-dumpTrace json FILE\` (TLC's JSON shape) or \`--dump-itf FILE\` (ITF). Without \`-json\` the trace is printed as text.
 
 ${table(
   ["`status`", "Exit code"],

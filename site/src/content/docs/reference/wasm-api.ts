@@ -7,7 +7,7 @@ export const wasmApi = defineDoc({
   title: "WASM API reference",
   description:
     "The exports of tiger-tla.wasm: the buffer ABI, wasm_check flags and result JSON, wasm_pcal_translate, wasm_lsp_handle, and how results differ from CLI -json.",
-  directAnswer: `\`tiger-tla.wasm\` is the checker compiled for \`wasm32-freestanding\`. It has ${FACTS.wasm.imports} imports and ${FACTS.wasm.playgroundExports} exports: \`memory\`, the \`__stack_pointer\` global, and \`wasm_alloc\`, \`wasm_free\`, \`wasm_result_len\`, \`wasm_check\`, \`wasm_pcal_translate\`, \`wasm_lsp_handle\` and \`wasm_lsp_reset\`. Inputs and results are UTF-8 byte buffers in linear memory; \`wasm_check\` returns its own JSON object.`,
+  directAnswer: `\`tiger-tla.wasm\` is the module the playground runs: the checker compiled for \`wasm32-freestanding\`. It has ${FACTS.wasm.imports} imports and ${FACTS.wasm.playgroundExports} exports: \`memory\`, the \`__stack_pointer\` global, and \`wasm_alloc\`, \`wasm_free\`, \`wasm_result_len\`, \`wasm_check\`, \`wasm_pcal_translate\`, \`wasm_lsp_handle\` and \`wasm_lsp_reset\`. Inputs and results are UTF-8 byte buffers in linear memory; \`wasm_check\` returns its own JSON object.`,
   keywords: ["wasm", "webassembly", "wasm_check", "wasm_alloc", "browser", "worker", "playground", "json", "graph", "zero imports"],
   order: 4,
   relatedPaths: ["/docs/reference/cli", "/docs/reference/lsp", "/docs/explanation/architecture", "/playground"],
@@ -15,6 +15,10 @@ export const wasmApi = defineDoc({
     {
       heading: "Module",
       body: md`
+This page documents \`tiger-tla.wasm\`, the module the browser playground runs. It checks a spec (one TLA+ module that lists the steps and the rules), translates PlusCal and runs the language server.
+
+The npm package \`${FACTS.sdk.npmPackage}\` contains a different module, \`tiger-tla-core.wasm\`, with ${FACTS.wasm.coreExports} exports. That one accepts a spec made of several modules and checks recorded runs step by step. It has no language server and no PlusCal translator. See [Embed ttla in a test or simulator](/docs/guides/embed-sdk).
+
 ${table(
   ["Property", "Value"],
   [
@@ -104,7 +108,9 @@ ${table(
   ["right"],
 )}
 
-\`cfg_len\` may be 0 with a null \`cfg_ptr\`; the result is then a \`config_error\`. The module may \`EXTENDS\` or \`INSTANCE\` only the standard and bundled modules. Any other module name returns \`parse_error\` with message \`Cannot find source file for a module the TLA+ text uses.\`
+\`cfg_len\` may be 0 with a null \`cfg_ptr\`. The result is then a \`config_error\`.
+
+The spec may \`EXTENDS\` or \`INSTANCE\` the standard and bundled modules only. Any other module name returns \`parse_error\` with the message \`Cannot find source file for a module the TLA+ text uses.\`
 `,
     },
     {
@@ -123,7 +129,7 @@ ${table(
     ["`distinct`", "integer", "always", "Distinct states found."],
     ["`depth`", "integer", "always", "Depth of the search."],
     ["`violated_name`", "string", "violations", "The violated invariant or property."],
-    ["`trace_text`", "string", "violations with a counterexample", "The counterexample states in TLC text format, separated by blank lines."],
+    ["`trace_text`", "string", "violations with a trace", "The trace, the states from the start to the one that breaks the rule, in TLC text format. States are separated by blank lines."],
     ["`message`", "string", "non-`ok`, and symbolic runs", "Human-readable reason."],
     ["`symbolic_active`", "boolean", "always", "True when flag 8 was set."],
     ["`symbolic_proved`", "boolean", "always", "True for an unbounded proof."],
@@ -139,7 +145,7 @@ ${table(
   ],
 )}
 
-When the state space has more than 5,000 distinct states, \`actions\`, \`states_text\` and \`graph\` are omitted and \`vars\` and \`level_counts\` are still returned.
+When the spec has more than 5,000 distinct states, \`actions\`, \`states_text\` and \`graph\` are left out. \`vars\` and \`level_counts\` are still returned.
 
 ### graph
 
@@ -151,8 +157,8 @@ ${table(
     ["`state_count`", "", "Number of states."],
     ["`init_indices`", "initial states", "Indices of the initial states."],
     ["`offsets`", "`state_count + 1`", "The successors of state `i` are `edges[offsets[i]]` up to, not including, `edges[offsets[i + 1]]`."],
-    ["`edges`", "transitions", "Target state index of each transition."],
-    ["`edge_acts`", "transitions", "Index into `actions` of the action that makes each transition."],
+    ["`edges`", "steps", "Target state index of each step."],
+    ["`edge_acts`", "steps", "Index into `actions` of the action that makes each step."],
     ["`parent`", "`state_count`", "The state from which each state was first reached; -1 for an initial state."],
     ["`level`", "`state_count`", "Search depth of each state; initial states are 1."],
     ["`in_act`", "`state_count`", "Index into `actions` of the action that first reached each state; -1 for an initial state."],
@@ -167,7 +173,7 @@ ${table(
     {
       heading: "Differences from CLI -json",
       body: md`
-The two JSON objects describe the same run with different field sets. Code written for one does not read the other unchanged.
+The two JSON objects describe the same run with different fields. Code written for one does not read the other unchanged.
 
 ${table(
   ["Information", "CLI `-json`", "`wasm_check`"],
@@ -176,7 +182,8 @@ ${table(
     ["Exit code", "process exit status only", "`exit_code` field"],
     ["Violated invariant or property", "`name`", "`violated_name`"],
     ["Reason", "`message`", "`message`"],
-    ["Counterexample states", "not included", "`trace_text`"],
+    ["Trace states", "not included (`-dumpTrace` writes a file)", "`trace_text`"],
+    ["`error_code`, `hints`", "non-`ok` results", "no"],
     ["`generated`, `distinct`, `depth`", "yes", "yes"],
     ["`queue`", "yes", "no"],
     ["`init_generated`, `init_distinct`", "yes", "no"],
@@ -197,14 +204,14 @@ ${table(
   ["Capability", "CLI", "WASM"],
   [
     ["Safety, deadlock and liveness checking", "yes", "yes"],
-    ["Workers", "1 to 1024", "1"],
+    ["Workers", `\`-workers\` 1 to 1024; a run uses at most ${FACTS.limits.generalWorkersMax}`, "1"],
     ["Tiers", "`auto`, `general`, `bitpack`, `compare`", "`auto`, `general`, `compare`"],
     ["JIT (bytecode compiled to machine code)", fmt.jitPlatforms(), "no"],
     ["`--symbolic`, `--auto-symmetry`", "yes", "yes (flags 8 and 16)"],
     ["`--por`, `--prove`, `-simulate`", "yes", "no"],
     ["`--trace`, `conform`", "yes", "no"],
     ["`-store`, checkpoints, `--cache`", "yes", "no"],
-    ["User modules in other files", "yes", "no"],
+    ["Your own modules in other files", "yes", `no (\`${FACTS.sdk.npmPackage}\` accepts them)`],
     ["PlusCal translation", "`ttla pcal`", "`wasm_pcal_translate`"],
     ["Language server", "`ttla lsp`", "`wasm_lsp_handle`"],
   ],
@@ -225,7 +232,7 @@ ${table(
   ],
 )}
 
-No \`.cfg\` text is produced. A result that starts with \`{\` is the error object; module text starts with \`----\`.
+No \`.cfg\` text is produced. A result that starts with \`{\` is the error object. Module text starts with \`----\`.
 `,
     },
     {
@@ -243,7 +250,7 @@ The server instance is created on the first call and keeps its open documents un
     {
       heading: "Worker protocol",
       body: md`
-The site ships a Web Worker (\`worker.js\`) that owns one instance of the module. Messages are plain objects.
+The playground runs the module in a Web Worker (\`worker.js\`) that owns one instance. Messages are plain objects.
 
 To the worker:
 

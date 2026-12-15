@@ -8,8 +8,8 @@
  */
 import type { DocEntry, DocQuadrant, DocSection } from "../../contracts.ts";
 
-/** Date the docs were last verified against the CLI (`src/main.zig`, v0.12.1). */
-export const DOCS_UPDATED_AT = "2026-12-13";
+/** Date the docs were last verified against the CLI (`src/main.zig`, the release in `FACTS.version`). */
+export const DOCS_UPDATED_AT = "2026-12-15"; // facts-allow: the day the docs were last checked against the CLI, not a product fact
 
 export interface DocHeading {
   readonly id: string;
