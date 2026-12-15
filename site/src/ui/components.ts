@@ -35,7 +35,8 @@ export type CheckOptions = KitCheckOptions<UiNode>;
 export type TableCell = KitTableCell<UiNode>;
 export type TableOptions = KitTableOptions<UiNode>;
 
-const kit: Kit<UiElement, UiNode> = makeKit<UiElement, UiNode>({
+/** The kit over trees (page code written for both renderers takes a kit: `richNodesWith(treeKit, …)`). */
+export const treeKit: Kit<UiElement, UiNode> = makeKit<UiElement, UiNode>({
   el: (tag, attrs, children) => el(tag, attrs, (children ?? []) as ReadonlyArray<Child>),
   textOf: (children) => textOf(el("span", {}, children as ReadonlyArray<Child>)),
   classOf: (node) => node.attrs.class ?? "",
@@ -44,7 +45,7 @@ const kit: Kit<UiElement, UiNode> = makeKit<UiElement, UiNode>({
     el(
       "button",
       { class: cx("ui-copy", opts.class), type: "button", "aria-label": opts.label, on: { click: ["copy", opts.text] } },
-      [kit.icon("copy", "ui-copy-idle"), kit.icon("check", "ui-copy-done"), el("span", { class: "ui-copy-tip", "aria-hidden": "true" })],
+      [treeKit.icon("copy", "ui-copy-idle"), treeKit.icon("check", "ui-copy-done"), el("span", { class: "ui-copy-tip", "aria-hidden": "true" })],
     ),
 });
 
@@ -52,7 +53,7 @@ export const {
   icon, srOnly, skipLink, liveRegion, cell, inkCell, cellRow, col, flow, actions, stack, heading, lead, small, label, prose,
   callout, codePieces, code, kbd, tlaPlus, withTlaPlus, button, link, copyButton, commandRow, codeBlock, terminalBlock, table,
   barTable, points, ruledList, tag, platePlaceholder, input, select, checkbox, radio, range, details,
-} = kit;
+} = treeKit;
 
 export interface TabItem {
   readonly id: string;

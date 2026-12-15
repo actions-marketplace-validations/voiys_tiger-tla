@@ -1111,7 +1111,9 @@ export const makeKit = <N extends C, C = N>(r: KitRenderer<N, C>) => {
     ]);
 
 
-  return { icon, srOnly, skipLink, liveRegion, cell, inkCell, cellRow, col, flow, actions, stack, heading, lead, small, label, prose, callout, codePieces, code, kbd, tlaPlus, withTlaPlus, button, link, copyButton, commandRow, codeBlock, terminalBlock, table, barTable, points, ruledList, tag, platePlaceholder, input, select, checkbox, radio, range, details };
+  /** A plain element through the renderer (validated attributes), for page code shared by both renderers. */
+  const element = r.el;
+  return { el: element, icon, srOnly, skipLink, liveRegion, cell, inkCell, cellRow, col, flow, actions, stack, heading, lead, small, label, prose, callout, codePieces, code, kbd, tlaPlus, withTlaPlus, button, link, copyButton, commandRow, codeBlock, terminalBlock, table, barTable, points, ruledList, tag, platePlaceholder, input, select, checkbox, radio, range, details };
 };
 
 /** True for absolute http(s) URLs (what gets the external treatment). */

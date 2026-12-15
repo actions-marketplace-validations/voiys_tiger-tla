@@ -13,7 +13,7 @@
 import { Schema } from "effect";
 import { Route } from "effect/ui";
 
-import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, SHARE_LIMITS } from "./contracts.ts";
+import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, SHARE_LIMITS, type SiteRoute } from "./contracts.ts";
 
 const [firstChapter, ...otherChapters] = LEARN_CHAPTER_SLUGS;
 if (firstChapter === undefined) throw new Error("[routes] LEARN_CHAPTER_SLUGS is empty");
@@ -38,3 +38,27 @@ export const AppRoute = Route.union({
   NotFound: Route.make("/*"),
 });
 export type AppRoute = typeof AppRoute.Type;
+
+/** The same route as contracts.ts `SiteRoute` (what the Worker's meta, the Markdown mirrors and the legacy pages read). */
+export const toSiteRoute = (route: AppRoute): SiteRoute => {
+  switch (route._tag) {
+    case "Home":
+      return { _tag: "Home" };
+    case "LearnIndex":
+      return { _tag: "LearnIndex" };
+    case "LearnChapter":
+      return { _tag: "LearnChapter", slug: route.params.slug };
+    case "DocsIndex":
+      return { _tag: "DocsIndex" };
+    case "DocsArticle":
+      return { _tag: "DocsArticle", quadrant: route.params.quadrant, slug: route.params.slug };
+    case "Playground":
+      return route.search.preset === undefined ? { _tag: "Playground" } : { _tag: "Playground", presetId: route.search.preset };
+    case "SharedPlayground":
+      return { _tag: "SharedPlayground", id: route.params.id };
+    case "Downloads":
+      return { _tag: "Downloads" };
+    case "NotFound":
+      return { _tag: "NotFound", path: `/${route.params["*"]}` };
+  }
+};

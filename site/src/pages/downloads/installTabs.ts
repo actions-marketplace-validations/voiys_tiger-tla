@@ -16,7 +16,8 @@
  *   they show only their own note (copy.ts `nextStepCommand`).
  */
 import { fmt, type Channel, type ChannelId } from "../../facts.ts";
-import { code, commandRow, link, small, tabs } from "../../ui/components.ts";
+import { tabs, treeKit } from "../../ui/components.ts";
+import type { Kid, Kit } from "../../ui/kit.ts";
 import { el, type Child, type UiElement } from "../../ui/tree.ts";
 import { INSTALL_TABS, nextStepCommand, promptOf, type Inline, type Rich } from "./copy.ts";
 
@@ -38,15 +39,15 @@ export const installTabIdOf = (elementId: string): ChannelId | null => {
  * A channel note as nodes: `code` in backticks becomes inline code, `[label](href)` a link (the
  * kit's link, so an external one gets its ↗). Everything else is text. Throws on an unclosed mark.
  */
-export const noteNodes = (note: string): ReadonlyArray<Child> => {
-  const out: Child[] = [];
+export const noteNodesWith = <N extends C, C>(k: Kit<N, C>, note: string): ReadonlyArray<Kid<C>> => {
+  const out: Array<Kid<C>> = [];
   const pattern = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g;
   let at = 0;
   for (const match of note.matchAll(pattern)) {
     const index = match.index ?? 0;
     if (index > at) out.push(note.slice(at, index));
-    if (match[1] !== undefined) out.push(code(match[1]));
-    else if (match[2] !== undefined && match[3] !== undefined) out.push(link({ href: match[3], label: match[2] }));
+    if (match[1] !== undefined) out.push(k.code(match[1]));
+    else if (match[2] !== undefined && match[3] !== undefined) out.push(k.link({ href: match[3], label: match[2] }));
     at = index + match[0].length;
   }
   if (at < note.length) out.push(note.slice(at));
@@ -55,27 +56,34 @@ export const noteNodes = (note: string): ReadonlyArray<Child> => {
   return out;
 };
 
+/** `noteNodesWith` over trees. */
+export const noteNodes = (note: string): ReadonlyArray<Child> => noteNodesWith(treeKit, note) as ReadonlyArray<Child>;
+
 /** A note as plain text (for accessible names, OG text and tests). */
 export const notePlain = (note: string): string =>
   note.replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1");
 
 /** The step after installing: run the example, and the two files it needs. */
-const nextStep = (command: string, prompt: "$" | "PS>"): UiElement =>
-  el("div", { class: "dl-next" }, [
-    el("p", { class: "dl-next-lead" }, [INSTALL_TABS.nextStep]),
-    commandRow({ command, prompt }),
-    small(richNodes(INSTALL_TABS.exampleFiles)),
+const nextStepWith = <N extends C, C>(k: Kit<N, C>, command: string, prompt: "$" | "PS>"): N =>
+  k.el("div", { class: "dl-next" }, [
+    k.el("p", { class: "dl-next-lead" }, [INSTALL_TABS.nextStep]),
+    k.commandRow({ command, prompt }),
+    k.small(richNodesWith(k, INSTALL_TABS.exampleFiles)),
   ]);
 
-const panel = (channel: Channel & { readonly tab: { readonly note?: string } }): ReadonlyArray<Child> => {
+/** One install tab's panel: the channel's first command, its note, then the next step (both renderers). */
+export const installPanelWith = <N extends C, C>(k: Kit<N, C>, channel: Channel & { readonly tab: { readonly note?: string } }): ReadonlyArray<Kid<C>> => {
   const next = nextStepCommand(channel);
   return [
     // A tab is the quick start: the channel's first command. Its row on /downloads lists every command.
-    ...channel.commands.slice(0, 1).map((command) => commandRow({ command, prompt: promptOf(channel) })),
-    channel.tab.note === undefined ? null : small(noteNodes(channel.tab.note)),
-    next === null ? null : nextStep(next, promptOf(channel)),
+    ...channel.commands.slice(0, 1).map((command) => k.commandRow({ command, prompt: promptOf(channel) })),
+    channel.tab.note === undefined ? null : k.small(noteNodesWith(k, channel.tab.note)),
+    next === null ? null : nextStepWith(k, next, promptOf(channel)),
   ];
 };
+
+const panel = (channel: Channel & { readonly tab: { readonly note?: string } }): ReadonlyArray<Child> =>
+  installPanelWith(treeKit, channel) as ReadonlyArray<Child>;
 
 export interface InstallTabsOptions {
   /** The selected tab. Must be a live install tab. */
@@ -99,14 +107,17 @@ export const installTabsTree = (options: InstallTabsOptions): UiElement => {
   });
 };
 
-/** Rich text (copy.ts) as nodes. */
-export const richNodes = (parts: Rich): ReadonlyArray<Child> =>
-  parts.map((part: Inline): Child => {
+/** Rich text (copy.ts) as nodes, over a kit (both renderers). */
+export const richNodesWith = <N extends C, C>(k: Kit<N, C>, parts: Rich): ReadonlyArray<Kid<C>> =>
+  parts.map((part: Inline): Kid<C> => {
     if (typeof part === "string") return part;
-    if ("code" in part) return code(part.code);
-    if ("strong" in part) return el("strong", {}, [part.strong]);
-    return link({ href: part.link.href, label: part.link.code === true ? [code(part.link.label)] : part.link.label });
+    if ("code" in part) return k.code(part.code);
+    if ("strong" in part) return k.el("strong", {}, [part.strong]);
+    return k.link({ href: part.link.href, label: part.link.code === true ? [k.code(part.link.label)] : part.link.label });
   });
+
+/** `richNodesWith` over trees. */
+export const richNodes = (parts: Rich): ReadonlyArray<Child> => richNodesWith(treeKit, parts) as ReadonlyArray<Child>;
 
 /**
  * The tabs with, on the home page, the "All downloads" link under them. (The line that explained
@@ -115,5 +126,5 @@ export const richNodes = (parts: Rich): ReadonlyArray<Child> =>
 export const installTabsBlock = (options: InstallTabsOptions & { readonly allDownloads?: boolean }): UiElement =>
   el("div", { class: "dl-install" }, [
     installTabsTree(options),
-    options.allDownloads === true ? el("p", { class: "dl-install-more" }, [link({ href: INSTALL_TABS.allDownloads.href, label: INSTALL_TABS.allDownloads.label })]) : null,
+    options.allDownloads === true ? el("p", { class: "dl-install-more" }, [treeKit.link({ href: INSTALL_TABS.allDownloads.href, label: INSTALL_TABS.allDownloads.label })]) : null,
   ]);
