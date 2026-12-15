@@ -41,9 +41,9 @@ const article = defineDoc({
   slug: "trace-conformance",
   title: "Check a real execution against a spec",
   description:
-    "Log a running system's state as JSON Lines and check it against a spec with ttla --trace or ttla conform: divergences, unlogged steps and coverage gates.",
+    "Log a running system's state as JSON Lines and check it against a spec with `ttla --trace` or `ttla conform`: divergences, unlogged steps and coverage gates.",
   directAnswer:
-    "Log one JSON object per step from the running system, naming the spec variables you can observe, then run `ttla --trace run.ndjson Spec.tla`. Exit code 0 means the spec allows the recorded run. Exit code 20 means it diverged, and the report names the line, the variable, and the value the spec expected.",
+    "Log one JSON object per step from the running system, naming the spec variables you can observe, then run `ttla --trace run.ndjson Spec.tla`. ttla names the first line the spec does not allow, with the variable and the value the spec expected. Exit code 0 means the spec allows the recorded run, and exit code 20 means it diverged.",
   keywords: ["trace validation", "conformance", "conform", "ndjson", "json lines", "hidden steps", "coverage", "implementation", "divergence", "exit 20"],
   order: 3,
   relatedPaths: ["/docs/reference/cli", "/docs/tutorials/ci-verification", "/docs/guides/embed-sdk", "/docs/reference/tla-syntax"],
@@ -53,7 +53,7 @@ const article = defineDoc({
       body: md`
 A check that passes says the spec holds up. A spec is a short file that lists the steps and the rules, so the check says nothing about your code. To connect the two, log what the running system does and let ttla compare the log with the spec.
 
-Write one JSON object per line. The first line is the starting values. Every line after it is the state after one more step, where a state is one snapshot of every variable in the spec. Put the variables in \`"state"\`. When you know which spec step ran, name it in \`"action"\`:
+Write one JSON object per line. The first line is the starting values. Every line after it is the state after one more step, where a state is one snapshot of every variable in the spec. Put the variables in \`"state"\`. When you know which spec step ran, name it in \`"action"\`. Save these lines as \`run.ndjson\`:
 
 \`\`\`ndjson
 {"state": {"x": 0, "y": 0}}
@@ -81,30 +81,13 @@ Next == IncX \/ IncY \/ Reset
 Bounded == x <= 3 /\ y <= 2
 ====
 \`\`\`
-
-Map your values to JSON like this:
-
-${table(
-  ["TLA+ value", "JSON"],
-  [
-    ["Boolean, integer, string", "`true`, `3`, `\"idle\"`"],
-    ["Model value `n1`", "`\"n1\"`, or `{\"$model\": \"n1\"}` with `--trace`"],
-    ["Sequence `<<1, 2>>`", "`[1, 2]`"],
-    ["Set `{1, 2}`", "`[1, 2]` (order ignored), or `{\"$set\": [1, 2]}` with `--trace`"],
-    ["Record `[a |-> 1]`", "`{\"a\": 1}`"],
-    ["Function with string or model-value keys", "`{\"n1\": \"idle\", \"n2\": \"busy\"}`"],
-    ["Function with integer keys", "`{\"1\": 10, \"2\": 20}`, or `{\"$fcn\": [[1, 10], [2, 20]]}` with `--trace`"],
-  ],
-)}
-
-Leave out any variable the system cannot observe. It is unconstrained on that line. Inside a record, add the key \`"..."\` to leave the remaining fields unconstrained: \`{"a": 1, "...": true}\`.
-
-\`--trace\` also reads ITF, the JSON trace format Apalache writes. \`--trace-format\` is \`auto\` by default; pass \`itf\` or \`ndjson\` to force one.
 `,
     },
     {
       heading: "Validate it",
       body: md`
+With both files in one folder, run:
+
 \`\`\`sh
 ttla --trace run.ndjson Counter.tla
 \`\`\`
@@ -136,6 +119,29 @@ Pass \`-\` in place of the file name to read the trace from stdin:
 \`\`\`
 
 To check each step inside a test process, with no log file, see [Embed ttla in a test or simulator](/docs/guides/embed-sdk).
+`,
+    },
+    {
+      heading: "How values are written",
+      body: md`
+The log on this page holds whole numbers only. Other TLA+ values are written like this:
+
+${table(
+  ["TLA+ value", "JSON"],
+  [
+    ["Boolean, integer, string", "`true`, `3`, `\"idle\"`"],
+    ["Model value `n1` (a name the `.cfg` declares)", "`\"n1\"`, or `{\"$model\": \"n1\"}` with `--trace`"],
+    ["Sequence `<<1, 2>>`", "`[1, 2]`"],
+    ["Set `{1, 2}`", "`[1, 2]` (order ignored), or `{\"$set\": [1, 2]}` with `--trace`"],
+    ["Record `[a |-> 1]`", "`{\"a\": 1}`"],
+    ["Function with string or model-value keys", "`{\"n1\": \"idle\", \"n2\": \"busy\"}`"],
+    ["Function with integer keys", "`{\"1\": 10, \"2\": 20}`, or `{\"$fcn\": [[1, 10], [2, 20]]}` with `--trace`"],
+  ],
+)}
+
+Leave out any variable the system cannot observe. A variable that a line leaves out may have any value on that line. Inside a record, add the key \`"..."\` to say the same about the fields you did not list: \`{"a": 1, "...": true}\`.
+
+\`--trace\` also reads ITF, the JSON trace format Apalache writes. \`--trace-format\` is \`auto\` by default; pass \`itf\` or \`ndjson\` to force one.
 `,
     },
     {

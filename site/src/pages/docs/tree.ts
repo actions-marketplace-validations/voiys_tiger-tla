@@ -4,7 +4,12 @@
  *
  *   toHtml(docsIndexTree())                 // /docs, complete static HTML
  *   toHtml(docsArticleTree(article))        // /docs/:quadrant/:slug, complete static HTML
- *   docsArticleTree(article, { interactive: { builder, activeSection, copyStatus } })  // the page
+ *   docsArticleTree(article, { builder, activeSection, copyStatus, drawerOpen })  // the page
+ *
+ * The served page is the app's first frame (POLISH "The first frame is the page"): both renders
+ * hold the same elements in the same boxes. What only works with the app (the command builder,
+ * "Copy page as Markdown", "All docs") is in both, marked `data-requires-js`, so tokens.css drops
+ * it only where scripting is off.
  *
  * Article bodies go through the site's one Markdown renderer (src/ui/markdown.ts). Every word of
  * the chrome comes from ./copy.ts; layout classes (`docs-*`) are drawn by ./docs.css.
@@ -18,7 +23,7 @@ import { SITE_TITLES, type DocQuadrant } from "../../contracts.ts";
 import { DOCS_CATALOG, type DocArticle } from "../../content/docs/index.ts";
 import { figureHostTree, figureStepsTree } from "../../figures/host.ts";
 import { MANIFEST } from "../../figures/manifest.gen.ts";
-import { button, cell, codeBlock, col, details, heading, label, lead, link, table } from "../../ui/components.ts";
+import { button, cell, codeBlock, col, details, heading, label, lead, link, table, withTlaPlus } from "../../ui/components.ts";
 import {
   RegionNames,
   SlugRegistry,
@@ -28,11 +33,13 @@ import {
   parseMarkdown,
   renderBlocks,
   renderInlineMarkdown,
+  splitSentences,
   type Block,
 } from "../../ui/markdown.ts";
 import { cx, el, type Child, type UiElement, type UiNode } from "../../ui/tree.ts";
 import { articleBodyMarkdown, figuresOf, type DocFigure, type DocFigurePart } from "./articleFigures.ts";
-import { BUILDER_ID } from "./builderTree.ts";
+import { BUILDER_ID, builderTree } from "./builderTree.ts";
+import { INITIAL_BUILDER } from "./cliBuilder.ts";
 import { QUADRANT_META, docsInQuadrant, markdownHrefOf, neighboursOf, orderDocs } from "./catalog.ts";
 import { DOCS_COPY } from "./copy.ts";
 
@@ -61,8 +68,11 @@ export const isCliReference = (article: Pick<DocArticle, "quadrant" | "slug">): 
 
 export interface TocEntry {
   readonly id: string;
+  /** The heading as written (inline Markdown: a command name in backticks is drawn in mono). */
   readonly text: string;
   readonly children: ReadonlyArray<{ readonly id: string; readonly text: string }>;
+  /** Points at something only the app draws (the builder): dropped where scripting is off. */
+  readonly requiresJs?: boolean;
 }
 
 /** A figure's words, parsed once: Markdown text as blocks, code blocks as they are. */
@@ -128,7 +138,7 @@ const subHeadingsOf = (pieces: ReadonlyArray<Piece>): ReadonlyArray<{ readonly i
     const level3 = (blocks: ReadonlyArray<Block>): ReadonlyArray<{ readonly id: string; readonly text: string }> =>
       collectHeadings(blocks, 3)
         .filter((entry) => entry.level === 3)
-        .map((entry) => ({ id: entry.id, text: entry.text }));
+        .map((entry) => ({ id: entry.id, text: entry.source }));
     if (piece.kind === "blocks") return level3(piece.blocks);
     const inParts = (parts: ReadonlyArray<ParsedPart>) => parts.flatMap((part) => (part.kind === "blocks" ? level3(part.blocks) : []));
     return [...(piece.heading === null ? [] : [piece.heading]), ...inParts(piece.before), ...inParts(piece.after)];
@@ -150,19 +160,27 @@ const outlineOf = (article: DocArticle): Outline => {
       slugs,
     ),
   }));
-  const toc = sections.map((section) => ({ id: section.id, text: inlineText(parseInline(section.heading)), children: subHeadingsOf(section.pieces) }));
+  const toc = sections.map((section) => ({ id: section.id, text: section.heading, children: subHeadingsOf(section.pieces) }));
   const outline: Outline = { sections, toc };
   outlines.set(article, outline);
   return outline;
 };
 
-/** "On this page" entries, in order (the builder's entry included when it is drawn). */
-export const tocOf = (article: DocArticle, withBuilder: boolean): ReadonlyArray<TocEntry> => {
+/** "On this page" entries, in order (on the CLI reference, the builder's after the first section). */
+export const tocOf = (article: DocArticle): ReadonlyArray<TocEntry> => {
   const { toc } = outlineOf(article);
-  if (!withBuilder || !isCliReference(article)) return toc;
-  const builder: TocEntry = { id: BUILDER_ID, text: DOCS_COPY.builder.heading, children: [] };
+  if (!isCliReference(article)) return toc;
+  const builder: TocEntry = { id: BUILDER_ID, text: DOCS_COPY.builder.heading, children: [], requiresJs: true };
   return [...toc.slice(0, 1), builder, ...toc.slice(1)];
 };
+
+/**
+ * The same element, marked as needing the app (tokens.css hides `[data-requires-js]` where scripting
+ * is off). `inert` (the served page's controls): nothing in it takes focus or a click until the app
+ * mounts and draws it again without the attribute.
+ */
+const requiresJs = (node: UiElement, inert = false): UiElement =>
+  el(node.tag, { ...node.attrs, "data-requires-js": "", ...(inert ? { inert: true } : {}) }, node.children);
 
 /** Every heading id in "On this page", flattened in document order (the scroll spy's targets). */
 export const tocIds = (toc: ReadonlyArray<TocEntry>): ReadonlyArray<string> => toc.flatMap((entry) => [entry.id, ...entry.children.map((child) => child.id)]);
@@ -183,11 +201,13 @@ export const docsIndexTree = (): UiElement => {
         captionHidden: true,
         head: [pageHead, coversHead, kindHead],
         rows: orderDocs(DOCS_CATALOG).map((doc) => [
-          [link({ href: doc.path, label: doc.title })],
+          [link({ href: doc.path, label: withTlaPlus(doc.title, { plain: true }) })],
           renderInlineMarkdown(doc.description),
           QUADRANT_META[doc.quadrant].short,
         ]),
         mobile: "stack",
+        // Stacked on a phone: the title, then what it covers (needs no label), then KIND (does).
+        stackLabels: [2],
         class: "docs-catalog",
       }),
     ]),
@@ -212,11 +232,14 @@ export const docsNavList = (current: Pick<DocArticle, "quadrant" | "slug"> | nul
         el("p", { class: "ui-label", id: groupId }, [QUADRANT_META[quadrant].label]),
         el(
           "ul",
-          { class: "docs-nav-list", "aria-labelledby": groupId },
+          { class: "docs-nav-list ui-small", "aria-labelledby": groupId },
           docs.map((doc) => {
             const isCurrent = current !== null && current.quadrant === doc.quadrant && current.slug === doc.slug;
             return el("li", {}, [
-              el("a", { class: cx("docs-nav-link", !isCurrent && "ui-muted"), href: doc.path, ...(isCurrent ? { "aria-current": "page" } : {}) }, [doc.title]),
+              // The title in a span: the link is a flex box, which would drop the spaces around a raised plus.
+              el("a", { class: cx("docs-nav-link", !isCurrent && "ui-muted"), href: doc.path, ...(isCurrent ? { "aria-current": "page" } : {}) }, [
+                el("span", {}, withTlaPlus(doc.title, { plain: true })),
+              ]),
             ]);
           }),
         ),
@@ -226,7 +249,8 @@ export const docsNavList = (current: Pick<DocArticle, "quadrant" | "slug"> | nul
 
 const sidebar = (article: DocArticle): UiElement =>
   el("nav", { class: "docs-sidebar", id: DOCS_IDS.sidebar, "aria-label": DOCS_COPY.nav.docs }, [
-    el("div", { class: "docs-sidebar-inner" }, [docsNavList(article, DOCS_IDS.sidebar)]),
+    // Too short a window: the list scrolls inside itself, its cut edge fading (behaviors.ts; "links": no extra tab stop).
+    el("div", { class: "docs-sidebar-inner", "data-scroll-region": "links" }, [docsNavList(article, DOCS_IDS.sidebar)]),
   ]);
 
 // ---------------------------------------------------------------------------------------------
@@ -239,21 +263,30 @@ const breadcrumbs = (article: DocArticle): UiElement =>
       el("li", {}, [el("a", { href: "/docs" }, [DOCS_COPY.nav.docsRoot])]),
       el("li", {}, [QUADRANT_META[article.quadrant].label]),
       // The page you are on: named, not linked (it is the H1 right below).
-      el("li", { class: "docs-crumbs-current" }, [el("span", { "aria-current": "page", class: "ui-label--ink" }, [article.title])]),
+      el("li", { class: "docs-crumbs-current" }, [el("span", { "aria-current": "page", class: "ui-label--ink" }, withTlaPlus(article.title, { plain: true }))]),
     ]),
   ]);
 
 const tocList = (toc: ReadonlyArray<TocEntry>, activeId: string | null): UiElement => {
-  const item = (id: string, text: string, children: ReadonlyArray<UiElement>): UiElement =>
-    el("li", {}, [
-      el("a", { class: cx("docs-toc-link", id !== activeId && "ui-muted"), href: `#${id}`, ...(id === activeId ? { "aria-current": "location" } : {}) }, [text]),
+  const item = (id: string, text: string, children: ReadonlyArray<UiElement>, needsJs: boolean): UiElement =>
+    el("li", needsJs ? { "data-requires-js": "" } : {}, [
+      el(
+        "a",
+        { class: cx("docs-toc-link", id !== activeId && "ui-muted"), href: `#${id}`, ...(id === activeId ? { "aria-current": "location" } : {}) },
+        renderInlineMarkdown(text),
+      ),
       ...children,
     ]);
   return el(
     "ul",
     { class: "docs-toc-list ui-small" },
     toc.map((entry) =>
-      item(entry.id, entry.text, entry.children.length === 0 ? [] : [el("ul", { class: "docs-toc-list docs-toc-sub" }, entry.children.map((child) => item(child.id, child.text, [])))]),
+      item(
+        entry.id,
+        entry.text,
+        entry.children.length === 0 ? [] : [el("ul", { class: "docs-toc-list docs-toc-sub" }, entry.children.map((child) => item(child.id, child.text, [], false)))],
+        entry.requiresJs === true,
+      ),
     ),
   );
 };
@@ -263,7 +296,7 @@ const pagerCell = (doc: DocArticle | undefined, direction: "prev" | "next"): UiE
     ? el("div", { class: cx("docs-pager-cell", `docs-pager-cell--${direction}`), "aria-hidden": "true" })
     : el("a", { class: cx("docs-pager-cell", `docs-pager-cell--${direction}`), href: doc.path, rel: direction }, [
         el("span", { class: "ui-label" }, [direction === "prev" ? DOCS_COPY.pager.previous : DOCS_COPY.pager.next]),
-        el("span", { class: "docs-pager-title" }, [doc.title]),
+        el("span", { class: "docs-pager-title" }, withTlaPlus(doc.title, { plain: true })),
       ]);
 
 /** Last level-2..4 heading text in a run of blocks (tables take their caption from it). */
@@ -321,13 +354,29 @@ const captionOf = (figure: DocFigure): string => {
   return entry.card.caption;
 };
 
+/** A lead this long (plain characters) or shorter may take a second sentence: four lines at 1440, six at 390. */
+export const LEAD_MAX_CHARS = 200;
+
+/**
+ * The direct answer, cut for the page: the lead is its first sentence, and the second as well when
+ * the two fit LEAD_MAX_CHARS; the rest (Markdown, "" when nothing is left) opens the body.
+ */
+export const leadOf = (article: Pick<DocArticle, "directAnswer" | "path">): { readonly lead: string; readonly rest: string } => {
+  const sentences = splitSentences(article.directAnswer);
+  const [first, second] = sentences;
+  if (first === undefined) throw new Error(`[docs] ${article.path} has no direct answer`);
+  const plainLength = (markdown: string): number => inlineText(parseInline(markdown)).length;
+  const take = second !== undefined && plainLength(`${first} ${second}`) <= LEAD_MAX_CHARS ? 2 : 1;
+  return { lead: sentences.slice(0, take).join(" "), rest: sentences.slice(take).join(" ") };
+};
+
 /** "Copy page as Markdown": title, the direct answer, then every section with its figure blocks in place. */
 export const docsPageMarkdown = (article: DocArticle): string =>
   `# ${article.title}\n\n${article.directAnswer}\n\n${articleBodyMarkdown(article, captionOf)}\n`;
 
-/** What only the browser draws: the builder, the active "On this page" entry, the copy result, the drawer button. */
+/** What the app's state changes: the builder, the active "On this page" entry, the copy result, the drawer. */
 export interface ArticleInteractive {
-  /** builderTree(state) on the CLI reference, else null. */
+  /** builderTree(state) on the CLI reference (null elsewhere). */
   readonly builder: UiElement | null;
   /** Heading id in view (marked in "On this page"), or null. */
   readonly activeSection: string | null;
@@ -339,29 +388,35 @@ export interface ArticleInteractive {
 /**
  * One article page: sidebar, the article (breadcrumbs, H1, direct answer as the lead, page
  * actions, "On this page" as a disclosure below 1280, the body, previous / next) and "On this
- * page" as a sticky column at 1280 and wider. Without `interactive` (the Worker) the JS-only
- * controls are left out and every link still works.
+ * page" as a sticky column at 1280 and wider. Without `interactive` (the Worker) it is the app's
+ * first frame: the builder in its first state, every control in its place.
  */
 export const docsArticleTree = (article: DocArticle, interactive?: ArticleInteractive): UiElement => {
   const outline = outlineOf(article);
-  const builder = interactive !== undefined && isCliReference(article) ? interactive.builder : null;
-  const toc = tocOf(article, builder !== null);
+  const builder = !isCliReference(article) ? null : interactive === undefined ? builderTree(INITIAL_BUILDER) : interactive.builder;
+  if (isCliReference(article) && builder === null) throw new Error("[docs] the CLI reference was rendered without its builder");
+  const toc = tocOf(article);
   const activeId = interactive?.activeSection ?? null;
   const { prev, next } = neighboursOf(DOCS_CATALOG, article);
 
   // One name registry per page: every code and table region gets a distinct accessible name.
   const names = new RegionNames();
   const target = interactive === undefined ? "edge" : "client";
+  // The served page: its controls are inert until the app has mounted.
+  const served = interactive === undefined;
+  const { lead: leadText, rest } = leadOf(article);
   const sections: ReadonlyArray<UiNode> = outline.sections.flatMap((section, index) => [
+    // What the lead leaves of the direct answer is the body's first paragraph.
+    ...(index === 0 && rest !== "" ? [el("p", {}, renderInlineMarkdown(rest))] : []),
     heading(2, renderInlineMarkdown(section.heading), { id: section.id }),
     ...renderPieces(section, names, target),
     ...(index === 0 && builder !== null
-      ? [heading(2, [DOCS_COPY.builder.heading], { id: BUILDER_ID }), el("p", {}, [DOCS_COPY.builder.intro]), builder]
+      ? [requiresJs(heading(2, [DOCS_COPY.builder.heading], { id: BUILDER_ID })), requiresJs(el("p", {}, [DOCS_COPY.builder.intro])), requiresJs(builder, served)]
       : []),
   ]);
 
   const actions: ReadonlyArray<Child> = [
-    interactive !== undefined ? button({ label: DOCS_COPY.actions.copyPage, variant: "text", on: [DOCS_ACTIONS.copyPage, ""] }) : null,
+    requiresJs(button({ label: DOCS_COPY.actions.copyPage, variant: "text", on: [DOCS_ACTIONS.copyPage, ""] }), served),
     button({ label: DOCS_COPY.actions.viewMarkdown, variant: "text", href: markdownHrefOf(article) }),
     // Seen, not heard: behaviors.announce() speaks the same words through the shell's status region.
     interactive !== undefined && interactive.copyStatus !== ""
@@ -369,22 +424,23 @@ export const docsArticleTree = (article: DocArticle, interactive?: ArticleIntera
       : null,
   ];
 
-  const menuButton =
-    interactive === undefined
-      ? null
-      : el(
-          "button",
-          {
-            class: "ui-btn ui-btn--line docs-menu-btn",
-            id: DOCS_IDS.menuButton,
-            type: "button",
-            "aria-haspopup": "dialog",
-            "aria-controls": DOCS_IDS.drawer,
-            "aria-expanded": interactive.drawerOpen ? "true" : "false",
-            on: { click: [DOCS_ACTIONS.openMenu, ""] },
-          },
-          [DOCS_COPY.nav.menu],
-        );
+  // Below 1024 (docs.css): a quiet text action in the breadcrumb row opens the docs list (the
+  // header's "Menu" stays the one bordered menu button on a phone).
+  const menuButton = el(
+    "button",
+    {
+      class: "ui-btn ui-btn--text docs-menu-btn",
+      id: DOCS_IDS.menuButton,
+      type: "button",
+      "data-requires-js": "",
+      ...(served ? { inert: true } : {}),
+      "aria-haspopup": "dialog",
+      "aria-controls": DOCS_IDS.drawer,
+      "aria-expanded": interactive?.drawerOpen === true ? "true" : "false",
+      on: { click: [DOCS_ACTIONS.openMenu, ""] },
+    },
+    [DOCS_COPY.nav.menu],
+  );
 
   return el("div", { class: "docs-layout" }, [
     sidebar(article),
@@ -392,8 +448,8 @@ export const docsArticleTree = (article: DocArticle, interactive?: ArticleIntera
       el("article", { class: "docs-article", "aria-labelledby": DOCS_IDS.title }, [
         el("header", { class: "docs-head ui-flow" }, [
           el("div", { class: "docs-head-bar" }, [breadcrumbs(article), menuButton]),
-          heading(1, [article.title], { id: DOCS_IDS.title }),
-          lead(renderInlineMarkdown(article.directAnswer)),
+          heading(1, withTlaPlus(article.title, { plain: true }), { id: DOCS_IDS.title }),
+          lead(renderInlineMarkdown(leadText)),
           el("div", { class: "ui-actions docs-actions" }, actions),
         ]),
         details({ summary: DOCS_COPY.nav.onThisPage, class: "docs-toc-details" }, [
@@ -404,7 +460,7 @@ export const docsArticleTree = (article: DocArticle, interactive?: ArticleIntera
       ]),
     ]),
     el("nav", { class: "docs-toc", "aria-label": DOCS_COPY.nav.onThisPage }, [
-      el("div", { class: "docs-toc-inner" }, [label([DOCS_COPY.nav.onThisPage], { as: "p" }), tocList(toc, activeId)]),
+      el("div", { class: "docs-toc-inner", "data-scroll-region": "links" }, [label([DOCS_COPY.nav.onThisPage], { as: "p" }), tocList(toc, activeId)]),
     ]),
   ]);
 };

@@ -2,10 +2,15 @@
  * The CLI command builder's view as a ui tree (DOM-free). The logic lives in cliBuilder.ts; this
  * file only draws its state with the kit (tabs, select, inputs, checkboxes, command row, table).
  * Every control declares an action from BUILDER_ACTIONS; the docs page maps them to messages.
+ *
+ * One markup at every width: the Worker serves `builderTree(INITIAL_BUILDER)` as the page's first
+ * frame and the app mounts the same tree, so nothing moves. Below 768px docs.css folds each option
+ * group behind its button (`data-open` says which are open); wider, the button is not drawn and
+ * every group is open.
  */
 import { CLI_FLAGS, EXIT_CODES } from "../../content/docs/index.ts";
 import { FACTS } from "../../facts.ts";
-import { button, code, commandRow, details, heading, input, label, points, select, small, table, tabs } from "../../ui/components.ts";
+import { button, checkbox, code, commandRow, heading, input, label, points, select, small, table, tabs } from "../../ui/components.ts";
 import { renderInlineMarkdown } from "../../ui/markdown.ts";
 import { cx, el, type Child, type UiElement } from "../../ui/tree.ts";
 import {
@@ -32,25 +37,35 @@ export const BUILDER_ACTIONS = {
   trace: "docs:builder:trace",
   sim: "docs:builder:sim",
   reset: "docs:builder:reset",
+  /** A folded option group's button (phones): the argument is the group. */
+  group: "docs:builder:group",
+  /** The exit codes' fold button (phones). */
+  exits: "docs:builder:exits",
 } as const;
 
 /** The builder's heading id (also its "On this page" entry). */
 export const BUILDER_ID = "command-builder";
 
+const EXIT_TABLE_ID = "cb-exit-codes";
+
 const C = DOCS_COPY.builder;
 
-const OPTION_GROUP_ORDER: ReadonlyArray<BuilderOption["group"]> = ["Inputs", "Search", "Storage", "Mode", "Coverage", "Translation", "Output"];
+export type OptionGroup = BuilderOption["group"];
+
+export const OPTION_GROUP_ORDER: ReadonlyArray<OptionGroup> = ["Inputs", "Search", "Storage", "Mode", "Coverage", "Translation", "Output"];
 
 const issueFor = (issues: ReadonlyArray<BuilderIssue>, key: string): string | null => issues.find((issue) => issue.key === key)?.message ?? null;
 
 /** Plain text of an issue (they carry backticks) for an input's error line. */
 const plain = (text: string): string => text.replace(/`/g, "");
 
+/** What an option's checkbox says: the flag, and its argument when it takes one, as on the command line. */
+const flagLabel = (option: BuilderOption): string =>
+  option.kind === "toggle" ? option.flag : option.attached === true ? `${option.flag}${option.argLabel ?? ""}` : `${option.flag} ${option.argLabel ?? ""}`.trimEnd();
+
 /**
- * One option: a checkbox naming the flag (in mono, so it reads like the command line) and, for
- * a valued option, its value control. Same markup and classes as components.checkbox / select /
- * input; built here because the kit's checkbox cannot point at a hint or an error
- * (`aria-describedby`), and a flag's hint or issue sits right under it.
+ * One option: a checkbox naming the flag in mono (so it reads like the command line) and, for a
+ * valued option, its value control. A flag's issue or hint sits right under it and describes it.
  */
 const optionRow = (state: BuilderState, option: BuilderOption, issue: string | null, hint: string | null): UiElement => {
   const isOn = state.on.includes(option.key);
@@ -58,8 +73,6 @@ const optionRow = (state: BuilderState, option: BuilderOption, issue: string | n
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
   const value = valueOf(state, option);
-  const describedBy = [issue !== null ? errorId : null, hint !== null ? hintId : null].filter((part): part is string => part !== null).join(" ");
-  const flagText = option.attached === true ? `${option.flag}${option.argLabel ?? ""}` : option.flag;
   const controlAria = {
     "aria-label": `${option.flag} ${option.argLabel ?? "value"}`,
     ...(issue !== null ? { "aria-invalid": "true", "aria-describedby": errorId } : {}),
@@ -85,20 +98,13 @@ const optionRow = (state: BuilderState, option: BuilderOption, issue: string | n
             ...controlAria,
           });
   return el("li", { class: cx("docs-opt", issue !== null && "ui-field--invalid") }, [
-    el("label", { class: "ui-check", for: id }, [
-      el("input", {
-        class: "ui-check-input ui-checkbox",
-        id,
-        type: "checkbox",
-        ...(isOn ? { checked: true } : {}),
-        ...(describedBy !== "" ? { "aria-describedby": describedBy } : {}),
-        on: { click: [BUILDER_ACTIONS.toggle, option.key] },
-      }),
-      el("span", { class: "ui-check-label" }, [
-        code(flagText),
-        option.kind !== "toggle" && option.attached !== true ? [" ", el("span", { class: "ui-muted" }, [option.argLabel ?? ""])] : null,
-      ]),
-    ]),
+    checkbox({
+      id,
+      label: [code(flagLabel(option))],
+      checked: isOn,
+      describedBy: [issue !== null ? errorId : "", hint !== null ? hintId : ""],
+      on: [BUILDER_ACTIONS.toggle, option.key],
+    }),
     control,
     issue !== null ? el("p", { class: "ui-field-error docs-opt-note", id: errorId }, renderInlineMarkdown(issue)) : null,
     hint !== null ? el("p", { class: "ui-field-hint docs-opt-note", id: hintId }, renderInlineMarkdown(hint)) : null,
@@ -111,16 +117,27 @@ const whatItDoes = (active: ReadonlyArray<{ readonly display: string; readonly s
 
 export interface BuilderLayout {
   /**
-   * Phones: each option group is a disclosure (its name and how many options it has), closed unless
-   * it is "Inputs", holds a ticked option, or is in `openGroups`. Default false (every group shown).
+   * What the reader chose for each option group's fold on a phone (opened or closed it, or worked in
+   * it). A group with no entry is open when it is "Inputs" or holds a ticked option.
    */
-  readonly foldGroups?: boolean;
-  /** Groups the reader has worked in (ticked or changed something): they stay open once opened. */
-  readonly openGroups?: ReadonlyArray<string>;
+  readonly groupOpen?: Readonly<Record<string, boolean>>;
+  /** The exit-code table's fold on a phone. Default closed (it is most of the builder there). */
+  readonly exitCodesOpen?: boolean;
 }
 
+/** A fold drawn below 768px only (docs.css): the button names what it holds; `data-open` on the parent says it is open. */
+const foldButton = (text: string, open: boolean, controls: string, action: readonly [string, string]): UiElement =>
+  el("button", { class: "docs-builder-fold", type: "button", "aria-expanded": open ? "true" : "false", "aria-controls": controls, on: { click: action } }, [
+    el("span", {}, [text]),
+    el("span", { class: "docs-builder-fold-mark", "aria-hidden": "true" }),
+  ]);
+
 /** The group an option belongs to (what the page remembers as "worked in"). */
-export const groupOfOption = (key: string): BuilderOption["group"] | null => BUILDER_OPTIONS.find((option) => option.key === key)?.group ?? null;
+export const groupOfOption = (key: string): OptionGroup | null => BUILDER_OPTIONS.find((option) => option.key === key)?.group ?? null;
+
+/** Whether a group's fold is open on a phone: the reader's choice, else "Inputs" or a ticked option. */
+export const isGroupOpen = (state: BuilderState, group: OptionGroup, groupOpen: Readonly<Record<string, boolean>> = {}): boolean =>
+  groupOpen[group] ?? (group === "Inputs" || BUILDER_OPTIONS.some((option) => option.group === group && optionApplies(option, state) && state.on.includes(option.key)));
 
 /** The builder: subcommand tabs, mode, inputs, options, the command, what it does and its exit codes. */
 export const builderTree = (state: BuilderState, layout: BuilderLayout = {}): UiElement => {
@@ -146,7 +163,7 @@ export const builderTree = (state: BuilderState, layout: BuilderLayout = {}): Ui
           el("div", { class: "docs-builder-fields" }, [
             input({
               id: "cb-spec",
-              label: state.sub === "pcal" ? "FILE" : "SPEC",
+              label: C.fields.spec,
               value: state.spec,
               placeholder: "Spec.tla",
               mono: true,
@@ -157,7 +174,8 @@ export const builderTree = (state: BuilderState, layout: BuilderLayout = {}): Ui
             state.sub === "conform" || (state.sub === "check" && state.mode === "trace")
               ? input({
                   id: "cb-trace",
-                  label: state.sub === "conform" ? "TRACE" : "--trace FILE|-",
+                  label: C.fields.trace,
+                  ...(state.sub === "check" ? { hint: C.fields.traceStdin } : {}),
                   value: state.trace,
                   placeholder: "trace.ndjson",
                   mono: true,
@@ -169,7 +187,7 @@ export const builderTree = (state: BuilderState, layout: BuilderLayout = {}): Ui
             state.sub === "check" && state.mode === "simulate"
               ? input({
                   id: "cb-sim",
-                  label: "-simulate PARAMS",
+                  label: C.fields.simParams,
                   value: state.simParams,
                   placeholder: "num=10,stats=basic",
                   mono: true,
@@ -184,19 +202,20 @@ export const builderTree = (state: BuilderState, layout: BuilderLayout = {}): Ui
   const groups = OPTION_GROUP_ORDER.map((group) => {
     const options = applicable.filter((option) => option.group === group);
     if (options.length === 0) return null;
-    const groupId = `cb-group-${group.toLowerCase()}`;
-    const rows = el(
-      "ul",
-      { class: "docs-opts" },
-      options.map((option) => optionRow(state, option, issueFor(built.issues, option.key), issueFor(built.hints, option.key))),
-    );
-    if (layout.foldGroups === true) {
-      const open = group === "Inputs" || options.some((option) => state.on.includes(option.key)) || (layout.openGroups ?? []).includes(group);
-      // The summary names the group; the disclosure is the group.
-      return details({ summary: C.groupSummary(C.groups[group], options.length), open, class: "docs-builder-fold" }, [rows]);
-    }
+    const slug = group.toLowerCase();
+    const labelId = `cb-group-${slug}`;
+    const listId = `cb-opts-${slug}`;
+    const open = isGroupOpen(state, group, layout.groupOpen);
     // A labelled group, not a fieldset: a legend's rendering quirks ate the spacing above it.
-    return el("div", { class: "docs-builder-group", role: "group", "aria-labelledby": groupId }, [el("p", { class: "ui-label", id: groupId }, [C.groups[group]]), rows]);
+    return el("div", { class: "docs-builder-group", role: "group", "aria-labelledby": labelId, ...(open ? { "data-open": "" } : {}) }, [
+      el("p", { class: "ui-label docs-builder-group-label", id: labelId }, [C.groups[group]]),
+      foldButton(C.groupSummary(C.groups[group], options.length), open, listId, [BUILDER_ACTIONS.group, group]),
+      el(
+        "ul",
+        { class: "docs-opts", id: listId },
+        options.map((option) => optionRow(state, option, issueFor(built.issues, option.key), issueFor(built.hints, option.key))),
+      ),
+    ]);
   });
 
   const panel: ReadonlyArray<Child> = [
@@ -229,6 +248,8 @@ export const builderTree = (state: BuilderState, layout: BuilderLayout = {}): Ui
       items: SUBCOMMANDS.map((entry) => ({ id: entry.id, label: entry.label, panel: entry.id === state.sub ? panel : [] })),
       selected: state.sub,
       action: (id) => [BUILDER_ACTIONS.sub, id],
+      // The tabs are command names: mono, as on the command line.
+      mono: true,
     }),
     el("div", { class: "docs-builder-result ui-flow" }, [
       el("div", { class: "docs-builder-bar" }, [
@@ -254,12 +275,19 @@ export const builderTree = (state: BuilderState, layout: BuilderLayout = {}): Ui
         ? el("p", {}, renderInlineMarkdown(state.sub === "check" ? C.defaults : sub.blurb))
         : whatItDoes(built.active),
     ]),
-    table({
-      caption: C.exitCodes,
-      head: [...C.exitHead],
-      rows: exitRows.map((entry) => [String(entry.code), [code(entry.name)], renderInlineMarkdown(entry.meaning)]),
-      numeric: [0],
-      mobile: "stack",
-    }),
+    el("div", { class: "docs-builder-exits", ...(layout.exitCodesOpen === true ? { "data-open": "" } : {}) }, [
+      foldButton(C.allExitCodes(exitRows.length), layout.exitCodesOpen === true, EXIT_TABLE_ID, [BUILDER_ACTIONS.exits, ""]),
+      el("div", { class: "docs-builder-exits-table", id: EXIT_TABLE_ID }, [
+        table({
+          caption: C.exitCodes,
+          head: [...C.exitHead],
+          rows: exitRows.map((entry) => [String(entry.code), [code(entry.name)], renderInlineMarkdown(entry.meaning)]),
+          numeric: [0],
+          mobile: "stack",
+          // Stacked on a phone, a row reads without labels: the code is its title, the name is mono, then its meaning.
+          stackLabels: false,
+        }),
+      ]),
+    ]),
   ]);
 };

@@ -14,8 +14,8 @@ export const embedSdk = defineDoc({
   quadrant: "guides",
   slug: "embed-sdk",
   title: "Embed ttla in a test or simulator",
-  description: `Call the checker from ${fmt.sdkLanguages()}: prepare a spec once, then check each step of a test or simulator run with TraceSession.`,
-  directAnswer: `Link libtiger_tla from ${fmt.sdkLanguages()}; Rust and Go work through the C ABI. Prepare a spec, open a TraceSession, and call \`push\` with the observed state after each step of a test or simulator. \`push\` reports the first step the spec does not allow. Calls take a state limit, a byte limit and a cancel handle.`,
+  description: `Call the checker from ${fmt.sdkLanguages()}: prepare a spec once, then check each step of a test or simulator run with \`TraceSession\`.`,
+  directAnswer: `Link \`libtiger_tla\` from ${fmt.sdkLanguages()}; Rust and Go work through the C ABI. Prepare a spec, open a \`TraceSession\`, and call \`push\` with the observed state after each step of a test or simulator. \`push\` reports the first step the spec does not allow. Calls take a state limit, a byte limit and a cancel handle.`,
   keywords: [
     "libtiger_tla",
     "embedding",

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 import {
   SlugRegistry,
+  codeLanguageName,
   codeTitle,
   collectHeadings,
   inlineText,
@@ -14,6 +15,7 @@ import {
   renderMarkdown,
   safeHref,
   sourceLines,
+  splitSentences,
   stripFrontmatter,
   type Block,
 } from "./markdown.ts";
@@ -171,12 +173,39 @@ describe("markdown: renderer", () => {
     expect(textOf(block)).toContain("Init == x = 0");
   });
 
+  test("visible text sets TLA+ with the raised plus; code keeps it as typed", () => {
+    const html = toHtml(renderMarkdown("## TLA+ and .cfg\n\nWrite TLA+/PlusCal, run `ttla --tla+ x`.\n"));
+    expect(html).toContain('<h2 class="ui-h2" id="tla-and-cfg"><span class="ui-tlaplus">TLA<sup>+</sup></span> and .cfg</h2>');
+    expect(html).toContain('Write <span class="ui-tlaplus">TLA<sup>+</sup></span>/PlusCal');
+    expect(html).toContain("--tla+ x");
+  });
+
+  test("a code bar says a file name or nothing; the copy button and the region still say what the block is", () => {
+    const bar = (source: string) => {
+      const all = elements(renderMarkdown(source));
+      return {
+        title: all.filter((node) => hasClass(node, "ui-code-title")).map((node) => textOf(node)),
+        copy: all.find((node) => hasClass(node, "ui-copy"))?.attrs["aria-label"],
+        region: all.find((node) => node.tag === "pre")?.attrs["aria-label"],
+      };
+    };
+    expect(bar('```json title="run.json"\n{}\n```')).toEqual({ title: ["run.json"], copy: "Copy run.json", region: "run.json" });
+    expect(bar("```tla\n---- MODULE Lease ----\n====\n```")).toEqual({ title: ["Lease.tla"], copy: "Copy Lease.tla", region: "Lease.tla" });
+    expect(bar("```json\n{}\n```")).toEqual({ title: [], copy: "Copy JSON", region: "JSON" });
+    expect(bar("```sh\n# two\nttla a\nttla b\n```")).toEqual({ title: [], copy: "Copy commands", region: "Shell" });
+    expect(bar("```\nplain\n```")).toEqual({ title: [], copy: "Copy text", region: "Text" });
+    expect(bar("```ndjson\n{}\n```")).toEqual({ title: [], copy: "Copy log", region: "NDJSON" });
+  });
+
   test("code titles: the fence title, a TLA+ module's file, else the language", () => {
     expect(codeTitle({ lang: "tla", title: null, text: "---- MODULE Lease ----\nVARIABLE x\n====" })).toBe("Lease.tla");
-    expect(codeTitle({ lang: "tla", title: null, text: "x' = x + 1" })).toBe("TLA+");
+    expect(codeTitle({ lang: "tla", title: null, text: "x' = x + 1" })).toBeNull();
     expect(codeTitle({ lang: "yaml", title: "ci.yml", text: "on: push" })).toBe("ci.yml");
-    expect(codeTitle({ lang: "toml", title: null, text: "a = 1" })).toBe("TOML");
-    expect(codeTitle({ lang: "nix", title: null, text: "{ }" })).toBe("Nix");
+    expect(codeTitle({ lang: "toml", title: null, text: "a = 1" })).toBeNull();
+    expect(codeLanguageName({ lang: "tla" })).toBe("TLA+");
+    expect(codeLanguageName({ lang: "toml" })).toBe("TOML");
+    expect(codeLanguageName({ lang: "nix" })).toBe("Nix");
+    expect(() => codeLanguageName({ lang: "cobol" })).toThrow(/cobol/);
     expect(() => renderMarkdown("```cobol\nDISPLAY 'X'.\n```")).toThrow(/cobol/);
   });
 
@@ -264,9 +293,22 @@ const renderedWords = (nodes: ReadonlyArray<UiNode>): Map<string, number> => {
   return counts;
 };
 
+describe("splitSentences", () => {
+  test("cuts at a full stop and a space, never inside code, a link target or after an abbreviation", () => {
+    expect(splitSentences("Run `ttla Spec.tla`. ttla names the line. Exit code 0 means it passed.")).toEqual([
+      "Run `ttla Spec.tla`.",
+      "ttla names the line.",
+      "Exit code 0 means it passed.",
+    ]);
+    expect(splitSentences("Use `a. b` here. See [the guide](/docs/a.b c). Then stop!")).toEqual(["Use `a. b` here.", "See [the guide](/docs/a.b c).", "Then stop!"]);
+    expect(splitSentences("Pick a mode, e.g. simulate. Version 0.12.1 is out.")).toEqual(["Pick a mode, e.g. simulate.", "Version 0.12.1 is out."]);
+    expect(splitSentences("  One sentence without a stop  ")).toEqual(["One sentence without a stop"]);
+  });
+});
+
 /** Every tag renderMarkdown may emit (components included). */
 const ALLOWED_TAGS = new Set([
-  "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "del", "a", "code", "span", "div", "pre", "button", "svg", "path", "br", "hr", "wbr", "blockquote",
+  "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "del", "a", "code", "span", "div", "pre", "button", "svg", "path", "br", "hr", "wbr", "sup", "blockquote",
   "table", "caption", "thead", "tbody", "tr", "th", "td",
 ]);
 

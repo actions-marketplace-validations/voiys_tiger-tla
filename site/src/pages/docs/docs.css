@@ -58,12 +58,15 @@
     max-height: 100vh;
     max-height: 100dvh;
     overflow-y: auto;
-    padding: var(--s6) 0 var(--s6);
+    overscroll-behavior: contain;
+    /* Measured at 1440x900: the box starts under the 64px header, so all 16 pages must fit in
+       836px on the first screen (they take 828 with these gaps). */
+    padding: var(--s3) 0 var(--s2);
   }
 }
 
-.docs-nav-group + .docs-nav-group { margin-top: var(--s5); }
-.docs-nav-group > .ui-label { margin-bottom: var(--s2); padding-inline: var(--s4); }
+.docs-nav-group + .docs-nav-group { margin-top: var(--s3); }
+.docs-nav-group > .ui-label { margin-bottom: var(--s1); padding-inline: var(--s3); }
 .docs-nav-list {
   margin: 0;
   padding: 0;
@@ -71,11 +74,13 @@
   border-block: 1px solid var(--rule-soft);
 }
 .docs-nav-list > li + li { border-top: 1px solid var(--rule-soft); }
+/* 14/20 (the list carries .ui-small) with 8px above and below; a window too short for every page
+   scrolls the sidebar inside itself, its cut edge fading. A link is never under --target. */
 .docs-nav-link {
   display: flex;
   align-items: center;
-  min-height: max(40px, var(--target));
-  padding: var(--s2) var(--s4);
+  min-height: var(--target);
+  padding: var(--s2) var(--s3);
   text-decoration: none;
 }
 .docs-nav-link:hover { background: var(--panel); }
@@ -84,7 +89,9 @@
 
 /* --- the drawer below 1024 (a dialog; the shell's drawer frame) ------------------------------ */
 .docs-drawer-nav { padding: var(--s5) var(--inset) var(--s6); }
-.docs-drawer-nav .docs-nav-group > .ui-label { padding-inline: 0; }
+.docs-drawer-nav .docs-nav-group > .ui-label { padding-inline: 0; margin-bottom: var(--s2); }
+/* The drawer scrolls as a whole: its groups keep the roomier gap. */
+.docs-drawer-nav .docs-nav-group + .docs-nav-group { margin-top: var(--s5); }
 .docs-drawer-nav .docs-nav-link { padding-inline: var(--s3); }
 
 /* --- main column ----------------------------------------------------------------------------- */
@@ -97,7 +104,7 @@
 
 .docs-head { padding-bottom: var(--s5); border-bottom: 1px solid var(--rule); }
 .docs-head > :not(.docs-head-bar) { max-width: var(--docs-text); }
-/* Breadcrumbs left, "Docs menu" right (below 1024): long trails wrap inside their column. */
+/* Breadcrumbs left, "All docs" right (below 1024): long trails wrap inside their column. */
 .docs-head-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -154,12 +161,14 @@
 /* --- "On this page" -------------------------------------------------------------------------- */
 .docs-toc { display: none; }
 .docs-toc-list { margin: 0; padding: 0; list-style: none; }
+/* One unbroken soft rule down the whole list (nested entries included); the entry in view lays its
+   2px ink bar over it. */
+.docs-toc-list:not(.docs-toc-sub) { box-shadow: inset 1px 0 0 var(--rule-soft); }
 .docs-toc-sub { margin-top: var(--s1); }
 .docs-toc-link {
   display: block;
   padding: var(--s1) 0 var(--s1) var(--s3);
   text-decoration: none;
-  box-shadow: inset 1px 0 0 var(--rule-soft);
 }
 .docs-toc-sub .docs-toc-link { padding-left: var(--s5); }
 .docs-toc-link:hover { text-decoration-line: underline; text-decoration-color: var(--ink); }
@@ -222,11 +231,49 @@ a.docs-pager-cell:hover .docs-pager-title { text-decoration-line: underline; tex
   gap: var(--s3);
 }
 .docs-builder-panel > .docs-builder-group { margin-top: var(--s5); }
-/* Phones: the folded groups stack as one ruled list (their soft rules overlap). */
-.docs-builder-panel > .docs-builder-fold { margin-top: var(--s4); }
-.docs-builder-panel > .docs-builder-fold + .docs-builder-fold { margin-top: -1px; }
-.docs-builder-fold .docs-opts { border-bottom: 0; }
 .docs-builder-group > .ui-label { margin-bottom: var(--s2); }
+/* Option groups: their label over the list from 768 up; below, each folds behind its button and
+   the groups stack as one ruled list. The markup is the same at every width (builderTree:
+   data-open on the group, aria-expanded on the button), so the served page is already right. */
+.docs-builder-fold { display: none; }
+.docs-builder-fold-mark { position: relative; flex: none; width: 12px; height: 12px; }
+.docs-builder-fold-mark::before, .docs-builder-fold-mark::after { content: ""; position: absolute; background: var(--ink); }
+.docs-builder-fold-mark::before { top: 5.5px; left: 0; width: 12px; height: 1px; }
+.docs-builder-fold-mark::after { top: 0; left: 5.5px; width: 1px; height: 12px; }
+[data-open] > .docs-builder-fold .docs-builder-fold-mark::after { display: none; }
+@media (max-width: 767px) {
+  .docs-builder-group > .docs-builder-group-label { display: none; }
+  .docs-builder-panel > .docs-builder-group { margin-top: 0; border-top: 1px solid var(--rule-soft); }
+  .docs-builder-panel > :not(.docs-builder-group) + .docs-builder-group { margin-top: var(--s4); }
+  .docs-builder-panel > .docs-builder-group:not(:has(+ .docs-builder-group)) { border-bottom: 1px solid var(--rule-soft); }
+  .docs-builder-fold {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+  .docs-builder-fold:hover { background: var(--panel); }
+  .docs-builder-fold:focus-visible { outline-offset: 2px; }
+  .docs-builder-group:not([data-open]) > .docs-opts { display: none; }
+  .docs-builder-group > .docs-opts { border-bottom: 0; }
+  .docs-builder-group[data-open] { padding-bottom: var(--s3); }
+  /* The exit codes: one ruled fold, closed by default (the table is most of the builder here). */
+  .docs-builder-exits { border-block: 1px solid var(--rule-soft); }
+  .docs-builder-exits:not([data-open]) > .docs-builder-exits-table { display: none; }
+  /* Open, the table's own closing rule ends it. */
+  .docs-builder-exits[data-open] { border-bottom: 0; }
+}
 .docs-opts { margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--rule-soft); }
 .docs-opts > li + li { border-top: 1px solid var(--rule-soft); }
 .docs-opt {

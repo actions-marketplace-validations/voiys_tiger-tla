@@ -6,7 +6,7 @@
  */
 export const DOCS_COPY = {
   index: {
-    h1: "Documentation.",
+    h1: "Documentation",
     lead: "Every flag, exit code and JSON field, plus guides for running in CI, checking logs from a running system, calling the checker from a test, and setting up an editor.",
     catalogCaption: "All documentation pages",
     catalogHead: ["Page", "What it covers", "Kind"],
@@ -20,9 +20,10 @@ export const DOCS_COPY = {
     breadcrumb: "Breadcrumb",
     /** (not in COPY.md) First breadcrumb. Same word as the main nav item. */
     docsRoot: "Docs",
-    /** (not in COPY.md) Opens the sidebar drawer below 1024px; the drawer's close button. */
-    menu: "Docs menu",
-    closeMenu: "Close docs menu",
+    /** (not in COPY.md) The quiet action in the breadcrumb row below 1024px that opens the docs list (a dialog), and that dialog's name. */
+    menu: "All docs",
+    /** (not in COPY.md) The dialog's close button. */
+    closeMenu: "Close",
   },
   actions: {
     copyPage: "Copy page as Markdown",
@@ -43,11 +44,21 @@ export const DOCS_COPY = {
     intro: "Pick flags, copy the command, see its exit codes.",
     subcommand: "Subcommand",
     runMode: "Run mode",
+    /** (not in COPY.md) Field labels, sentence case like "Run mode" (the command row shows the flags). */
+    fields: {
+      spec: "Spec",
+      trace: "Trace",
+      /** Check in trace mode only: what --trace also takes. */
+      traceStdin: "Give - to read the trace from standard input.",
+      simParams: "Simulation settings",
+    },
     command: "Command",
     reset: "Reset",
     whatItDoes: "What it does",
     defaults: "Defaults: exhaustive check of every invariant and property in the `.cfg`, with deadlock checking on.",
     exitCodes: "Exit codes this command can return",
+    /** (not in COPY.md) The exit-code table's fold on a phone. */
+    allExitCodes: (n: number): string => `All ${n} exit codes`,
     exitHead: ["Code", "Name", "Meaning"],
     problems: (n: number): string => `${n} ${n === 1 ? "problem" : "problems"}, left out of the command:`,
     ignoredIn: (mode: string): string => `Not read in ${mode} mode:`,

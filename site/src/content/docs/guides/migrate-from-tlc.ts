@@ -6,7 +6,7 @@ export const migrateFromTlc = defineDoc({
   slug: "migrate-from-tlc",
   title: "Migrate from Java TLC",
   description:
-    "Replace java -cp tla2tools.jar tlc2.TLC with ttla: swap the command, or keep a script unchanged through the java shim, and change the TLC options that differ.",
+    "Replace `java -cp tla2tools.jar tlc2.TLC` with ttla: swap the command, or keep a script as it is with the `java` shim, then change the options that differ.",
   directAnswer:
     "Replace `java -cp tla2tools.jar tlc2.TLC` with `ttla` and keep your `.tla` files, `.cfg` files and exit-code checks. Most TLC options are accepted as written. For a script you cannot edit, put `ttla` in front of the old command, or install the binary under the name `java`. An option ttla does not know stops the run with exit code 1.",
   keywords: ["migrate", "java", "tlc", "tla2tools.jar", "tlc2.TLC", "shim", "drop-in", "classpath", "difftrace", "toolbox"],
@@ -122,7 +122,7 @@ ${fmt.actionSnippet("specs/Spec.tla", "-workers auto")}
 
 Always set \`version\`. The action's own default installs an older release.
 
-Steps that branch on TLC's exit status need no change: 0, 10, 11, 12, 13, 150, 151 and 255 mean the same thing. [Verify specs in CI](/docs/tutorials/ci-verification) builds the whole workflow.
+Steps that branch on TLC's exit status need no change: 0, 10, 11, 12, 13, 150, 151 and 255 mean the same thing. [Check specs in CI](/docs/tutorials/ci-verification) builds the whole workflow.
 `,
     },
     {

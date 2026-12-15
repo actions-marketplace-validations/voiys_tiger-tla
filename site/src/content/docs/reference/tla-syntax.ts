@@ -15,7 +15,7 @@ export const tlaSyntax = defineDoc({
   slug: "tla-syntax",
   title: "TLA+ and .cfg quick reference",
   description:
-    "Lookup tables for TLA+ as ttla reads it: logic, sets, functions, records, sequences, actions and temporal operators, plus every .cfg directive and value.",
+    "Lookup tables for TLA+ as ttla reads it: logic, sets, functions, records, sequences, actions and temporal operators, plus every `.cfg` directive and value.",
   directAnswer:
     "This page lists the TLA+ syntax ttla accepts, in ASCII form, with one evaluated example per row: module structure, logic, sets, functions, records, sequences, actions and temporal operators. The second half lists every directive of the `.cfg` configuration file, such as `INVARIANT`, `CONSTANT` and `CHECK_DEADLOCK`, and the value forms a constant can take.",
   keywords: ["tla+", "syntax", "operators", "cheat sheet", "cfg", "configuration", "invariant", "constant", "except", "quantifier", "temporal"],

@@ -31,7 +31,7 @@ import { button, label } from "../../ui/components.ts";
 import { announce } from "../../ui/behaviors.ts";
 import { toFoldkit, type FoldkitHandlers } from "../../ui/foldkit.ts";
 import { el, type UiElement } from "../../ui/tree.ts";
-import { BUILDER_ACTIONS, builderTree, groupOfOption } from "./builderTree.ts";
+import { BUILDER_ACTIONS, OPTION_GROUP_ORDER, builderTree, groupOfOption, isGroupOpen, type OptionGroup } from "./builderTree.ts";
 import {
   CHECK_MODES,
   INITIAL_BUILDER,
@@ -82,15 +82,15 @@ const Model = Schema.Struct({
   copyStatus: Schema.String,
   copySeq: Schema.Number,
   builder: BuilderSchema,
-  /** Below 768px: the builder's option groups are closed disclosures. */
-  isNarrow: Schema.Boolean,
-  /** Option groups the reader has worked in: their disclosure stays open (builderTree openGroups). */
-  openGroups: Schema.Array(Schema.String),
+  /**
+   * The reader's choice for each of the builder's option groups on a phone (opened or closed its
+   * fold, or worked in it). docs.css folds them below 768px; the markup is the same at every width.
+   */
+  groupOpen: Schema.Record(Schema.String, Schema.Boolean),
+  /** The builder's exit-code table on a phone: folded until the reader opens it. */
+  isExitCodesOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
-
-/** Where the builder folds its option groups (DESIGN: phones). */
-const NARROW_QUERY = "(max-width: 767px)";
 
 const docRouteOf = (route: SiteRoute): DocRoute =>
   route._tag === "DocsArticle" ? { quadrant: route.quadrant, slug: route.slug } : { quadrant: null, slug: null };
@@ -109,7 +109,7 @@ const titleFor = (route: DocRoute): string => {
 
 const firstSection = (route: DocRoute): string | null => {
   const article = articleFor(route);
-  return article === undefined ? null : (tocIds(tocOf(article, isCliReference(article)))[0] ?? null);
+  return article === undefined ? null : (tocIds(tocOf(article))[0] ?? null);
 };
 
 const toModelBuilder = (state: BuilderState): Model["builder"] => ({
@@ -146,7 +146,8 @@ const Message = defineMessageUnion({
   ChangedTrace: { value: Schema.String },
   ChangedSimParams: { value: Schema.String },
   ClickedResetBuilder: {},
-  ChangedNarrow: { isNarrow: Schema.Boolean },
+  ToggledGroup: { group: Schema.String },
+  ToggledExitCodes: {},
   MountedFigure: {},
 });
 type Message = typeof Message.Type;
@@ -243,8 +244,11 @@ const withBuilder = (model: Model, next: BuilderState): UpdateReturn => ({ model
 const rememberGroup = (model: Model, key: string): Model => {
   const group = groupOfOption(key);
   if (group === null) throw new Error(`[tiger-tla] docs: builder option "${key}" has no group`);
-  return model.openGroups.includes(group) ? model : modifyFields(model, { openGroups: (groups) => [...groups, group] });
+  return model.groupOpen[group] === true ? model : modifyFields(model, { groupOpen: (open) => ({ ...open, [group]: true }) });
 };
+
+const toggleGroup = (model: Model, group: OptionGroup): Model =>
+  modifyFields(model, { groupOpen: (open) => ({ ...open, [group]: !isGroupOpen(model.builder, group, open) }) });
 
 const setDrawer = (model: Model, isOpen: boolean, focusMain: boolean): UpdateReturn =>
   model.isDrawerOpen === isOpen
@@ -292,8 +296,13 @@ const update = (model: Model, message: Message): UpdateReturn =>
     ChangedSpec: ({ value }) => withBuilder(model, { ...model.builder, spec: value }),
     ChangedTrace: ({ value }) => withBuilder(model, { ...model.builder, trace: value }),
     ChangedSimParams: ({ value }) => withBuilder(model, { ...model.builder, simParams: value }),
-    ClickedResetBuilder: () => withBuilder(modifyFields(model, { openGroups: () => [] }), INITIAL_BUILDER),
-    ChangedNarrow: ({ isNarrow }) => ({ model: isNarrow === model.isNarrow ? model : modifyFields(model, { isNarrow: () => isNarrow }) }),
+    ClickedResetBuilder: () => withBuilder(modifyFields(model, { groupOpen: () => ({}) }), INITIAL_BUILDER),
+    ToggledGroup: ({ group }) => {
+      const known = OPTION_GROUP_ORDER.find((entry) => entry === group);
+      if (known === undefined) throw new Error(`[tiger-tla] docs: unknown builder option group "${group}"`);
+      return { model: toggleGroup(model, known) };
+    },
+    ToggledExitCodes: () => ({ model: modifyFields(model, { isExitCodesOpen: (open) => !open }) }),
     MountedFigure: () => ({ model }),
   });
 
@@ -321,9 +330,6 @@ const sectionInView = (): string | null => {
 
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
   route: Port.subscriptionEntry(ports.inbound.route, (route) => Message.ChangedRoute({ route })),
-  narrow: Subscription.persistentEntry(
-    Dom.streamFromMediaQuery({ query: NARROW_QUERY, mapMatches: (isNarrow) => Message.ChangedNarrow({ isNarrow }) }),
-  ),
   drawerBreakpoint: Subscription.persistentEntry(
     Dom.streamFromMediaQuery({
       query: "(min-width: 1024px)",
@@ -388,6 +394,10 @@ const onAction = (name: string, arg: string): Message => {
       return Message.ChangedSimParams({ value: arg });
     case BUILDER_ACTIONS.reset:
       return Message.ClickedResetBuilder();
+    case BUILDER_ACTIONS.group:
+      return Message.ToggledGroup({ group: arg });
+    case BUILDER_ACTIONS.exits:
+      return Message.ToggledExitCodes();
     default:
       if (name.startsWith(BUILDER_ACTIONS.value)) return Message.ChangedOptionValue({ key: name.slice(BUILDER_ACTIONS.value.length), value: arg });
       throw new Error(`[tiger-tla] docs: unknown action "${name}"`);
@@ -432,7 +442,7 @@ const viewArticle = (h: H, model: Model, article: DocArticle): ReadonlyArray<Htm
   toFoldkit(
     h,
     docsArticleTree(article, {
-      builder: isCliReference(article) ? builderTree(model.builder, { foldGroups: model.isNarrow, openGroups: model.openGroups }) : null,
+      builder: isCliReference(article) ? builderTree(model.builder, { groupOpen: model.groupOpen, exitCodesOpen: model.isExitCodesOpen }) : null,
       activeSection: model.activeSection,
       copyStatus: model.copyStatus,
       drawerOpen: model.isDrawerOpen,
@@ -507,8 +517,8 @@ const initialModel = (route: DocRoute): Model => ({
   copyStatus: "",
   copySeq: 0,
   builder: toModelBuilder(INITIAL_BUILDER),
-  isNarrow: window.matchMedia(NARROW_QUERY).matches,
-  openGroups: [],
+  groupOpen: {},
+  isExitCodesOpen: false,
 });
 
 export const docsPage: PageView = {

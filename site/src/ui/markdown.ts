@@ -22,7 +22,7 @@
  * strikethrough, links, autolinks, images (drawn as a link to the image), hard
  * line breaks, escapes.
  */
-import { callout, code, codeBlock, commandRow, heading, link, table } from "./components.ts";
+import { callout, code, codeBlock, commandRow, heading, link, table, withTlaPlus } from "./components.ts";
 import { langFromFence, type Lang } from "./highlight.ts";
 import { el, type Child, type UiElement, type UiNode } from "./tree.ts";
 
@@ -46,7 +46,7 @@ export type TableAlign = "left" | "center" | "right" | null;
 export type Span = readonly [from: number, to: number];
 
 export type Block = (
-  | { readonly t: "heading"; readonly level: 1 | 2 | 3 | 4 | 5 | 6; readonly id: string; readonly c: ReadonlyArray<Inline>; readonly text: string }
+  | { readonly t: "heading"; readonly level: 1 | 2 | 3 | 4 | 5 | 6; readonly id: string; readonly c: ReadonlyArray<Inline>; readonly text: string; readonly source: string }
   | { readonly t: "paragraph"; readonly c: ReadonlyArray<Inline> }
   | {
       readonly t: "code";
@@ -71,7 +71,10 @@ export type Block = (
 export interface HeadingRef {
   readonly level: number;
   readonly id: string;
+  /** Plain text. */
   readonly text: string;
+  /** As written (inline Markdown), for a list that draws it again (code in mono). */
+  readonly source: string;
 }
 
 // ============================================================================
@@ -586,10 +589,11 @@ const parseBlocks = (lines: ReadonlyArray<string>, state: ParseState): Block[] =
     const head = HEADING.exec(line);
     if (head !== null) {
       const level = (head[1] ?? "#").length as 1 | 2 | 3 | 4 | 5 | 6;
-      const c = parseInline((head[2] ?? "").trim());
+      const source = (head[2] ?? "").trim();
+      const c = parseInline(source);
       const text = inlineText(c);
       i += 1;
-      blocks.push({ t: "heading", level, id: state.slugs.next(text), c, text, span: [from, i] });
+      blocks.push({ t: "heading", level, id: state.slugs.next(text), c, text, source, span: [from, i] });
       continue;
     }
 
@@ -744,8 +748,40 @@ export const parseMarkdown = (source: string, options: ParseOptions = {}): Reado
 export const collectHeadings = (blocks: ReadonlyArray<Block>, maxLevel = 3): HeadingRef[] => {
   const out: HeadingRef[] = [];
   for (const block of blocks) {
-    if (block.t === "heading" && block.level <= maxLevel) out.push({ level: block.level, id: block.id, text: block.text });
+    if (block.t === "heading" && block.level <= maxLevel) out.push({ level: block.level, id: block.id, text: block.text, source: block.source });
   }
+  return out;
+};
+
+/** Words whose full stop does not end a sentence. */
+const ABBREVIATIONS = new Set(["e.g", "i.e", "etc", "vs", "cf", "fig", "no"]);
+
+/**
+ * Inline Markdown cut into its sentences, each as written (code spans and links intact). A
+ * sentence ends at ".", "!" or "?" followed by white space, outside code spans and link targets,
+ * unless the word before it is an abbreviation ("e.g.").
+ */
+export const splitSentences = (markdown: string): ReadonlyArray<string> => {
+  const text = markdown.trim();
+  const out: string[] = [];
+  let start = 0;
+  let code = false;
+  let target = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "`") code = !code;
+    if (code) continue;
+    if (char === "]" && text[index + 1] === "(") target = true;
+    else if (target && char === ")") target = false;
+    if (target || (char !== "." && char !== "!" && char !== "?")) continue;
+    if (!/\s/.test(text[index + 1] ?? "")) continue;
+    const word = /([\p{L}.]+)$/u.exec(text.slice(start, index))?.[1]?.toLowerCase() ?? "";
+    if (ABBREVIATIONS.has(word)) continue;
+    out.push(text.slice(start, index + 1).trim());
+    start = index + 1;
+  }
+  const last = text.slice(start).trim();
+  if (last !== "") out.push(last);
   return out;
 };
 
@@ -804,8 +840,9 @@ const PLAIN_LANGS: ReadonlySet<string> = new Set(["nix", "ini", "diff", "makefil
 const SHELL_LANGS: ReadonlySet<string> = new Set(["sh", "bash", "shell", "zsh", "console"]);
 
 /**
- * Title-bar words for an untitled block (`title="..."` in the fence wins; a TLA+ module names its
- * own file). They name the language, so "Copy {title}" reads "Copy Shell", "Copy JSON".
+ * A block's language as a word. It names the block's scroll region and copy button ("Copy JSON")
+ * when the bar has no title; it is never the bar's title (POLISH D3: a bar says a file name or
+ * nothing).
  */
 const LANG_TITLE: Readonly<Record<string, string>> = {
   tla: "TLA+",
@@ -854,6 +891,28 @@ const LANG_TITLE: Readonly<Record<string, string>> = {
   "": "Text",
 };
 
+/**
+ * What the copy button of a block without a file name copies, as the word after "Copy" ("Copy
+ * commands", "Copy JSON"). Any language not listed copies its name (codeLanguageName).
+ */
+const COPY_WHAT: Readonly<Record<string, string>> = {
+  sh: "commands",
+  bash: "commands",
+  shell: "commands",
+  zsh: "commands",
+  console: "commands",
+  powershell: "commands",
+  ps1: "commands",
+  cfg: "config",
+  ndjson: "log",
+  text: "text",
+  txt: "text",
+  plain: "text",
+  "": "text",
+  output: "output",
+  diff: "diff",
+};
+
 const langOf = (fenceLang: string): Lang => (PLAIN_LANGS.has(fenceLang) ? "text" : langFromFence(fenceLang));
 
 /** `---- MODULE Lease ----` names its file `Lease.tla` (TLA+ requires the file name to match). */
@@ -863,15 +922,18 @@ const moduleFileName = (text: string): string | null => {
   return match === null ? null : `${match[1] ?? ""}.tla`;
 };
 
-export const codeTitle = (block: { readonly lang: string; readonly title: string | null; readonly text: string }): string => {
+type CodeSource = { readonly lang: string; readonly title: string | null; readonly text: string };
+
+/** What a block's bar says: a file name (the fence's `title="…"`, or a TLA+ module's own file), or null. */
+export const codeTitle = (block: CodeSource): string | null => {
   if (block.title !== null) return block.title;
-  const lang = langOf(block.lang);
-  if (lang === "tla") {
-    const file = moduleFileName(block.text);
-    if (file !== null) return file;
-  }
+  return langOf(block.lang) === "tla" ? moduleFileName(block.text) : null;
+};
+
+/** The block's language as a word ("JSON", "Shell"): its region's and copy button's name when the bar has no title. */
+export const codeLanguageName = (block: Pick<CodeSource, "lang">): string => {
   const word = LANG_TITLE[block.lang];
-  if (word === undefined) throw new Error(`[ui/markdown] no title-bar word for fence language "${block.lang}"`);
+  if (word === undefined) throw new Error(`[ui/markdown] no name for fence language "${block.lang}"`);
   return word;
 };
 
@@ -914,7 +976,8 @@ const renderInline = (nodes: ReadonlyArray<Inline>, block: Block): ReadonlyArray
   nodes.map((node): Child => {
     switch (node.t) {
       case "text":
-        return node.v;
+        // Visible text sets TLA+ with the raised plus (POLISH "The plus"); code keeps it as typed.
+        return withTlaPlus(node.v, { plain: true });
       case "code":
         return code(node.v);
       case "strong":
@@ -976,10 +1039,22 @@ const renderBlock = (block: Block, state: RenderState): ReadonlyArray<UiNode> =>
     case "code": {
       const command = singleCommand(block);
       if (command !== null) return [commandRow({ command })];
-      const title = codeTitle(block);
+      // The bar says a file name or nothing (POLISH D3); without one, the language names the region
+      // ("JSON, Exit codes") and the copy button says what it copies ("Copy JSON", "Copy commands").
+      const file = codeTitle(block);
+      const name = file ?? codeLanguageName(block);
       const where = state.heading;
-      const region = state.names.claim(title, (n) => (where === "" ? `${title} ${n}` : n === 2 ? `${title}, ${where}` : `${title}, ${where} ${n - 1}`));
-      return [codeBlock({ title, code: block.text, lang: langOf(block.lang), ...(region === title ? {} : { regionLabel: region }) })];
+      const region = state.names.claim(name, (n) => (where === "" ? `${name} ${n}` : n === 2 ? `${name}, ${where}` : `${name}, ${where} ${n - 1}`));
+      const title = file ?? COPY_WHAT[block.lang] ?? name;
+      return [
+        codeBlock({
+          title,
+          code: block.text,
+          lang: langOf(block.lang),
+          ...(file === null ? { showTitle: false } : {}),
+          ...(region === title ? {} : { regionLabel: region }),
+        }),
+      ];
     }
     case "list":
       return [renderList(block, state)];

@@ -8,7 +8,7 @@ export const largeStateSpaces = defineDoc({
   slug: "large-state-spaces",
   title: "Check large state spaces",
   description:
-    "Finish a check that is too slow or too big for RAM: workers, the -store disk frontier, -fpmem, checkpoints and -recover, --auto-symmetry and --por.",
+    "Finish a check that is too slow or too big for RAM: workers, the `-store` disk frontier, `-fpmem`, checkpoints and `-recover`, `--auto-symmetry` and `--por`.",
   directAnswer:
     "When a check is too slow, add `-workers auto`. When it runs out of memory, add `-store DIR` to keep the queue of unexplored states on disk, and `-fpmem` to cap fingerprint RAM. For a run that takes hours, add `-checkpoint` and resume with `-recover`. To explore fewer states, try `--auto-symmetry` or `--por`.",
   keywords: ["large", "state space", "memory", "out of memory", "store", "fpmem", "checkpoint", "recover", "symmetry", "por", "workers", "disk"],
@@ -204,7 +204,7 @@ ttla -workers auto --cache Spec.tla
 
 The first run stores two files in \`.tgr_cache\`. A second run with nothing changed returns the stored result. A run where only \`INVARIANT\` or \`PROPERTY\` entries changed reuses the stored states and evaluates those entries.
 
-Use \`--cache-dir DIR\` to put the cache where your CI system preserves it. [Verify specs in CI](/docs/tutorials/ci-verification) has the GitHub Actions setup.
+Use \`--cache-dir DIR\` to put the cache where your CI system preserves it. [Check specs in CI](/docs/tutorials/ci-verification) has the GitHub Actions setup.
 `,
     },
     {

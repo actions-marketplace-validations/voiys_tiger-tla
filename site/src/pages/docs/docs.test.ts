@@ -7,14 +7,14 @@ import "../../figures/static.ts";
 import { LEARN_CHAPTER_SLUGS, type DocEntry } from "../../contracts.ts";
 import { EXIT_STATUS } from "../../content/agent/facts.ts";
 import { DOCS_CATALOG, EXIT_CODES } from "../../content/docs/index.ts";
-import { inlineText, parseInline } from "../../ui/markdown.ts";
-import { textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
+import { inlineText, parseInline, splitSentences } from "../../ui/markdown.ts";
+import { el, textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
 import { LEARN_CHAPTERS } from "../learn/chapters/index.ts";
 import { RUNS } from "../../figures/oracle/session.gen.ts";
 import { MANIFEST } from "../../figures/manifest.gen.ts";
 import { WORKED_EXAMPLE_LOG } from "../../content/docs/guides/trace-conformance.ts";
 import { figuresOf } from "./articleFigures.ts";
-import { builderTree } from "./builderTree.ts";
+import { BUILDER_ID, builderTree, isGroupOpen } from "./builderTree.ts";
 import { neighboursOf, orderDocs, pageMarkdown, readingMinutes } from "./catalog.ts";
 import {
   BUILDER_OPTIONS,
@@ -33,8 +33,8 @@ import {
   type BuilderState,
 } from "./cliBuilder.ts";
 import { DOCS_COPY } from "./copy.ts";
-import { buildDocItems, buildLearnItems, buildPresetItems, highlightRanges, parsePresetModule, searchItems } from "./searchIndex.ts";
-import { DOCS_IDS, docsArticleTree, docsIndexTree, docsPageMarkdown, isCliReference, tocIds, tocOf } from "./tree.ts";
+import { CATEGORY_LABEL, buildDocItems, buildLearnItems, buildPresetItems, highlightRanges, parsePresetModule, searchItems } from "./searchIndex.ts";
+import { DOCS_IDS, LEAD_MAX_CHARS, docsArticleTree, docsIndexTree, docsPageMarkdown, isCliReference, leadOf, tocIds, tocOf } from "./tree.ts";
 
 // ---------------------------------------------------------------------------
 // CLI builder
@@ -193,6 +193,22 @@ describe("search index", () => {
     expect(presets[0]?.href).toMatch(/^\/playground\?preset=/);
   });
 
+  test("doc subtitles: plain text to match, the description's code kept as runs to draw in mono", () => {
+    for (const item of buildDocItems(DOCS_CATALOG)) {
+      const doc = DOCS_CATALOG.find((entry) => `doc:${entry.quadrant}/${entry.slug}` === item.key);
+      expect(item.subtitle).toBe(inlineText(parseInline(doc?.description ?? "")));
+      expect(item.subtitle).not.toContain("`");
+      expect(item.fields.subtitle).toBe(item.subtitle.toLowerCase());
+      if (item.subtitleRuns !== undefined) {
+        expect(item.subtitleRuns.map((run) => run.text).join("")).toBe(item.subtitle);
+        expect(item.subtitleRuns.some((run) => run.code)).toBe(true);
+      } else expect(doc?.description).not.toContain("`");
+    }
+    const cli = buildDocItems(DOCS_CATALOG).find((item) => item.key === "doc:reference/cli");
+    expect(cli?.subtitleRuns?.filter((run) => run.code).map((run) => run.text)).toContain("-json");
+    expect(CATEGORY_LABEL.presets).toBe("Examples");
+  });
+
   test("parsePresetModule fails loud on bad shapes", () => {
     expect(() => parsePresetModule({})).toThrow(/PRESETS/);
     expect(() => parsePresetModule({ PRESETS: [{ id: 1 }] })).toThrow(/PRESETS\[0\]/);
@@ -286,10 +302,13 @@ const duplicateIds = (root: UiNode): ReadonlyArray<string> => {
   return [...seen].filter(([, n]) => n > 1).map(([id]) => id);
 };
 
+/** What tree.ts does to an element only the app can work: the same element, `data-requires-js`. */
+const requiresJsCopy = (node: UiElement, inert: boolean): UiElement => el(node.tag, { ...node.attrs, "data-requires-js": "", ...(inert ? { inert: true } : {}) }, node.children);
+
 const interactiveTree = (doc: (typeof DOCS_CATALOG)[number]): UiElement =>
   docsArticleTree(doc, {
     builder: isCliReference(doc) ? builderTree(INITIAL_BUILDER) : null,
-    activeSection: tocIds(tocOf(doc, isCliReference(doc)))[0] ?? null,
+    activeSection: tocIds(tocOf(doc))[0] ?? null,
     copyStatus: "",
     drawerOpen: false,
   });
@@ -311,7 +330,7 @@ describe("docs index tree", () => {
   test("static HTML: no action wiring, nothing the Worker cannot serve", () => {
     const html = toHtml(tree);
     expect(html).not.toContain("data-action");
-    expect(html).toContain('<h1 class="ui-h1" id="docs-index-title">Documentation.</h1>');
+    expect(html).toContain('<h1 class="ui-h1" id="docs-index-title">Documentation</h1>');
   });
 });
 
@@ -364,17 +383,29 @@ describe("docs article trees (every article, static and interactive)", () => {
         }
       });
 
-      test("the direct answer is the lead; page actions; previous and next", () => {
+      test("the lead is one or two sentences of the direct answer, the rest opens the body; page actions; previous and next", () => {
         const all = elementsOf(trees.interactive);
         const leadNode = all.find((node) => classesOf(node).includes("ui-lead"));
-        expect(leadNode === undefined ? "" : textOf(leadNode)).toBe(inlineText(parseInline(doc.directAnswer)));
+        const { lead: leadText, rest } = leadOf(doc);
+        const leadSentences = splitSentences(leadText).length;
+        expect(leadSentences === 1 || leadSentences === 2).toBe(true);
+        if (leadSentences === 2) expect(inlineText(parseInline(leadText)).length).toBeLessThanOrEqual(LEAD_MAX_CHARS);
+        expect(leadNode === undefined ? "" : textOf(leadNode)).toBe(inlineText(parseInline(leadText)));
+        expect(`${leadText} ${rest}`.trim()).toBe(splitSentences(doc.directAnswer).join(" "));
+        const first = bodyOf(trees.interactive)[0];
+        if (rest === "") expect(first?.tag).toBe("h2");
+        else expect([first?.tag, textOf(first ?? [])]).toEqual(["p", inlineText(parseInline(rest))]);
         const labels = all.filter((node) => classesOf(node).includes("ui-btn")).map((node) => textOf(node));
         expect(labels).toContain(DOCS_COPY.actions.copyPage);
         expect(labels).toContain(DOCS_COPY.actions.viewMarkdown);
         const md = all.find((node) => textOf(node) === DOCS_COPY.actions.viewMarkdown && node.tag === "a");
         expect(md?.attrs.href).toBe(`${doc.path}.md`);
-        // The Worker's page has no copy button (it needs the client).
-        expect(elementsOf(trees.static).some((node) => textOf(node) === DOCS_COPY.actions.copyPage)).toBe(false);
+        // The Worker's page is the app's first frame: the copy button is there too, dropped only where scripting is off.
+        const copyIn = (tree: UiElement) => elementsOf(tree).filter((node) => node.tag === "button" && textOf(node) === DOCS_COPY.actions.copyPage);
+        for (const tree of Object.values(trees)) expect(copyIn(tree).map((node) => node.attrs["data-requires-js"])).toEqual([""]);
+        // Served, it is inert until the app mounts (the app's own render drops the attribute).
+        expect(copyIn(trees.static).map((node) => node.attrs.inert)).toEqual([true]);
+        expect(copyIn(trees.interactive).map((node) => node.attrs.inert)).toEqual([undefined]);
         const { prev, next } = neighboursOf(DOCS_CATALOG, doc);
         const pager = all.filter((node) => node.attrs.rel === "prev" || node.attrs.rel === "next").map((node) => node.attrs.href);
         expect(pager).toEqual([prev, next].flatMap((entry) => (entry === undefined ? [] : [entry.path])));
@@ -382,7 +413,28 @@ describe("docs article trees (every article, static and interactive)", () => {
 
       test("every 'On this page' entry points at a heading on the page", () => {
         const ids = new Set(elementsOf(trees.interactive).map((node) => node.attrs.id).filter((id): id is string => id !== undefined));
-        for (const id of tocIds(tocOf(doc, isCliReference(doc)))) expect({ id, onPage: ids.has(id) }).toEqual({ id, onPage: true });
+        for (const id of tocIds(tocOf(doc))) expect({ id, onPage: ids.has(id) }).toEqual({ id, onPage: true });
+      });
+
+      test("the served page and the app's first frame hold the same elements (outside the figure cards)", () => {
+        // Figure cards differ inside (the Worker's has the drawing, the app's reserves its box); figures.test.ts owns that.
+        const outline = (tree: UiElement): ReadonlyArray<string> => {
+          const out: string[] = [];
+          const visit = (node: UiNode): void => {
+            if (node.kind !== "el") return;
+            if (classesOf(node).includes("docs-figure") || classesOf(node).includes("docs-figure-steps")) {
+              out.push(`figure ${node.attrs["data-figure-slot"] ?? "steps"}`);
+              return;
+            }
+            const { "aria-current": _current, ...attrs } = node.attrs;
+            const klass = classesOf(node).filter((name) => name !== "ui-muted").join(".");
+            out.push(`${node.tag}${attrs.id === undefined ? "" : `#${attrs.id}`}.${klass}${attrs["data-requires-js"] === undefined ? "" : "[js]"}`);
+            node.children.forEach(visit);
+          };
+          visit(tree);
+          return out;
+        };
+        expect(outline(trees.static)).toEqual(outline(trees.interactive));
       });
     });
   }
@@ -436,7 +488,7 @@ describe("figures in docs articles", () => {
       expect(elementsOf(log).find((node) => node.tag === "pre")?.attrs["aria-label"]).toBe("run.ndjson");
       expect(elementsOf(log).some((node) => node.attrs["data-violated"] !== undefined)).toBe(true);
     }
-    expect(tocOf(doc, false).find((entry) => entry.text === "Read a divergence")?.children.map((child) => child.text)).toEqual(["A worked example: one payment, charged twice"]);
+    expect(tocOf(doc).find((entry) => entry.text === "Read a divergence")?.children.map((child) => child.text)).toEqual(["A worked example: one payment, charged twice"]);
   });
 
   test("architecture: the cabinet follows the paragraph about the search loop, no step list", () => {
@@ -481,24 +533,73 @@ describe("figures in docs articles", () => {
   });
 });
 
-describe("command builder on a phone", () => {
-  const folds = (tree: UiElement): ReadonlyArray<{ readonly summary: string; readonly open: boolean }> =>
-    elementsOf(tree)
-      .filter((node) => node.tag === "details")
-      .map((node) => ({ summary: textOf(elementsOf(node).find((child) => child.tag === "summary") ?? []), open: node.attrs.open === true }));
+describe("'On this page'", () => {
+  test("draws a heading's code in mono, as the heading does (editor guide: `vim.lsp.config`)", () => {
+    const tree = docsArticleTree(docAt("/docs/guides/editor-lsp"));
+    const toc = elementsOf(tree).find((node) => classesOf(node).includes("docs-toc-inner"));
+    const entry = (toc === undefined ? [] : elementsOf(toc)).find((node) => node.tag === "a" && textOf(node) === "Neovim 0.11+ (vim.lsp.config)");
+    expect(entry === undefined ? [] : elementsOf(entry).filter((node) => node.tag === "code").map((node) => textOf(node))).toEqual(["vim.lsp.config"]);
+  });
+});
 
-  test("wide: no disclosures; narrow: every group folds, Inputs and groups with a ticked option open", () => {
-    expect(folds(builderTree(INITIAL_BUILDER))).toEqual([]);
-    expect(folds(builderTree(INITIAL_BUILDER, { foldGroups: true }))).toEqual([
-      { summary: "Inputs · 2 options", open: true },
-      { summary: "Search · 7 options", open: true },
-      { summary: "Disk and memory · 2 options", open: false },
-      { summary: "Output · 2 options", open: true },
+describe("command builder: one markup at every width, folded by CSS on a phone", () => {
+  const groups = (tree: UiElement): ReadonlyArray<{ readonly button: string; readonly open: boolean; readonly expanded: string }> =>
+    elementsOf(tree)
+      .filter((node) => classesOf(node).includes("docs-builder-group"))
+      .map((node) => {
+        const button = elementsOf(node).find((child) => classesOf(child).includes("docs-builder-fold"));
+        const list = elementsOf(node).find((child) => classesOf(child).includes("docs-opts"));
+        expect(button?.attrs["aria-controls"]).toBe(list?.attrs.id ?? "missing");
+        return { button: textOf(button ?? []), open: node.attrs["data-open"] !== undefined, expanded: button?.attrs["aria-expanded"] ?? "" };
+      });
+
+  test("every group has its fold button; Inputs and groups with a ticked option start open", () => {
+    expect(groups(builderTree(INITIAL_BUILDER))).toEqual([
+      { button: "Inputs · 2 options", open: true, expanded: "true" },
+      { button: "Search · 7 options", open: true, expanded: "true" },
+      { button: "Disk and memory · 2 options", open: false, expanded: "false" },
+      { button: "Output · 2 options", open: true, expanded: "true" },
     ]);
-    const untickedSearch = builderTree({ ...INITIAL_BUILDER, on: [] }, { foldGroups: true });
-    expect(folds(untickedSearch).find((fold) => fold.summary.startsWith("Search"))?.open).toBe(false);
-    const worked = builderTree({ ...INITIAL_BUILDER, on: [] }, { foldGroups: true, openGroups: ["Search"] });
-    expect(folds(worked).find((fold) => fold.summary.startsWith("Search"))?.open).toBe(true);
+    const unticked = { ...INITIAL_BUILDER, on: [] };
+    expect(groups(builderTree(unticked)).find((group) => group.button.startsWith("Search"))?.open).toBe(false);
+    expect(groups(builderTree(unticked, { groupOpen: { Search: true } })).find((group) => group.button.startsWith("Search"))?.open).toBe(true);
+    expect(groups(builderTree(INITIAL_BUILDER, { groupOpen: { Inputs: false } })).find((group) => group.button.startsWith("Inputs"))?.open).toBe(false);
+    expect(isGroupOpen(INITIAL_BUILDER, "Storage")).toBe(false);
+  });
+
+  test("the exit codes fold behind 'All {n} exit codes' (n from the rows), closed until opened", () => {
+    const exits = (tree: UiElement) => {
+      const box = elementsOf(tree).find((node) => classesOf(node).includes("docs-builder-exits"));
+      const button = box === undefined ? undefined : elementsOf(box).find((node) => node.tag === "button");
+      const rows = box === undefined ? [] : elementsOf(box).filter((node) => node.tag === "tr" && node.children.some((cell) => cell.kind === "el" && cell.tag === "th" && cell.attrs.scope === "row"));
+      return { text: textOf(button ?? []), expanded: button?.attrs["aria-expanded"], open: box?.attrs["data-open"] !== undefined, rows: rows.length };
+    };
+    const closed = exits(builderTree(INITIAL_BUILDER));
+    expect(closed.rows).toBeGreaterThan(1);
+    expect(closed).toEqual({ text: `All ${closed.rows} exit codes`, expanded: "false", open: false, rows: closed.rows });
+    expect(exits(builderTree(INITIAL_BUILDER, { exitCodesOpen: true }))).toEqual({ ...closed, expanded: "true", open: true });
+  });
+
+  test("the Worker serves the builder in its first state, marked as needing scripting, with its 'On this page' entry", () => {
+    const doc = docAt("/docs/reference/cli");
+    const served = docsArticleTree(doc);
+    const body = bodyOf(served);
+    const at = body.findIndex((node) => node.attrs.id === BUILDER_ID);
+    expect(at).toBeGreaterThan(0);
+    expect(body.slice(at, at + 3).map((node) => [node.tag, node.attrs["data-requires-js"]])).toEqual([
+      ["h2", ""],
+      ["p", ""],
+      ["div", ""],
+    ]);
+    expect(toHtml(body[at + 2] ?? [])).toBe(toHtml(requiresJsCopy(builderTree(INITIAL_BUILDER), true)));
+    expect(body[at + 2]?.attrs.inert).toBe(true);
+    expect(bodyOf(interactiveTree(doc)).find((node) => classesOf(node).includes("docs-builder"))?.attrs.inert).toBeUndefined();
+    const entries = elementsOf(served).filter((node) => node.tag === "a" && node.attrs.href === `#${BUILDER_ID}`);
+    expect(entries.length).toBe(2); // the column and the disclosure below 1280
+    for (const entry of entries) {
+      const li = elementsOf(served).find((node) => node.tag === "li" && node.children.includes(entry));
+      expect(li?.attrs["data-requires-js"]).toBe("");
+    }
   });
 });
 

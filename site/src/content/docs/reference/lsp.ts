@@ -5,7 +5,7 @@ export const lspReference = defineDoc({
   quadrant: "reference",
   slug: "lsp",
   title: "Language server reference",
-  description: `What ttla lsp supports (LSP ${FACTS.lspVersion}): requests and notifications, the initialize result, diagnostic codes, quick-fixes and the semantic token legend.`,
+  description: `What \`ttla lsp\` supports (LSP ${FACTS.lspVersion}): requests and notifications, the \`initialize\` result, diagnostic codes, quick-fixes and the semantic token legend.`,
   directAnswer: `\`ttla lsp\` is a Language Server Protocol ${FACTS.lspVersion} server on stdio for \`.tla\` and \`.cfg\` files. It answers eight document requests: completion, hover, definition, references, document symbols, signature help, code actions and full semantic tokens. It publishes diagnostics with twelve codes and uses UTF-16 positions with incremental text sync.`,
   keywords: ["lsp", "language server protocol", "capabilities", "semantic tokens", "diagnostics", "code actions", "completion", "hover", "json-rpc"],
   order: 3,

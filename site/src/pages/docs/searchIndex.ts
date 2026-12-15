@@ -13,23 +13,53 @@ import {
   type LearnChapterSlug,
 } from "../../contracts.ts";
 import { QUADRANT_META } from "./catalog.ts";
-import { stripFrontmatter } from "../../ui/markdown.ts";
+import { parseInline, stripFrontmatter, type Inline } from "../../ui/markdown.ts";
 
 export type SearchCategory = "docs" | "learn" | "presets";
 
 export const SEARCH_CATEGORIES: ReadonlyArray<SearchCategory> = ["docs", "learn", "presets"];
 
+/** What a reader sees for each category (the playground calls its presets "examples" everywhere). */
 export const CATEGORY_LABEL: Readonly<Record<SearchCategory, string>> = {
   docs: "Docs",
   learn: "Learn",
-  presets: "Presets",
+  presets: "Examples",
+};
+
+/** A run of a subtitle: plain words, or code drawn in mono. Their texts join to `SearchItem.subtitle`. */
+export interface SubtitleRun {
+  readonly text: string;
+  readonly code: boolean;
+}
+
+/** Inline Markdown as runs of text and code (emphasis and links keep only their words). */
+export const subtitleRuns = (markdown: string): ReadonlyArray<SubtitleRun> => {
+  const runs: SubtitleRun[] = [];
+  const push = (text: string, code: boolean): void => {
+    const last = runs[runs.length - 1];
+    if (last !== undefined && last.code === code && !code) runs[runs.length - 1] = { text: last.text + text, code };
+    else if (text !== "") runs.push({ text, code });
+  };
+  const visit = (nodes: ReadonlyArray<Inline>): void => {
+    for (const node of nodes) {
+      if (node.t === "text") push(node.v, false);
+      else if (node.t === "code") push(node.v, true);
+      else if (node.t === "br") push(" ", false);
+      else visit(node.c);
+    }
+  };
+  visit(parseInline(markdown));
+  return runs;
 };
 
 export interface SearchItem {
   readonly key: string;
   readonly category: SearchCategory;
   readonly title: string;
+  /** Plain text: what is matched and highlighted. */
   readonly subtitle: string;
+  /** The subtitle with its code marked (doc descriptions are inline Markdown); absent when it has none. */
+  readonly subtitleRuns?: ReadonlyArray<SubtitleRun>;
   /** Short tag shown on the row (`Reference`, `CH 03`, preset group). */
   readonly tag: string;
   readonly href: string;
@@ -48,17 +78,21 @@ const lower = (text: string): string => text.toLowerCase();
 // ---------------------------------------------------------------------------
 
 export const buildDocItems = (catalog: ReadonlyArray<DocEntry>): ReadonlyArray<SearchItem> =>
-  catalog.map((doc) => ({
+  catalog.map((doc) => {
+    const runs = subtitleRuns(doc.description);
+    const subtitle = runs.map((run) => run.text).join("");
+    return {
     key: `doc:${doc.quadrant}/${doc.slug}`,
     category: "docs",
     title: doc.title,
-    subtitle: doc.description,
+    subtitle,
+    ...(runs.some((run) => run.code) ? { subtitleRuns: runs } : {}),
     tag: QUADRANT_META[doc.quadrant].short,
     href: doc.path,
     fields: {
       title: lower(doc.title),
       keywords: lower([doc.slug, doc.quadrant, QUADRANT_META[doc.quadrant].label, ...doc.keywords].join(" ")),
-      subtitle: lower(doc.description),
+      subtitle: lower(subtitle),
       body: lower(
         [
           doc.directAnswer,
@@ -67,7 +101,8 @@ export const buildDocItems = (catalog: ReadonlyArray<DocEntry>): ReadonlyArray<S
         ].join(" "),
       ),
     },
-  }));
+    };
+  });
 
 const humanize = (slug: string): string => {
   const text = slug.replace(/^\d+-/, "").replace(/-/g, " ");
@@ -169,7 +204,7 @@ export const buildPresetItems = (catalog: PresetCatalog): ReadonlyArray<SearchIt
       href: `/playground?preset=${encodeURIComponent(preset.id)}`,
       fields: {
         title: lower(preset.name),
-        keywords: lower(`${preset.id} ${preset.id.replace(/-/g, " ")} ${groupLabel} preset playground`),
+        keywords: lower(`${preset.id} ${preset.id.replace(/-/g, " ")} ${groupLabel} example preset playground`),
         subtitle: lower(preset.note),
         body: "",
       },

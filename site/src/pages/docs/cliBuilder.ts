@@ -27,18 +27,18 @@ export type Subcommand = "check" | "pcal" | "conform" | "lsp";
 export type CheckMode = "bfs" | "simulate" | "symbolic" | "prove" | "trace";
 
 export const SUBCOMMANDS: ReadonlyArray<{ readonly id: Subcommand; readonly label: string; readonly usage: string; readonly blurb: string }> = [
-  { id: "check", label: "check", usage: "ttla [options] SPEC[.tla]", blurb: "Model-check a spec (TLC-compatible command line)." },
-  { id: "pcal", label: "pcal", usage: "ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]", blurb: "Translate a PlusCal algorithm into TLA+." },
-  { id: "conform", label: "conform", usage: "ttla conform [options] SPEC[.tla] TRACE", blurb: "Check that a recorded execution trace is a behaviour of the spec." },
-  { id: "lsp", label: "lsp", usage: "ttla lsp", blurb: `Start the TLA+/PlusCal LSP ${FACTS.lspVersion} server on stdio.` },
+  { id: "check", label: "check", usage: "ttla [options] SPEC[.tla]", blurb: "Check a spec against its `.cfg` file. The options are the ones TLC takes." },
+  { id: "pcal", label: "pcal", usage: "ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]", blurb: "Translate the PlusCal algorithm in a module to TLA+." },
+  { id: "conform", label: "conform", usage: "ttla conform [options] SPEC[.tla] TRACE", blurb: "Decide whether the spec allows a recorded run." },
+  { id: "lsp", label: "lsp", usage: "ttla lsp", blurb: `Run the language server (LSP ${FACTS.lspVersion}) on stdio, for an editor to talk to.` },
 ];
 
 export const CHECK_MODES: ReadonlyArray<{ readonly id: CheckMode; readonly label: string; readonly flag: string | null; readonly blurb: string }> = [
-  { id: "bfs", label: "Exhaustive", flag: null, blurb: "Breadth-first search of every reachable state (the default)." },
-  { id: "simulate", label: "Simulate", flag: "-simulate", blurb: "Random simulation: sample behaviours instead of exploring all of them." },
-  { id: "symbolic", label: "Symbolic", flag: "--symbolic", blurb: "Opt-in symbolic BMC + k-induction backend (QF_LIA + Booleans)." },
-  { id: "prove", label: "Prove", flag: "--prove", blurb: "Explicit inductive invariant prover (Init => Inv, Inv /\\ Next => Inv')." },
-  { id: "trace", label: "Trace", flag: "--trace", blurb: "Validate an NDJSON execution trace against the spec." },
+  { id: "bfs", label: "Exhaustive", flag: null, blurb: "Visit every state the spec can reach, nearest first. This is the default." },
+  { id: "simulate", label: "Simulate", flag: "-simulate", blurb: "Follow random runs of the spec instead of visiting every state." },
+  { id: "symbolic", label: "Symbolic", flag: "--symbolic", blurb: "Reason about the rules with a solver instead of visiting states one by one." },
+  { id: "prove", label: "Prove", flag: "--prove", blurb: "Try to prove an invariant: it holds at the start and every step keeps it." },
+  { id: "trace", label: "Trace", flag: "--trace", blurb: "Check a recorded trace (a log of a real run) against the spec." },
 ];
 
 export type OptionKind = "toggle" | "value" | "choice";
@@ -137,43 +137,43 @@ const CHECKERS: ReadonlyArray<CheckMode> = ["bfs", "simulate", "symbolic"];
 
 export const BUILDER_OPTIONS: ReadonlyArray<BuilderOption> = [
   // --- check: inputs ---
-  { key: "config", flag: "-config", sub: "check", modes: ALL_CHECK, kind: "value", argLabel: "FILE", defaultValue: "Spec.cfg", group: "Inputs", fallbackSummary: "configuration file (default: SPEC.cfg)", validate: nonEmptyPath },
-  { key: "library", flag: "-DTLA-Library=", sub: "check", modes: ALL_CHECK, kind: "value", argLabel: "DIRS", defaultValue: "modules", attached: true, group: "Inputs", fallbackSummary: "additional EXTENDS/INSTANCE module search directories", validate: nonEmptyPath },
+  { key: "config", flag: "-config", sub: "check", modes: ALL_CHECK, kind: "value", argLabel: "FILE", defaultValue: "Spec.cfg", group: "Inputs", fallbackSummary: "The configuration file to use. Default: `SPEC.cfg` next to the spec.", validate: nonEmptyPath },
+  { key: "library", flag: "-DTLA-Library=", sub: "check", modes: ALL_CHECK, kind: "value", argLabel: "DIRS", defaultValue: "modules", attached: true, group: "Inputs", fallbackSummary: "Extra directories searched for `EXTENDS` and `INSTANCE` modules.", validate: nonEmptyPath },
   // --- check: search ---
-  { key: "workers", flag: "-workers", sub: "check", modes: ["bfs", "simulate", "prove"], kind: "value", argLabel: "N|auto", defaultValue: "auto", group: "Search", fallbackSummary: "number of worker threads (auto: one per core)", validate: validateWorkers },
-  { key: "deadlock", flag: "-deadlock", sub: "check", modes: CHECKERS, kind: "toggle", group: "Search", fallbackSummary: "do not check for deadlock" },
-  { key: "tier", flag: "--tier", sub: "check", modes: ["bfs"], kind: "choice", argLabel: "auto|general|bitpack|compare", defaultValue: "auto", choices: ["auto", "general", "bitpack", "compare"], group: "Search", fallbackSummary: "state-storage tier (default: auto)" },
-  { key: "por", flag: "--por", sub: "check", modes: ["bfs"], kind: "toggle", group: "Search", fallbackSummary: "opt-in Mode B certified safety+deadlock partial-order reduction" },
-  { key: "autoSymmetry", flag: "--auto-symmetry", sub: "check", modes: ["bfs"], kind: "toggle", group: "Search", fallbackSummary: "opt-in certified automatic symmetry reduction (safety mode)" },
-  { key: "exactKeys", flag: "--exact-keys", sub: "check", modes: ["bfs"], kind: "toggle", group: "Search", fallbackSummary: "verify full state equality on fingerprint hits" },
-  { key: "cache", flag: "--cache", sub: "check", modes: ["bfs"], kind: "toggle", group: "Search", fallbackSummary: "opt-in two-stage BLAKE3 verification cache" },
+  { key: "workers", flag: "-workers", sub: "check", modes: ["bfs", "simulate", "prove"], kind: "value", argLabel: "N|auto", defaultValue: "auto", group: "Search", fallbackSummary: "Run the search on N threads. `auto` uses one per core.", validate: validateWorkers },
+  { key: "deadlock", flag: "-deadlock", sub: "check", modes: CHECKERS, kind: "toggle", group: "Search", fallbackSummary: "Do not report a deadlock (a state where no step can run)." },
+  { key: "tier", flag: "--tier", sub: "check", modes: ["bfs"], kind: "choice", argLabel: "auto|general|bitpack|compare", defaultValue: "auto", choices: ["auto", "general", "bitpack", "compare"], group: "Search", fallbackSummary: "How states are stored. Default: `auto`." },
+  { key: "por", flag: "--por", sub: "check", modes: ["bfs"], kind: "toggle", group: "Search", fallbackSummary: "Skip orders of independent steps that end in the same state (partial-order reduction)." },
+  { key: "autoSymmetry", flag: "--auto-symmetry", sub: "check", modes: ["bfs"], kind: "toggle", group: "Search", fallbackSummary: "Store one state for each group of states that differ only by swapping interchangeable values (symmetry reduction)." },
+  { key: "exactKeys", flag: "--exact-keys", sub: "check", modes: ["bfs"], kind: "toggle", group: "Search", fallbackSummary: "Compare whole states when two have the same fingerprint." },
+  { key: "cache", flag: "--cache", sub: "check", modes: ["bfs"], kind: "toggle", group: "Search", fallbackSummary: "Remember the result of a check and return it when nothing changed." },
   // --- check: storage ---
-  { key: "store", flag: "-store", sub: "check", modes: ["bfs"], kind: "value", argLabel: "DIR", defaultValue: "states", group: "Storage", fallbackSummary: "spill BFS frontier to checksummed 64 KiB chunks in DIR", validate: nonEmptyPath },
-  { key: "fpmem", flag: "-fpmem", sub: "check", modes: ["bfs"], kind: "value", argLabel: "N|F", defaultValue: "4096", requires: "store", group: "Storage", fallbackSummary: "fingerprint RAM cap in MiB (or 0<F<1 fraction) with -store", validate: validateFpmem },
+  { key: "store", flag: "-store", sub: "check", modes: ["bfs"], kind: "value", argLabel: "DIR", defaultValue: "states", group: "Storage", fallbackSummary: "Keep the queue of unexplored states on disk, in DIR, instead of in RAM.", validate: nonEmptyPath },
+  { key: "fpmem", flag: "-fpmem", sub: "check", modes: ["bfs"], kind: "value", argLabel: "N|F", defaultValue: "4096", requires: "store", group: "Storage", fallbackSummary: "Cap the RAM used for fingerprints when `-store` is on: MiB, or a fraction 0 < F < 1.", validate: validateFpmem },
   // --- check: output ---
-  { key: "json", flag: "-json", sub: "check", modes: ALL_CHECK, kind: "toggle", group: "Output", fallbackSummary: "print a single JSON result object instead of TLC output" },
-  { key: "diffTrace", flag: "--diff-trace", sub: "check", modes: ["bfs", "simulate", "symbolic", "prove"], kind: "toggle", group: "Output", fallbackSummary: "show only changed variables on counterexample steps 2+" },
+  { key: "json", flag: "-json", sub: "check", modes: ALL_CHECK, kind: "toggle", group: "Output", fallbackSummary: "Print one JSON result object instead of TLC-style text." },
+  { key: "diffTrace", flag: "--diff-trace", sub: "check", modes: ["bfs", "simulate", "symbolic", "prove"], kind: "toggle", group: "Output", fallbackSummary: "In a trace, print only the variables that changed at each step." },
   // --- check: mode-specific ---
-  { key: "simDepth", flag: "-depth", sub: "check", modes: ["simulate"], kind: "value", argLabel: "N", defaultValue: "100", group: "Mode", fallbackSummary: "maximum trace depth for -simulate (default: 100)", validate: positiveInt },
-  { key: "simSeed", flag: "-seed", sub: "check", modes: ["simulate"], kind: "value", argLabel: "N", defaultValue: "42", group: "Mode", fallbackSummary: "PRNG seed for -simulate", validate: signedInt },
-  { key: "symbolicDepth", flag: "--symbolic-depth", sub: "check", modes: ["symbolic"], kind: "value", argLabel: "N", defaultValue: "32", group: "Mode", fallbackSummary: "max BMC / k-induction unrolling depth (default: 32)", validate: positiveInt },
-  { key: "triageDepth", flag: "--triage-depth", sub: "check", modes: ["prove"], kind: "value", argLabel: "N", defaultValue: "8", group: "Mode", fallbackSummary: "bounded CTI reachability triage depth for --prove (default: 8)", validate: validateDepth },
-  { key: "maxHidden", flag: "--max-hidden-steps", sub: "check", modes: ["trace"], kind: "value", argLabel: "N", defaultValue: "4", group: "Coverage", fallbackSummary: "allow up to N hidden BFS steps between trace observations", validate: validateDepth },
-  { key: "requireActions", flag: "--require-all-actions", sub: "check", modes: ["trace"], kind: "toggle", group: "Coverage", fallbackSummary: "fail trace coverage if any spec Next disjunct is uncovered" },
-  { key: "requireFields", flag: "--require-all-fields", sub: "check", modes: ["trace"], kind: "toggle", group: "Coverage", fallbackSummary: "fail trace if any observed state misses a spec variable" },
-  { key: "maxStutters", flag: "--max-stutters", sub: "check", modes: ["trace"], kind: "value", argLabel: "N", defaultValue: "0", group: "Coverage", fallbackSummary: "fail trace coverage if stuttering steps exceed N", validate: nonNegativeInt },
+  { key: "simDepth", flag: "-depth", sub: "check", modes: ["simulate"], kind: "value", argLabel: "N", defaultValue: "100", group: "Mode", fallbackSummary: "Stop each random run of `-simulate` after N steps. Default: 100.", validate: positiveInt },
+  { key: "simSeed", flag: "-seed", sub: "check", modes: ["simulate"], kind: "value", argLabel: "N", defaultValue: "42", group: "Mode", fallbackSummary: "Seed for the random choices of `-simulate`.", validate: signedInt },
+  { key: "symbolicDepth", flag: "--symbolic-depth", sub: "check", modes: ["symbolic"], kind: "value", argLabel: "N", defaultValue: "32", group: "Mode", fallbackSummary: "How many steps `--symbolic` unrolls at most. Default: 32.", validate: positiveInt },
+  { key: "triageDepth", flag: "--triage-depth", sub: "check", modes: ["prove"], kind: "value", argLabel: "N", defaultValue: "8", group: "Mode", fallbackSummary: "How many steps from `Init` `--prove` searches to decide whether a counterexample can be reached. Default: 8.", validate: validateDepth },
+  { key: "maxHidden", flag: "--max-hidden-steps", sub: "check", modes: ["trace"], kind: "value", argLabel: "N", defaultValue: "4", group: "Coverage", fallbackSummary: "Allow up to N spec steps the trace does not show between two of its lines.", validate: validateDepth },
+  { key: "requireActions", flag: "--require-all-actions", sub: "check", modes: ["trace"], kind: "toggle", group: "Coverage", fallbackSummary: "Fail when some action of `Next` never runs in the trace." },
+  { key: "requireFields", flag: "--require-all-fields", sub: "check", modes: ["trace"], kind: "toggle", group: "Coverage", fallbackSummary: "Fail when some spec variable never appears in the trace." },
+  { key: "maxStutters", flag: "--max-stutters", sub: "check", modes: ["trace"], kind: "value", argLabel: "N", defaultValue: "0", group: "Coverage", fallbackSummary: "Fail when the trace has more than N stuttering steps.", validate: nonNegativeInt },
   // --- pcal ---
-  { key: "pcalNocfg", flag: "-nocfg", sub: "pcal", kind: "toggle", group: "Translation", fallbackSummary: "do not generate a .cfg configuration next to the translation" },
-  { key: "pcalFair", flag: "-fair", sub: "pcal", kind: "toggle", excludes: ["pcalNoFair"], group: "Translation", fallbackSummary: "add weak fairness for Next, as with a fair algorithm" },
-  { key: "pcalNoFair", flag: "-noFair", sub: "pcal", kind: "toggle", excludes: ["pcalFair"], group: "Translation", fallbackSummary: "suppress generated fairness, including process and label annotations" },
-  { key: "pcalStdout", flag: "-stdout", sub: "pcal", kind: "toggle", group: "Output", fallbackSummary: "print the translation to stdout instead of writing FILE (and its .cfg)" },
+  { key: "pcalNocfg", flag: "-nocfg", sub: "pcal", kind: "toggle", group: "Translation", fallbackSummary: "Never create a `.cfg` file next to the translation." },
+  { key: "pcalFair", flag: "-fair", sub: "pcal", kind: "toggle", excludes: ["pcalNoFair"], group: "Translation", fallbackSummary: "Add weak fairness of `Next` to `Spec` (`WF_vars(Next)`): the promise that the algorithm keeps taking steps while it can." },
+  { key: "pcalNoFair", flag: "-noFair", sub: "pcal", kind: "toggle", excludes: ["pcalFair"], group: "Translation", fallbackSummary: "Do not add fairness, including when the algorithm is declared `--fair algorithm`." },
+  { key: "pcalStdout", flag: "-stdout", sub: "pcal", kind: "toggle", group: "Output", fallbackSummary: "Print the translated module on stdout. Write no file." },
   // --- conform ---
-  { key: "conformConfig", flag: "-config", sub: "conform", kind: "value", argLabel: "FILE", defaultValue: "Spec.cfg", group: "Inputs", fallbackSummary: "configuration file (default: SPEC.cfg)", validate: nonEmptyPath },
-  { key: "conformLimit", flag: "-limit", sub: "conform", kind: "value", argLabel: "N", defaultValue: "100000", group: "Search", fallbackSummary: "maximum number of spec states tracked for one observation (default: 100000)", validate: positiveInt },
-  { key: "conformStrict", flag: "-strict", sub: "conform", kind: "toggle", group: "Search", fallbackSummary: "every observation must give every variable" },
-  { key: "conformStutter", flag: "-stutter", sub: "conform", kind: "toggle", group: "Search", fallbackSummary: "an observation without an action may also be matched by no step at all" },
-  { key: "conformNoConstraints", flag: "-noconstraints", sub: "conform", kind: "toggle", group: "Search", fallbackSummary: "do not apply the CONSTRAINT / ACTION_CONSTRAINT bounds of the configuration" },
-  { key: "conformJson", flag: "-json", sub: "conform", kind: "toggle", group: "Output", fallbackSummary: "print a single JSON result object" },
+  { key: "conformConfig", flag: "-config", sub: "conform", kind: "value", argLabel: "FILE", defaultValue: "Spec.cfg", group: "Inputs", fallbackSummary: "The configuration file to use. Default: `SPEC.cfg` next to the spec.", validate: nonEmptyPath },
+  { key: "conformLimit", flag: "-limit", sub: "conform", kind: "value", argLabel: "N", defaultValue: "100000", group: "Search", fallbackSummary: "Track at most N spec states as consistent with the trace. Default: 100000. Going over it exits 22.", validate: positiveInt },
+  { key: "conformStrict", flag: "-strict", sub: "conform", kind: "toggle", group: "Search", fallbackSummary: "Require every spec variable on every line of the trace. A missing variable exits 21." },
+  { key: "conformStutter", flag: "-stutter", sub: "conform", kind: "toggle", group: "Search", fallbackSummary: "Accept a line that repeats the previous state, when the line names no action." },
+  { key: "conformNoConstraints", flag: "-noconstraints", sub: "conform", kind: "toggle", group: "Search", fallbackSummary: "Ignore the `CONSTRAINT` and `ACTION_CONSTRAINT` entries of the configuration." },
+  { key: "conformJson", flag: "-json", sub: "conform", kind: "toggle", group: "Output", fallbackSummary: "Print one JSON object instead of text." },
 ];
 
 export const optionByKey = (key: string): BuilderOption | undefined => BUILDER_OPTIONS.find((option) => option.key === key);
@@ -312,13 +312,13 @@ export const buildCommand = (state: BuilderState, flags: ReadonlyArray<CliFlagDe
         const problem = validateSimParams(params);
         if (problem !== null) issues.push({ key: "simParams", message: problem });
         else if (params !== "") argv.push(shellQuote(params));
-        active.push({ key: "mode", flag: "-simulate", display: params === "" || problem !== null ? "-simulate" : `-simulate ${params}`, summary: summaryFor("-simulate", "random simulation (num=N,file=PREFIX,stats=basic)", flags) });
+        active.push({ key: "mode", flag: "-simulate", display: params === "" || problem !== null ? "-simulate" : `-simulate ${params}`, summary: summaryFor("-simulate", "Follow random runs of the spec instead of visiting every state. Optional PARAMS: `num=N`, `file=PREFIX`, `stats=basic`.", flags) });
       } else if (state.mode === "trace") {
         const trace = state.trace.trim();
         if (trace === "") issues.push({ key: "trace", message: "Trace file (or `-` for stdin) required." });
         else {
           argv.push("--trace", shellQuote(trace));
-          active.push({ key: "mode", flag: "--trace", display: `--trace ${trace}`, summary: summaryFor("--trace", "validate an NDJSON execution trace against SPEC (or stdin with -)", flags) });
+          active.push({ key: "mode", flag: "--trace", display: `--trace ${trace}`, summary: summaryFor("--trace", "Check a recorded trace against the spec. `-` reads it from stdin.", flags) });
         }
       } else {
         argv.push(mode.flag);

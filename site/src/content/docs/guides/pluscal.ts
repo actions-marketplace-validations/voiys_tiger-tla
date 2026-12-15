@@ -5,7 +5,7 @@ export const pluscal = defineDoc({
   slug: "pluscal",
   title: "Translate and check PlusCal",
   description:
-    "Translate a PlusCal algorithm with ttla pcal, check the generated TLA+, add fairness to check termination, and keep the translation current in CI.",
+    "Translate a PlusCal algorithm with `ttla pcal`, check the generated TLA+, add fairness to check termination, and keep the translation current in CI.",
   directAnswer:
     "Run `ttla pcal Spec.tla` to translate the PlusCal algorithm inside a module. PlusCal is a pseudocode notation that ttla translates to TLA+. The translation is written into the same file between the `BEGIN TRANSLATION` and `END TRANSLATION` markers, and a `Spec.cfg` containing `SPECIFICATION Spec` is created when none exists. Then check it with `ttla Spec.tla`.",
   keywords: ["pluscal", "pcal", "translate", "algorithm", "BEGIN TRANSLATION", "fairness", "termination", "pcal.trans", "labels"],

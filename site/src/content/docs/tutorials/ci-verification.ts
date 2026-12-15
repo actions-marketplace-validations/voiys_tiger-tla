@@ -19,10 +19,10 @@ const INSTALL_STEP = indent(
 export const ciVerification = defineDoc({
   quadrant: "tutorials",
   slug: "ci-verification",
-  title: "Verify specs in CI with GitHub Actions",
+  title: "Check specs in CI with GitHub Actions",
   description:
-    "Add a GitHub Actions job that checks a TLA+ spec on every push, fails on a broken rule, writes a one-line summary from -json and reuses work with --cache.",
-  directAnswer: `Add a workflow that uses the ${FACTS.install.actionUses} action with \`version\`, \`spec\` and \`args\` set. The job fails when ttla exits non-zero, and exit code 12 means a rule was broken. Then switch to \`-json\` to write a one-line job summary, and add \`--cache\` so an unchanged spec returns its stored result.`,
+    "Add a GitHub Actions job that checks a TLA+ spec on every push, fails on a broken rule, writes a one-line summary from `-json` and reuses work with `--cache`.",
+  directAnswer: `Add a workflow that uses the \`${FACTS.install.actionUses}\` action with \`version\`, \`spec\` and \`args\` set. The job fails when ttla exits non-zero, and exit code 12 means a rule was broken. Then switch to \`-json\` to write a one-line job summary, and add \`--cache\` so an unchanged spec returns its stored result.`,
   keywords: ["tutorial", "ci", "github actions", "workflow", "json", "cache", "exit code", "jq", "pull request"],
   order: 2,
   relatedPaths: ["/docs/tutorials/first-spec", "/docs/reference/cli", "/docs/guides/migrate-from-tlc", "/docs/guides/large-state-spaces"],

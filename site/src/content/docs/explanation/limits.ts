@@ -1,4 +1,4 @@
-import { CLAIMS, FACTS, fmt } from "../../../facts.ts";
+import { FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md } from "../support.ts";
 
 const L = FACTS.limits;
@@ -125,7 +125,7 @@ The [WASM API reference](/docs/reference/wasm-api) lists what the browser build 
       heading: "Speed and agreement with TLC",
       body: md`
 - "Fastest" rests on one measurement: the lowest total CPU time on the TLA+ Arena, a benchmark this project does not run. The total is a sum over many specs. On some of them another checker used less CPU than ttla.
-- ${CLAIMS.arenaOrdering}
+- The Arena orders checkers by confirmed defects, not by speed, and ttla is not first on that ordering.
 - The Arena's conformance run recorded crashes on generated modules where TLC reported an error, and a few disagreements it has not resolved.
 - The Arena measured an earlier release than ${fmt.version()}.
 - The cost of one \`push\` in an embedded session is a self-reported figure for the native library. The WebAssembly SDK is slower per push.

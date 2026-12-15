@@ -9,7 +9,7 @@ import { defineDoc, md } from "../support.ts";
 export const firstSpec = defineDoc({
   quadrant: "tutorials",
   slug: "first-spec",
-  title: "Your first spec: find a bug, fix it, verify it",
+  title: "Your first spec: find a bug, fix it, check it again",
   description:
     "Install ttla, write a two-worker counter in TLA+, read the trace that shows a lost update, change one line and check that the rule now holds.",
   directAnswer:
@@ -194,7 +194,7 @@ Save the file.
 `,
     },
     {
-      heading: "6. Verify",
+      heading: "6. Check it again",
       body: md`
 Run the same command again:
 
@@ -233,7 +233,7 @@ The result covers two workers, because \`Workers\` has two members. It says noth
 
 Where to go next:
 
-- Run the same check on every push: [Verify specs in CI](/docs/tutorials/ci-verification).
+- Run the same check on every push: [Check specs in CI](/docs/tutorials/ci-verification).
 - Learn TLA+ one concept at a time, in the browser: [Learn TLA+](/learn/01-states).
 - Look up a symbol used in the spec: [TLA+ and .cfg quick reference](/docs/reference/tla-syntax).
 - See every flag and exit code: [CLI reference](/docs/reference/cli).

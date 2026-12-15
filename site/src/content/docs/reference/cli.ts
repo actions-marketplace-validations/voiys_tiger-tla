@@ -22,9 +22,9 @@ export const cliReference = defineDoc({
   slug: "cli",
   title: "CLI reference",
   description:
-    `Every ttla subcommand and option, the ${EXIT_CODES.length} exit codes, environment variables, and the JSON printed by -json for checks, --prove, --trace and conform.`,
+    `Every ttla subcommand and option, the ${EXIT_CODES.length} exit codes, environment variables, and the JSON printed by \`-json\` for checks, \`--prove\`, \`--trace\` and \`conform\`.`,
   directAnswer:
-    `ttla ${FACTS.version} has fourteen command forms: check, \`mcp\`, \`skill\`, \`explain\`, \`fix\`, \`pcal\`, \`conform\`, \`mutate\`, \`quality\`, \`suite\`, \`typecheck\`, \`lsp\`, \`debug\` and the \`java\` shim. A check takes ${CLI_FLAGS.length} options and reports its verdict through ${EXIT_CODES.length} exit codes: 0 means nothing was violated, 12 means an invariant was. \`-json\` prints one JSON object.`,
+    `Every ttla command, option, exit code and JSON field is listed here. A check takes ${CLI_FLAGS.length} options and reports its verdict through ${EXIT_CODES.length} exit codes: 0 means nothing was violated, 12 means an invariant was. ttla ${FACTS.version} also has thirteen other command forms: \`mcp\`, \`skill\`, \`explain\`, \`fix\`, \`pcal\`, \`conform\`, \`mutate\`, \`quality\`, \`suite\`, \`typecheck\`, \`lsp\`, \`debug\` and the \`java\` shim.`,
   keywords: ["cli", "flags", "options", "exit codes", "json", "subcommands", "mcp", "debug", "mutate", "typecheck", "pcal", "conform", "lsp", "usage", "environment variables"],
   order: 1,
   relatedPaths: ["/docs/reference/tla-syntax", "/docs/reference/wasm-api", "/docs/reference/lsp", "/docs/guides/migrate-from-tlc"],

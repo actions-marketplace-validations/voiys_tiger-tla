@@ -34,7 +34,7 @@ import {
 } from "./searchIndex.ts";
 
 /** COPY.md "Shell": the dialog's name and the field's placeholder, and the no-result line. */
-const SEARCH_LABEL = "Search docs, chapters and presets";
+const SEARCH_LABEL = "Search docs, chapters and examples";
 const noMatch = (query: string): string => `Nothing matches "${query}".`;
 
 const PRESETS_MODULE_URL = "/presets.js";
@@ -125,6 +125,37 @@ const highlighted = (text: string, query: string): ReadonlyArray<Node | string> 
     at = end;
   }
   if (at < text.length) out.push(text.slice(at));
+  return out;
+};
+
+/**
+ * A subtitle with its code in mono (`code.ui-inline-code`, as in the docs catalogue) and every
+ * match marked: the matches are found in the plain text, then cut at the code runs' edges.
+ */
+const highlightedRuns = (item: SearchItem, query: string): ReadonlyArray<Node | string> => {
+  if (item.subtitleRuns === undefined) return highlighted(item.subtitle, query);
+  const ranges = highlightRanges(item.subtitle, query);
+  const out: Array<Node | string> = [];
+  let offset = 0;
+  for (const run of item.subtitleRuns) {
+    const from = offset;
+    const to = offset + run.text.length;
+    offset = to;
+    const parts: Array<Node | string> = [];
+    let at = from;
+    for (const [start, end] of ranges) {
+      const a = Math.max(start, from);
+      const b = Math.min(end, to);
+      if (a >= b) continue;
+      if (a > at) parts.push(item.subtitle.slice(at, a));
+      parts.push(el("mark", "", [item.subtitle.slice(a, b)]));
+      at = b;
+    }
+    if (at < to) parts.push(item.subtitle.slice(at, to));
+    if (run.code) out.push(el("code", "ui-inline-code", parts));
+    else out.push(...parts);
+  }
+  if (offset !== item.subtitle.length) throw new Error(`[tiger-tla] search: subtitle runs of "${item.key}" do not add up to its subtitle`);
   return out;
 };
 
@@ -398,7 +429,7 @@ class SearchPalette {
       const link = el("div", "sm-link docs-search-link", [
         el("span", "docs-search-text", [
           el("span", "sm-title docs-search-title", [...highlighted(item.title, query)]),
-          el("span", "sm-sub ui-small docs-search-sub", [...highlighted(item.subtitle, query)]),
+          el("span", "sm-sub ui-small docs-search-sub", [...highlightedRuns(item, query)]),
         ]),
         el("span", "sm-cat ui-label docs-search-kind", [item.tag]),
       ]);
@@ -419,7 +450,7 @@ class SearchPalette {
     // status line: counts, loading and load failures (details go to the console)
     const notes: string[] = [];
     if (this.state.learnFailed) notes.push("Learn chapters could not be loaded.");
-    if (this.state.presetsFailed) notes.push("Presets could not be loaded.");
+    if (this.state.presetsFailed) notes.push("Examples could not be loaded.");
     if (notes.length > 0) notes.push("Close and reopen search to try again.");
     const count = `${COUNT_FORMAT.format(this.results.length)} result${this.results.length === 1 ? "" : "s"}`;
     this.status.textContent = [count, loading ? "Loading…" : "", ...notes]

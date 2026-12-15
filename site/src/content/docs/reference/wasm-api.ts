@@ -6,8 +6,8 @@ export const wasmApi = defineDoc({
   slug: "wasm-api",
   title: "WASM API reference",
   description:
-    "The exports of tiger-tla.wasm: the buffer ABI, wasm_check flags and result JSON, wasm_pcal_translate, wasm_lsp_handle, and how results differ from CLI -json.",
-  directAnswer: `\`tiger-tla.wasm\` is the module the playground runs: the checker compiled for \`wasm32-freestanding\`. It has ${FACTS.wasm.imports} imports and ${FACTS.wasm.playgroundExports} exports: \`memory\`, the \`__stack_pointer\` global, and \`wasm_alloc\`, \`wasm_free\`, \`wasm_result_len\`, \`wasm_check\`, \`wasm_pcal_translate\`, \`wasm_lsp_handle\` and \`wasm_lsp_reset\`. Inputs and results are UTF-8 byte buffers in linear memory; \`wasm_check\` returns its own JSON object.`,
+    "`tiger-tla.wasm` and its exports: the buffer ABI, `wasm_check` flags and result JSON, `wasm_pcal_translate`, `wasm_lsp_handle`, and what differs from `-json`.",
+  directAnswer: `\`tiger-tla.wasm\` is the module the playground runs: the checker compiled for \`wasm32-freestanding\`. Inputs and results are UTF-8 byte buffers in linear memory, and \`wasm_check\` returns its own JSON object. It has ${FACTS.wasm.imports} imports and ${FACTS.wasm.playgroundExports} exports: \`memory\`, the \`__stack_pointer\` global, and \`wasm_alloc\`, \`wasm_free\`, \`wasm_result_len\`, \`wasm_check\`, \`wasm_pcal_translate\`, \`wasm_lsp_handle\` and \`wasm_lsp_reset\`.`,
   keywords: ["wasm", "webassembly", "wasm_check", "wasm_alloc", "browser", "worker", "playground", "json", "graph", "zero imports"],
   order: 4,
   relatedPaths: ["/docs/reference/cli", "/docs/reference/lsp", "/docs/explanation/architecture", "/playground"],

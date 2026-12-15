@@ -1,5 +1,5 @@
 import type { DocWithFigures } from "../../../pages/docs/articleFigures.ts";
-import { CLAIMS, FACTS, fmt } from "../../../facts.ts";
+import { FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md, table } from "../support.ts";
 
 const L = FACTS.limits;
@@ -176,7 +176,7 @@ The npm package \`${FACTS.sdk.npmPackage}\` is a second, smaller module. It acce
       body: md`
 A checker that returns a wrong "no error found" does harm, so the evidence comes from several directions:
 
-- **Differential testing.** ${CLAIMS.fuzztla}
+- **Differential testing.** ttla runs in FuzzTLA, the TLA+ Foundation's test harness for model checkers, which files a finding when a checker and TLC disagree. Every finding it filed against ttla is closed. The counts and versions are in [Benchmarks and methodology](/docs/explanation/benchmarks#differential-testing-with-fuzztla).
 - **An independent conformance run.** The TLA+ Arena compares ttla with TLC on generated modules. Its counts, including the modules ttla crashed on, are in [Benchmarks and methodology](/docs/explanation/benchmarks#independent-tla-arena-run).
 - **Two tiers.** \`--tier compare\` checks them against each other.
 - **Replay.** A trace found with \`--symbolic\` or \`--auto-symmetry\` is replayed through the plain evaluator before it is reported.
