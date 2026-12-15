@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
 [![WASM Playground](https://img.shields.io/badge/try%20live-WASM%20playground-e8320a.svg)](https://tiger-tla.dev/playground)
 
-Run your existing [TLA+](https://lamport.azurewebsites.net/tla/tla.html) and PlusCal specs without Java. `ttla` is a fast, single-binary drop-in for `tla2tools.jar` that keeps TLC's flags, exit codes, and state counts, so it fits directly into your scripts, CI, and editor.
+The fastest drop-in [TLA+](https://lamport.azurewebsites.net/tla/tla.html) and PlusCal model checker — one binary, no Java. Keeps TLC's flags, exit codes, and state counts so it slots straight into your scripts, CI, and editor.
 
 [Website & interactive course](https://tiger-tla.dev/) · [Try in the browser](https://tiger-tla.dev/playground) · [Docs](https://tiger-tla.dev/docs) · [Benchmarks](BENCHMARKS.md) · [TLA+ Foundation FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml)
 
@@ -113,16 +113,14 @@ pc = [w1 |-> "done", w2 |-> "done"]
     args: -workers auto --diff-trace
 ```
 
-## Correctness, privacy, and benchmarks
+## Benchmarks & correctness
 
-- **Independent TLA⁺ Arena & FuzzTLA:** On the independent [TLA⁺ Arena](https://tlaplus-arena.julin.ai/checkers/ttla/index.html) (`2026-12-14` snapshot, measured at `ttla v0.11.0`), `ttla` used the **lowest total CPU time of the six timed checkers (`83.7 s` across 154 shared `tlaplus/Examples` models vs `2,379.1 s` for TLC; `25 MB` median peak RAM, tied with Manyan and everystate; `158/158` recorded results)**. It runs in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) differential-testing harness, where all 10 findings filed against `ttla` (`ttla-001`–`ttla-010`) are closed as of `v0.12.1` ([PR #542](https://github.com/tlaplus/model-checker-hardening/pull/542), [PR #547](https://github.com/tlaplus/model-checker-hardening/pull/547)). Native release binaries keep `ReleaseSafe` runtime assertions enabled (WASM defaults to `ReleaseSmall` for bundle size; pass `-Dwasm-optimize=safe` to keep assertions in WASM).
-- **Zero telemetry, no outbound network calls:** `ttla` never phones home or initiates outbound connections; the only socket code in the CLI binary is `ttla debug`'s loopback DAP listener (`127.0.0.1:4712`, or `--stdio`). `libtiger_tla` (C/C++/Zig) and the WebAssembly builds (`@tiger-tla/core`) link zero network symbols/imports (`WebAssembly.Module.imports === []`). To report a slow spec without leaking source code, pass `--perf-report` to print a local-only sanitized summary and a pre-filled GitHub issue URL.
-
-Full same-machine CPU, AOT, GPU, embedded DST, and symbolic comparisons live in [BENCHMARKS.md](BENCHMARKS.md).
+- **Built to be the fastest TLC-compatible checker:** check the independent [TLA⁺ Arena](https://tlaplus-arena.julin.ai/checkers/ttla/index.html) and [BENCHMARKS.md](BENCHMARKS.md) if you want the full numbers, or test it on your own specs (`ttla --perf-report`).
+- **Battle-tested against TLC:** verified on `tlaplus/Examples` and tested in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) differential suite, with runtime safety assertions kept on in native releases.
 
 ## Embed as a library (`libtiger_tla`)
 
-Use `libtiger_tla` directly inside Zig, C11, C++17 (`tiger_tla.hpp`), via C ABI FFI from Rust/Go, or as zero-import WebAssembly (`@tiger-tla/core`) when you want to prepare a multi-module spec once and validate execution traces in-process — either in batches (`43 µs/trace` native Zig, `0 KiB` retained RSS growth across 10,000 traces) or online step-by-step via `TraceSession` (`9.13 µs/push` / `109.5k pushes/s` native Zig in `dst-demo`, `~21 µs/push` in Node WASM, `0 KiB` RSS delta across 11,000 simulator steps), with enforced `max_states`, `max_bytes`, and cross-thread `Control` cancellation.
+Embed `libtiger_tla` directly inside Zig, C, C++ (`tiger_tla.hpp`), Rust/Go via C FFI, or WebAssembly (`@tiger-tla/core`) to prepare specs once and validate execution traces or live simulator steps in-process with `TraceSession`.
 
 ```sh
 zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, tiger_tla.{h,hpp}, tiger_tla.pc

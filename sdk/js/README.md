@@ -3,9 +3,9 @@
 Zero-dependency, **0-host-import** WebAssembly build of [`tiger-tla`](https://tiger-tla.dev) (`libtiger_tla` ABI v1):
 exhaustive TLA+ safety/liveness checking, batch trace conformance, and an **online stepwise `TraceSession` oracle** for deterministic simulation testing (DST) and test suites.
 
-- **0 runtime dependencies, 0 network calls, 0 WASI/host imports** (`WebAssembly.Module.imports(mod).length === 0`)
+- **Zero dependencies** — standalone WebAssembly module
 - Works in **Node.js 20+, Bun, Deno, browsers, and Cloudflare Workers**
-- Fail-closed budgets (`maxStates`, `maxBytes`) and reusable prepared `Model` handles
+- Configurable state/memory budgets (`maxStates`, `maxBytes`) and reusable prepared `Model` handles
 
 ## Install
 
