@@ -1,7 +1,12 @@
 /**
  * The imperative half of the playground: CodeMirror 6 + LSP workspace
- * (/editor.bundle.js), the selection bus (/bus.js) and the CsrGraph /
- * timeline / trace visualizer (/visualizer.js). One Studio per page mount.
+ * (/editor.bundle.js), the selection bus (/bus.js) and the CsrGraph state
+ * graph (/visualizer.js). One Studio per page mount.
+ *
+ * The page draws its own trace stepper and table (tree.ts) and drives the bus
+ * through `goStep` / `setPlaying`; the visualizer's own timeline and trace
+ * list render into detached elements that never enter the document, so the
+ * page shows one counter and one set of controls.
  *
  * The Foldkit program owns every piece of UI state; the Studio only owns the
  * third-party widgets and reports what happens inside them through `emit`
@@ -14,6 +19,10 @@
  * after the page's `dispose()`.
  */
 import type { WasmCheckResult, WasmClient } from "../../contracts.ts";
+import { FIGURES } from "../../figures/registry.ts";
+import { mountFigure, type FigureController } from "../../figures/runtime/mount.ts";
+import { modelFromLive, type CheckResult as FigureCheckResult } from "../../figures/runtime/trace.ts";
+import type { StepperModel } from "../../figures/runtime/types.ts";
 import {
   loadBusModule,
   loadEditorBundle,
@@ -29,6 +38,7 @@ import {
   type TigerTlaEditor,
   type VisualizerModule,
 } from "./legacy.ts";
+import { columnOrder } from "./tree.ts";
 
 export type EditorFile = "tla" | "cfg";
 
@@ -36,8 +46,25 @@ export type StudioEvent =
   | { readonly _tag: "Edited" }
   | { readonly _tag: "Diagnostics"; readonly file: EditorFile; readonly errors: number; readonly warnings: number }
   | { readonly _tag: "Playback"; readonly playing: boolean; readonly speed: number; readonly canPlay: boolean }
+  /** The bus moved to another trace step; `source` says who moved it (the page's own moves are "shell"). */
+  | { readonly _tag: "Step"; readonly index: number; readonly source: string }
   | { readonly _tag: "Shortcut"; readonly play: boolean }
-  | { readonly _tag: "WidgetFailed"; readonly widget: "editor" | "graph" | "lsp"; readonly message: string };
+  | { readonly _tag: "WidgetFailed"; readonly widget: "editor" | "graph" | "lsp" | "figure"; readonly message: string };
+
+/**
+ * The figure a Start here example can show beside its trace: `shown` with the card's first-paint
+ * markup (the live trace is pushed into it once mounted), or `unparsed` when the reader's edit changed
+ * the states so the figure's own `read` no longer understands them.
+ */
+export type FigureSummary =
+  | { readonly status: "shown"; readonly id: string; readonly html: string }
+  | { readonly status: "unparsed"; readonly id: string };
+
+export interface TraceSummary {
+  readonly vars: ReadonlyArray<string>;
+  readonly rows: ReadonlyArray<{ readonly action: string | null; readonly values: Readonly<Record<string, string>> }>;
+  readonly loopTo: number | null;
+}
 
 export interface ResultSummary {
   readonly status: string;
@@ -60,6 +87,8 @@ export interface ResultSummary {
   readonly symmetryActive: boolean;
   readonly symmetryFallback: string | null;
   readonly pluscal: boolean;
+  /** The trace as the page's table shows it, or null without one. */
+  readonly trace: TraceSummary | null;
 }
 
 interface Assets {
@@ -70,6 +99,9 @@ interface Assets {
 }
 
 const DIAGNOSTICS_THROTTLE_MS = 120;
+
+/** id of the visible line under the editor that says how Tab behaves in it. */
+export const EDITOR_HINT_ID = "pg-editor-hint";
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -91,6 +123,12 @@ export class Studio {
 
   private visualizerHost: HTMLElement | null = null;
   private visualizer: { readonly destroy: () => void } | null = null;
+  private labelObserver: MutationObserver | null = null;
+
+  /** The live model for the figure of the latest result, and the figure mounted from it. */
+  private liveFigure: { readonly id: string; readonly model: StepperModel } | null = null;
+  private figure: { readonly id: string; readonly controller: FigureController } | null = null;
+  private figureMounts = 0;
   private lastLiveStep: LiveStepPayload | null = null;
   private busUnsubscribe: (() => void) | null = null;
 
@@ -256,6 +294,9 @@ export class Studio {
     }
     workspace.tlaView.contentDOM.setAttribute("tabindex", "0");
     workspace.cfgView.contentDOM.setAttribute("tabindex", "0");
+    // The editor keeps Tab for indenting: the way out (Escape, then Tab) is its description.
+    workspace.tlaView.contentDOM.setAttribute("aria-describedby", EDITOR_HINT_ID);
+    workspace.cfgView.contentDOM.setAttribute("aria-describedby", EDITOR_HINT_ID);
     this.workspace = workspace;
     if (this.lastLiveStep !== null) workspace.setLiveHighlight(this.lastLiveStep);
     this.connectLsp(workspace);
@@ -322,6 +363,8 @@ export class Studio {
   }
 
   detachVisualizer(): void {
+    this.labelObserver?.disconnect();
+    this.labelObserver = null;
     const visualizer = this.visualizer;
     this.visualizer = null;
     visualizer?.destroy();
@@ -334,13 +377,11 @@ export class Studio {
     const assets = this.loaded;
     if (this.disposed || host === null || assets === null || this.visualizer !== null) return;
     const graphEl = document.createElement("div");
-    graphEl.className = "pg-slot pg-slot-graph";
+    graphEl.className = "pg-slot-graph";
+    // Detached on purpose: the page owns the trace stepper and table (one counter, one set of controls).
     const timelineEl = document.createElement("div");
-    timelineEl.className = "pg-slot pg-slot-timeline";
     const traceEl = document.createElement("div");
-    traceEl.className = "pg-slot pg-slot-trace";
-    traceEl.tabIndex = -1;
-    host.replaceChildren(graphEl, timelineEl, traceEl);
+    host.replaceChildren(graphEl);
     try {
       this.visualizer = assets.visualizer.createVisualizer({
         bus: assets.bus,
@@ -356,12 +397,21 @@ export class Studio {
       host.replaceChildren();
       console.error("[tiger-tla] playground visualizer failed to start:", error);
       this.emit({ _tag: "WidgetFailed", widget: "graph", message: messageOf(error) });
+      return;
     }
+    this.labelObserver = new MutationObserver(() => relabelPathNodes(graphEl));
+    this.labelObserver.observe(graphEl, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-label"] });
   }
 
   private wireBus(bus: Bus): void {
     let last = { playing: false, speed: 1, canPlay: false };
-    const off = bus.subscribe((state, changed) => {
+    const off = bus.subscribe((state, changed, source) => {
+      if (changed.includes("activeStep") && state.model?.trace) {
+        this.emit({ _tag: "Step", index: state.activeStep, source });
+        this.followStep();
+        const figure = this.figure;
+        if (figure !== null && source !== "figure" && figure.controller.step() !== state.activeStep) figure.controller.goTo(state.activeStep);
+      }
       if (!changed.includes("playing") && !changed.includes("playSpeed") && !changed.includes("model")) return;
       const next = { playing: state.playing, speed: state.playSpeed, canPlay: canPlay(state.model) };
       if (next.playing === last.playing && next.speed === last.speed && next.canPlay === last.canPlay) return;
@@ -392,7 +442,116 @@ export class Studio {
       rawDistinct: null,
     });
     assets.bus.setModel(model, "shell");
-    return summarize(result, model);
+    // Land on the last step, so the broken state is on screen without a click (DESIGN 3a, figures).
+    const steps = model.trace?.steps.length ?? 0;
+    if (steps > 1) assets.bus.setActiveStep(steps - 1, "shell");
+    return summarize(result, model, meta.tla);
+  }
+
+  /**
+   * The drawing is wider than a narrow pane and scrolls sideways in its own region: keep the step on
+   * screen in view (after the visualizer has moved its selection ring).
+   */
+  followStep(): void {
+    requestAnimationFrame(() => {
+      const host = this.visualizerHost;
+      if (this.disposed || host === null) return;
+      const region = host.closest<HTMLElement>(".pg-graph-scroll");
+      if (region === null) return;
+      const scrolls = region.scrollWidth > region.clientWidth + 1;
+      // The zoom buttons sit at the drawing's far edge: only offered when the drawing fits its region.
+      region.toggleAttribute("data-scrolls", scrolls);
+      const node = host.querySelector<SVGGraphicsElement>(".viz-node.is-selected");
+      if (node === null || !scrolls) return;
+      const box = node.getBoundingClientRect();
+      const frame = region.getBoundingClientRect();
+      const centre = box.left + box.width / 2 - frame.left + region.scrollLeft;
+      region.scrollLeft = Math.max(0, Math.min(region.scrollWidth - region.clientWidth, centre - region.clientWidth / 2));
+    });
+  }
+
+  /** Moves the trace to step `index` (clamped by the bus). */
+  goStep(index: number): void {
+    const bus = this.loaded?.bus;
+    if (bus === undefined) return;
+    bus.setPlaying(false, "shell");
+    bus.setActiveStep(index, "page");
+  }
+
+  // -------------------------------------------------------------------------
+  // Figure (a Start here example with a finished figure)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Builds the figure's model from a live result. Loads the figure's chunks on first use (the
+   * playground never carries a figure it does not show). Returns null when `id` has no ready figure.
+   */
+  async prepareFigure(id: string, kind: "buggy" | "fixed", result: WasmCheckResult): Promise<FigureSummary | null> {
+    const page = await import("../../figures/static.ts");
+    if (!page.isFigureId(id) || !page.isFigureReady(id)) return null;
+    const entry = FIGURES[id];
+    if (entry === undefined) throw new Error(`playground: figure ${id} is ready but not registered`);
+    const module = await entry.module();
+    if (module.FIGURE === undefined) throw new Error(`playground: figure ${id} has no FIGURE to read a live trace with`);
+    let model: StepperModel;
+    try {
+      model = modelFromLive(module.FIGURE, kind, result as unknown as FigureCheckResult);
+    } catch (error) {
+      // Expected after an edit that changes the variables: the page says so in place of the figure.
+      this.liveFigure = null;
+      console.info(`[tiger-tla] the ${id} figure cannot read this trace: ${messageOf(error)}`);
+      return { status: "unparsed", id };
+    }
+    this.liveFigure = { id, model };
+    const mounted = this.figure;
+    if (mounted !== null && mounted.id === id) mounted.controller.setModel(model, { step: this.activeStep(), instant: true });
+    return { status: "shown", id, html: page.staticFigureCardHtml(id) };
+  }
+
+  /** Mounts the figure card inside `host` (rendered from FigureSummary.html) and drives it from the bus. */
+  attachFigure(host: Element): void {
+    if (!(host instanceof HTMLElement)) throw new Error("playground: figure host must be an HTMLElement");
+    const id = (host.dataset.mount ?? "").replace(/^figure:/, "");
+    const root = host.querySelector<HTMLElement>(".fig-root");
+    const entry = FIGURES[id];
+    if (root === null || entry === undefined) throw new Error(`playground: figure host for "${id}" holds no card or names no figure`);
+    this.detachFigure();
+    const mount = ++this.figureMounts;
+    void Promise.all([entry.art(), entry.module()]).then(([art, module]) => {
+      if (this.disposed || mount !== this.figureMounts) return;
+      const controller = mountFigure(root, {
+        art,
+        models: module.MODELS,
+        onStep: (step) => {
+          const bus = this.loaded?.bus;
+          if (bus !== undefined && bus.get().activeStep !== step) bus.setActiveStep(step, "figure");
+        },
+      });
+      this.figure = { id, controller };
+      const live = this.liveFigure;
+      if (live !== null && live.id === id) controller.setModel(live.model, { step: this.activeStep(), instant: true });
+    }, (error: unknown) => {
+      if (mount !== this.figureMounts) return;
+      console.error(`[tiger-tla] the ${id} figure failed to load:`, error);
+      this.emit({ _tag: "WidgetFailed", widget: "figure", message: messageOf(error) });
+    });
+  }
+
+  detachFigure(): void {
+    this.figureMounts += 1;
+    const figure = this.figure;
+    this.figure = null;
+    figure?.controller.destroy();
+  }
+
+  /** Rows in the current trace (the start counts), 0 without one. */
+  traceLength(): number {
+    return this.loaded?.bus.get().model?.trace?.steps.length ?? 0;
+  }
+
+  /** The active trace step, or 0 without a trace. */
+  activeStep(): number {
+    return this.loaded?.bus.get().activeStep ?? 0;
   }
 
   clearResult(): void {
@@ -415,6 +574,7 @@ export class Studio {
 
   dispose(): void {
     if (this.disposed) return;
+    this.detachFigure();
     this.detachVisualizer();
     this.detachWorkspace();
     this.disposed = true;
@@ -424,12 +584,41 @@ export class Studio {
   }
 }
 
+/**
+ * The visualizer names a path node by the states it counts ("Step 5 of 5", the start being step 1).
+ * The page counts steps ("Start", then "Step 4 of 4"), so its path nodes are renamed to match: one
+ * counter, read the same way on the table, the stepper and the drawing. A node the asset renames
+ * again (a new selection, a redraw) is renamed again; `data-pg-label` remembers what was written.
+ */
+const PATH_LABEL = /^Steps? ([\d,]+) of (\d+)$/;
+
+export const pathNodeLabel = (label: string): string | null => {
+  const match = PATH_LABEL.exec(label);
+  if (match === null) return null;
+  const total = Number(match[2]) - 1;
+  const parts = (match[1] ?? "").split(",").map((n) => Number(n) - 1);
+  const named = parts.map((step, index) => (step === 0 ? (index === 0 ? "Start" : "start") : `${index === 0 ? "Step" : "step"} ${step}`));
+  const position = parts.every((step) => step === 0) ? named.join(" and ") : `${named.join(" and ")} of ${total}`;
+  return position;
+};
+
+const relabelPathNodes = (root: Element): void => {
+  for (const node of root.querySelectorAll<SVGElement>(".viz-node[aria-label]")) {
+    const current = node.getAttribute("aria-label") ?? "";
+    if (current === node.dataset.pgLabel) continue;
+    const next = pathNodeLabel(current);
+    if (next === null) continue;
+    node.dataset.pgLabel = next;
+    node.setAttribute("aria-label", next);
+  }
+};
+
 const canPlay = (model: GraphModel | null): boolean =>
   model !== null && ((model.trace !== null && model.trace.steps.length > 1) || (model.graph !== null && model.graph.state_count > 1));
 
 const finite = (value: number | undefined): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
 
-export const summarize = (result: WasmCheckResult, model: GraphModel): ResultSummary => {
+export const summarize = (result: WasmCheckResult, model: GraphModel, tla: string): ResultSummary => {
   const error = model.error;
   return {
     status: result.status,
@@ -452,5 +641,13 @@ export const summarize = (result: WasmCheckResult, model: GraphModel): ResultSum
     symmetryActive: result.auto_sym_active === true,
     symmetryFallback: result.auto_sym_fallback ?? null,
     pluscal: result.translated_pluscal === true,
+    trace:
+      model.trace === null
+        ? null
+        : {
+            vars: columnOrder(tla, model.vars, result.violated_name ?? null),
+            rows: model.trace.steps.map((step) => ({ action: step.action, values: step.values })),
+            loopTo: model.trace.loop_to ?? null,
+          },
   };
 };

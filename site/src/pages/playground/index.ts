@@ -1,77 +1,73 @@
 /**
- * /playground, /playground?preset=<id> and /p/:id (P-05).
+ * /playground, /playground?preset=<id> and /p/:id.
  *
- * One embedded Foldkit runtime per mount owns all UI state (preset picker,
- * options, narrow-screen Spec / Result pane, verdict + metrics, share dialog,
- * load errors). The
- * third-party widgets (CodeMirror 6 + LSP, CsrGraph / timeline / trace) live
- * in a Studio (./studio.ts) whose hosts are keyed, childless vnodes with
- * Mounts, so Foldkit never diffs inside them and route changes never remount
- * the editor. Route changes arrive through the inbound `route` Port
- * (`updateRoute`); widget events through the inbound `studio` Port.
+ * One embedded Foldkit runtime per mount owns every piece of UI state. The
+ * markup comes from DOM-free trees (tree.ts: heading, result pane, trace,
+ * state graph pane; built here: toolbar, editor pane, dialogs), rendered with
+ * `toFoldkit`, so the Worker's no-JS page and this view share their parts.
+ *
+ * The third-party widgets (CodeMirror 6 + LSP, the visualizer's state graph)
+ * live in a Studio (./studio.ts) whose hosts are keyed, childless elements
+ * with Mounts, so Foldkit never diffs inside them. Widget events arrive
+ * through the inbound `studio` Port, route changes through `route`.
  *
  * Share flow: POST /api/share -> copy link -> `ctx.navigate("/p/<id>")`; the
- * router pushes the URL and calls `updateRoute`, which recognizes the id it
- * just created and keeps the editors as they are (no refetch), then sets the
- * share title through `setPageTitle` so title + canonical stay in sync.
+ * router calls `updateRoute`, which recognizes the id it just created and
+ * keeps the editors as they are (no refetch).
  */
 import "./playground.css";
+import "./visualizer-overrides.css";
 
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Command, Dom, Mount, Port, Runtime, Subscription, type Update } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 
-import {
-  SHARE_LIMITS,
-  SITE_TITLES,
-  setPageTitle,
-  type PageContext,
-  type PageView,
-  type ShareFlags,
-  type SiteRoute,
-} from "../../contracts.ts";
+import { SHARE_LIMITS, SITE_TITLES, setPageTitle, type PageContext, type PageView, type ShareFlags, type SiteRoute } from "../../contracts.ts";
+import { announce } from "../../ui/behaviors.ts";
+import { button, checkbox, input as textInput } from "../../ui/components.ts";
+import { toFoldkit } from "../../ui/foldkit.ts";
+import { el, type Child, type UiElement } from "../../ui/tree.ts";
+import { START_EXAMPLES, START_GROUP, startExampleById } from "./examples.ts";
 import type { PresetCatalog } from "./legacy.ts";
+import { createShare, fetchShare, measureShare, readEmbeddedShare, readHashSource, shareOverLimit, type ShareFetch } from "./source.ts";
+import { resultCopy, resultStateOf, type ResultState } from "./states.ts";
+import { EDITOR_HINT_ID, Studio, type ResultSummary, type StudioEvent } from "./studio.ts";
 import {
-  createShare,
-  fetchShare,
-  measureShare,
-  readEmbeddedShare,
-  readHashSource,
-  shareOverLimit,
-  type ShareFetch,
-} from "./source.ts";
-import { Studio, type ResultSummary, type StudioEvent } from "./studio.ts";
+  FIXED_DESCRIPTION,
+  PG_ACTIONS,
+  PG_INPUTS,
+  PG_MOUNTS,
+  graphTree,
+  headTree,
+  resultTree,
+  stepAnnouncement,
+  traceLead,
+  type HeadInput,
+  type TraceInput,
+} from "./tree.ts";
 
 // ============================================================================
 // Formatting (module scope: first Intl use initialises ICU, too slow for update)
 // ============================================================================
 
-const COUNT = new Intl.NumberFormat("en-US");
 const MS_FINE = new Intl.NumberFormat("en-US", { style: "unit", unit: "millisecond", maximumFractionDigits: 2 });
 const MS_COARSE = new Intl.NumberFormat("en-US", { style: "unit", unit: "millisecond", maximumFractionDigits: 1 });
 const SECONDS = new Intl.NumberFormat("en-US", { style: "unit", unit: "second", minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const KIB = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
 const formatMs = (ms: number): string => (ms < 10 ? MS_FINE.format(ms) : ms < 1000 ? MS_COARSE.format(ms) : SECONDS.format(ms / 1000));
-const formatCount = (value: number | null): string => (value === null ? "–" : COUNT.format(value));
-const formatKib = (bytes: number): string => `${KIB.format(bytes / 1024)} KiB`;
-const plural = (n: number, one: string, many: string): string => `${COUNT.format(n)} ${n === 1 ? one : many}`;
 
 // ============================================================================
 // Model
 // ============================================================================
 
 const FlagsSchema = Schema.Struct({ deadlock: Schema.Boolean, symbolic: Schema.Boolean, symmetry: Schema.Boolean });
-const PresetInfo = Schema.Struct({
-  id: Schema.String,
-  group: Schema.String,
-  name: Schema.String,
-  note: Schema.String,
-  flags: Schema.Struct({ deadlock: Schema.Boolean, symbolic: Schema.Boolean, symmetry: Schema.Boolean }),
-});
+type Flags = typeof FlagsSchema.Type;
+const FlagName = Schema.Literals(["deadlock", "symbolic", "symmetry"]);
+type FlagName = typeof FlagName.Type;
+
+const PresetInfo = Schema.Struct({ id: Schema.String, group: Schema.String, name: Schema.String, note: Schema.String, flags: FlagsSchema });
 type PresetInfo = typeof PresetInfo.Type;
 const GroupInfo = Schema.Struct({ id: Schema.String, label: Schema.String });
 
@@ -95,7 +91,12 @@ const LoadState = Schema.Union([
   Schema.TaggedStruct("MissingShare", { id: Schema.String }),
   Schema.TaggedStruct("ShareFailed", { id: Schema.String, message: Schema.String }),
 ]);
-type LoadState = typeof LoadState.Type;
+
+const TraceSchema = Schema.Struct({
+  vars: Schema.Array(Schema.String),
+  rows: Schema.Array(Schema.Struct({ action: Schema.NullOr(Schema.String), values: Schema.Record(Schema.String, Schema.String) })),
+  loopTo: Schema.NullOr(Schema.Number),
+});
 
 const Summary = Schema.Struct({
   status: Schema.String,
@@ -118,30 +119,33 @@ const Summary = Schema.Struct({
   symmetryActive: Schema.Boolean,
   symmetryFallback: Schema.NullOr(Schema.String),
   pluscal: Schema.Boolean,
+  trace: Schema.NullOr(TraceSchema),
 });
 type Summary = typeof Summary.Type;
 
-const PaneSchema = Schema.Literals(["spec", "result"]);
-type Pane = typeof PaneSchema.Type;
+const FigureState = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("shown"), id: Schema.String, html: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("unparsed"), id: Schema.String }),
+]);
 
 const DiagCount = Schema.Struct({ errors: Schema.Number, warnings: Schema.Number });
-const Sizes = Schema.Struct({ specBytes: Schema.Number, cfgBytes: Schema.Number, titleChars: Schema.Number });
 
 const ShareState = Schema.Struct({
   phase: Schema.Literals(["closed", "editing", "posting", "done", "failed"]),
   title: Schema.String,
   error: Schema.String,
-  sizes: Sizes,
   url: Schema.String,
-  ogUrl: Schema.String,
   copy: Schema.Literals(["idle", "copied", "failed"]),
-  /** Example title shown in the empty Title field (the spec's MODULE name). */
+  /** Shown in the empty Title field: the spec's MODULE name. */
   placeholder: Schema.String,
+  overLimit: Schema.NullOr(Schema.String),
 });
 
 const Model = Schema.Struct({
   assets: Schema.Literals(["loading", "ready", "failed"]),
   assetsError: Schema.String,
+  wasm: Schema.Literals(["loading", "ready", "failed"]),
+  wasmError: Schema.String,
   presets: Schema.Array(PresetInfo),
   groups: Schema.Array(GroupInfo),
   defaultPresetId: Schema.String,
@@ -152,21 +156,28 @@ const Model = Schema.Struct({
   loadSeq: Schema.Number,
   edited: Schema.Boolean,
   notes: Schema.Array(Schema.String),
+  /** Start here examples: which of the two files is in the editor. */
+  variant: Schema.Literals(["buggy", "fixed"]),
   tab: Schema.Literals(["tla", "cfg"]),
-  /** Which pane shows under 1024px (both show side by side above it). */
-  pane: PaneSchema,
   flags: FlagsSchema,
+  optionsOpen: Schema.Boolean,
   checkPhase: Schema.Literals(["idle", "checking", "done", "failed"]),
   checkSeq: Schema.Number,
   checkFailure: Schema.String,
-  autoplay: Schema.Boolean,
+  checkModule: Schema.String,
+  /** The reader asked for this check (scroll the result into view on narrow screens). */
+  checkByReader: Schema.Boolean,
   result: Schema.NullOr(Summary),
+  /** The example's figure for the latest result (Start here examples with a finished figure). */
+  figure: Schema.NullOr(FigureState),
+  /** The latest result was checked on text the reader had edited. */
+  checkedEdited: Schema.Boolean,
   stale: Schema.Boolean,
+  step: Schema.Number,
+  playing: Schema.Boolean,
   diagTla: DiagCount,
   diagCfg: DiagCount,
   widgetError: Schema.String,
-  playing: Schema.Boolean,
-  canPlay: Schema.Boolean,
   pickerOpen: Schema.Boolean,
   pickerQuery: Schema.String,
   share: ShareState,
@@ -176,14 +187,11 @@ type Model = typeof Model.Type;
 
 const StudioEventSchema = Schema.Union([
   Schema.TaggedStruct("Edited", {}),
-  Schema.TaggedStruct("Diagnostics", {
-    file: Schema.Literals(["tla", "cfg"]),
-    errors: Schema.Number,
-    warnings: Schema.Number,
-  }),
+  Schema.TaggedStruct("Diagnostics", { file: Schema.Literals(["tla", "cfg"]), errors: Schema.Number, warnings: Schema.Number }),
   Schema.TaggedStruct("Playback", { playing: Schema.Boolean, speed: Schema.Number, canPlay: Schema.Boolean }),
+  Schema.TaggedStruct("Step", { index: Schema.Number, source: Schema.String }),
   Schema.TaggedStruct("Shortcut", { play: Schema.Boolean }),
-  Schema.TaggedStruct("WidgetFailed", { widget: Schema.Literals(["editor", "graph", "lsp"]), message: Schema.String }),
+  Schema.TaggedStruct("WidgetFailed", { widget: Schema.Literals(["editor", "graph", "lsp", "figure"]), message: Schema.String }),
 ]);
 
 const ports = {
@@ -198,32 +206,24 @@ const ports = {
 const Message = defineMessageUnion({
   LoadedAssets: { presets: Schema.Array(PresetInfo), groups: Schema.Array(GroupInfo), defaultPresetId: Schema.String },
   FailedAssets: { message: Schema.String },
+  LoadedWasm: {},
+  FailedWasm: { message: Schema.String },
   ChangedRoute: { route: RouteState },
   GotStudioEvent: { event: StudioEventSchema },
   AppliedDocs: { run: Schema.Boolean },
-  ClickedCheck: {},
-  ClickedCheckAndPlay: {},
-  CompletedCheck: { seq: Schema.Number, summary: Summary },
-  FailedCheck: { seq: Schema.Number, message: Schema.String },
-  ToggledFlag: { flag: Schema.Literals(["deadlock", "symbolic", "symmetry"]) },
-  ClickedTab: { tab: Schema.Literals(["tla", "cfg"]), focus: Schema.Boolean },
-  ClickedPane: { pane: PaneSchema },
-  ClickedGotoError: {},
-  ToggledPicker: {},
-  InputPickerQuery: { query: Schema.String },
-  ClickedClearSearch: {},
-  PickedPreset: { id: Schema.String },
-  PressedStep: { delta: Schema.Number },
+  /** A `PG_ACTIONS` click from a tree. */
+  Clicked: { name: Schema.String, arg: Schema.String },
+  /** A `PG_INPUTS` value from a tree. */
+  Typed: { name: Schema.String, value: Schema.String },
+  PressedCheckKey: {},
   PressedEscape: {},
-  ClickedShare: {},
-  InputShareTitle: { title: Schema.String },
-  MeasuredShare: { sizes: Sizes, placeholder: Schema.String },
-  SubmittedShare: {},
-  CreatedShare: { id: Schema.String, url: Schema.String, ogUrl: Schema.String, title: Schema.String },
+  PreparedCheck: { module: Schema.String, tla: Schema.String, cfg: Schema.String },
+  CompletedCheck: { seq: Schema.Number, summary: Summary, figure: Schema.NullOr(FigureState) },
+  FailedCheck: { seq: Schema.Number, message: Schema.String },
+  MeasuredShare: { placeholder: Schema.String, overLimit: Schema.NullOr(Schema.String) },
+  CreatedShare: { id: Schema.String, url: Schema.String, title: Schema.String },
   FailedCreateShare: { message: Schema.String },
-  ClickedCopyLink: {},
   CopiedLink: { ok: Schema.Boolean },
-  ClosedShare: {},
   LoadedShare: {
     seq: Schema.Number,
     id: Schema.String,
@@ -235,14 +235,25 @@ const Message = defineMessageUnion({
   },
   MissingShare: { seq: Schema.Number, id: Schema.String },
   FailedLoadShare: { seq: Schema.Number, id: Schema.String, message: Schema.String },
-  ClickedRetryShare: {},
   Completed: {},
 });
 type Message = typeof Message.Type;
+type CheckOutcome = ReturnType<typeof Message.CompletedCheck> | ReturnType<typeof Message.FailedCheck>;
 
 // ============================================================================
 // Helpers
 // ============================================================================
+
+const DEFAULT_FLAGS: Flags = { deadlock: true, symbolic: false, symmetry: false };
+
+/** The Start here examples as picker rows (ahead of the synced presets). */
+const START_PRESETS: ReadonlyArray<PresetInfo> = START_EXAMPLES.map((example) => ({
+  id: example.id,
+  group: START_GROUP.id,
+  name: example.title,
+  note: example.description,
+  flags: DEFAULT_FLAGS,
+}));
 
 const toRouteState = (route: SiteRoute): RouteState =>
   route._tag === "SharedPlayground"
@@ -285,29 +296,11 @@ const moduleTitle = (tla: string): string => clampChars(moduleName(tla) ?? "Unti
 const isDisposedLease = (error: unknown): boolean =>
   typeof error === "object" && error !== null && (error as { readonly reason?: unknown }).reason === "disposed";
 
-const cleanTitle = (title: string): string =>
-  title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
+const cleanTitle = (title: string): string => title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
 
-const EMPTY_SIZES = { specBytes: 0, cfgBytes: 0, titleChars: 0 } as const;
-const CLOSED_SHARE: Model["share"] = {
-  phase: "closed",
-  title: "",
-  error: "",
-  sizes: EMPTY_SIZES,
-  url: "",
-  ogUrl: "",
-  copy: "idle",
-  placeholder: "",
-};
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-const neighborPreset = (model: Model, delta: number): PresetInfo | undefined => {
-  if (model.presets.length === 0) return undefined;
-  const currentId = model.source._tag === "Preset" ? model.source.id : model.defaultPresetId;
-  const index = model.presets.findIndex((preset) => preset.id === currentId);
-  const base = index < 0 ? 0 : index;
-  const next = (base + delta + model.presets.length) % model.presets.length;
-  return model.presets[next];
-};
+const CLOSED_SHARE: Model["share"] = { phase: "closed", title: "", error: "", url: "", copy: "idle", placeholder: "", overLimit: null };
 
 const matchesQuery = (preset: PresetInfo, groupLabel: string, query: string): boolean => {
   const needle = query.trim().toLowerCase();
@@ -315,51 +308,80 @@ const matchesQuery = (preset: PresetInfo, groupLabel: string, query: string): bo
   return [preset.name, preset.id, preset.note, groupLabel].some((text) => text.toLowerCase().includes(needle));
 };
 
-const ERROR_STATUSES = new Set(["parse_error", "config_error", "runtime_error"]);
+const isFlagName = (value: string): value is FlagName => value === "deadlock" || value === "symbolic" || value === "symmetry";
 
-interface Verdict {
-  readonly tone: "pass" | "violation" | "warn" | "ink";
-  readonly badge: string;
-  readonly title: string;
-}
+/** The result pane's state for this model. */
+const resultStateFor = (model: Model): ResultState =>
+  resultStateOf({
+    wasm: model.wasm,
+    wasmError: model.wasmError,
+    assets: model.assets,
+    assetsError: model.assetsError,
+    checkPhase: model.checkPhase,
+    checkFailure: model.checkFailure,
+    checkModule: model.checkModule,
+    result:
+      model.result === null
+        ? null
+        : {
+            status: model.result.status,
+            distinct: model.result.distinct,
+            generated: model.result.generated,
+            depth: model.result.depth,
+            violatedName: model.result.violatedName,
+            message: model.result.message,
+            errorLine: model.result.errorLine,
+            errorCol: model.result.errorCol,
+            traceStates: model.result.traceSteps,
+            symbolicProved: model.result.symbolicProved,
+            symbolicK: model.result.symbolicK,
+          },
+  });
 
-const verdictOf = (summary: Summary): Verdict => {
-  const name = summary.violatedName;
-  switch (summary.status) {
-    case "ok":
-      return summary.symbolicProved
-        ? { tone: "pass", badge: "Proved", title: `Invariants proved inductive${summary.symbolicK === null ? "" : ` (k = ${summary.symbolicK})`}` }
-        : { tone: "pass", badge: "Pass", title: "No violations: every reachable state checked" };
-    case "invariant":
-      return { tone: "violation", badge: "Invariant", title: name === null ? "An invariant is violated" : `Invariant ${name} is violated` };
-    case "deadlock":
-      return { tone: "violation", badge: "Deadlock", title: "Deadlock: a reachable state has no next step" };
-    case "property":
-      return { tone: "violation", badge: "Property", title: name === null ? "A temporal property is violated" : `Property ${name} is violated` };
-    case "action_property":
-      return { tone: "violation", badge: "Action", title: name === null ? "An action property is violated" : `Action property ${name} is violated` };
-    case "assumption":
-      return { tone: "violation", badge: "Assume", title: name === null ? "An ASSUME is false" : `Assumption ${name} is false` };
-    case "assertion":
-      return { tone: "violation", badge: "Assert", title: "An Assert failed" };
-    case "tautology":
-      return { tone: "warn", badge: "Tautology", title: "A property is a tautology (it can never fail)" };
-    case "parse_error":
-      return { tone: "warn", badge: "Parse", title: "The spec does not parse" };
-    case "config_error":
-      return { tone: "warn", badge: "Config", title: "The .cfg file has an error" };
-    case "runtime_error":
-      return { tone: "warn", badge: "Runtime", title: "Evaluation failed at runtime" };
-    default:
-      return { tone: "warn", badge: summary.status, title: `Checker finished with status ${summary.status}` };
-  }
+const brokenRuleOf = (state: ResultState): TraceInput["brokenAt"] =>
+  state.kind === "violated" || state.kind === "liveness"
+    ? { rule: state.rule, said: `${state.rule} broken` }
+    : state.kind === "deadlock"
+      ? // (not in COPY.md)
+        { rule: "deadlock", said: "nothing can run after this" }
+      : null;
+
+const traceInputFor = (model: Model, state: ResultState): TraceInput | null => {
+  const trace = model.result?.trace ?? null;
+  const lead = traceLead(state);
+  if (trace === null || lead === null || trace.rows.length === 0 || model.checkPhase !== "done") return null;
+  const figure = model.figure;
+  return {
+    trace,
+    step: model.step,
+    playing: model.playing,
+    lead,
+    brokenAt: brokenRuleOf(state),
+    ...(figure === null ? {} : { figure: figure.status === "shown" ? { ...figure, edited: model.checkedEdited } : figure }),
+  };
 };
 
 // ============================================================================
 // Program
 // ============================================================================
 
-const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) => {
+const PICKER_ID = "pg-picker";
+const PICKER_SEARCH_ID = "pg-picker-search";
+const SHARE_ID = "pg-share";
+const SHARE_TITLE_ID = "pg-share-title";
+const SHARE_LINK_ID = "pg-share-link";
+const SHARE_COPY_ID = "pg-share-copy";
+const OPTIONS_ID = "pg-options";
+
+interface ProgramDeps {
+  readonly container: HTMLElement;
+  readonly ctx: PageContext;
+  readonly studio: Studio;
+  /** True when the checker was already loaded when the page mounted (then arrival may check at once). */
+  readonly warmAtMount: () => boolean;
+}
+
+const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
   // --- Commands --------------------------------------------------------------
 
   const BootAssets = Command.define("BootAssets", {
@@ -367,94 +389,123 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
     execute: Effect.tryPromise({ try: () => studio.boot(), catch: (error) => error }).pipe(
       Effect.map((catalog: PresetCatalog) =>
         Message.LoadedAssets({
-          presets: catalog.presets.map(({ id, group, name, note, deadlock, symbolic, symmetry }) => ({
-            id,
-            group,
-            name,
-            note,
-            flags: { deadlock, symbolic, symmetry },
-          })),
-          groups: catalog.groups.map(({ id, label }) => ({ id, label })),
-          defaultPresetId: catalog.defaultPresetId,
+          presets: [
+            ...START_PRESETS,
+            ...catalog.presets.map(({ id, group, name, note, deadlock, symbolic, symmetry }) => ({ id, group, name, note, flags: { deadlock, symbolic, symmetry } })),
+          ],
+          groups: [START_GROUP, ...catalog.groups.map(({ id, label }) => ({ id, label }))],
+          defaultPresetId: START_PRESETS[0]?.id ?? catalog.defaultPresetId,
         }),
       ),
       Effect.catch((error) => {
         console.error("[tiger-tla] playground assets failed:", error);
-        return Effect.succeed(Message.FailedAssets({ message: error instanceof Error ? error.message : String(error) }));
+        return Effect.succeed(Message.FailedAssets({ message: messageOf(error) }));
       }),
     ),
   });
 
-  /** Puts a preset into the editors; `run` checks it right after. */
+  const WatchWasm = Command.define("WatchWasm", {
+    messages: [Message.LoadedWasm, Message.FailedWasm],
+    execute: Effect.tryPromise({ try: () => ctx.wasm.whenReady(), catch: (error) => error }).pipe(
+      Effect.as(Message.LoadedWasm()),
+      Effect.catch((error) => {
+        if (!isDisposedLease(error)) console.error("[tiger-tla] playground checker failed to load:", error);
+        return Effect.succeed(Message.FailedWasm({ message: messageOf(error) }));
+      }),
+    ),
+  });
+
+  /** Puts a preset (or a Start here example's chosen file pair) into the editors; `run` checks it right after. */
   const ApplyPreset = Command.define("ApplyPreset", {
-    args: { id: Schema.String, run: Schema.Boolean },
+    args: { id: Schema.String, variant: Schema.Literals(["buggy", "fixed"]), run: Schema.Boolean },
     messages: [Message.AppliedDocs],
-    execute: ({ id, run }) =>
+    execute: ({ id, variant, run }) =>
       Effect.tryPromise({ try: () => studio.boot(), catch: (error) => error }).pipe(
         Effect.map((catalog) => {
-          const preset = catalog.presets.find((entry) => entry.id === id);
-          if (preset === undefined) throw new Error(`playground: no preset ${id}`);
-          studio.setDocs(preset.tla, preset.cfg);
+          const start = startExampleById(id);
+          if (start !== undefined) {
+            const files = variant === "fixed" ? start.fixed : start.buggy;
+            studio.setDocs(files.tla, files.cfg);
+          } else {
+            const preset = catalog.presets.find((entry) => entry.id === id);
+            if (preset === undefined) throw new Error(`playground: no preset ${id}`);
+            studio.setDocs(preset.tla, preset.cfg);
+          }
+          studio.clearResult();
           return Message.AppliedDocs({ run });
         }),
         Effect.orDie,
       ),
   });
 
-  /** Puts docs the update already accepted (legacy link, loaded share) into the editors, then checks. */
+  /** Puts docs the update already accepted (legacy link, loaded share) into the editors. */
   const ApplyDocs = Command.define("ApplyDocs", {
-    args: { tla: Schema.String, cfg: Schema.String },
+    args: { tla: Schema.String, cfg: Schema.String, run: Schema.Boolean },
     messages: [Message.AppliedDocs],
-    execute: ({ tla, cfg }) =>
+    execute: ({ tla, cfg, run }) =>
       Effect.sync(() => {
         studio.setDocs(tla, cfg);
-        return Message.AppliedDocs({ run: true });
+        studio.clearResult();
+        return Message.AppliedDocs({ run });
       }),
   });
 
-  const RunCheck = Command.define("RunCheck", {
-    args: { seq: Schema.Number, flags: FlagsSchema, presetId: Schema.NullOr(Schema.String), title: Schema.String },
-    messages: [Message.CompletedCheck, Message.FailedCheck],
-    execute: ({ seq, flags, presetId, title }) => {
+  /** Snapshots the editors for a check (the update then owns the module name and the text). */
+  const PrepareCheck = Command.define("PrepareCheck", {
+    messages: [Message.PreparedCheck],
+    execute: Effect.sync(() => {
       // The check owns this snapshot: the next keystroke reports Edited again (stale).
       studio.markClean();
       const docs = studio.getDocs();
+      return Message.PreparedCheck({ module: moduleName(docs.tla) ?? "the spec", tla: docs.tla, cfg: docs.cfg });
+    }),
+  });
+
+  const RunCheck = Command.define("RunCheck", {
+    args: {
+      seq: Schema.Number,
+      flags: FlagsSchema,
+      presetId: Schema.NullOr(Schema.String),
+      title: Schema.String,
+      tla: Schema.String,
+      cfg: Schema.String,
+      /** A Start here example that may have a figure, and which of its specs this is. */
+      figure: Schema.NullOr(Schema.Struct({ id: Schema.String, kind: Schema.Literals(["buggy", "fixed"]) })),
+    },
+    messages: [Message.CompletedCheck, Message.FailedCheck],
+    execute: ({ seq, flags, presetId, title, tla, cfg, figure }) => {
       latestCheckSeq = seq;
       return Effect.tryPromise({
-        try: () =>
-          ctx.wasm.check({
-            tla: docs.tla,
-            cfg: docs.cfg,
-            deadlock: flags.deadlock,
-            symbolic: flags.symbolic,
-            symmetry: flags.symmetry,
-            graph: true,
-          }),
+        try: () => ctx.wasm.check({ tla, cfg, deadlock: flags.deadlock, symbolic: flags.symbolic, symmetry: flags.symmetry, graph: true }),
         catch: (error) => error,
       }).pipe(
-        Effect.map((result) => {
-          if (seq !== latestCheckSeq) return Message.FailedCheck({ seq, message: "superseded" });
-          const summary: ResultSummary = studio.showResult(result, { presetId, title, tla: docs.tla, cfg: docs.cfg });
-          return Message.CompletedCheck({ seq, summary });
+        Effect.flatMap((result): Effect.Effect<CheckOutcome> => {
+          if (seq !== latestCheckSeq) return Effect.succeed(Message.FailedCheck({ seq, message: "superseded" }));
+          const summary: ResultSummary = studio.showResult(result, { presetId, title, tla, cfg });
+          // A figure draws a path: only a run that broke a rule has one.
+          if (figure === null || summary.trace === null || result.status === "ok") return Effect.succeed(Message.CompletedCheck({ seq, summary, figure: null }));
+          return Effect.tryPromise({ try: () => studio.prepareFigure(figure.id, figure.kind, result), catch: (error) => error }).pipe(
+            Effect.catch((error) => {
+              console.error(`[tiger-tla] the ${figure.id} figure could not be prepared:`, error);
+              return Effect.succeed(null);
+            }),
+            Effect.map((prepared) => Message.CompletedCheck({ seq, summary, figure: prepared })),
+          );
         }),
         Effect.catch((error) => {
-          const message = error instanceof Error ? error.message : String(error);
           // A disposed lease means the page is gone: nothing to report or clear.
           if (seq === latestCheckSeq && !isDisposedLease(error)) {
             console.error("[tiger-tla] playground check failed:", error);
             studio.clearResult();
           }
-          return Effect.succeed(Message.FailedCheck({ seq, message }));
+          return Effect.succeed(Message.FailedCheck({ seq, message: messageOf(error) }));
         }),
       );
     },
   });
   let latestCheckSeq = 0;
 
-  /**
-   * Fetches a share but never touches the editors: `LoadedShare` carries the
-   * docs and the update applies them only if `seq` and the route still match.
-   */
+  /** Fetches a share but never touches the editors: `LoadedShare` carries the docs. */
   const LoadShare = Command.define("LoadShare", {
     args: { id: Schema.String, seq: Schema.Number },
     messages: [Message.LoadedShare, Message.MissingShare, Message.FailedLoadShare],
@@ -467,9 +518,7 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
         },
         catch: (error) => error,
       }).pipe(
-        Effect.flatMap((outcome) =>
-          Effect.tryPromise({ try: () => studio.boot(), catch: (error) => error }).pipe(Effect.as(outcome)),
-        ),
+        Effect.flatMap((outcome) => Effect.tryPromise({ try: () => studio.boot(), catch: (error) => error }).pipe(Effect.as(outcome))),
         Effect.map((outcome) => {
           switch (outcome._tag) {
             case "Missing":
@@ -492,7 +541,7 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
         }),
         Effect.catch((error) => {
           console.error(`[tiger-tla] loading share ${id} failed:`, error);
-          return Effect.succeed(Message.FailedLoadShare({ seq, id, message: error instanceof Error ? error.message : String(error) }));
+          return Effect.succeed(Message.FailedLoadShare({ seq, id, message: messageOf(error) }));
         }),
       ),
   });
@@ -504,8 +553,8 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
       Effect.sync(() => {
         const docs = studio.getDocs();
         return Message.MeasuredShare({
-          sizes: measureShare(docs.tla, docs.cfg, cleanTitle(title)),
-          placeholder: moduleName(docs.tla) ?? "Two-phase commit",
+          placeholder: moduleName(docs.tla) ?? "Untitled spec",
+          overLimit: shareOverLimit(measureShare(docs.tla, docs.cfg, cleanTitle(title))),
         });
       }),
   });
@@ -521,25 +570,15 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
       const finalTitle = cleaned === "" ? moduleTitle(docs.tla) : cleaned;
       const tooBig = shareOverLimit(measureShare(docs.tla, docs.cfg, finalTitle));
       if (tooBig !== null) return Effect.succeed(Message.FailedCreateShare({ message: tooBig }));
+      // (not in COPY.md)
       if (docs.tla.trim() === "") return Effect.succeed(Message.FailedCreateShare({ message: "The spec is empty." }));
       const shareFlags: ShareFlags = flags;
       return Effect.promise(() =>
-        createShare({
-          title: finalTitle,
-          spec: docs.tla,
-          cfg: docs.cfg,
-          flags: shareFlags,
-          ...(presetId === null ? {} : { presetId }),
-        }),
+        createShare({ title: finalTitle, spec: docs.tla, cfg: docs.cfg, flags: shareFlags, ...(presetId === null ? {} : { presetId }) }),
       ).pipe(
         Effect.map((outcome) =>
           outcome._tag === "Created"
-            ? Message.CreatedShare({
-                id: outcome.response.id,
-                url: outcome.response.url,
-                ogUrl: outcome.response.ogUrl,
-                title: finalTitle,
-              })
+            ? Message.CreatedShare({ id: outcome.response.id, url: outcome.response.url, title: finalTitle })
             : Message.FailedCreateShare({ message: outcome.message }),
         ),
       );
@@ -589,6 +628,16 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
       }),
   });
 
+  const GoStep = Command.define("GoStep", {
+    args: { index: Schema.Number },
+    messages: [Message.Completed],
+    execute: ({ index }) =>
+      Effect.sync(() => {
+        studio.goStep(index);
+        return Message.Completed();
+      }),
+  });
+
   const GotoLine = Command.define("GotoLine", {
     args: { file: Schema.Literals(["tla", "cfg"]), line: Schema.Number, col: Schema.NullOr(Schema.Number) },
     messages: [Message.Completed],
@@ -599,63 +648,108 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
       }),
   });
 
-  /** Focuses an element by id on the next frame (after the view that reveals it has painted). */
-  const FocusElement = Command.define("FocusElement", {
-    args: { id: Schema.String },
+  /** Speaks through the shell's polite region (cleared first, so a repeat is heard). */
+  const Announce = Command.define("Announce", {
+    args: { text: Schema.String },
     messages: [Message.Completed],
-    execute: ({ id }) =>
+    execute: ({ text }) =>
       Effect.sync(() => {
-        requestAnimationFrame(() => {
-          const element = container.ownerDocument.getElementById(id);
-          if (element instanceof HTMLElement) element.focus();
-        });
+        announce(text);
         return Message.Completed();
       }),
+  });
+
+  /** Once the drawing is on screen, scroll its region to the step on screen (the last one after a check). */
+  const FollowStep = Command.define("FollowStep", {
+    messages: [Message.Completed],
+    execute: Effect.sync(() => {
+      window.setTimeout(() => studio.followStep(), 120);
+      return Message.Completed();
+    }),
+  });
+
+  /**
+   * The share's navigation to /p/<id> settles with the router focusing main#page-host; the dialog is
+   * still open (it shows the link), so focus goes back into it, onto "Copy link".
+   */
+  const RefocusShare = Command.define("RefocusShare", {
+    messages: [Message.Completed],
+    execute: Effect.sync(() => {
+      window.setTimeout(() => {
+        const dialog = container.ownerDocument.getElementById(SHARE_ID);
+        const target = container.ownerDocument.getElementById(SHARE_COPY_ID);
+        if (dialog instanceof HTMLDialogElement && dialog.open && target instanceof HTMLElement) target.focus();
+      }, 150);
+      return Message.Completed();
+    }),
+  });
+
+  /** On a stacked layout the result sits under the editor: bring it into view after a check. */
+  const RevealResult = Command.define("RevealResult", {
+    messages: [Message.Completed],
+    execute: Effect.sync(() => {
+      if (window.matchMedia("(max-width: 1023px)").matches) {
+        container.ownerDocument.getElementById("pg-result")?.scrollIntoView({ block: "start" });
+      }
+      return Message.Completed();
+    }),
+  });
+
+  const OpenDialog = Command.define("OpenDialog", {
+    args: { id: Schema.String, focus: Schema.String },
+    messages: [Message.Completed],
+    execute: ({ id, focus }) => Dom.showDialog(`#${id}`, { isModal: true, focusSelector: `#${focus}` }).pipe(Effect.orDie, Effect.as(Message.Completed())),
+  });
+
+  const CloseDialog = Command.define("CloseDialog", {
+    args: { id: Schema.String },
+    messages: [Message.Completed],
+    execute: ({ id }) => Dom.closeDialog(`#${id}`).pipe(Effect.orDie, Effect.as(Message.Completed())),
   });
 
   // --- Update ----------------------------------------------------------------
 
   type UpdateReturn = Update.Return<Model, Message>;
 
-  const startCheck = (model: Model, autoplay: boolean, notes: ReadonlyArray<string> = []): UpdateReturn => {
-    if (model.assets !== "ready") return { model };
-    const seq = model.checkSeq + 1;
-    const presetId = model.source._tag === "Preset" && !model.edited ? model.source.id : null;
-    return {
-      model: {
-        ...model,
-        checkSeq: seq,
-        // Narrow screens show one pane: a check always lands on its verdict and graph.
-        pane: "result",
-        checkPhase: "checking",
-        checkFailure: "",
-        autoplay,
-        stale: false,
-        notes: [...notes],
-      },
-      commands: [RunCheck({ seq, flags: model.flags, presetId, title: sourceLabel(model.source) })],
-    };
+  const cleared = (model: Model): Model => ({
+    ...model,
+    result: null,
+    figure: null,
+    checkPhase: "idle",
+    checkFailure: "",
+    stale: false,
+    step: 0,
+    playing: false,
+    edited: false,
+  });
+
+  const startCheck = (model: Model, byReader: boolean): UpdateReturn => {
+    if (model.assets !== "ready" || model.wasm === "failed") return { model };
+    return { model: { ...model, pickerOpen: false, checkByReader: byReader }, commands: [PrepareCheck()] };
   };
 
-  /** Loads a preset by id (the route already says so); unknown ids fall back to the default with a note. */
-  const loadPreset = (model: Model, id: string, notes: ReadonlyArray<string> = []): UpdateReturn => {
+  /** Loads an example by id (the route already says so); unknown ids fall back to the default with a note. */
+  const loadPreset = (model: Model, id: string, opts: { readonly arrival: boolean; readonly notes?: ReadonlyArray<string> }): UpdateReturn => {
     const preset = findPresetInfo(model, id);
     const fallback = findPresetInfo(model, model.defaultPresetId);
     const target = preset ?? fallback;
     if (target === undefined) return { model };
     const extraNotes =
+      // (not in COPY.md)
       preset === undefined ? [`This link asks for an example called “${id}”, which does not exist. Showing ${target.name} instead.`] : [];
     const next: Model = {
-      ...model,
+      ...cleared(model),
       source: { _tag: "Preset", id: target.id, name: target.name, note: target.note },
       load: { _tag: "Idle" },
       lastSharedId: null,
-      edited: false,
+      variant: "buggy",
       flags: target.flags,
-      notes: [...notes, ...extraNotes],
+      notes: [...(opts.notes ?? []), ...extraNotes],
       pickerOpen: false,
     };
-    return { model: next, commands: [ApplyPreset({ id: target.id, run: true }), SetTitle({ title: titleFor(next) })] };
+    // Arrival checks at once only when the checker was already loaded; otherwise the reader presses Check.
+    const run = opts.arrival && warmAtMount();
+    return { model: next, commands: [ApplyPreset({ id: target.id, variant: "buggy", run }), SetTitle({ title: titleFor(next) })] };
   };
 
   /** Resolve what to show for a route once the assets are in. */
@@ -677,30 +771,30 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
       if (!isBoot && model.source._tag === "Preset" && model.source.id === route.presetId && !model.edited) {
         return { model: withRoute, commands: [SetTitle({ title: titleFor(withRoute) })] };
       }
-      return loadPreset(withRoute, route.presetId);
+      return loadPreset(withRoute, route.presetId, { arrival: isBoot });
     }
     if (!isBoot && model.source._tag !== "None") {
       // Plain /playground after client navigation: keep whatever is in the editors.
       const next: Model = { ...withRoute, load: { _tag: "Idle" } };
       return { model: next, commands: [SetTitle({ title: titleFor(next) })] };
     }
-    if (!isBoot) {
-      // Nothing was ever loaded (e.g. "Open the playground" from a missing share).
-      return loadPreset(withRoute, model.defaultPresetId);
-    }
+    if (!isBoot) return loadPreset(withRoute, model.defaultPresetId, { arrival: false });
     const hash = readHashSource(window.location.hash);
     switch (hash._tag) {
       case "Preset":
-        return loadPreset(withRoute, hash.id);
-      case "Spec":
-        return {
-          model: { ...withRoute, source: { _tag: "Link" }, flags: hash.spec.flags, edited: false, notes: [] },
-          commands: [ApplyDocs({ tla: hash.spec.tla, cfg: hash.spec.cfg }), SetTitle({ title: titleFor(withRoute) })],
-        };
+        return loadPreset(withRoute, hash.id, { arrival: true });
+      case "Spec": {
+        const next: Model = { ...cleared(withRoute), source: { _tag: "Link" }, flags: hash.spec.flags, notes: [] };
+        return { model: next, commands: [ApplyDocs({ tla: hash.spec.tla, cfg: hash.spec.cfg, run: warmAtMount() }), SetTitle({ title: titleFor(next) })] };
+      }
       case "BadSpec":
-        return loadPreset(withRoute, model.defaultPresetId, [`This shared link could not be read (${hash.reason}). Showing the default example instead.`]);
+        return loadPreset(withRoute, model.defaultPresetId, {
+          arrival: true,
+          // (not in COPY.md)
+          notes: [`This shared link could not be read (${hash.reason}). Showing the first example instead.`],
+        });
       case "None":
-        return loadPreset(withRoute, model.defaultPresetId);
+        return loadPreset(withRoute, model.defaultPresetId, { arrival: true });
     }
   };
 
@@ -722,41 +816,125 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
   const onStudioEvent = (model: Model, event: StudioEvent): UpdateReturn => {
     switch (event._tag) {
       case "Edited":
-        // Any edit after a check started (running, done or failed) makes its answer stale.
+        // Any edit after a check started makes its answer stale.
         return { model: { ...model, edited: true, lastSharedId: null, stale: model.result !== null || model.checkPhase !== "idle" } };
       case "Diagnostics": {
         const count = { errors: event.errors, warnings: event.warnings };
         return { model: event.file === "tla" ? { ...model, diagTla: count } : { ...model, diagCfg: count } };
       }
       case "Playback":
-        return { model: { ...model, playing: event.playing, canPlay: event.canPlay } };
+        return { model: { ...model, playing: event.playing } };
+      case "Step": {
+        const next: Model = { ...model, step: event.index };
+        // The page's own moves after a check ("shell") are not news; the reader's moves are. A shown figure
+        // speaks every step itself (its own polite region, in plain words), so the page stays quiet then.
+        if (event.source === "shell" || model.checkPhase !== "done" || model.figure?.status === "shown") return { model: next };
+        const state = resultStateFor(next);
+        const trace = traceInputFor(next, state);
+        if (trace === null || event.index >= trace.trace.rows.length) return { model: next };
+        return { model: next, commands: [Announce({ text: stepAnnouncement(trace, event.index) })] };
+      }
       case "Shortcut":
-        return event.play ? checkAndPlay(model) : startCheck({ ...model, pickerOpen: false }, false);
+        return startCheck(model, true);
       case "WidgetFailed":
         return {
           model: {
             ...model,
             widgetError:
+              // (not in COPY.md)
               event.widget === "lsp"
-                ? `Diagnostics are off: the checker did not start (${event.message}).`
-                : `The ${event.widget === "editor" ? "editor" : "state graph"} could not start: ${event.message}`,
+                ? `Error marks in the editor are off: the checker did not start (${event.message}).`
+                : `The ${event.widget === "editor" ? "editor" : event.widget === "figure" ? "drawing" : "state graph"} could not start: ${event.message}`,
           },
         };
     }
   };
 
-  const checkAndPlay = (model: Model): UpdateReturn => {
-    if (model.playing) return { model, commands: [SetPlaying({ on: false })] };
-    if (model.canPlay && !model.stale && model.checkPhase === "done") {
-      return { model: { ...model, pane: "result" }, commands: [SetPlaying({ on: true })] };
-    }
-    return startCheck({ ...model, pickerOpen: false }, true);
-  };
-
   const pickPreset = (model: Model, id: string): UpdateReturn => {
     const closed: Model = { ...model, pickerOpen: false, pickerQuery: "" };
-    if (model.route._tag === "Playground" && model.route.presetId === id) return loadPreset(closed, id);
-    return { model: closed, commands: [Navigate({ href: `/playground?preset=${encodeURIComponent(id)}` })] };
+    const close = CloseDialog({ id: PICKER_ID });
+    if (model.route._tag === "Playground" && model.route.presetId === id) {
+      const loaded = loadPreset(closed, id, { arrival: false });
+      return { model: loaded.model, commands: [close, ...(loaded.commands ?? [])] };
+    }
+    return { model: closed, commands: [close, Navigate({ href: `/playground?preset=${encodeURIComponent(id)}` })] };
+  };
+
+  const onClick = (model: Model, name: string, arg: string): UpdateReturn => {
+    switch (name) {
+      case PG_ACTIONS.check:
+        return startCheck(model, true);
+      case PG_ACTIONS.picker:
+        if (model.assets !== "ready") return { model };
+        return { model: { ...model, pickerOpen: true, pickerQuery: "" }, commands: [OpenDialog({ id: PICKER_ID, focus: PICKER_SEARCH_ID })] };
+      case PG_ACTIONS.pick:
+        return pickPreset(model, arg);
+      case PG_ACTIONS.clearSearch:
+        return { model: { ...model, pickerQuery: "" } };
+      case PG_ACTIONS.options:
+        return { model: { ...model, optionsOpen: !model.optionsOpen } };
+      case PG_ACTIONS.flag:
+        if (!isFlagName(arg)) throw new Error(`playground: unknown flag ${arg}`);
+        return { model: { ...model, flags: { ...model.flags, [arg]: !model.flags[arg] }, stale: model.result !== null } };
+      case PG_ACTIONS.tab:
+        if (arg !== "tla" && arg !== "cfg") throw new Error(`playground: unknown tab ${arg}`);
+        return { model: { ...model, tab: arg } };
+      case PG_ACTIONS.variant: {
+        if (arg !== "buggy" && arg !== "fixed") throw new Error(`playground: unknown variant ${arg}`);
+        if (model.source._tag !== "Preset" || startExampleById(model.source.id) === undefined) return { model };
+        const next: Model = { ...cleared(model), variant: arg, notes: [] };
+        return { model: next, commands: [ApplyPreset({ id: model.source.id, variant: arg, run: false })] };
+      }
+      case PG_ACTIONS.step: {
+        const index = Number(arg);
+        if (!Number.isInteger(index)) throw new Error(`playground: bad step ${arg}`);
+        const rows = model.result?.trace?.rows.length ?? 0;
+        if (index < 0 || index >= rows || index === model.step) return { model };
+        return { model, commands: [GoStep({ index })] };
+      }
+      case PG_ACTIONS.play:
+        return { model, commands: [SetPlaying({ on: !model.playing })] };
+      case PG_ACTIONS.gotoError: {
+        const result = model.result;
+        if (result === null || result.errorFile === null || result.errorLine === null) return { model };
+        return { model: { ...model, tab: result.errorFile }, commands: [GotoLine({ file: result.errorFile, line: result.errorLine, col: result.errorCol })] };
+      }
+      case PG_ACTIONS.share: {
+        if (model.assets !== "ready") return { model };
+        const title = model.source._tag === "None" || model.source._tag === "Link" ? "" : sourceLabel(model.source);
+        return {
+          model: { ...model, pickerOpen: false, share: { ...CLOSED_SHARE, phase: "editing", title } },
+          commands: [MeasureShare({ title }), OpenDialog({ id: SHARE_ID, focus: SHARE_TITLE_ID })],
+        };
+      }
+      case PG_ACTIONS.createShare: {
+        if (model.share.phase !== "editing" && model.share.phase !== "failed") return { model };
+        const presetId = model.source._tag === "Preset" && !model.edited && model.variant === "buggy" ? model.source.id : null;
+        return {
+          model: { ...model, share: { ...model.share, phase: "posting", error: "" } },
+          commands: [PostShare({ title: model.share.title, flags: model.flags, presetId })],
+        };
+      }
+      case PG_ACTIONS.copyLink:
+        return model.share.url === "" ? { model } : { model, commands: [CopyText({ text: model.share.url })] };
+      case PG_ACTIONS.closeDialog:
+        return closeDialogs(model);
+      case PG_ACTIONS.retryShare:
+        return model.route._tag === "Shared" && model.load._tag === "ShareFailed" ? requestShare(model, model.route.id) : { model };
+      default:
+        throw new Error(`playground: unknown action ${name}`);
+    }
+  };
+
+  const closeDialogs = (model: Model): UpdateReturn => {
+    const commands = [
+      ...(model.pickerOpen ? [CloseDialog({ id: PICKER_ID })] : []),
+      ...(model.share.phase !== "closed" && model.share.phase !== "posting" ? [CloseDialog({ id: SHARE_ID })] : []),
+    ];
+    return {
+      model: { ...model, pickerOpen: false, pickerQuery: "", share: model.share.phase === "posting" ? model.share : CLOSED_SHARE },
+      commands,
+    };
   };
 
   const update = (model: Model, message: Message): UpdateReturn =>
@@ -765,122 +943,91 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
         const ready: Model = { ...model, assets: "ready", presets: [...presets], groups: [...groups], defaultPresetId };
         return enterRoute(ready, model.route, true);
       },
-      FailedAssets: ({ message: reason }) => ({ model: { ...model, assets: "failed", assetsError: reason } }),
+      FailedAssets: ({ message: reason }) => {
+        const next: Model = { ...model, assets: "failed", assetsError: reason };
+        const said = resultCopy(resultStateFor(next)).announce;
+        return { model: next, commands: said === null ? [] : [Announce({ text: said })] };
+      },
+      LoadedWasm: () => ({ model: { ...model, wasm: "ready" } }),
+      FailedWasm: ({ message: reason }) => {
+        const next: Model = { ...model, wasm: "failed", wasmError: reason };
+        const said = resultCopy(resultStateFor(next)).announce;
+        return { model: next, commands: said === null ? [] : [Announce({ text: said })] };
+      },
       ChangedRoute: ({ route }) => {
         if (model.assets !== "ready") return { model: { ...model, route } };
         return enterRoute({ ...model, share: model.share.phase === "done" ? model.share : CLOSED_SHARE }, route, false);
       },
       GotStudioEvent: ({ event }) => onStudioEvent(model, event),
-      AppliedDocs: ({ run }) => (run ? startCheck(model, false, model.notes) : { model }),
-      ClickedCheck: () => startCheck({ ...model, pickerOpen: false }, false),
-      ClickedCheckAndPlay: () => checkAndPlay(model),
-      CompletedCheck: ({ seq, summary }) => {
-        if (seq !== model.checkSeq) return { model };
-        const next: Model = { ...model, checkPhase: "done", result: summary, autoplay: false };
-        return model.autoplay ? { model: next, commands: [SetPlaying({ on: true })] } : { model: next };
+      AppliedDocs: ({ run }) => (run ? startCheck(model, false) : { model }),
+      Clicked: ({ name, arg }) => onClick(model, name, arg),
+      Typed: ({ name, value }) => {
+        if (name === PG_INPUTS.pickerQuery) return { model: { ...model, pickerQuery: value } };
+        if (name === PG_INPUTS.shareTitle) {
+          return {
+            model: { ...model, share: { ...model.share, title: value, phase: model.share.phase === "failed" ? "editing" : model.share.phase } },
+            commands: [MeasureShare({ title: value })],
+          };
+        }
+        throw new Error(`playground: unknown input ${name}`);
       },
-      FailedCheck: ({ seq, message: reason }) =>
-        seq !== model.checkSeq
-          ? { model }
-          : { model: { ...model, checkPhase: "failed", checkFailure: reason, result: null, autoplay: false } },
-      ToggledFlag: ({ flag }) => ({
-        model: {
-          ...model,
-          flags: { ...model.flags, [flag]: !model.flags[flag] },
-          stale: model.result !== null,
-        },
-      }),
-      ClickedTab: ({ tab, focus }) => ({ model: { ...model, tab }, commands: focus ? [FocusElement({ id: `pg-tab-${tab}` })] : [] }),
-      ClickedPane: ({ pane }) => ({ model: { ...model, pane } }),
-      ClickedGotoError: () => {
-        const result = model.result;
-        if (result === null || result.errorFile === null || result.errorLine === null) return { model };
-        return {
-          model: { ...model, tab: result.errorFile, pane: "spec" },
-          commands: [GotoLine({ file: result.errorFile, line: result.errorLine, col: result.errorCol })],
-        };
-      },
-      ToggledPicker: () =>
-        model.pickerOpen
-          ? { model: { ...model, pickerOpen: false } }
-          : { model: { ...model, pickerOpen: true, share: CLOSED_SHARE }, commands: [FocusElement({ id: PICKER_SEARCH_ID })] },
-      InputPickerQuery: ({ query }) => ({ model: { ...model, pickerQuery: query } }),
-      ClickedClearSearch: () => ({ model: { ...model, pickerQuery: "" }, commands: [FocusElement({ id: PICKER_SEARCH_ID })] }),
-      PickedPreset: ({ id }) => pickPreset(model, id),
-      PressedStep: ({ delta }) => {
-        if (model.assets !== "ready" || model.pickerOpen || model.share.phase !== "closed") return { model };
-        const target = neighborPreset(model, delta);
-        return target === undefined ? { model } : pickPreset(model, target.id);
-      },
-      PressedEscape: () => ({
-        model: {
-          ...model,
-          pickerOpen: false,
-          share: model.share.phase === "posting" ? model.share : CLOSED_SHARE,
-        },
-      }),
-      ClickedShare: () => {
-        if (model.share.phase !== "closed") return { model: { ...model, share: CLOSED_SHARE } };
-        const title = model.source._tag === "None" || model.source._tag === "Link" ? "" : sourceLabel(model.source);
-        return {
-          model: { ...model, pickerOpen: false, share: { ...CLOSED_SHARE, phase: "editing", title } },
-          commands: [MeasureShare({ title })],
-        };
-      },
-      InputShareTitle: ({ title }) => ({
-        model: { ...model, share: { ...model.share, title, phase: model.share.phase === "failed" ? "editing" : model.share.phase } },
-        commands: [MeasureShare({ title })],
-      }),
-      MeasuredShare: ({ sizes, placeholder }) => ({ model: { ...model, share: { ...model.share, sizes, placeholder } } }),
-      SubmittedShare: () => {
-        if (model.share.phase !== "editing" && model.share.phase !== "failed") return { model };
+      PressedCheckKey: () => startCheck(model, true),
+      PressedEscape: () => (model.pickerOpen || model.share.phase !== "closed" ? closeDialogs(model) : { model }),
+      PreparedCheck: ({ module, tla, cfg }) => {
+        const seq = model.checkSeq + 1;
         const presetId = model.source._tag === "Preset" && !model.edited ? model.source.id : null;
+        const start = model.source._tag === "Preset" ? startExampleById(model.source.id) : undefined;
+        const figure = start === undefined ? null : { id: start.id, kind: model.variant };
         return {
-          model: { ...model, share: { ...model.share, phase: "posting", error: "" } },
-          commands: [PostShare({ title: model.share.title, flags: model.flags, presetId })],
+          model: { ...model, checkSeq: seq, checkPhase: "checking", checkFailure: "", checkModule: module, checkedEdited: model.edited, stale: false, playing: false },
+          commands: [RunCheck({ seq, flags: model.flags, presetId, title: sourceLabel(model.source), tla, cfg, figure })],
         };
       },
-      CreatedShare: ({ id, url, ogUrl, title }) => {
-        const share: Model["share"] = { ...model.share, phase: "done", url, ogUrl, title, copy: "idle" };
+      CompletedCheck: ({ seq, summary, figure }) => {
+        if (seq !== model.checkSeq) return { model };
+        const steps = summary.trace?.rows.length ?? 0;
+        const next: Model = { ...model, checkPhase: "done", result: summary, figure, step: Math.max(0, steps - 1), playing: false };
+        const said = resultCopy(resultStateFor(next)).announce;
+        return {
+          model: next,
+          commands: [...(said === null ? [] : [Announce({ text: said })]), FollowStep(), ...(model.checkByReader ? [RevealResult()] : [])],
+        };
+      },
+      FailedCheck: ({ seq, message: reason }) => {
+        if (seq !== model.checkSeq) return { model };
+        const next: Model = { ...model, checkPhase: "failed", checkFailure: reason, result: null, figure: null, playing: false };
+        const said = resultCopy(resultStateFor(next)).announce;
+        return { model: next, commands: said === null ? [] : [Announce({ text: said })] };
+      },
+      MeasuredShare: ({ placeholder, overLimit }) => ({ model: { ...model, share: { ...model.share, placeholder, overLimit } } }),
+      CreatedShare: ({ id, url, title }) => {
+        const share: Model["share"] = { ...model.share, phase: "done", url, title, copy: "idle" };
         if (model.route._tag === "Shared" && model.route.id === id) {
           // Already on /p/<id> (same content shared again): the router will not navigate.
           const next = ownShare({ ...model, share }, id, title);
           return { model: next, commands: [CopyText({ text: url }), SetTitle({ title: titleFor(next) })] };
         }
-        return {
-          model: { ...model, lastSharedId: id, share },
-          commands: [CopyText({ text: url }), Navigate({ href: `/p/${id}` })],
-        };
+        return { model: { ...model, lastSharedId: id, share }, commands: [CopyText({ text: url }), Navigate({ href: `/p/${id}` }), RefocusShare()] };
       },
-      FailedCreateShare: ({ message: reason }) => ({
-        model: { ...model, share: { ...model.share, phase: "failed", error: reason } },
-      }),
-      ClickedCopyLink: () => (model.share.url === "" ? { model } : { model, commands: [CopyText({ text: model.share.url })] }),
+      FailedCreateShare: ({ message: reason }) => ({ model: { ...model, share: { ...model.share, phase: "failed", error: reason } } }),
       CopiedLink: ({ ok }) => ({ model: { ...model, share: { ...model.share, copy: ok ? "copied" : "failed" } } }),
-      ClosedShare: () => ({ model: { ...model, share: CLOSED_SHARE } }),
       LoadedShare: ({ seq, id, title, spec, cfg, flags, presetId }) => {
         if (!isCurrentLoad(model, seq, id)) return { model };
         const next: Model = {
-          ...model,
+          ...cleared(model),
           source: { _tag: "Share", id, title },
           load: { _tag: "Idle" },
           lastSharedId: null,
           flags,
-          edited: false,
-          stale: false,
+          // (not in COPY.md)
           notes: presetId === null ? [] : [`Shared from the “${findPresetInfo(model, presetId)?.name ?? presetId}” example.`],
         };
-        // ApplyDocs answers AppliedDocs({ run: true }), which starts the check.
-        return { model: next, commands: [ApplyDocs({ tla: spec, cfg }), SetTitle({ title: titleFor(next) })] };
+        return { model: next, commands: [ApplyDocs({ tla: spec, cfg, run: warmAtMount() }), SetTitle({ title: titleFor(next) })] };
       },
       MissingShare: ({ seq, id }) =>
-        isCurrentLoad(model, seq, id)
-          ? { model: { ...model, load: { _tag: "MissingShare", id } }, commands: [SetTitle({ title: SITE_TITLES.notFound })] }
-          : { model },
+        isCurrentLoad(model, seq, id) ? { model: { ...model, load: { _tag: "MissingShare", id } }, commands: [SetTitle({ title: SITE_TITLES.notFound })] } : { model },
       FailedLoadShare: ({ seq, id, message: reason }) =>
         isCurrentLoad(model, seq, id) ? { model: { ...model, load: { _tag: "ShareFailed", id, message: reason } } } : { model },
-      ClickedRetryShare: () =>
-        model.route._tag === "Shared" && model.load._tag === "ShareFailed" ? requestShare(model, model.route.id) : { model },
       Completed: () => ({ model }),
     });
 
@@ -895,6 +1042,15 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
       Effect.acquireRelease(
         Effect.sync(() => studio.attachWorkspace(element)),
         () => Effect.sync(() => studio.detachWorkspace()),
+      ).pipe(Effect.as(Message.Completed())),
+  });
+
+  const MountFigure = Mount.define("MountFigure", {
+    messages: [Message.Completed],
+    execute: ({ element }) =>
+      Effect.acquireRelease(
+        Effect.sync(() => studio.attachFigure(element)),
+        () => Effect.sync(() => studio.detachFigure()),
       ).pipe(Effect.as(Message.Completed())),
   });
 
@@ -915,10 +1071,7 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
     keys: Subscription.persistentEntry(
       Dom.streamFromKeyBindings<Message>({
         bindings: [
-          { keys: "Mod+Enter", whileTyping: "Allow", mapEvent: () => Message.ClickedCheck() },
-          { keys: "Mod+Shift+Enter", whileTyping: "Allow", mapEvent: () => Message.ClickedCheckAndPlay() },
-          { keys: "[", mapEvent: () => Message.PressedStep({ delta: -1 }) },
-          { keys: "]", mapEvent: () => Message.PressedStep({ delta: 1 }) },
+          { keys: "Mod+Enter", whileTyping: "Allow", mapEvent: () => Message.PressedCheckKey() },
           { keys: "Escape", whileTyping: "Allow", preventDefault: false, mapEvent: () => Message.PressedEscape() },
         ],
       }),
@@ -927,46 +1080,57 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
 
   // --- Init ------------------------------------------------------------------
 
-  const init = (): UpdateReturn => ({
-    model: {
-      assets: "loading",
-      assetsError: "",
-      presets: [],
-      groups: [],
-      defaultPresetId: "",
-      route: toRouteState(ctx.route),
-      source: { _tag: "None" },
-      load: ctx.route._tag === "SharedPlayground" ? { _tag: "LoadingShare", id: ctx.route.id } : { _tag: "Idle" },
-      loadSeq: 0,
-      edited: false,
-      notes: [],
-      tab: "tla",
-      pane: "spec",
-      flags: { deadlock: true, symbolic: false, symmetry: false },
-      checkPhase: "idle",
-      checkSeq: 0,
-      checkFailure: "",
-      autoplay: false,
-      result: null,
-      stale: false,
-      diagTla: { errors: 0, warnings: 0 },
-      diagCfg: { errors: 0, warnings: 0 },
-      widgetError: "",
-      playing: false,
-      canPlay: false,
-      pickerOpen: false,
-      pickerQuery: "",
-      share: CLOSED_SHARE,
-      lastSharedId: null,
-    },
-    commands: [BootAssets()],
-  });
+  const init = (): UpdateReturn => {
+    const route = toRouteState(ctx.route);
+    // A Start here example is local: its heading shows before the editor has loaded.
+    const start = route._tag === "Playground" && route.presetId !== null ? startExampleById(route.presetId) : undefined;
+    return {
+      model: {
+        assets: "loading",
+        assetsError: "",
+        wasm: "loading",
+        wasmError: "",
+        presets: [],
+        groups: [],
+        defaultPresetId: "",
+        route,
+        source: start === undefined ? { _tag: "None" } : { _tag: "Preset", id: start.id, name: start.title, note: start.description },
+        load: route._tag === "Shared" ? { _tag: "LoadingShare", id: route.id } : { _tag: "Idle" },
+        loadSeq: 0,
+        edited: false,
+        notes: [],
+        variant: "buggy",
+        tab: "tla",
+        flags: DEFAULT_FLAGS,
+        optionsOpen: false,
+        checkPhase: "idle",
+        checkSeq: 0,
+        checkFailure: "",
+        checkModule: "",
+        checkByReader: false,
+        result: null,
+        figure: null,
+        checkedEdited: false,
+        stale: false,
+        step: 0,
+        playing: false,
+        diagTla: { errors: 0, warnings: 0 },
+        diagCfg: { errors: 0, warnings: 0 },
+        widgetError: "",
+        pickerOpen: false,
+        pickerQuery: "",
+        share: CLOSED_SHARE,
+        lastSharedId: null,
+      },
+      commands: [BootAssets(), WatchWasm()],
+    };
+  };
 
   return Runtime.makeElement({
     Model,
     init,
     update,
-    view: (model: Model, h: HtmlBuilder<Message>) => view(model, h, { MountWorkspace, MountVisualizer }),
+    view: (model: Model, h: HtmlBuilder<Message>) => view(model, h, { MountWorkspace, MountVisualizer, MountFigure }),
     subscriptions,
     ports,
     container,
@@ -977,400 +1141,395 @@ const makeProgram = (container: HTMLElement, ctx: PageContext, studio: Studio) =
 // View
 // ============================================================================
 
-const PICKER_SEARCH_ID = "pg-picker-search";
-const PICKER_ID = "pg-picker";
-const SHARE_PANEL_ID = "pg-share";
-
 interface Mounts {
   readonly MountWorkspace: () => Parameters<HtmlBuilder<Message>["OnMount"]>[0];
   readonly MountVisualizer: () => Parameters<HtmlBuilder<Message>["OnMount"]>[0];
+  readonly MountFigure: () => Parameters<HtmlBuilder<Message>["OnMount"]>[0];
 }
 
-const diagBadge = (count: { readonly errors: number; readonly warnings: number }, h: HtmlBuilder<Message>): Html => {
-  if (count.errors === 0 && count.warnings === 0) return h.span([h.Class("pg-diag"), h.Hidden(true)], []);
-  const parts: string[] = [];
-  if (count.errors > 0) parts.push(plural(count.errors, "error", "errors"));
-  if (count.warnings > 0) parts.push(plural(count.warnings, "warning", "warnings"));
-  return h.span([h.Class(`pg-diag tabular ${count.errors > 0 ? "has-error" : "has-warning"}`)], [parts.join(", ")]);
+const headInputFor = (model: Model): HeadInput => {
+  const notes: Array<string> = [...model.notes];
+  const base = { edited: model.edited, notes };
+  switch (model.load._tag) {
+    case "LoadingShare":
+      // (not in COPY.md)
+      return { ...base, title: null, description: `Loading the shared spec ${model.load.id}.`, variant: null };
+    case "MissingShare":
+      // (not in COPY.md)
+      return { ...base, title: "No such shared spec", description: `There is no shared spec called ${model.load.id}. Check the link, or pick an example.`, variant: null };
+    case "ShareFailed":
+      // (not in COPY.md)
+      return { ...base, title: "The shared spec did not load", description: `${model.load.message}.`, variant: null };
+    case "Idle":
+      break;
+  }
+  switch (model.source._tag) {
+    case "Preset": {
+      const start = startExampleById(model.source.id);
+      if (start !== undefined) {
+        return { ...base, title: start.title, description: model.variant === "fixed" ? FIXED_DESCRIPTION : start.description, variant: model.variant };
+      }
+      return { ...base, title: model.source.name, description: model.source.note, variant: null };
+    }
+    case "Share":
+      // (not in COPY.md)
+      return { ...base, title: model.source.title, description: "Opened from a shared link. Your edits stay in this tab until you press Share.", variant: null };
+    case "Link":
+      // (not in COPY.md)
+      return { ...base, title: "Shared spec", description: "Opened from an older shared link. Your edits stay in this tab until you press Share.", variant: null };
+    case "None":
+      return { ...base, title: null, description: null, variant: null };
+  }
 };
 
-const toolbarView = (model: Model, h: HtmlBuilder<Message>): Html => {
+const ICON_CHEVRON = "M4 6l4 4 4-4";
+
+const toolbarTree = (model: Model, headTitle: string | null): UiElement => {
   const ready = model.assets === "ready";
-  const checking = model.checkPhase === "checking";
-  const sourceNote = model.source._tag === "Preset" ? model.source.note : model.route._tag === "Shared" ? "Shared spec" : "";
-  const label = sourceLabel(model.source) + (model.edited && model.source._tag !== "None" ? " · edited" : "");
-  return h.keyed("header")("bar", [h.Class("pg-bar")], [
-    h.div([h.Class("pg-title")], [
-      h.h1([h.Class("pg-heading")], [label]),
-      h.p([h.Class("pg-note"), h.Hidden(sourceNote === "")], [sourceNote]),
-    ]),
-    h.div([h.Class("pg-actions"), h.Role("toolbar"), h.AriaLabel("Playground actions")], [
-      h.div([h.Class("pg-stepper")], [
-        h.button(
-          [h.Type("button"), h.Class("btn btn-ghost pg-icon-btn"), h.Disabled(!ready), h.AriaLabel("Previous example ([)"), h.Title("Previous example ([)"), h.OnClick(Message.PressedStep({ delta: -1 }))],
-          ["‹"],
-        ),
-        h.button(
-          [
-            h.Type("button"),
-            h.Class("btn pg-examples-btn"),
-            h.Disabled(!ready),
-            h.AriaExpanded(model.pickerOpen),
-            h.AriaControls(PICKER_ID),
-            h.OnClick(Message.ToggledPicker()),
-          ],
-          [`Examples`, h.span([h.Class("pg-count tabular")], [ready ? COUNT.format(model.presets.length) : "…"])],
-        ),
-        h.button(
-          [h.Type("button"), h.Class("btn btn-ghost pg-icon-btn"), h.Disabled(!ready), h.AriaLabel("Next example (])"), h.Title("Next example (])"), h.OnClick(Message.PressedStep({ delta: 1 }))],
-          ["›"],
-        ),
-      ]),
-      h.button(
-        [h.Type("button"), h.Class("btn btn-primary pg-check-btn"), h.Disabled(!ready), h.Title("Check (⌘/Ctrl+Enter)"), h.OnClick(Message.ClickedCheck())],
-        [checking ? "Checking…" : "Check"],
+  const notReady = ready ? {} : { "aria-disabled": "true" };
+  return el("div", { class: "pg-toolbar", role: "group", "aria-label": "Playground controls" }, [
+    el(
+      "button",
+      {
+        class: "pg-example-btn",
+        type: "button",
+        id: "pg-example-btn",
+        "aria-haspopup": "dialog",
+        "aria-expanded": model.pickerOpen ? "true" : "false",
+        "aria-controls": PICKER_ID,
+        ...notReady,
+        on: { click: [PG_ACTIONS.picker, ""] },
+      },
+      [
+        el("span", { class: "ui-label pg-example-label" }, ["Example"]),
+        // (not in COPY.md) Before an example is chosen.
+        el("span", { class: "pg-example-name" }, [headTitle ?? "Choose one"]),
+        el("svg", { class: "pg-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false" }, [
+          el("path", { d: ICON_CHEVRON, fill: "none", stroke: "currentColor", "stroke-width": "1.5" }),
+        ]),
+      ],
+    ),
+    el("div", { class: "pg-toolbar-actions" }, [
+      el(
+        "button",
+        {
+          class: "ui-btn ui-btn--solid pg-check",
+          type: "button",
+          "aria-keyshortcuts": "Control+Enter Meta+Enter",
+          // A checker that failed to load cannot check: the result pane says why.
+          ...(ready && model.wasm !== "failed" ? {} : { "aria-disabled": "true" }),
+          on: { click: [PG_ACTIONS.check, ""] },
+        },
+        ["Check"],
       ),
-      h.button(
-        [
-          h.Type("button"),
-          h.Class("btn pg-play-btn"),
-          h.Disabled(!ready),
-          h.AriaPressed(model.playing ? "true" : "false"),
-          h.Title("Check & play step by step (⌘/Ctrl+Shift+Enter)"),
-          h.OnClick(Message.ClickedCheckAndPlay()),
-        ],
-        [model.playing ? "Pause" : "Check & Play"],
-      ),
-      h.button(
-        [
-          h.Type("button"),
-          h.Class("btn pg-share-btn"),
-          h.Disabled(!ready),
-          h.AriaExpanded(model.share.phase !== "closed"),
-          h.AriaControls(SHARE_PANEL_ID),
-          h.OnClick(Message.ClickedShare()),
-        ],
+      el(
+        "button",
+        { class: "ui-btn ui-btn--line pg-share-btn", type: "button", "aria-haspopup": "dialog", "aria-controls": SHARE_ID, ...notReady, on: { click: [PG_ACTIONS.share, ""] } },
         ["Share"],
       ),
+      el(
+        "button",
+        {
+          class: "ui-btn ui-btn--line pg-options-btn",
+          type: "button",
+          "aria-expanded": model.optionsOpen ? "true" : "false",
+          "aria-controls": OPTIONS_ID,
+          on: { click: [PG_ACTIONS.options, ""] },
+        },
+        ["Options"],
+      ),
     ]),
-    // Popovers live in the bar so they anchor under it however the toolbar wraps.
-    pickerView(model, h),
-    shareView(model, h),
   ]);
 };
 
-const optionsView = (model: Model, h: HtmlBuilder<Message>): Html => {
-  const toggle = (flag: "deadlock" | "symbolic" | "symmetry", text: string, hint: string): Html =>
-    h.label([h.Class("pg-opt"), h.Title(hint)], [
-      h.input([h.Type("checkbox"), h.Checked(model.flags[flag]), h.OnChange(() => Message.ToggledFlag({ flag }))]),
-      h.span([], [text]),
-    ]);
-  return h.div([h.Class("pg-options"), h.Role("group"), h.AriaLabel("Checker options")], [
-    toggle("deadlock", "Deadlock", "Report states with no next step (off = -deadlock)"),
-    toggle("symbolic", "Symbolic", "k-induction proof of the invariants (--symbolic)"),
-    toggle("symmetry", "Symmetry", "Automatic symmetry reduction (--auto-symmetry)"),
-  ]);
-};
+/** (not in COPY.md) The three checker switches, in plain words. */
+const OPTION_TEXT: ReadonlyArray<{ readonly flag: FlagName; readonly label: string; readonly hint: string }> = [
+  { flag: "deadlock", label: "Check for deadlock", hint: "Report a state where no step can run." },
+  { flag: "symbolic", label: "Prove the rules", hint: "Try to prove each rule for every step, without listing every state." },
+  { flag: "symmetry", label: "Use symmetry", hint: "Count states that differ only by swapping interchangeable values once." },
+];
 
-const editorPaneView = (model: Model, h: HtmlBuilder<Message>, mounts: Mounts): Html => {
-  const other = (file: "tla" | "cfg"): "tla" | "cfg" => (file === "tla" ? "cfg" : "tla");
-  const tab = (file: "tla" | "cfg", text: string, count: Model["diagTla"]): Html =>
-    h.button(
-      [
-        h.Type("button"),
-        h.Class("pg-tab"),
-        h.Role("tab"),
-        h.Id(`pg-tab-${file}`),
-        h.AriaSelected(model.tab === file),
-        h.AriaControls("pg-editors"),
-        h.Tabindex(model.tab === file ? 0 : -1),
-        h.OnClick(Message.ClickedTab({ tab: file, focus: false })),
-        h.OnKeyDownPreventDefault((key) => {
-          if (key === "ArrowLeft" || key === "ArrowRight") return Option.some(Message.ClickedTab({ tab: other(file), focus: true }));
-          if (key === "Home") return Option.some(Message.ClickedTab({ tab: "tla", focus: true }));
-          if (key === "End") return Option.some(Message.ClickedTab({ tab: "cfg", focus: true }));
-          return Option.none();
-        }),
-      ],
-      [h.span([], [text]), diagBadge(count, h)],
-    );
-  return h.keyed("section")("editor-pane", [h.Class("pg-pane pg-editor-pane"), h.AriaLabel("Spec editor")], [
-    h.div([h.Class("pg-tabs-row")], [
-      h.div([h.Class("pg-tabs"), h.Role("tablist"), h.AriaLabel("Files")], [tab("tla", "Spec .tla", model.diagTla), tab("cfg", "Config .cfg", model.diagCfg)]),
-      optionsView(model, h),
-    ]),
-    h.keyed("div")(
-      "editors",
-      [
-        h.Id("pg-editors"),
-        h.Class("pg-editors"),
-        h.Role("tabpanel"),
-        h.Attribute("aria-labelledby", `pg-tab-${model.tab}`),
-        h.DataAttribute("tab", model.tab),
-        h.OnMount(mounts.MountWorkspace()),
-      ],
-      [],
+const optionsTree = (model: Model): UiElement =>
+  el("div", { class: "pg-options", id: OPTIONS_ID, ...(model.optionsOpen ? {} : { hidden: true }) }, [
+    el(
+      "ul",
+      { class: "pg-options-list", "aria-label": "Checker options" },
+      OPTION_TEXT.map((option) =>
+        el("li", { class: "pg-option" }, [
+          checkbox({ id: `pg-opt-${option.flag}`, label: option.label, checked: model.flags[option.flag], on: [PG_ACTIONS.flag, option.flag] }),
+          el("p", { class: "ui-small pg-option-hint" }, [option.hint]),
+        ]),
+      ),
     ),
-    h.p([h.Class("pg-widget-error"), h.Role("status"), h.Hidden(model.widgetError === "")], [model.widgetError]),
+    // (not in COPY.md)
+    model.result !== null && model.stale ? el("p", { class: "ui-small" }, ["Press Check to use the new options."]) : null,
   ]);
+
+const diagText = (count: { readonly errors: number; readonly warnings: number }): string | null => {
+  const parts: Array<string> = [];
+  if (count.errors > 0) parts.push(`${count.errors} ${count.errors === 1 ? "error" : "errors"}`);
+  if (count.warnings > 0) parts.push(`${count.warnings} ${count.warnings === 1 ? "warning" : "warnings"}`);
+  return parts.length === 0 ? null : parts.join(", ");
 };
 
-const metric = (label: string, value: string, h: HtmlBuilder<Message>): Html =>
-  h.div([h.Class("pg-metric")], [h.dt([], [label]), h.dd([h.Class("tabular")], [value])]);
-
-const verdictView = (model: Model, h: HtmlBuilder<Message>): Html => {
-  const result = model.result;
-  let tone: Verdict["tone"] = "ink";
-  let badge = "";
-  let title = model.assets === "loading" ? "Loading the checker and editor…" : "Pick an example or write a spec, then Check";
-  const details: Html[] = [];
-  if (model.checkPhase === "checking") {
-    tone = "ink";
-    badge = "Checking";
-    title = "Exploring the state space…";
-  } else if (model.checkPhase === "failed") {
-    tone = "warn";
-    badge = "Error";
-    title = "The checker could not run this spec";
-    details.push(h.pre([h.Class("pg-message")], [model.checkFailure]));
-  } else if (result !== null) {
-    const verdict = verdictOf(result);
-    tone = verdict.tone;
-    badge = verdict.badge;
-    title = verdict.title;
-    if (result.message !== null && (ERROR_STATUSES.has(result.status) || result.status === "assertion")) {
-      details.push(h.pre([h.Class("pg-message")], [result.message]));
-    }
-    if (result.errorFile !== null && result.errorLine !== null) {
-      details.push(
-        h.button(
-          [h.Type("button"), h.Class("btn pg-goto"), h.OnClick(Message.ClickedGotoError())],
-          [`Go to ${result.errorFile === "cfg" ? ".cfg" : ".tla"} line ${result.errorLine}`],
-        ),
-      );
-    }
-    const facts: string[] = [];
-    if (result.traceSteps > 0) {
-      facts.push(`${result.traceKind === "liveness" ? "Lasso" : "Counterexample"} trace: ${plural(result.traceSteps, "state", "states")}.`);
-    }
-    if (result.symmetryActive) facts.push("Symmetry reduction was on: counts are canonical states.");
-    if (result.symmetryFallback !== null) facts.push(`Symmetry: ${result.symmetryFallback}`);
-    if (result.symbolicActive && !result.symbolicProved && result.status === "ok") facts.push("Symbolic proof did not close; the explicit-state check passed.");
-    if (result.pluscal) facts.push("PlusCal was translated to TLA+ before checking.");
-    for (const fact of facts) details.push(h.p([h.Class("pg-fact")], [fact]));
-  }
-  for (const note of model.notes) details.push(h.p([h.Class("pg-fact pg-note-line")], [note]));
-  return h.keyed("div")("verdict", [h.Class("pg-verdict"), h.DataAttribute("tone", tone)], [
-    h.div([h.Class("pg-verdict-line")], [
-      h.span([h.Class(`badge badge-${tone} pg-badge`), h.Hidden(badge === "")], [badge]),
-      h.h2([h.Class("pg-verdict-title")], [title]),
-      h.span([h.Class("badge badge-warn pg-stale"), h.Hidden(!model.stale)], ["Edited · re-check"]),
-    ]),
-    h.dl([h.Class("pg-metrics")], [
-      metric("Distinct", formatCount(result?.distinct ?? null), h),
-      metric("Generated", formatCount(result?.generated ?? null), h),
-      metric("Depth", formatCount(result?.depth ?? null), h),
-      metric("Time", result === null ? "–" : formatMs(result.elapsedMs), h),
-    ]),
-    h.div([h.Class("pg-details")], details),
-  ]);
-};
-
-const resultPaneView = (model: Model, h: HtmlBuilder<Message>, mounts: Mounts): Html =>
-  h.keyed("section")("result-pane", [h.Class("pg-pane pg-result-pane"), h.AriaLabel("Result")], [
-    verdictView(model, h),
-    h.keyed("div")("viz", [h.Class("pg-viz"), h.OnMount(mounts.MountVisualizer())], []),
-  ]);
-
-/** Under 1024px one pane shows at a time; CSS hides this toggle above that, where both sit side by side. */
-const paneToggleView = (model: Model, h: HtmlBuilder<Message>): Html => {
-  const segment = (pane: Pane, text: string): Html =>
-    h.button(
-      [
-        h.Type("button"),
-        h.Class("pg-view-btn"),
-        h.Id(`pg-view-${pane}`),
-        h.AriaPressed(model.pane === pane ? "true" : "false"),
-        h.OnClick(Message.ClickedPane({ pane })),
-      ],
-      [text],
+const editorTree = (model: Model): UiElement => {
+  const tab = (file: "tla" | "cfg", text: string, count: Model["diagTla"]): UiElement => {
+    const diag = diagText(count);
+    return el(
+      "button",
+      {
+        class: "ui-tab pg-tab",
+        type: "button",
+        role: "tab",
+        id: `pg-tab-${file}`,
+        "aria-selected": model.tab === file ? "true" : "false",
+        "aria-controls": "pg-editor-panel",
+        tabindex: model.tab === file ? 0 : -1,
+        on: { click: [PG_ACTIONS.tab, file] },
+      },
+      [text, diag === null ? null : el("span", { class: "pg-diag" }, [diag])],
     );
-  return h.keyed("div")("view", [h.Class("pg-view"), h.Role("group"), h.AriaLabel("Visible pane")], [segment("spec", "Spec"), segment("result", "Result")]);
+  };
+  return el("section", { class: "pg-pane pg-editor", "aria-label": "Editor" }, [
+    el("div", { class: "ui-tablist pg-tabs", role: "tablist", "aria-label": "Files" }, [tab("tla", "Spec", model.diagTla), tab("cfg", "Config", model.diagCfg)]),
+    el("div", {
+      class: "pg-editor-host",
+      id: "pg-editor-panel",
+      role: "tabpanel",
+      "aria-labelledby": `pg-tab-${model.tab}`,
+      "data-tab": model.tab,
+      "data-mount": PG_MOUNTS.editor,
+      key: "pg-editor-host",
+    }),
+    model.widgetError === "" ? null : el("p", { class: "ui-small pg-widget-error", role: "status" }, [model.widgetError]),
+    // (not in COPY.md) The editor keeps Tab for indenting.
+    el("p", { class: "ui-small pg-editor-hint", id: EDITOR_HINT_ID }, ["In the editor, Tab indents. Press Escape, then Tab, to move on."]),
+  ]);
 };
 
-const pickerView = (model: Model, h: HtmlBuilder<Message>): Html => {
+const pickerTree = (model: Model): UiElement => {
   const groupLabel = new Map(model.groups.map((group) => [group.id, group.label]));
   const currentId = model.source._tag === "Preset" ? model.source.id : null;
   const sections = model.groups
     .map((group) => {
       const items = model.presets.filter((preset) => preset.group === group.id && matchesQuery(preset, group.label, model.pickerQuery));
       if (items.length === 0) return null;
-      return h.li([h.Class("pg-picker-group")], [
-        h.p([h.Class("pg-group-label")], [group.label, h.span([h.Class("pg-group-count tabular")], [COUNT.format(items.length)])]),
-        h.ul(
-          [h.Class("pg-picker-list")],
+      return el("li", { class: "pg-pick-group" }, [
+        el("h3", { class: "ui-label pg-pick-group-h", id: `pg-group-${group.id}` }, [group.label]),
+        el(
+          "ul",
+          { class: "pg-pick-list", "aria-labelledby": `pg-group-${group.id}` },
           items.map((preset) =>
-            h.li([], [
-              h.button(
-                [
-                  h.Type("button"),
-                  h.Class("pg-picker-item"),
-                  h.AriaCurrent(preset.id === currentId ? "true" : "false"),
-                  h.OnClick(Message.PickedPreset({ id: preset.id })),
-                ],
-                [h.span([h.Class("pg-picker-name")], [preset.name]), h.span([h.Class("pg-picker-desc")], [preset.note])],
+            el("li", {}, [
+              el(
+                "button",
+                {
+                  class: "pg-pick",
+                  type: "button",
+                  ...(preset.id === currentId ? { "aria-current": "true" } : {}),
+                  on: { click: [PG_ACTIONS.pick, preset.id] },
+                },
+                [el("span", { class: "pg-pick-name" }, [preset.name]), el("span", { class: "pg-pick-note" }, [preset.note])],
               ),
             ]),
           ),
         ),
       ]);
     })
-    .filter((section): section is Html => section !== null);
+    .filter((section): section is UiElement => section !== null);
   const total = model.presets.filter((preset) => matchesQuery(preset, groupLabel.get(preset.group) ?? "", model.pickerQuery)).length;
-  return h.keyed("div")("picker", [h.Id(PICKER_ID), h.Class("pg-popover pg-picker"), h.Role("dialog"), h.AriaLabel("Examples"), h.Hidden(!model.pickerOpen)], [
-    h.div([h.Class("pg-popover-head")], [
-      h.label([h.Class("sr-only"), h.For(PICKER_SEARCH_ID)], ["Search examples"]),
-      h.input([
-        h.Id(PICKER_SEARCH_ID),
-        h.Class("pg-input"),
-        h.Type("search"),
-        h.Placeholder(`Search ${COUNT.format(model.presets.length)} examples…`),
-        h.Autocomplete("off"),
-        h.Spellcheck(false),
-        h.Value(model.pickerQuery),
-        h.OnInput((query) => Message.InputPickerQuery({ query })),
-      ]),
-      h.span([h.Class("pg-count tabular"), h.AriaLive("polite")], [`${COUNT.format(total)} shown`]),
-      h.button([h.Type("button"), h.Class("btn btn-ghost"), h.OnClick(Message.ToggledPicker())], ["Close"]),
+  return el("dialog", { class: "pg-dialog pg-picker", id: PICKER_ID, "aria-labelledby": "pg-picker-h" }, [
+    el("div", { class: "pg-dialog-head" }, [
+      // (not in COPY.md)
+      el("h2", { class: "ui-h3", id: "pg-picker-h" }, ["Pick an example"]),
+      button({ label: "Close", variant: "line", on: [PG_ACTIONS.closeDialog, ""] }),
+    ]),
+    el("div", { class: "pg-dialog-body pg-picker-search" }, [
+      // (not in COPY.md)
+      textInput({ id: PICKER_SEARCH_ID, label: "Search examples", type: "search", value: model.pickerQuery, autocomplete: "off", onInput: PG_INPUTS.pickerQuery }),
+      el("p", { class: "ui-small pg-picker-count", role: "status" }, [`${total} ${total === 1 ? "example" : "examples"}`]),
     ]),
     total === 0
-      ? h.div([h.Class("pg-empty")], [
-          h.p([], ["No example matches that search."]),
-          h.button([h.Type("button"), h.Class("btn"), h.OnClick(Message.ClickedClearSearch())], ["Clear search"]),
+      ? el("div", { class: "pg-dialog-body pg-picker-empty" }, [
+          // (not in COPY.md)
+          el("p", {}, ["No example matches that search."]),
+          button({ label: "Clear search", variant: "line", on: [PG_ACTIONS.clearSearch, ""] }),
         ])
-      : h.ul([h.Class("pg-picker-groups")], sections),
+      : el("ul", { class: "pg-pick-groups" }, sections),
   ]);
 };
 
-const sizeMeter = (label: string, used: number, cap: number, unit: "bytes" | "chars", h: HtmlBuilder<Message>): Html => {
-  const over = used > cap;
-  const text = unit === "bytes" ? `${formatKib(used)} / ${formatKib(cap)}` : `${COUNT.format(used)} / ${COUNT.format(cap)} chars`;
-  return h.div([h.Class(`pg-meter${over ? " is-over" : ""}`)], [
-    h.span([h.Class("pg-meter-label")], [label]),
-    h.span([h.Class("pg-meter-track"), h.AriaHidden(true)], [
-      h.span([h.Class("pg-meter-fill"), h.Style({ width: `${Math.min(100, (used / cap) * 100).toFixed(1)}%` })], []),
-    ]),
-    h.span([h.Class("pg-meter-value tabular")], [text]),
-  ]);
-};
-
-const shareView = (model: Model, h: HtmlBuilder<Message>): Html => {
+const shareTree = (model: Model): UiElement => {
   const share = model.share;
-  const open = share.phase !== "closed";
-  const overLimit = shareOverLimit(share.sizes);
-  const body: Html[] = [];
+  const body: Array<Child> = [];
   if (share.phase === "done") {
     body.push(
-      h.p([h.Class("pg-share-status"), h.Role("status")], [
-        share.copy === "copied" ? "Link copied to the clipboard." : share.copy === "failed" ? "Copy failed: select the link and copy it by hand." : "Link created.",
+      el("p", { class: "pg-share-status", role: "status" }, [
+        // (not in COPY.md)
+        share.copy === "copied" ? "Link created and copied." : share.copy === "failed" ? "Link created. Copying failed: select the link and copy it." : "Link created.",
       ]),
-      h.div([h.Class("pg-share-url")], [
-        h.input([h.Class("pg-input tabular"), h.Type("text"), h.Readonly(true), h.Value(share.url), h.AriaLabel("Share link")]),
-        h.button([h.Type("button"), h.Class("btn"), h.OnClick(Message.ClickedCopyLink())], ["Copy"]),
+      el("div", { class: "ui-field" }, [
+        el("label", { class: "ui-field-label", for: SHARE_LINK_ID }, ["Link"]),
+        el("input", { class: "ui-input ui-input--mono", id: SHARE_LINK_ID, type: "text", readonly: true, value: share.url }),
       ]),
-      h.a([h.Class("pg-og"), h.Href(share.ogUrl), h.Target("_blank"), h.Rel("noopener")], [
-        h.img([h.Src(share.ogUrl), h.Alt(`Preview card for ${share.title}`), h.Width("1200"), h.Height("630"), h.Loading("lazy")]),
-        h.span([h.Class("pg-og-caption")], ["Open preview card"]),
+      el("div", { class: "ui-actions" }, [
+        button({ label: "Copy link", variant: "solid", id: SHARE_COPY_ID, on: [PG_ACTIONS.copyLink, ""] }),
+        button({ label: "Close", variant: "line", on: [PG_ACTIONS.closeDialog, ""] }),
       ]),
     );
   } else {
+    const error = share.error !== "" ? share.error : share.overLimit;
     body.push(
-      h.label([h.Class("pg-field")], [
-        h.span([h.Class("pg-field-label")], ["Title"]),
-        h.input([
-          h.Class("pg-input"),
-          h.Type("text"),
-          h.Value(share.title),
-          h.Placeholder(share.placeholder === "" ? "Two-phase commit" : share.placeholder),
-          h.Maxlength(SHARE_LIMITS.MAX_TITLE_CHARS * 2),
-          h.Disabled(share.phase === "posting"),
-          h.OnInput((title) => Message.InputShareTitle({ title })),
-        ]),
-      ]),
-      sizeMeter("Spec", share.sizes.specBytes, SHARE_LIMITS.MAX_SPEC_BYTES, "bytes", h),
-      sizeMeter("Config", share.sizes.cfgBytes, SHARE_LIMITS.MAX_CFG_BYTES, "bytes", h),
-      sizeMeter("Title", share.sizes.titleChars, SHARE_LIMITS.MAX_TITLE_CHARS, "chars", h),
-      h.p([h.Class("pg-share-error"), h.Role("alert"), h.Hidden(share.error === "" && overLimit === null)], [share.error !== "" ? share.error : (overLimit ?? "")]),
-      h.div([h.Class("pg-share-actions")], [
-        h.button(
-          [h.Type("submit"), h.Class("btn btn-primary"), h.Disabled(share.phase === "posting" || overLimit !== null)],
-          [share.phase === "posting" ? "Creating link…" : "Create link & copy"],
+      textInput({
+        id: SHARE_TITLE_ID,
+        // (not in COPY.md)
+        label: "Title",
+        hint: "Shown on the link's preview card.",
+        value: share.title,
+        placeholder: share.placeholder,
+        onInput: PG_INPUTS.shareTitle,
+        ...(error === null ? {} : { error }),
+        ...(share.phase === "posting" ? { disabled: true } : {}),
+      }),
+      el("div", { class: "ui-actions" }, [
+        el(
+          "button",
+          {
+            class: "ui-btn ui-btn--solid",
+            type: "button",
+            ...(share.phase === "posting" || share.overLimit !== null ? { "aria-disabled": "true" } : {}),
+            on: { click: [PG_ACTIONS.createShare, ""] },
+          },
+          // (not in COPY.md)
+          [share.phase === "posting" ? "Creating link" : "Create link"],
         ),
-        h.button([h.Type("button"), h.Class("btn btn-ghost"), h.OnClick(Message.ClosedShare())], ["Cancel"]),
+        button({ label: "Cancel", variant: "line", on: [PG_ACTIONS.closeDialog, ""] }),
       ]),
     );
   }
-  return h.keyed("form")(
-    "share",
-    [h.Id(SHARE_PANEL_ID), h.Class("pg-popover pg-share"), h.Role("dialog"), h.AriaLabel("Share this spec"), h.Hidden(!open), h.OnSubmit(Message.SubmittedShare())],
-    [
-      h.div([h.Class("pg-popover-head")], [
-        h.h2([h.Class("pg-popover-title")], ["Share this spec"]),
-        h.button([h.Type("button"), h.Class("btn btn-ghost"), h.OnClick(Message.ClosedShare())], ["Close"]),
-      ]),
+  return el("dialog", { class: "pg-dialog pg-share", id: SHARE_ID, "aria-labelledby": "pg-share-h", "aria-describedby": "pg-share-what" }, [
+    el("div", { class: "pg-dialog-head" }, [el("h2", { class: "ui-h3", id: "pg-share-h" }, ["Share"])]),
+    el("div", { class: "pg-dialog-body ui-flow" }, [
+      el("p", { id: "pg-share-what" }, ['"Share" stores the spec and config on tiger-tla.dev and gives you a link. Anyone with the link can read them.']),
       ...body,
-    ],
-  );
-};
-
-const loadPanelView = (model: Model, h: HtmlBuilder<Message>): Html => {
-  let content: Html[] = [];
-  if (model.assets === "failed") {
-    content = [
-      h.h2([], ["The playground could not start"]),
-      h.pre([h.Class("pg-message")], [model.assetsError]),
-      h.p([], ["Reload the page to try again."]),
-    ];
-  } else if (model.load._tag === "LoadingShare") {
-    content = [h.p([h.Role("status")], [`Loading shared spec ${model.load.id}…`])];
-  } else if (model.load._tag === "MissingShare") {
-    content = [
-      h.h2([], [`No shared spec called ${model.load.id}`]),
-      h.p([], ["Check the link for typos, or open the playground."]),
-      h.a([h.Class("btn btn-primary"), h.Href("/playground")], ["Open the playground"]),
-    ];
-  } else if (model.load._tag === "ShareFailed") {
-    content = [
-      h.h2([], [`Shared spec ${model.load.id} could not be loaded`]),
-      h.pre([h.Class("pg-message")], [model.load.message]),
-      h.button([h.Type("button"), h.Class("btn"), h.OnClick(Message.ClickedRetryShare())], ["Try again"]),
-    ];
-  }
-  return h.keyed("div")("load", [h.Class("pg-load"), h.Hidden(content.length === 0)], content);
-};
-
-/** What a screen reader hears when the check state changes (the verdict box itself is not live). */
-const liveText = (model: Model): string => {
-  if (model.assets === "failed") return "The playground could not start.";
-  if (model.load._tag === "LoadingShare") return "Loading shared spec.";
-  if (model.load._tag === "MissingShare") return `No shared spec called ${model.load.id}.`;
-  if (model.load._tag === "ShareFailed") return `Shared spec ${model.load.id} could not be loaded.`;
-  if (model.checkPhase === "checking") return "Checking.";
-  if (model.checkPhase === "failed") return "The checker could not run this spec.";
-  if (model.result !== null) return verdictOf(model.result).title + (model.stale ? ". Edited since this check." : ".");
-  return "";
-};
-
-const view = (model: Model, h: HtmlBuilder<Message>, mounts: Mounts): Html =>
-  h.section([h.Class("playground-root"), h.DataAttribute("tab", model.tab), h.DataAttribute("pane", model.pane)], [
-    toolbarView(model, h),
-    loadPanelView(model, h),
-    paneToggleView(model, h),
-    h.keyed("div")("grid", [h.Class("pg-grid")], [editorPaneView(model, h, mounts), resultPaneView(model, h, mounts)]),
-    h.div([h.Id("pg-status"), h.Class("sr-only"), h.AriaLive("polite")], [liveText(model)]),
-    // /visualizer.js speaks trace steps into #live by writing textContent: keep it childless here.
-    h.keyed("div")("live", [h.Id("live"), h.Class("sr-only"), h.AriaLive("polite")], []),
+    ]),
   ]);
+};
+
+const graphMinWidth = (model: Model): number => {
+  const depth = model.result?.depth ?? 0;
+  // One drawn layer per level, about 150 px each, plus the label allowances of the visualizer's camera.
+  return depth > 0 ? depth * 150 + 160 : 0;
+};
+
+const view = (model: Model, h: HtmlBuilder<Message>, mounts: Mounts): Html => {
+  const state = resultStateFor(model);
+  const head = headInputFor(model);
+  const result = model.result;
+  const done = model.checkPhase === "done" && result !== null;
+  const trace = traceInputFor(model, state);
+  const errorLine =
+    done && result.errorLine !== null && result.errorFile !== null && (state.kind === "parseError" || state.kind === "configError")
+      ? { file: result.errorFile, line: result.errorLine }
+      : null;
+  const drawn = done && result.stateCount !== null && result.stateCount > 0 && state.kind !== "parseError" && state.kind !== "configError";
+  const tree = el("div", { class: "pg", "data-result": state.kind }, [
+    el("div", { class: "cell cell--tight pg-head-cell" }, [
+      headTree(head),
+      model.load._tag === "ShareFailed"
+        ? button({ label: "Try again", variant: "line", on: [PG_ACTIONS.retryShare, ""] })
+        : model.load._tag === "MissingShare"
+          ? button({ label: "Open the playground", variant: "line", href: "/playground" })
+          : null,
+    ]),
+    toolbarTree(model, head.title),
+    optionsTree(model),
+    el("div", { class: "pg-panes" }, [
+      editorTree(model),
+      resultTree({
+        state,
+        stale: model.stale && model.checkPhase === "done",
+        counts:
+          done && (state.kind === "passed" || state.kind === "violated" || state.kind === "deadlock" || state.kind === "liveness" || state.kind === "assertion" || state.kind === "proved")
+            ? { distinct: result.distinct, generated: result.generated, depth: result.depth, time: formatMs(result.elapsedMs) }
+            : null,
+        trace,
+        gotoLine: errorLine,
+      }),
+      graphTree({
+        state,
+        distinct: done ? result.distinct : null,
+        drawn,
+        hasPath: drawn && trace !== null,
+        minWidth: drawn ? graphMinWidth(model) : 0,
+      }),
+    ]),
+    // Dom.showDialog opens with show(), which draws no ::backdrop: this one dims the (inert) page.
+    el("div", { class: "pg-backdrop", "aria-hidden": "true", ...(model.pickerOpen || model.share.phase !== "closed" ? {} : { hidden: true }) }),
+    pickerTree(model),
+    shareTree(model),
+    // /visualizer.js writes step narration into #live by id. The page speaks its own trace steps (one
+    // counter), so this stays the single #live element and is silent.
+    el("div", { id: "live", class: "sr-only", "aria-hidden": "true" }),
+  ]);
+  const node = toFoldkit(h, tree, {
+    action: (name, arg) => (name === PG_INPUTS.pickerQuery || name === PG_INPUTS.shareTitle ? Message.Typed({ name, value: arg }) : Message.Clicked({ name, arg })),
+    mount: (name) => {
+      if (name === PG_MOUNTS.editor) return h.OnMount(mounts.MountWorkspace());
+      if (name === PG_MOUNTS.graph) return h.OnMount(mounts.MountVisualizer());
+      if (name.startsWith("figure:")) return h.OnMount(mounts.MountFigure());
+      throw new Error(`playground: unknown mount ${name}`);
+    },
+  });
+  if (typeof node === "string") throw new Error("playground: the view rendered text");
+  return node;
+};
+
+// ============================================================================
+// Keyboard: the trace stepper and the example list
+// ============================================================================
+
+/** Arrow keys on the stepper step the trace; Home and End jump to the ends. */
+const onStepperKey = (event: KeyboardEvent, studio: Studio): boolean => {
+  const stepper = event.target instanceof Element ? event.target.closest("[data-pg-stepper]") : null;
+  if (stepper === null || event.altKey || event.ctrlKey || event.metaKey) return false;
+  const at = studio.activeStep();
+  switch (event.key) {
+    case "ArrowLeft":
+    case "ArrowUp":
+      studio.goStep(at - 1);
+      return true;
+    case "ArrowRight":
+    case "ArrowDown":
+      studio.goStep(at + 1);
+      return true;
+    case "Home":
+      studio.goStep(0);
+      return true;
+    case "End":
+      // The bus truncates with `| 0`: pass the real last index, never a huge number.
+      studio.goStep(studio.traceLength() - 1);
+      return true;
+    default:
+      return false;
+  }
+};
+
+/** Up and Down move between the examples in the picker (it holds dozens of buttons). */
+const onPickerKey = (event: KeyboardEvent): boolean => {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return false;
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return false;
+  const dialog = target.closest(`#${PICKER_ID}`);
+  if (dialog === null) return false;
+  const items = [...dialog.querySelectorAll<HTMLElement>(".pg-pick")];
+  if (items.length === 0) return false;
+  const index = items.indexOf(target);
+  const next = index < 0 ? (event.key === "ArrowDown" ? items[0] : undefined) : items[index + (event.key === "ArrowDown" ? 1 : -1)];
+  if (next === undefined) return false;
+  next.focus();
+  return true;
+};
 
 // ============================================================================
 // PageView
@@ -1385,9 +1544,29 @@ export const playgroundPage: PageView = {
       if (send === null) backlog.push(event);
       else send(event);
     });
-    const handle = Runtime.embed(makeProgram(container, ctx, studio));
+    // Was the checker already loaded when this page mounted? An already-resolved promise settles in
+    // microtasks, before this timer: only then may arrival check at once.
+    let warm = false;
+    let probing = true;
+    ctx.wasm.whenReady().then(
+      () => {
+        if (probing) warm = true;
+      },
+      () => undefined,
+    );
+    const probe = window.setTimeout(() => {
+      probing = false;
+    }, 0);
+    const handle = Runtime.embed(makeProgram({ container, ctx, studio, warmAtMount: () => warm }));
     send = (event) => handle.ports.studio.send(event);
     for (const event of backlog.splice(0)) send(event);
+    // On the document: Foldkit renders the view in place of `container`, so a listener there would be
+    // left on a detached node. Both handlers act only on targets inside the stepper or the picker.
+    const doc = container.ownerDocument;
+    const onKey = (event: KeyboardEvent): void => {
+      if (onStepperKey(event, studio) || onPickerKey(event)) event.preventDefault();
+    };
+    doc.addEventListener("keydown", onKey);
     return {
       updateRoute: (route) => {
         if (route._tag !== "Playground" && route._tag !== "SharedPlayground") return;
@@ -1395,6 +1574,8 @@ export const playgroundPage: PageView = {
       },
       dispose: () => {
         send = null;
+        window.clearTimeout(probe);
+        doc.removeEventListener("keydown", onKey);
         try {
           handle.dispose();
         } finally {

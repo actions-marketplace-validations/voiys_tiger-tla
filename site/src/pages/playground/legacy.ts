@@ -80,7 +80,7 @@ export interface TraceStep {
 export interface GraphModel {
   readonly result: WasmCheckResult;
   readonly vars: ReadonlyArray<string>;
-  readonly trace: { readonly kind: string; readonly steps: ReadonlyArray<TraceStep> } | null;
+  readonly trace: { readonly kind: string; readonly steps: ReadonlyArray<TraceStep>; readonly loop_to?: number | null } | null;
   readonly graph: { readonly state_count: number } | null;
   readonly error: {
     readonly kind: string;
