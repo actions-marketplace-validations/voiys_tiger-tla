@@ -216,14 +216,15 @@ export const INLINE_CODE_WRAP_AT = 30;
  * Code text cut where a line may break: after a run of spaces, and after each character in
  * `breakAfter`. Each piece is a `span.ui-code-piece` that never breaks inside (so `--diff-trace`
  * never splits at its hyphen), joined by `<wbr>` (no text: copying gives the value back, character
- * for character). A piece longer than INLINE_CODE_WRAP_AT is left as plain text: the last resort,
- * where the container's `overflow-wrap: anywhere` may break it rather than overflow the page.
+ * for character). A piece longer than INLINE_CODE_WRAP_AT is `.ui-code-piece--long`, the last resort:
+ * a box that moves to its own line first and, only if it is wider than the line, breaks where the
+ * line ends (never preferring a hyphen) rather than overflow the page.
  */
 export const codePieces = (value: string, breakAfter: string): ReadonlyArray<Child> => {
   const out: Array<string | UiElement> = [];
   const piece = (text: string): void => {
     if (text === "") return;
-    out.push(text.length > INLINE_CODE_WRAP_AT ? text : el("span", { class: "ui-code-piece" }, [text]));
+    out.push(el("span", { class: text.length > INLINE_CODE_WRAP_AT ? "ui-code-piece ui-code-piece--long" : "ui-code-piece" }, [text]));
   };
   const chars = Array.from(value);
   let current = "";
@@ -285,7 +286,11 @@ export const withTlaPlus = (value: string, opts: { readonly plain?: boolean } = 
 // ---------------------------------------------------------------------------------------------
 
 export interface ButtonOptions {
-  readonly label: string;
+  /**
+   * Text, or markup. A text label sets "TLA+" / "TLA⁺" with the raised plus (withTlaPlus, plain);
+   * the accessible name stays "TLA+".
+   */
+  readonly label: string | ReadonlyArray<Child>;
   /**
    * solid: ink fill. line: 1px ink border. On an ink cell both invert. text: a quiet action, ink text
    * with the link underline and no box, still a 44px touch target ("View Markdown").
@@ -316,10 +321,17 @@ export const button = (opts: ButtonOptions): UiElement => {
     ...(opts.ariaLabel !== undefined ? { "aria-label": opts.ariaLabel } : {}),
     ...(described !== undefined ? { "aria-describedby": described } : {}),
   };
-  if (opts.disabled === true) return el("button", { ...shared, type: "button", "aria-disabled": "true" }, [opts.label]);
+  const label = buttonLabel(opts.label);
+  if (opts.disabled === true) return el("button", { ...shared, type: "button", "aria-disabled": "true" }, label);
   return opts.href !== undefined
-    ? el("a", { ...shared, href: opts.href }, [opts.label])
-    : el("button", { ...shared, type: "button", ...(opts.on !== undefined ? { on: { click: opts.on } } : {}) }, [opts.label]);
+    ? el("a", { ...shared, href: opts.href }, label)
+    : el("button", { ...shared, type: "button", ...(opts.on !== undefined ? { on: { click: opts.on } } : {}) }, label);
+};
+
+/** A plain label stays one text node; markup goes in one span, so the flex button keeps its spaces. */
+const buttonLabel = (value: string | ReadonlyArray<Child>): ReadonlyArray<Child> => {
+  const parts = typeof value === "string" ? withTlaPlus(value, { plain: true }) : value;
+  return parts.length === 1 && typeof parts[0] === "string" ? parts : [el("span", { class: "ui-btn-label" }, parts)];
 };
 
 /** True for absolute http(s) URLs (what gets the external treatment). */
@@ -404,20 +416,65 @@ export interface LineMarks {
   readonly violated?: ReadonlyArray<{ readonly line: number; readonly note?: string }>;
   /** Line numbers in --faint: aria-hidden, not selectable, never copied. */
   readonly numbered?: boolean;
+  /**
+   * An excerpt: only these 1-based, inclusive line ranges, in order, each line with its real number.
+   * Between two ranges, a gap row ("⋯", aria-hidden, never selected). `marks` and `violated` use real
+   * line numbers and must fall inside a range. The copy button still copies the whole text.
+   */
+  readonly ranges?: ReadonlyArray<readonly [from: number, to: number]>;
 }
+
+/** The rows a block renders: every line, or the lines of `ranges` with a gap between ranges. */
+type CodeRow = { readonly kind: "line"; readonly n: number } | { readonly kind: "gap" };
+
+const codeRows = (count: number, ranges: LineMarks["ranges"]): ReadonlyArray<CodeRow> => {
+  if (ranges === undefined) return Array.from({ length: count }, (_, index) => ({ kind: "line", n: index + 1 }) as const);
+  if (ranges.length === 0) throw new Error("[ui] code ranges is empty; leave it out to show every line");
+  const rows: Array<CodeRow> = [];
+  let previous = 0;
+  for (const [from, to] of ranges) {
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to > count || from > to) {
+      throw new Error(`[ui] code range [${from}, ${to}] is not inside 1..${count}`);
+    }
+    if (from <= previous + 1 && previous > 0) {
+      throw new Error(`[ui] code range [${from}, ${to}] overlaps or touches the one before (ends at ${previous}); merge them`);
+    }
+    if (previous > 0) rows.push({ kind: "gap" });
+    for (let n = from; n <= to; n += 1) rows.push({ kind: "line", n });
+    previous = to;
+  }
+  return rows;
+};
+
+/** The rendered row count (`--lines`, for the block's height) and the widest line number shown. */
+const rowStats = (rows: ReadonlyArray<CodeRow>): { readonly count: number; readonly widest: number } => ({
+  count: rows.length,
+  widest: rows.reduce((max, row) => (row.kind === "line" ? Math.max(max, row.n) : max), 0),
+});
 
 const codeLines = (lines: ReadonlyArray<ReadonlyArray<Token>>, opts: LineMarks): ReadonlyArray<UiNode> => {
   const marks = new Set(opts.marks ?? []);
   const violated = new Map((opts.violated ?? []).map((v) => [v.line, v.note ?? "violated"] as const));
+  const rows = codeRows(lines.length, opts.ranges);
+  const shown = new Set(rows.flatMap((row) => (row.kind === "line" ? [row.n] : [])));
   for (const line of [...marks, ...violated.keys()]) {
     if (!Number.isInteger(line) || line < 1 || line > lines.length) {
       throw new Error(`[ui] code line mark ${line} is outside 1..${lines.length}`);
     }
+    if (!shown.has(line)) throw new Error(`[ui] code line mark ${line} is not inside the shown ranges`);
   }
-  return lines.map((tokens, index) => {
-    const n = index + 1;
+  return rows.map((row, index) => {
+    const isLast = index === rows.length - 1;
+    if (row.kind === "gap") {
+      // Lines left out: a row of its own, read by no one and never selected or copied.
+      return el("span", { class: "ui-code-line ui-code-gap", "aria-hidden": "true" }, [
+        el("span", { class: opts.numbered === true ? "ui-code-ln" : "ui-code-gap-mark" }, ["⋯"]),
+        isLast ? null : "\n",
+      ]);
+    }
+    const n = row.n;
+    const tokens = lines[n - 1] ?? [];
     const note = violated.get(n);
-    const isLast = index === lines.length - 1;
     const number = opts.numbered === true ? el("span", { class: "ui-code-ln", "aria-hidden": "true" }, [String(n)]) : null;
     // A violated line is a row the width of the visible region: the code, then its note. When the
     // two do not fit side by side (always below 640px), the note wraps onto its own row under the
@@ -453,6 +510,12 @@ export interface CodeBlockOptions extends LineMarks {
   readonly lang: Lang;
   /** Copy button in the title bar. Default true. */
   readonly copy?: boolean;
+  /**
+   * Show the title in the bar. Default true. `false` when something above already names the file
+   * (a tab): the bar keeps only the copy button, and the title still names the region and the
+   * button ("Copy Oversell.tla"). With `copy: false` too, there is no bar.
+   */
+  readonly showTitle?: boolean;
   /** No outer border: the cell's rules frame it (use when it fills a flush cell). */
   readonly flush?: boolean;
   /** Name of the scroll region (default: the title, or "Output of {command}"). Give one when two blocks on a page would share a name. */
@@ -466,10 +529,10 @@ const codeShell = (
   regionLabel: string,
   body: ReadonlyArray<UiNode>,
   lineCount: number,
-  opts: { readonly flush?: boolean; readonly class?: string; readonly lang: string; readonly numbered?: boolean },
+  opts: { readonly flush?: boolean; readonly class?: string; readonly lang: string; readonly numbered?: boolean; readonly widestLine?: number; readonly barClass?: string },
 ): UiElement =>
   el("div", { class: cx("ui-code", kind === "term" && "ui-term", opts.flush === true && "ui-code--flush", opts.class), "data-lang": opts.lang }, [
-    el("div", { class: "ui-code-bar" }, bar),
+    bar.some((child) => child !== null) ? el("div", { class: cx("ui-code-bar", opts.barClass) }, bar) : null,
     el(
       "pre",
       {
@@ -478,7 +541,7 @@ const codeShell = (
         role: "region",
         "aria-label": regionLabel,
         "data-scroll-region": "",
-        vars: { "--lines": String(lineCount), "--ln-digits": opts.numbered === true ? String(String(lineCount).length) : "0" },
+        vars: { "--lines": String(lineCount), "--ln-digits": opts.numbered === true ? String(String(opts.widestLine ?? lineCount).length) : "0" },
       },
       [el("code", { class: "ui-code-body" }, body)],
     ),
@@ -488,16 +551,18 @@ const codeShell = (
 export const codeBlock = (opts: CodeBlockOptions): UiElement => {
   const source = splitBody(opts.code);
   const lines = highlightLines(source, opts.lang);
+  const stats = rowStats(codeRows(lines.length, opts.ranges));
+  const showTitle = opts.showTitle ?? true;
   return codeShell(
     "code",
     [
-      el("span", { class: "ui-code-title" }, [opts.title]),
+      showTitle ? el("span", { class: "ui-code-title" }, [opts.title]) : null,
       opts.copy === false ? null : copyButton({ text: source, label: `Copy ${opts.title}` }),
     ],
     opts.regionLabel ?? opts.title,
     codeLines(lines, opts),
-    lines.length,
-    { ...opts, lang: opts.lang },
+    stats.count,
+    { ...opts, lang: opts.lang, widestLine: stats.widest, barClass: showTitle ? undefined : "ui-code-bar--untitled" },
   );
 };
 
@@ -516,6 +581,7 @@ export interface TerminalBlockOptions extends LineMarks {
 export const terminalBlock = (opts: TerminalBlockOptions): UiElement => {
   const source = splitBody(opts.output);
   const lines = highlightLines(source, "text");
+  const stats = rowStats(codeRows(lines.length, opts.ranges));
   return codeShell(
     "term",
     [
@@ -524,8 +590,8 @@ export const terminalBlock = (opts: TerminalBlockOptions): UiElement => {
     ],
     opts.regionLabel ?? `Output of ${opts.command}`,
     codeLines(lines, opts),
-    lines.length,
-    { ...opts, lang: "text" },
+    stats.count,
+    { ...opts, lang: "text", widestLine: stats.widest },
   );
 };
 
@@ -952,6 +1018,8 @@ export interface TabItem {
   readonly id: string;
   readonly label: string;
   readonly panel: ReadonlyArray<Child>;
+  /** Set this tab's label in mono (a command or file name). `tabs({ mono })` does it for every tab. */
+  readonly mono?: boolean;
 }
 
 /**
@@ -978,6 +1046,8 @@ export const tabs = (opts: {
    * cell; unselected ones are invisible), so switching tabs moves nothing below. Default false.
    */
   readonly equalHeight?: boolean;
+  /** Every label in mono (command names: `check`, `pcal`). Font only: the selection cue is unchanged. */
+  readonly mono?: boolean;
 }): UiElement => {
   if (!opts.items.some((item) => item.id === opts.selected)) {
     throw new Error(`[ui] tabs "${opts.id}": selected "${opts.selected}" is not one of its items`);
@@ -993,7 +1063,7 @@ export const tabs = (opts: {
         return el(
           "button",
           {
-            class: "ui-tab",
+            class: cx("ui-tab", (opts.mono === true || item.mono === true) && "ui-tab--mono"),
             type: "button",
             role: "tab",
             id: tabId(item),
@@ -1018,7 +1088,7 @@ export const tabs = (opts: {
           ...(item.id === opts.selected ? {} : { hidden: true }),
         },
         [
-          el(opts.headingLevel === undefined ? "p" : `h${opts.headingLevel}`, { class: "ui-tabpanel-title" }, [item.label]),
+          el(opts.headingLevel === undefined ? "p" : `h${opts.headingLevel}`, { class: cx("ui-tabpanel-title", (opts.mono === true || item.mono === true) && "ui-tabpanel-title--mono") }, [item.label]),
           ...item.panel,
         ],
       ),

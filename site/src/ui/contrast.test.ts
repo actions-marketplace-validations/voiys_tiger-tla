@@ -64,9 +64,13 @@ const PAIRS: ReadonlyArray<Pair> = [
   ["--ink", "--panel-2", 7, "text on a hovered or marked row"],
   ["--faint", "--panel-2", 4.5, "line numbers on a marked line"],
   ["--signal", "--panel-2", 4.5, "the violated flag on a violated line"],
-  // The ink block.
-  ["--on-ink", "--ink", 7, "text on the ink block"],
+  // The ink block (.cell--ink): inverted on paper, composed on panel-2 in dark.
+  ["--on-ink", "--ink", 7, "text on a solid button"],
   ["--on-ink", "--ink-hover", 4.5, "solid button text on hover"],
+  ["--on-block", "--block", 7, "text on the ink block"],
+  ["--block-btn-text", "--on-block", 7, "a solid button on the ink block"],
+  ["--block-btn-text", "--block-btn-hover", 4.5, "a solid button on the ink block, hovered"],
+  ["--on-block", "--block-line-hover", 4.5, "a line button on the ink block, hovered"],
   // Syntax: >= 4.5 on panel (DESIGN 2) and on panel-2 (marked lines).
   ...(["--syn-keyword", "--syn-string", "--syn-number", "--syn-comment", "--syn-operator", "--syn-name"] as const).flatMap(
     (syn): ReadonlyArray<Pair> => [
@@ -79,7 +83,7 @@ const PAIRS: ReadonlyArray<Pair> = [
   ["--rule", "--panel", 3, "rule on panel"],
   ["--focus", "--paper", 3, "focus ring"],
   ["--focus", "--panel", 3, "focus ring on panel"],
-  ["--on-ink", "--ink", 3, "focus ring on the ink block"],
+  ["--on-block", "--block", 3, "focus ring on the ink block"],
   ["--signal-fill", "--paper", 3, "violation lamp"],
   ["--signal-fill", "--panel", 3, "violation lamp on a plate"],
 ];
@@ -108,8 +112,17 @@ describe("contrast", () => {
     expect(LIGHT["--signal"]).toBe("#b3131f");
     expect(LIGHT["--signal-fill"]).toBe("#d92534");
     expect(DARK["--rule"]).toBe("#c9c5ba");
-    expect(DARK["--signal"]).toBe("#ff6b6b"); // lead: #ff7a80 read coral-pink on tags in dark
+    // Round 4: #ff6b6b read pink beside the red fill; #ff5c66 is 6.26:1 on paper, 5.78:1 on panel, 5.15:1 on panel-2.
+    expect(DARK["--signal"]).toBe("#ff5c66");
     expect(DARK["--signal-fill"]).toBe("#e5484d");
+  });
+
+  test("the ink block is never the brightest thing on a dark page", () => {
+    // Round 4 (Opus #4): inverted, the dark block was cream (#f3f0e9). Composed, it is darker than any text.
+    const block = luminance(resolve(DARK, "--block"));
+    expect(block).toBeLessThan(luminance(resolve(DARK, "--muted")));
+    expect(block).toBeGreaterThan(luminance(resolve(DARK, "--paper")));
+    expect(resolve(LIGHT, "--block")).toBe(resolve(LIGHT, "--ink"));
   });
 
   test("index.html's first-paint theme-color values are each theme's --paper", () => {

@@ -182,18 +182,33 @@ const onClick = (event: MouseEvent): void => {
 
 // --- scroll regions and tab rows --------------------------------------------------------------
 
-/** Names the edges where horizontally scrolled content is cut off (tokens.css fades them). */
-const syncEdges = (element: HTMLElement): void => {
-  const max = element.scrollWidth - element.clientWidth;
-  const edges = max <= 1 ? "" : [element.scrollLeft > 1 ? "start" : "", element.scrollLeft < max - 1 ? "end" : ""].filter((e) => e !== "").join(" ");
+const setEdges = (element: HTMLElement, name: "data-overflow" | "data-overflow-y", edges: string): void => {
   if (edges === "") {
-    if (element.hasAttribute("data-overflow")) element.removeAttribute("data-overflow");
-  } else if (element.getAttribute("data-overflow") !== edges) {
-    element.setAttribute("data-overflow", edges);
+    if (element.hasAttribute(name)) element.removeAttribute(name);
+  } else if (element.getAttribute(name) !== edges) {
+    element.setAttribute(name, edges);
   }
 };
 
+/**
+ * Names the edges where scrolled content is cut off (tokens.css fades them): `data-overflow`
+ * "start" / "end" sideways, `data-overflow-y` "top" / "bottom" up and down.
+ */
+const syncEdges = (element: HTMLElement): void => {
+  const maxX = element.scrollWidth - element.clientWidth;
+  setEdges(element, "data-overflow", maxX <= 1 ? "" : [element.scrollLeft > 1 ? "start" : "", element.scrollLeft < maxX - 1 ? "end" : ""].filter((e) => e !== "").join(" "));
+  const maxY = element.scrollHeight - element.clientHeight;
+  const scrollsY = maxY > 1 && getComputedStyle(element).overflowY !== "hidden";
+  setEdges(element, "data-overflow-y", !scrollsY ? "" : [element.scrollTop > 1 ? "top" : "", element.scrollTop < maxY - 1 ? "bottom" : ""].filter((e) => e !== "").join(" "));
+};
+
 const syncRegion = (region: HTMLElement): void => {
+  // `data-scroll-region="links"`: a region made of links (a sidebar) is reached through them; it
+  // gets no tab stop of its own, only the fade.
+  if (region.dataset.scrollRegion === "links") {
+    syncEdges(region);
+    return;
+  }
   const overflows = region.scrollWidth > region.clientWidth + 1 || region.scrollHeight > region.clientHeight + 1;
   if (overflows) {
     if (region.getAttribute("tabindex") !== "0") region.setAttribute("tabindex", "0");
@@ -207,7 +222,8 @@ const syncRegion = (region: HTMLElement): void => {
 function revealTab(tab: HTMLElement): void {
   const list = tab.closest<HTMLElement>('[role="tablist"]');
   if (list === null || list.scrollWidth <= list.clientWidth + 1) return;
-  const margin = 32;
+  // The margin is the fade's width (tokens.css --s4): a neighbour cut at the edge is always faded.
+  const margin = 24;
   const tabBox = tab.getBoundingClientRect();
   const left = tabBox.left - list.getBoundingClientRect().left - list.clientLeft + list.scrollLeft;
   const right = left + tabBox.width;

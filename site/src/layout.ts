@@ -86,7 +86,8 @@ export const FOOTER_COLUMNS: ReadonlyArray<FooterColumn> = [
     links: [
       { href: FACTS.repo.url, label: "GitHub", saysExternal: true },
       { href: FACTS.repo.releasesUrl, label: "Releases" },
-      { href: FACTS.repo.benchmarksUrl, label: "Benchmarks" },
+      // The site's benchmarks page (every number with its date and conditions), not a file in the repo.
+      { href: "/docs/explanation/benchmarks", label: "Benchmarks" },
       { href: FACTS.arena.url, label: "TLA⁺ Arena" },
       { href: FACTS.fuzztla.findingsUrl, label: "FuzzTLA findings" },
     ],
@@ -276,7 +277,7 @@ export const shellFooterTree = (): UiElement =>
         "nav",
         { class: "site-footer-nav", id: SHELL_IDS.footerNav, "aria-label": "Footer navigation" },
         FOOTER_COLUMNS.map((column) =>
-          el("div", { class: "site-footer-group" }, [
+          el("div", { class: `site-footer-group ${column.id.replace("footer-", "site-footer-group--")}` }, [
             el("p", { class: "ui-label", id: column.id }, [column.heading]),
             el(
               "ul",
@@ -292,6 +293,12 @@ export const shellFooterTree = (): UiElement =>
     el("div", { class: "site-footer-bar" }, [el("p", { class: "site-footer-line" }, [FOOTER_LINE])]),
   ]);
 
+const NOT_FOUND_LINKS: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
+  { href: "/", label: "Home" },
+  { href: "/learn", label: "Learn" },
+  { href: "/docs", label: "Docs" },
+];
+
 /** The 404 page: one ink cell filling the page (COPY.md "404"). */
 export const notFoundTree = (path: string): UiElement =>
   cell({ as: "section", labelledBy: "not-found-title", tone: "ink", class: "site-not-found" }, [
@@ -299,12 +306,13 @@ export const notFoundTree = (path: string): UiElement =>
       el("h1", { class: "ui-display", id: "not-found-title" }, ["404"]),
       // The path breaks only after a "/", never at a hyphen (inline code is otherwise unbroken).
       el("p", { class: "ui-lead" }, ["There is no page at ", el("code", { class: "ui-inline-code ui-inline-code--long" }, codePieces(path, "/")), "."]),
-      el("div", { class: "ui-actions" }, [
-        button({ label: "Home", variant: "solid", href: "/" }),
-        button({ label: "Learn", variant: "line", href: "/learn" }),
-        button({ label: "Docs", variant: "line", href: "/docs" }),
-        button({ label: "Playground", variant: "line", href: "/playground" }),
-      ]),
+      // Three links, no buttons (DESIGN.md "404"): the way home and the two places a stale link
+      // most likely pointed into. Playground is one step away in the header.
+      el(
+        "ul",
+        { class: "site-not-found-links" },
+        NOT_FOUND_LINKS.map((item) => el("li", {}, [link({ href: item.href, label: item.label })])),
+      ),
     ]),
   ]);
 

@@ -86,6 +86,12 @@
   --pass:       #1a7343;
   --focus:      var(--ink);
   --on-ink:     #fcfbf8;
+  /* The ink block (.cell--ink): inverted on paper; composed in dark (see the dark block). */
+  --block:            var(--ink);
+  --on-block:         var(--on-ink);
+  --block-btn-text:   var(--ink);
+  --block-btn-hover:  var(--panel);
+  --block-line-hover: var(--ink-hover);
   /* Syntax (>= 4.5:1 on --panel and on --panel-2). */
   --syn-keyword:  #1d4f9c;
   --syn-string:   #1a6b3f;
@@ -105,11 +111,18 @@
   --faint:      #94907f;
   --rule:       #c9c5ba;
   --rule-soft:  #3b3933;
-  --signal:     #ff6b6b;
+  --signal:     #ff5c66;
   --signal-fill:#e5484d;
   --pass:       #56c98a;
   --focus:      var(--ink);
   --on-ink:     #121110;
+  /* The ink block composed, not inverted: an inverted block (cream) was the brightest thing on a
+     dark page. A panel-2 ground framed by the grid's rules, ink text, the button pair as on paper. */
+  --block:            var(--panel-2);
+  --on-block:         var(--ink);
+  --block-btn-text:   var(--on-ink);
+  --block-btn-hover:  var(--ink-hover);
+  --block-line-hover: var(--panel);
   --syn-keyword:  #8ab4f8;
   --syn-string:   #7fd3a0;
   --syn-number:   #e5b072;
@@ -131,11 +144,16 @@
     --faint:      #94907f;
     --rule:       #c9c5ba;
     --rule-soft:  #3b3933;
-    --signal:     #ff6b6b;
+    --signal:     #ff5c66;
     --signal-fill:#e5484d;
     --pass:       #56c98a;
     --focus:      var(--ink);
     --on-ink:     #121110;
+    --block:            var(--panel-2);
+    --on-block:         var(--ink);
+    --block-btn-text:   var(--on-ink);
+    --block-btn-hover:  var(--ink-hover);
+    --block-line-hover: var(--panel);
     --syn-keyword:  #8ab4f8;
     --syn-string:   #7fd3a0;
     --syn-number:   #e5b072;
@@ -169,7 +187,8 @@
   --header-h: 64px;
   --cell-py: 64px;
   --target: 24px;          /* minimum target at desktop; 44px below 1024 */
-  --measure: 68ch;
+  /* 52ch: 63 to 70 characters a line in body prose (measured on /learn/05-deadlock; 68ch gave 86 to 94). */
+  --measure: 52ch;
 
   /* Bridge tokens: /editor.bundle.js (CodeMirror) and /visualizer.css read these names. */
   --bg: var(--paper);
@@ -380,9 +399,12 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   white-space: nowrap;
 }
 /* Longer code (code() past INLINE_CODE_WRAP_AT) breaks only between its pieces: after a space,
-   "/", "=" or ",". A piece too long to fit is plain text and may break anywhere: the last resort. */
-.ui-inline-code--long { white-space: normal; overflow-wrap: anywhere; }
+   "/", "=" or ",". The last resort, a piece longer than that (a 31-letter path segment): a box that
+   moves to its own line first and breaks inside only when wider than the line, where the line ends,
+   never preferring a hyphen. */
+.ui-inline-code--long { white-space: normal; }
 .ui-code-piece { white-space: nowrap; }
+.ui-code-piece--long { display: inline-block; max-width: 100%; white-space: normal; word-break: break-all; }
 
 /* "TLA" + a real <sup>+</sup>, sized and raised to sit like the ⁺ glyph, without opening the line. */
 .ui-tlaplus { white-space: nowrap; }
@@ -476,14 +498,17 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .cell--panel { background: var(--panel); }
 .cell--tight { padding-block: var(--s5); }
 .cell--flush { padding: 0; }
+/* The ink block: the page's heaviest mass. Inverted on paper; in dark a panel-2 ground with ink text
+   (the --block tokens), so it stays the heaviest without being the brightest. The grid's rules frame it. */
 .cell--ink {
-  background: var(--ink);
-  color: var(--on-ink);
-  --focus: var(--on-ink);
+  background: var(--block);
+  color: var(--on-block);
+  --focus: var(--on-block);
 }
-.cell--ink :is(.ui-lead, .ui-small, .ui-label, .ui-muted) { color: var(--on-ink); }
-.cell--ink a { color: var(--on-ink); text-decoration-color: var(--on-ink); }
-.cell--ink ::selection { background: var(--on-ink); color: var(--ink); }
+.cell--ink :is(.ui-lead, .ui-small, .ui-label, .ui-muted) { color: var(--on-block); }
+.cell--ink a { color: var(--on-block); text-decoration-color: var(--on-block); }
+.cell--ink :not(pre) > code { color: var(--on-block); }
+.cell--ink ::selection { background: var(--on-block); color: var(--block); }
 
 /* Paint order. The cells inside a .cell-row are grid items, and grid items paint after block
    borders, so a cell (or the footer) that follows a row would lose the 1px top rule it overlaps.
@@ -663,11 +688,11 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   cursor: not-allowed;
 }
 /* On the ink block the pair inverts. */
-.cell--ink .ui-btn--solid { background: var(--on-ink); border-color: var(--on-ink); color: var(--ink); }
-.cell--ink .ui-btn--solid:hover { background: var(--panel); border-color: var(--panel); }
-.cell--ink .ui-btn--line { border-color: var(--on-ink); color: var(--on-ink); }
-.cell--ink .ui-btn--line:hover { background: var(--ink-hover); }
-.cell--ink .ui-btn--text { color: var(--on-ink); text-decoration-color: var(--on-ink); }
+.cell--ink .ui-btn--solid { background: var(--on-block); border-color: var(--on-block); color: var(--block-btn-text); }
+.cell--ink .ui-btn--solid:hover { background: var(--block-btn-hover); border-color: var(--block-btn-hover); }
+.cell--ink .ui-btn--line { border-color: var(--on-block); color: var(--on-block); }
+.cell--ink .ui-btn--line:hover { background: var(--block-line-hover); }
+.cell--ink .ui-btn--text { color: var(--on-block); text-decoration-color: var(--on-block); }
 .ui-btn--text[aria-disabled="true"], .ui-btn--text:disabled { border-color: transparent; text-decoration-line: none; }
 
 /* --- links ---------------------------------------------------------------------------------- */
@@ -736,7 +761,7 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .ui-cmd > .ui-copy { align-self: stretch; min-height: 46px; }
 /* Lines break only between arguments; an argument wider than the row breaks inside, and one with
    a "/" (a URL, a path) only after a "/" (its pieces never break, see codePieces). */
-.ui-cmd-arg { display: inline-block; max-width: 100%; vertical-align: top; }
+.ui-cmd-arg { display: inline-block; max-width: 100%; vertical-align: top; word-break: break-all; }
 /* A piece is a box too: it never breaks while it fits the row; one wider than the row (a 26-character
    host at 320px) breaks inside rather than run under the copy button. */
 .ui-cmd-arg > .ui-code-piece { display: inline-block; max-width: 100%; vertical-align: top; white-space: pre-wrap; }
@@ -768,7 +793,10 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   overflow-wrap: anywhere;
 }
 .ui-term-prompt { color: var(--muted); user-select: none; }
-.ui-code-bar > .ui-copy { width: 32px; min-height: 31px; align-self: stretch; }
+/* 44px wide like the command row's, so every copy icon sits the same distance from its block's edge. */
+.ui-code-bar > .ui-copy { width: 44px; min-height: 31px; align-self: stretch; }
+/* No title (a tab above names the file): the bar keeps only the copy button, at its right end. */
+.ui-code-bar--untitled { justify-content: flex-end; padding-left: 0; }
 .ui-code-pre {
   /* Height lands on the 8px grid: lines * 20 + 32 rounded up to 8, minus the outer frame. */
   min-height: calc(round(up, var(--lines, 1) * 20px + 32px, 8px) - var(--code-frame));
@@ -785,6 +813,9 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .ui-code-line { display: block; padding-inline: var(--s3); }
 .ui-code-line[data-mark] { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--ink); }
 .ui-code-line[data-violated] { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--signal); }
+/* An excerpt's gap (codeBlock({ ranges })): the lines left out, one faint row, never selected. */
+.ui-code-gap { color: var(--faint); user-select: none; }
+.ui-code-gap-mark { color: var(--faint); }
 .ui-code-ln {
   display: inline-block;
   min-width: calc(max(2, var(--ln-digits, 2)) * 1ch);
@@ -842,6 +873,31 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   mask-image: linear-gradient(to right, transparent, #000 var(--s4), #000 calc(100% - var(--s4)), transparent);
 }
 :is([data-scroll-region], .ui-tablist)[data-overflow]:focus-visible { mask-image: none; }
+/* A tab row fades only its labels: the row's bottom rule (and the selected bar on it) stays whole.
+   Two mask layers: the fade over all but the last 1px, a solid strip over the last 1px. */
+.ui-tablist[data-overflow] {
+  mask-size: 100% calc(100% - 1px), 100% 1px;
+  mask-position: left top, left bottom;
+  mask-repeat: no-repeat;
+}
+.ui-tablist[data-overflow="end"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--s4)), transparent), linear-gradient(#000, #000);
+}
+.ui-tablist[data-overflow="start"] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--s4)), linear-gradient(#000, #000);
+}
+.ui-tablist[data-overflow="start end"] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--s4), #000 calc(100% - var(--s4)), transparent), linear-gradient(#000, #000);
+}
+.ui-tablist[data-overflow]:focus-visible { mask-image: none; }
+/* Vertical overflow (a sidebar taller than the screen): data-overflow-y="top", "bottom" or both. */
+[data-scroll-region][data-overflow-y="bottom"] { mask-image: linear-gradient(to bottom, #000 calc(100% - var(--s4)), transparent); }
+[data-scroll-region][data-overflow-y="top"] { mask-image: linear-gradient(to bottom, transparent, #000 var(--s4)); }
+[data-scroll-region][data-overflow-y="top bottom"] {
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--s4), #000 calc(100% - var(--s4)), transparent);
+}
+[data-scroll-region][data-overflow-y]:focus-visible,
+[data-scroll-region="links"][data-overflow-y]:focus-within { mask-image: none; }
 
 /* Syntax: muted hues on panel; operators and names stay ink. */
 .syn-keyword { color: var(--syn-keyword); }
@@ -858,8 +914,13 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .ui-table table {
   width: 100%;
   border-top: 1px solid var(--rule);
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--table-end, var(--rule));
   font-variant-numeric: tabular-nums;
+}
+/* A table (or bar table) that closes its cell ends on a soft rule: its own ink rule would run
+   parallel to the cell's closing rule, one padding apart. */
+:is(.cell > *, .cell > :last-child > *, .cell > :last-child > :last-child > *, .cell > :last-child > :last-child > :last-child > *):is(.ui-table, .ui-bars):last-child {
+  --table-end: var(--rule-soft);
 }
 .ui-table-caption {
   caption-side: top;
@@ -914,6 +975,9 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   }
   .ui-table[data-mobile="stack"] :is(table, tbody, tr) { display: block; }
   .ui-table[data-mobile="stack"] caption { display: block; }
+  /* The caption stays above the top rule (a block caption sits inside the table's border). */
+  .ui-table[data-mobile="stack"] table { border-block: 0; }
+  .ui-table[data-mobile="stack"] tbody { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--table-end, var(--rule)); }
   .ui-table[data-mobile="stack"] tr { padding-block: 12px; border-bottom: 1px solid var(--rule-soft); }
   .ui-table[data-mobile="stack"] tbody tr:last-child { border-bottom: 0; }
   /* A stacked cell is ordinary inline text under its label (the label is a block ::before). */
@@ -942,7 +1006,7 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 }
 
 /* --- bar table: a table that draws bars instead of numerals ----------------------------------- */
-.ui-bars table { width: 100%; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.ui-bars table { width: 100%; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--table-end, var(--rule)); }
 .ui-bars-head :is(th) {
   position: absolute;
   width: 1px;
@@ -972,6 +1036,13 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 @media (max-width: 639px) {
   .ui-bars :is(table, tbody, tr) { display: block; }
   .ui-bars caption { display: block; }
+  /* Reflowed, the caption is a block inside the table: the rules move to the body, so the caption
+     stays above the top rule as it does in the table layout. */
+  .ui-bars table { border-block: 0; }
+  .ui-bars tbody { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--table-end, var(--rule)); }
+  /* Thinner bars on a faint full-length track: the shortest still reads as a bar, not a square. */
+  .ui-bar { height: 6px; }
+  .ui-bars tbody td { background: linear-gradient(var(--rule-soft), var(--rule-soft)) left center / 100% 1px no-repeat; }
   .ui-bars tbody tr { padding-block: 12px; border-bottom: 1px solid var(--rule-soft); }
   .ui-bars tbody tr:last-child { border-bottom: 0; }
   .ui-bars tbody :is(th, td) { display: block; width: auto; padding: 0; border: 0; }
@@ -988,7 +1059,7 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   color: var(--muted);
 }
 .ui-points-lead { color: var(--ink); font-weight: 500; }
-.cell--ink .ui-points { color: var(--on-ink); }
+.cell--ink .ui-points { color: var(--on-block); }
 
 .ui-ruled {
   margin: 0;
@@ -1212,6 +1283,8 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   font-size: 16px;
   line-height: 24px;
 }
+/* A command or file name as a tab label: the font changes, the muted/ink selection cue does not. */
+.ui-tab--mono, .ui-tabpanel-title--mono { font-family: var(--mono); font-size: 14px; }
 .ui-tab:hover { color: var(--ink); background: var(--panel); }
 .ui-tab[aria-selected="true"] { color: var(--ink); }
 /* 1px inside the tab on top of the row's 1px rule: a 2px ink bar that the row's overflow never clips. */
@@ -1470,17 +1543,24 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   .site-footer-grid { grid-template-columns: minmax(0, 1fr); padding-block: var(--s5); }
   .site-footer-brand, .site-footer-nav { grid-column: 1 / -1; }
   .site-footer-brand .site-brand { min-height: 44px; align-items: center; margin-top: 0; }
-  .site-footer-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .site-footer-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .site-footer-list a { padding-block: 10px; }
 }
-@media (max-width: 359px) {
-  .site-footer-nav { grid-template-columns: minmax(0, 1fr); }
+/* A phone: two columns read downwards, Site then For agents on the left, Project on the right, so
+   the footer is as tall as the longer column (8 links), not three groups stacked (13). */
+@media (max-width: 639px) {
+  .site-footer-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--s4); }
+  .site-footer-group--site { grid-column: 1; grid-row: 1; }
+  .site-footer-group--agents { grid-column: 1; grid-row: 2; }
+  .site-footer-group--project { grid-column: 2; grid-row: 1 / span 2; }
 }
 
 /* --- 404: a full ink page -------------------------------------------------------------------- */
 .site-not-found { flex: 1 0 auto; min-height: 480px; align-content: center; }
 .site-not-found .ui-display { font-family: var(--mono); font-weight: 500; letter-spacing: 0; }
-.site-not-found code { font-size: 0.9em; color: var(--on-ink); overflow-wrap: anywhere; }
+.site-not-found code { font-size: 0.9em; color: var(--on-block); }
+.site-not-found-links { display: flex; flex-wrap: wrap; gap: 0 var(--s5); margin: 0; padding: 0; list-style: none; }
+.site-not-found-links a { display: inline-flex; align-items: center; min-height: 44px; font-size: 18px; line-height: 28px; }
 
 /* --- route loading and error panels -------------------------------------------------------- */
 .page-loading { color: var(--muted); }

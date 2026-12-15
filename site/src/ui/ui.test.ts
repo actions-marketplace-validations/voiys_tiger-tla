@@ -112,6 +112,7 @@ const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["commandRow PowerShell + URL", commandRow({ command: "irm https://tiger-tla.dev/install.ps1 | iex", prompt: "PS>" })],
   ["checkbox describedBy", checkbox({ id: "dt2", label: [code("--diff-trace")], checked: true, describedBy: ["dt2-hint", "dt2-error"] })],
   ["input hints", el("input", { class: "ui-input", type: "text", "aria-label": "Answer", autocapitalize: "off", autocorrect: "off", enterkeyhint: "go", spellcheck: "false" })],
+  ["codeBlock excerpt untitled", codeBlock({ title: "Oversell.tla", code: "a\nb\nc\nd", lang: "tla", numbered: true, showTitle: false, ranges: [[1, 1], [3, 4]], marks: [3] })],
   ["button disabled", button({ label: "Check", variant: "solid", disabled: true, describedBy: ["why"] })],
   ["table stack labels", table({ caption: "Exit codes", head: ["Code", "Name", "Meaning"], rows: [["12", [code("violation")], "An invariant failed."]], numeric: [0], mobile: "stack" })],
   ["shell header (worker)", shellHeaderTree({ route: { _tag: "DocsIndex" }, interactive: false })],
@@ -508,9 +509,18 @@ describe("shell trees", () => {
   test("the footer line and project links come from facts", () => {
     const html = toHtml(shellFooterTree());
     expect(html).toContain(`tiger-tla ${FACTS.version} · ${FACTS.license}`);
-    for (const url of [FACTS.repo.url, FACTS.repo.releasesUrl, FACTS.repo.benchmarksUrl, FACTS.arena.url, FACTS.fuzztla.findingsUrl]) {
+    for (const url of [FACTS.repo.url, FACTS.repo.releasesUrl, FACTS.arena.url, FACTS.fuzztla.findingsUrl]) {
       expect(html).toContain(`href="${url}"`);
     }
+    // Round 4: "Benchmarks" is the site's page, never the repository's file.
+    expect(html).toContain('<a class="ui-link" href="/docs/explanation/benchmarks">Benchmarks</a>');
+    expect(html).not.toContain(FACTS.repo.benchmarksUrl);
+  });
+
+  test("the 404 offers three links and no buttons", () => {
+    const html = toHtml(notFoundTree("/x"));
+    expect(html).not.toContain("ui-btn");
+    expect([...html.matchAll(/<li><a class="ui-link" href="([^"]+)">([^<]+)<\/a><\/li>/g)].map((m) => `${m[2]} ${m[1]}`)).toEqual(["Home /", "Learn /learn", "Docs /docs"]);
   });
 
   test("the active nav item carries aria-current, in the header and the drawer", () => {
@@ -703,9 +713,10 @@ describe("kit round 4", () => {
     const url = toHtml(code("https://tiger-tla.dev/docs/reference/cli/"));
     expect(url).toContain('<span class="ui-code-piece">https://</span><wbr><span class="ui-code-piece">tiger-tla.dev/</span><wbr>');
     expect(url.endsWith('<span class="ui-code-piece">cli/</span></code>')).toBe(true);
-    // The last resort: a piece longer than 30 characters is left as text (CSS may break it anywhere).
+    // The last resort: a piece longer than 30 characters is a box of its own (CSS breaks it only when
+    // it is wider than the line, and never prefers a hyphen).
     const long = code(`run ${"a-".repeat(20)}`);
-    expect(toHtml(long)).toContain(` ${"a-".repeat(20)}</code>`);
+    expect(toHtml(long)).toContain(` <span class="ui-code-piece ui-code-piece--long">${"a-".repeat(20)}</span></code>`);
   });
 
   test("a command row takes a PowerShell prompt; $ stays the default", () => {
@@ -741,6 +752,71 @@ describe("kit round 4", () => {
     expect(input(checkbox({ id: "a", label: "A", checked: false, describedBy: "" }))?.attrs["aria-describedby"]).toBeUndefined();
     expect(input(checkbox({ id: "a", label: "A", checked: false, describedBy: ["", "a-hint"] }))?.attrs["aria-describedby"]).toBe("a-hint");
     expect(() => checkbox({ id: "a", label: "A", checked: false, describedBy: ["a hint"] })).toThrow(/whitespace/);
+  });
+
+  test("codeBlock({ ranges }) shows an excerpt: real line numbers, a gap row, the whole file copied", () => {
+    const code = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n");
+    const block = codeBlock({ title: "Oversell.tla", code, lang: "text", numbered: true, ranges: [[2, 3], [10, 11]], marks: [10], violated: [{ line: 3 }] });
+    const rows = find(block, (n) => hasClass(n, "ui-code-line"));
+    expect(rows.map((r) => textOf(r).replace("\n", ""))).toEqual(["2line 2", "3line 3violated", "⋯", "10line 10", "11line 11"]);
+    expect(rows[2]?.attrs["aria-hidden"]).toBe("true");
+    expect(rows[3]?.attrs["data-mark"]).toBe("");
+    expect(rows[1]?.attrs["data-violated"]).toBe("");
+    const [pre] = find(block, (n) => n.tag === "pre");
+    expect(pre?.attrs.vars).toEqual({ "--lines": "5", "--ln-digits": "2" });
+    const [copy] = find(block, (n) => hasClass(n, "ui-copy"));
+    expect(copy?.attrs.on?.click).toEqual(["copy", code]);
+  });
+
+  test("ranges fail loudly: outside the file, out of order or touching, a mark outside them", () => {
+    const code = "a\nb\nc\nd\ne";
+    expect(() => codeBlock({ title: "t", code, lang: "text", ranges: [[4, 6]] })).toThrow(/not inside 1..5/);
+    expect(() => codeBlock({ title: "t", code, lang: "text", ranges: [[3, 4], [1, 2]] })).toThrow(/overlaps or touches/);
+    expect(() => codeBlock({ title: "t", code, lang: "text", ranges: [[1, 2], [3, 4]] })).toThrow(/merge them/);
+    expect(() => codeBlock({ title: "t", code, lang: "text", ranges: [[1, 2]], marks: [4] })).toThrow(/not inside the shown ranges/);
+    expect(() => codeBlock({ title: "t", code, lang: "text", ranges: [] })).toThrow(/empty/);
+  });
+
+  test("terminalBlock({ ranges }) starts where it is told; the copy button still copies the command", () => {
+    const output = ["Error: Invariant NoOversell is violated.", "x", "y", "State 5:", "/\\ sold = 2"].join("\n");
+    const block = terminalBlock({ command: "ttla Oversell.tla", output, ranges: [[1, 1], [4, 5]] });
+    const rows = find(block, (n) => hasClass(n, "ui-code-line"));
+    expect(rows.map((r) => textOf(r).replace("\n", ""))).toEqual(["Error: Invariant NoOversell is violated.", "⋯", "State 5:", "/\\ sold = 2"]);
+    expect(hasClass(rows[1] as UiElement, "ui-code-gap")).toBe(true);
+    const [copy] = find(block, (n) => hasClass(n, "ui-copy"));
+    expect(copy?.attrs.on?.click).toEqual(["copy", "ttla Oversell.tla"]);
+  });
+
+  test("codeBlock({ showTitle: false }) keeps only the copy button; the title still names region and button", () => {
+    const block = codeBlock({ title: "Oversell.tla", code: "a", lang: "text", showTitle: false });
+    const [bar] = find(block, (n) => hasClass(n, "ui-code-bar"));
+    expect(bar?.attrs.class).toBe("ui-code-bar ui-code-bar--untitled");
+    expect(find(block, (n) => hasClass(n, "ui-code-title"))).toEqual([]);
+    expect(find(block, (n) => hasClass(n, "ui-copy"))[0]?.attrs["aria-label"]).toBe("Copy Oversell.tla");
+    expect(find(block, (n) => n.tag === "pre")[0]?.attrs["aria-label"]).toBe("Oversell.tla");
+    // No title and no copy button: no bar at all.
+    expect(find(codeBlock({ title: "x", code: "a", lang: "text", showTitle: false, copy: false }), (n) => hasClass(n, "ui-code-bar"))).toEqual([]);
+  });
+
+  test("a button label sets TLA+ with the raised plus, in one span so the spaces stay", () => {
+    const b = button({ label: "See the results on the TLA⁺ Arena", variant: "line", href: "https://example.com/arena" });
+    expect(toHtml(b)).toBe('<a class="ui-btn ui-btn--line" href="https://example.com/arena"><span class="ui-btn-label">See the results on the <span class="ui-tlaplus">TLA<sup>+</sup></span> Arena</span></a>');
+    expect(textOf(button({ label: "Learn TLA+ in eight chapters", variant: "solid", href: "/learn" }))).toBe("Learn TLA+ in eight chapters");
+    expect(toHtml(button({ label: "Check", variant: "solid", on: ["check", ""] }))).toContain(">Check</button>");
+    expect(toHtml(button({ label: [code("ttla"), " docs"], variant: "line", href: "/docs" }))).toContain('<span class="ui-btn-label"><code class="ui-inline-code">ttla</code> docs</span>');
+  });
+
+  test("tabs({ mono }) sets the labels (and their no-JS titles) in mono, per strip or per item", () => {
+    const strip = tabs({ id: "sub", label: "Subcommand", selected: "check", mono: true, items: [{ id: "check", label: "check", panel: ["a"] }, { id: "pcal", label: "pcal", panel: ["b"] }] });
+    expect(find(strip, (n) => hasClass(n, "ui-tab")).every((t) => hasClass(t, "ui-tab--mono"))).toBe(true);
+    expect(find(strip, (n) => hasClass(n, "ui-tabpanel-title")).every((t) => hasClass(t, "ui-tabpanel-title--mono"))).toBe(true);
+    const mixed = tabs({ id: "f", label: "Files", selected: "a", items: [{ id: "a", label: "Spec.tla", panel: ["a"], mono: true }, { id: "b", label: "Notes", panel: ["b"] }] });
+    expect(find(mixed, (n) => hasClass(n, "ui-tab")).map((t) => hasClass(t, "ui-tab--mono"))).toEqual([true, false]);
+  });
+
+  test("the footer's link groups carry their name, for the phone layout (two columns read downwards)", () => {
+    const html = toHtml(shellFooterTree());
+    for (const name of ["site", "agents", "project"]) expect(html).toContain(`class="site-footer-group site-footer-group--${name}"`);
   });
 
   test("button({ disabled }) is off but reachable: aria-disabled, no action, never a link", () => {
