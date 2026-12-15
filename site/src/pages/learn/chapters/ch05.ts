@@ -190,7 +190,7 @@ export const CHAPTER_05: LearnChapterDef = {
       ],
       callout: {
         kind: "pitfall",
-        text: "Passing every rule does not mean the thing still works. Something that cannot move breaks no rule.",
+        text: "Passing every rule does not mean the thing still works. Here every rule still passes, and nobody can move.",
       },
     },
     {
@@ -215,7 +215,7 @@ export const CHAPTER_05: LearnChapterDef = {
       heading: "Agree on an order",
       paragraphs: [
         "The circle needs every engineer to wait for the next one round the table. Suppose everyone takes the lower-numbered of their two probes first. Engineers 0 and 2 both sit next to probe 0, so both reach for it first. One gets it. The other waits with empty hands.",
-        "With one engineer holding nothing, a probe is always free for somebody to pick up as their second. That engineer debugs, lets go of both, and the table keeps moving.",
+        "Now anyone holding one probe is waiting for a higher-numbered one. Follow the waiting from engineer to engineer and the numbers only go up, so it can never come back round to where it started. Somebody always gets a second probe, debugs, lets go of both, and the table keeps moving.",
       ],
       callout: {
         kind: "tip",

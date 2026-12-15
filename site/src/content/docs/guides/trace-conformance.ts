@@ -53,7 +53,7 @@ const article = defineDoc({
       body: md`
 A check that passes says the spec holds up. A spec is a short file that lists the steps and the rules, so the check says nothing about your code. To connect the two, log what the running system does and let ttla compare the log with the spec.
 
-Write one JSON object per line. Each line is the state after one step, where a state is one snapshot of every variable in the spec. The first line is the initial state. Put the variables in \`"state"\`. When you know which spec step ran, name it in \`"action"\`:
+Write one JSON object per line. The first line is the starting values. Every line after it is the state after one more step, where a state is one snapshot of every variable in the spec. Put the variables in \`"state"\`. When you know which spec step ran, name it in \`"action"\`:
 
 \`\`\`ndjson
 {"state": {"x": 0, "y": 0}}
@@ -62,7 +62,7 @@ Write one JSON object per line. Each line is the state after one step, where a s
 {"action": "IncX", "state": {"x": 2, "y": 1}}
 \`\`\`
 
-The examples on this page use this spec:
+Save this spec as \`Counter.tla\`. The commands on this page run against it:
 
 \`\`\`tla
 ---- MODULE Counter ----
