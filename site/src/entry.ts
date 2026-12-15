@@ -16,6 +16,7 @@ import "./pages/docs/docs.css";
 import "./components/BilingualSpec.css";
 import "./pages/learn/toys/toys.css";
 import "./pages/learn/learn.css";
+import "./pages/learn/lesson/lesson.css";
 import "./pages/playground/playground.css";
 import "./pages/downloads/downloads.css";
 

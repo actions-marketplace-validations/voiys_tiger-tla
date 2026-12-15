@@ -18,16 +18,19 @@ import "../src/figures/static.ts";
 import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, type SiteRoute } from "../src/contracts.ts";
 import { parsePresetCatalog } from "../src/content/agent/presets.ts";
 import { DOCS_CATALOG } from "../src/content/docs/index.ts";
-import { edgeShellTree, notFoundTree } from "../src/layout.ts";
+import { notFoundTree } from "../src/layout.ts";
 import { docsArticleTree, docsIndexTree } from "../src/pages/docs/tree.ts";
-import { downloadsTree } from "../src/pages/downloads/tree.ts";
+import { downloadsContent } from "../src/pages/downloads/content.ts";
+import { NEUTRAL_INSTALL_TAB, installTabsTree } from "../src/pages/downloads/installTabs.ts";
+import { renderAppHtml } from "../src/server/render.ts";
+import { treeKit } from "../src/ui/components.ts";
 import { landingTree } from "../src/pages/landing/tree.ts";
 import { LEARN_CHAPTERS } from "../src/pages/learn/chapters/index.ts";
 import { learnChapterTree, learnIndexTree } from "../src/pages/learn/tree.ts";
 import { START_EXAMPLES } from "../src/pages/playground/examples.ts";
 import { INITIAL_SHARE_ELEMENT_ID } from "../src/pages/playground/source.ts";
 import { nameFromTitle, playgroundTree } from "../src/pages/playground/tree.ts";
-import { textOf, toHtml, walk, type UiElement, type UiNode } from "../src/ui/tree.ts";
+import { toHtml, walk, type UiElement, type UiNode } from "../src/ui/tree.ts";
 
 const BASE = process.env.V01_BASE_URL ?? "";
 const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
@@ -97,11 +100,12 @@ const jsonLdBlocks = (html: string): Array<unknown> =>
   [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1] ?? "") as unknown);
 
 /** Text inside `<div id="root">` up to the first script tag after it. */
+/** The served page body: the App's markup in `<div id="app">`, up to its state script. */
 const rootFallback = (html: string): string => {
-  const start = html.indexOf('<div id="root">');
+  const start = html.indexOf('<div id="app">');
   if (start === -1) return "";
   const rest = html.slice(start);
-  const end = rest.search(/<script\b/);
+  const end = rest.indexOf('<script type="application/json" id="app-state">');
   return end === -1 ? rest : rest.slice(0, end);
 };
 
@@ -417,19 +421,26 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
 
   describe("every route serves its page's own tree (one renderer)", () => {
     /** The `<div id="root">` content of a served page. */
+    /** The App's markup the Worker served (inside `<div id="app">`, before its state script). */
     const rootOf = (html: string): string => {
-      const start = html.indexOf('<div id="root">');
-      const end = html.lastIndexOf("</div>", html.indexOf("</body>"));
-      if (start === -1 || end === -1) throw new Error("served HTML has no <div id=\"root\">");
-      return html.slice(start + '<div id="root">'.length, end);
+      const start = html.indexOf('<div id="app">');
+      const end = html.indexOf('</div><script type="application/json" id="app-state">');
+      if (start === -1 || end === -1) throw new Error("served HTML has no <div id=\"app\"> followed by its state");
+      return html.slice(start + '<div id="app">'.length, end);
     };
+    /** What a legacy page's host holds: the page's tree as the Worker renders it (STAGE 1). */
+    const legacyOf = (root: string): string | null => {
+      const match = /<tiger-legacy data-page="[a-z]+">([\s\S]*)<\/tiger-legacy>/.exec(root);
+      return match === null ? null : (match[1] ?? "");
+    };
+    /** The page's h1 as markup: a heading can hold marks (the TLA+ mark on /learn), so its text alone is not in the HTML. */
     const h1Of = (tree: UiNode): string => {
-      let found = "";
+      let found: UiElement | null = null;
       walk(tree, (node) => {
-        if (found === "" && node.kind === "el" && node.tag === "h1") found = textOf(node);
+        if (found === null && node.kind === "el" && node.tag === "h1") found = node;
       });
-      if (found === "") throw new Error("the page's tree has no h1");
-      return found;
+      if (found === null) throw new Error("the page's tree has no h1");
+      return toHtml(found);
     };
     const encode = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -459,14 +470,14 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       })),
       // An unknown preset is the default example, with a 200 (as the client does).
       { path: "/playground?preset=no-such-example", route: { _tag: "Playground", presetId: "no-such-example" }, status: 200, tree: () => playgroundTree(START_EXAMPLES[0]!) },
-      { path: "/downloads", route: { _tag: "Downloads" }, status: 200, tree: () => downloadsTree({ target: "edge" }) },
+      { path: "/downloads", route: { _tag: "Downloads" }, status: 200, tree: () => downloadsContent(treeKit, { installTabs: installTabsTree({ selected: NEUTRAL_INSTALL_TAB }) }) },
       // Real 404s: an unknown path, docs slug, chapter and share all serve the shell's own 404 page.
       ...["/nonexistent-page", "/docs/reference/missing", "/learn/99-nope", "/p/nonexistent1"].map(
         (path): Case => ({ path, route: { _tag: "NotFound", path }, status: 404, tree: () => notFoundTree(path) }),
       ),
     ];
 
-    test("served HTML = toHtml(edgeShellTree(route, [the page's tree])), with the page's h1 and the right status", async () => {
+    test("served HTML is the App's render: a hosted page holds its tree, a ported page is the App's own; h1 and status right", async () => {
       const cases = pages();
       expect(cases.length).toBeGreaterThan(30);
       for (const page of cases) {
@@ -474,14 +485,21 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
         const html = await res.text();
         const tree = page.tree();
         expect({ path: page.path, status: res.status }).toEqual({ path: page.path, status: page.status });
-        expect({ path: page.path, h1: html.includes(encode(h1Of(tree))) }).toEqual({ path: page.path, h1: true });
+        expect({ path: page.path, h1: html.includes(h1Of(tree)) }).toEqual({ path: page.path, h1: true });
         // Bun 1.4.4 returns `String.raw` text with non-ASCII written as `\u00D7` (Node and workerd keep "×"), and
         // the docs' `md` tag (src/content/docs/support.ts) reads raw strings: so a tree rendered here under Bun
         // spells those characters as escapes. Read both sides with the escapes decoded.
         const decodeRaw = (text: string): string => text.replace(/\\u([0-9A-F]{4})/g, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-        const expected = decodeRaw(toHtml(edgeShellTree(page.route, [tree])));
-        const served = decodeRaw(rootOf(html));
-        expect({ path: page.path, parity: served === expected }).toEqual({ path: page.path, parity: true });
+        const root = rootOf(html);
+        const hosted = legacyOf(root);
+        if (hosted !== null) {
+          // A page that is still Foldkit's: its host holds the page's tree, exactly.
+          expect({ path: page.path, parity: decodeRaw(hosted) === decodeRaw(toHtml(tree)) }).toEqual({ path: page.path, parity: true });
+        } else {
+          // A ported page (and the 404): the served markup is the App rendered for the route's canonical path.
+          const own = await renderAppHtml(page.status === 404 ? page.path : new URL(page.path, BASE).pathname + new URL(page.path, BASE).search);
+          expect({ path: page.path, parity: decodeRaw(root) === decodeRaw(rootOf(own)) }).toEqual({ path: page.path, parity: true });
+        }
       }
     });
 
@@ -497,10 +515,12 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       expect(nameFromTitle(titleOf(html) ?? "", preset.id)).toBe(preset.name);
     });
 
-    test("a share is served in the playground's static page; its spec and config are code blocks", async () => {
+    test("a share is served as the playground page; its spec and config are the editor's static file views", async () => {
       const html = await (await get(new URL(share.url).pathname)).text();
       const root = rootOf(html);
-      expect(root).toContain('<div class="pg pg--static">');
+      expect(root).toContain('<div class="pg" data-result="loading">');
+      expect(root).toContain('<div class="pg-static-file" data-file="tla">');
+      expect(root).toContain('<div class="pg-static-file" data-file="cfg">');
       expect(root).toContain(encode("V-01 live share"));
       expect(root).toContain("V01Share.tla");
       expect(root).toContain("V01Share.cfg");
@@ -525,7 +545,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
         ["lesson.css", ".ls-root"],
         ["toys.css", ".toy-stage"],
         ["BilingualSpec.css", ".bspec"],
-        ["playground.css", ".pg-head"],
+        ["playground.css", ".pg-toolbar"],
         ["downloads.css", ".dl-install"],
       ] as const) {
         expect({ file, rule, present: css.includes(rule) }).toEqual({ file, rule, present: true });
