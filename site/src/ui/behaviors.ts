@@ -238,6 +238,11 @@ const onScroll = (event: Event): void => {
 
 /** Installs the delegated behaviours on `doc`. Returns an uninstall function. Call once. */
 export const installBehaviors = (doc: Document = document): (() => void) => {
+  // The header shows the search shortcut for this platform from :root[data-keys] (tokens.css), the
+  // same in the served header and the app's. index.html's first-paint script sets it; this covers a
+  // document without that line, so the hint is never wrong after the app starts.
+  const root = doc.documentElement;
+  if (root.dataset.keys === undefined) root.dataset.keys = isApplePlatform() ? "apple" : "other";
   doc.addEventListener("click", onClick);
   doc.addEventListener("keydown", onTabKey);
   // Element scrolls do not bubble; a capturing listener on the document sees them all.

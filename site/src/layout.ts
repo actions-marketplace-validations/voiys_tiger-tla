@@ -4,7 +4,7 @@
  * renders them through `toFoldkit` and the Worker's no-JS HTML through
  * `toHtml`: one markup, two renderers.
  *
- *   shellHeaderTree({ route, interactive: false })          // Worker: no search, no theme, "Menu" jumps to the footer
+ *   shellHeaderTree({ route, interactive: false })          // Worker: the same controls, inert until the app mounts
  *   shellHeaderTree({ route, interactive: true, theme, keyHint, drawerOpen })  // client
  *   shellFooterTree()   notFoundTree(path)   shellDrawerTree({ route, theme })
  *
@@ -127,7 +127,18 @@ const brandLink = (): UiElement => el("a", { class: "site-brand", href: "/" }, [
 const navLink = (item: NavItem, route: SiteRoute, className: string): UiElement =>
   el("a", { class: className, href: item.href, ...(item.isActive(route) ? { "aria-current": "page" } : {}) }, [item.label]);
 
-const themeToggleIcon = (theme: ThemeMode): UiElement =>
+/**
+ * A control the served page shows in its final place before the app mounts: inert (no focus, no
+ * clicks, out of the accessibility tree) and dropped only where scripting is off (tokens.css
+ * section 9). The app's header renders the live control in the same box.
+ */
+const UNTIL_MOUNT = { inert: true, "data-requires-js": "" } as const;
+
+/**
+ * Both icons: tokens.css shows the moon on a light page and the sun on a dark one (`:root[data-theme]`
+ * is set before first paint), so the served toggle is right before the app knows the theme.
+ */
+const themeToggleIcon = (theme: ThemeMode, interactive: boolean): UiElement =>
   el(
     "button",
     {
@@ -137,17 +148,30 @@ const themeToggleIcon = (theme: ThemeMode): UiElement =>
       "aria-label": "Dark theme",
       "aria-pressed": theme === "dark" ? "true" : "false",
       title: "Dark theme",
-      on: { click: [SHELL_ACTIONS.theme, ""] },
+      ...(interactive ? { on: { click: [SHELL_ACTIONS.theme, ""] } } : UNTIL_MOUNT),
     },
-    [icon(theme === "dark" ? "sun" : "moon")],
+    [icon("moon"), icon("sun")],
   );
+
+/**
+ * The search shortcut both ways; tokens.css shows the one for this platform (`:root[data-keys]`).
+ * The served header cannot know the platform, so both trees carry both and are the same box.
+ */
+const searchKeys = (): UiElement =>
+  el("kbd", { class: "ui-kbd site-search-keys", "aria-hidden": "true" }, [
+    el("span", { class: "site-key site-key--apple" }, ["⌘K"]),
+    el("span", { class: "site-key site-key--other" }, ["Ctrl K"]),
+  ]);
 
 const githubLink = (className: string): UiElement =>
   el("a", { class: className, href: FACTS.repo.url, rel: "noopener" }, ["GitHub", icon("external", "ui-ext")]);
 
 export interface ShellHeaderOptions {
   readonly route: SiteRoute;
-  /** Client: search, theme toggle and the menu button (with actions). Worker: none of them. */
+  /**
+   * Client: search, theme toggle and the menu button, live. Worker: the same three in the same
+   * places, inert until the app mounts, plus a "Menu" link to the footer shown only without scripting.
+   */
   readonly interactive: boolean;
   /** Required when interactive. */
   readonly theme?: ThemeMode;
@@ -176,37 +200,36 @@ export const shellHeaderTree = (opts: ShellHeaderOptions): UiElement => {
       ),
     ]),
     el("div", { class: "site-tools" }, [
-      opts.interactive
-        ? el(
-            "button",
-            {
-              class: "site-search",
-              type: "button",
-              "aria-haspopup": "dialog",
-              "aria-keyshortcuts": opts.keyHint === "⌘K" ? "Meta+K" : "Control+K",
-              on: { click: [SHELL_ACTIONS.search, ""] },
-            },
-            [icon("search"), "Search", el("kbd", { class: "ui-kbd", "aria-hidden": "true" }, [opts.keyHint ?? ""])],
-          )
-        : null,
-      opts.interactive ? themeToggleIcon(theme) : null,
+      el(
+        "button",
+        {
+          class: "site-search",
+          type: "button",
+          "aria-haspopup": "dialog",
+          ...(opts.interactive
+            ? { "aria-keyshortcuts": opts.keyHint === "⌘K" ? "Meta+K" : "Control+K", on: { click: [SHELL_ACTIONS.search, ""] } }
+            : UNTIL_MOUNT),
+        },
+        [icon("search"), "Search", searchKeys()],
+      ),
+      themeToggleIcon(theme, opts.interactive),
       githubLink("site-github"),
     ]),
-    opts.interactive
-      ? el(
-          "button",
-          {
-            class: "site-menu-btn",
-            id: SHELL_IDS.menuButton,
-            type: "button",
-            "aria-haspopup": "dialog",
-            "aria-controls": SHELL_IDS.drawer,
-            "aria-expanded": opts.drawerOpen === true ? "true" : "false",
-            on: { click: [SHELL_ACTIONS.openMenu, ""] },
-          },
-          ["Menu"],
-        )
-      : el("a", { class: "site-menu-link", href: `#${SHELL_IDS.footerNav}` }, ["Menu"]),
+    el(
+      "button",
+      {
+        class: "site-menu-btn",
+        id: SHELL_IDS.menuButton,
+        type: "button",
+        "aria-haspopup": "dialog",
+        "aria-controls": SHELL_IDS.drawer,
+        "aria-expanded": opts.drawerOpen === true ? "true" : "false",
+        ...(opts.interactive ? { on: { click: [SHELL_ACTIONS.openMenu, ""] } } : UNTIL_MOUNT),
+      },
+      ["Menu"],
+    ),
+    // Without scripting the drawer cannot open: "Menu" jumps to the footer's links instead.
+    opts.interactive ? null : el("a", { class: "site-menu-link", href: `#${SHELL_IDS.footerNav}` }, ["Menu"]),
   ]);
 };
 

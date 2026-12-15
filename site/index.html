@@ -20,6 +20,9 @@
         const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
         const theme = saved === "light" || saved === "dark" ? saved : system;
         root.dataset.theme = theme;
+        // The search shortcut for this platform (tokens.css :root[data-keys]), so the first frame shows the right one.
+        const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+        root.dataset.keys = /mac|iphone|ipad|ipod/i.test(platform) ? "apple" : "other";
         const metas = document.querySelectorAll('meta[name="theme-color"]');
         for (const meta of metas) {
           const media = meta.getAttribute("media") || "";

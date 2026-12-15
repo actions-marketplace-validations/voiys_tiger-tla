@@ -111,6 +111,7 @@ const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["code long (pieces + wbr)", el("p", {}, [code("ttla check --config=Oversell.cfg examples/Oversell.tla")])],
   ["commandRow PowerShell + URL", commandRow({ command: "irm https://tiger-tla.dev/install.ps1 | iex", prompt: "PS>" })],
   ["checkbox describedBy", checkbox({ id: "dt2", label: [code("--diff-trace")], checked: true, describedBy: ["dt2-hint", "dt2-error"] })],
+  ["input hints", el("input", { class: "ui-input", type: "text", "aria-label": "Answer", autocapitalize: "off", autocorrect: "off", enterkeyhint: "go", spellcheck: "false" })],
   ["button disabled", button({ label: "Check", variant: "solid", disabled: true, describedBy: ["why"] })],
   ["table stack labels", table({ caption: "Exit codes", head: ["Code", "Name", "Meaning"], rows: [["12", [code("violation")], "An invariant failed."]], numeric: [0], mobile: "stack" })],
   ["shell header (worker)", shellHeaderTree({ route: { _tag: "DocsIndex" }, interactive: false })],
@@ -137,6 +138,7 @@ const PROP_TO_ATTR: Readonly<Record<string, string>> = {
   open: "open", dateTime: "datetime", colSpan: "colspan", target: "target", rel: "rel", name: "name", value: "value",
   placeholder: "placeholder", checked: "checked", selected: "selected", disabled: "disabled", required: "required",
   readOnly: "readonly", min: "min", max: "max", step: "step", autocomplete: "autocomplete", spellcheck: "spellcheck",
+  inert: "inert", autocapitalize: "autocapitalize",
 };
 
 interface VNodeLike {
@@ -520,10 +522,39 @@ describe("shell trees", () => {
     expect(drawer).toContain('aria-pressed="true"');
   });
 
-  test("the Worker header has no controls that need scripting", () => {
-    const html = toHtml(shellHeaderTree({ route, interactive: false }));
-    expect(html).not.toContain("<button");
+  test("the Worker header has the app's controls in place, inert, and a Menu link for no scripting", () => {
+    const worker = shellHeaderTree({ route, interactive: false });
+    const html = toHtml(worker);
     expect(html).toContain('href="#site-footer-nav"');
+    const buttons: Array<UiElement> = [];
+    walk(worker, (n) => {
+      if (n.kind === "el" && n.tag === "button") buttons.push(n);
+    });
+    expect(buttons.map((b) => b.attrs.class)).toEqual(["site-search", "site-icon-btn theme-toggle", "site-menu-btn"]);
+    for (const b of buttons) {
+      expect(b.attrs.inert).toBe(true);
+      expect(b.attrs["data-requires-js"]).toBe("");
+      expect(b.attrs.on).toBeUndefined();
+    }
+    expect(html).toContain('<button class="site-search" type="button" inert aria-haspopup="dialog" data-requires-js="">');
+  });
+
+  test("the Worker header and the app's header are the same boxes: same elements, same classes, same text", () => {
+    // Everything but attributes that draw nothing (inert, actions, aria state), and the no-scripting Menu link.
+    const shape = (node: UiNode): unknown =>
+      node.kind === "text"
+        ? node.text
+        : node.attrs.class === "site-menu-link"
+          ? null
+          : [node.tag, node.attrs.class ?? "", node.children.map(shape).filter((c) => c !== null)];
+    for (const r of [{ _tag: "Home" }, { _tag: "DocsIndex" }, { _tag: "Playground" }] as const) {
+      const worker = shellHeaderTree({ route: r, interactive: false });
+      for (const keyHint of ["⌘K", "Ctrl K"]) {
+        for (const theme of ["light", "dark"] as const) {
+          expect(shape(shellHeaderTree({ route: r, interactive: true, theme, keyHint, drawerOpen: false }))).toEqual(shape(worker));
+        }
+      }
+    }
   });
 
   test("the Worker page has one main#page-host, one header, one footer, and the skip link first", () => {

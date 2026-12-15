@@ -83,6 +83,14 @@ export interface Attrs {
   readonly autocomplete?: string;
   readonly spellcheck?: "true" | "false";
   readonly inputmode?: "text" | "search" | "numeric" | "decimal" | "email" | "url";
+  readonly autocapitalize?: "off" | "none" | "on" | "sentences" | "words" | "characters";
+  readonly autocorrect?: "on" | "off";
+  readonly enterkeyhint?: "enter" | "done" | "go" | "next" | "previous" | "search" | "send";
+  /**
+   * Present but not usable yet: no focus, no clicks, out of the accessibility tree, drawn as is.
+   * For a control the served page shows in its final place before the app mounts.
+   */
+  readonly inert?: boolean;
   readonly [aria: `aria-${string}`]: string | undefined;
   readonly [data: `data-${string}`]: string | undefined;
   /** Keyed element (Foldkit `h.keyed`). Never rendered as an attribute. */
@@ -127,11 +135,12 @@ export interface Attrs {
 export const PLAIN_ATTRIBUTES = [
   "class", "id", "href", "role", "tabindex", "type", "scope", "colspan", "lang", "for", "rel", "target", "title",
   "hidden", "open", "datetime", "download", "name", "value", "placeholder", "checked", "selected", "disabled", "required",
-  "readonly", "min", "max", "step", "autocomplete", "spellcheck", "inputmode",
+  "readonly", "min", "max", "step", "autocomplete", "spellcheck", "inputmode", "autocapitalize", "autocorrect", "enterkeyhint",
+  "inert",
 ] as const;
 
 /** Boolean attributes: present (no value) when true, absent otherwise. */
-export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set(["hidden", "open", "checked", "selected", "disabled", "required", "readonly"]);
+export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set(["hidden", "open", "checked", "selected", "disabled", "required", "readonly", "inert"]);
 
 export const SVG_ATTRIBUTES = [
   "xmlns", "viewBox", "d", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "width", "height", "points", "fill",

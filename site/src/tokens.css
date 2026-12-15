@@ -1302,6 +1302,14 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 }
 .site-search:hover { background: var(--panel); }
 .site-search .ui-kbd { margin-left: var(--s2); }
+/* The shortcut for this platform (both are in the markup; :root[data-keys] is set before first paint). */
+.site-key--apple { display: none; }
+:root[data-keys="apple"] .site-key--apple { display: inline; }
+:root[data-keys="apple"] .site-key--other { display: none; }
+/* The theme toggle shows the theme it switches to: a moon on a light page, a sun on a dark one. */
+.theme-toggle .ui-icon--sun { display: none; }
+:root[data-theme="dark"] .theme-toggle .ui-icon--sun { display: block; }
+:root[data-theme="dark"] .theme-toggle .ui-icon--moon { display: none; }
 .site-icon-btn {
   display: inline-grid;
   place-items: center;
@@ -1539,8 +1547,9 @@ html[data-navigating="true"] .site-main { cursor: progress; }
   .ui-tabs[data-tabs="static"] .ui-tabpanel + .ui-tabpanel { margin-top: var(--s5); }
   .ui-tabs--equal[data-tabs="static"] > .ui-tabpanel { grid-row: auto; visibility: visible; }
 }
+/* The served header's "Menu" link to the footer: only where scripting is off (the drawer needs it). */
 .site-menu-link { display: none; }
-@media (max-width: 1023px) {
+@media (scripting: none) and (max-width: 1023px) {
   .site-menu-link {
     display: inline-flex;
     align-items: center;

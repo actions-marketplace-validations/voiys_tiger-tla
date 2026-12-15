@@ -68,6 +68,10 @@ const plainAttributes = <Message>(h: HtmlBuilder<Message>, node: UiElement, out:
   if (a.autocomplete !== undefined) out.push(h.Autocomplete(a.autocomplete));
   if (a.spellcheck !== undefined) out.push(h.Spellcheck(a.spellcheck === "true"));
   if (a.inputmode !== undefined) out.push(h.Attribute("inputmode", a.inputmode));
+  if (a.autocapitalize !== undefined) out.push(h.Autocapitalize(a.autocapitalize));
+  if (a.autocorrect !== undefined) out.push(h.Autocorrect(a.autocorrect));
+  if (a.enterkeyhint !== undefined) out.push(h.EnterKeyHint(a.enterkeyhint));
+  if (a.inert === true) out.push(h.Inert(true));
 };
 
 /** On SVG, Foldkit wants raw attributes for everything but class (foreign elements have no HTML properties). */
@@ -79,7 +83,7 @@ const SVG_RAW = [
 const SVG_FORBIDDEN = [
   "href", "tabindex", "type", "scope", "colspan", "lang", "for", "rel", "target", "title", "hidden", "open", "datetime",
   "download", "name", "value", "placeholder", "checked", "selected", "disabled", "required", "readonly", "min", "max", "step",
-  "autocomplete", "spellcheck", "inputmode",
+  "autocomplete", "spellcheck", "inputmode", "autocapitalize", "autocorrect", "enterkeyhint", "inert",
 ] as const;
 
 const svgAttributes = <Message>(h: HtmlBuilder<Message>, node: UiElement, out: Array<Attribute<Message>>): void => {
