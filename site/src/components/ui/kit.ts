@@ -23,8 +23,12 @@ import { VOID_TAGS, el as treeEl, resolveAttributes, type Attrs, type Tag } from
 import { CopyButton } from "./CopyButton.ts";
 import { TrackOverflow } from "./TrackOverflow.ts";
 
-/** What the Effect UI kit builds and takes: Effect UI view input. */
-export type Node = View.Input<any, never>;
+/** What the Effect UI kit builds for a component whose Messages are `M`: an element a view can return as it is. */
+export type Node<M = any> = View.Content<M, never>;
+/** What its elements take as children: any Effect UI view input (text, nothing, lists). */
+export type Child<M = any> = View.Input<M, never>;
+/** The kit a view of a component with Messages `M` gets from `kitFor(h)`. */
+export type SiteKit<M = any> = Kit<Node<M>, Child<M>>;
 
 interface Builder {
   attrs(attributes: Readonly<Record<string, string | undefined>>): Builder;
@@ -33,11 +37,11 @@ interface Builder {
   children(...inputs: ReadonlyArray<unknown>): Builder;
 }
 
-const flatten = (children: ReadonlyArray<Kid<Node>>, out: Array<Node>): Array<Node> => {
+const flatten = (children: ReadonlyArray<Kid<Child>>, out: Array<Child>): Array<Child> => {
   for (const child of children) {
     if (child === null || child === undefined || child === false || child === "") continue;
-    if (Array.isArray(child)) flatten(child as ReadonlyArray<Kid<Node>>, out);
-    else out.push(child as Node);
+    if (Array.isArray(child)) flatten(child as ReadonlyArray<Kid<Child>>, out);
+    else out.push(child as Child);
   }
   return out;
 };
@@ -52,13 +56,13 @@ const attributesOf = (tag: Tag, attrs: Attrs): Record<string, string> => {
   return out;
 };
 
-const textOfKids = (children: ReadonlyArray<Kid<Node>>): string =>
+const textOfKids = (children: ReadonlyArray<Kid<Child>>): string =>
   flatten(children, [])
     .map((child) => (typeof child === "string" ? child : View.textOf(View.toNode(child as View.Content<any, any>))))
     .join("");
 
 /** The kit over `h`. Cheap: call it at the top of a view. */
-export const kitFor = <M>(h: Html.H<M>): Kit<Node, Node> => {
+export const kitFor = <M>(h: Html.H<M>): Kit<Node<M>, Child<M>> => {
   // A copy button is a child component keyed by its label; one view may show the same command twice
   // (two tabs end with the same next step), so repeats are numbered in render order.
   const copies = new Map<string, number>();
@@ -67,7 +71,7 @@ export const kitFor = <M>(h: Html.H<M>): Kit<Node, Node> => {
     copies.set(label, seen);
     return seen === 1 ? label : `${label}#${seen}`;
   };
-  return makeKit<Node, Node>({
+  return makeKit<Node<M>, Child<M>>({
     el: (tag, attrs = {}, children = []) => {
       // Fenced cast: the tag is chosen at runtime, so Effect UI's per-tag attribute typing cannot follow it.
       const builders = h as unknown as Record<string, Builder | undefined>;
@@ -77,8 +81,8 @@ export const kitFor = <M>(h: Html.H<M>): Kit<Node, Node> => {
       if (attrs.key !== undefined) builder = builder.key(attrs.key);
       if (attrs["data-scroll-region"] !== undefined) builder = builder.onMount(TrackOverflow({ region: true }));
       else if (attrs.role === "tablist") builder = builder.onMount(TrackOverflow({ region: false }));
-      if (VOID_TAGS.has(tag)) return builder as unknown as Node;
-      return builder.children(...flatten(children, [])) as unknown as Node;
+      if (VOID_TAGS.has(tag)) return builder as unknown as Node<M>;
+      return builder.children(...flatten(children, [])) as unknown as Node<M>;
     },
     textOf: textOfKids,
     classOf: (node) => {
@@ -89,6 +93,6 @@ export const kitFor = <M>(h: Html.H<M>): Kit<Node, Node> => {
       CopyButton(h, {
         key: copyKey(opts.label),
         props: { text: opts.text, label: opts.label, ...(opts.class === undefined ? {} : { className: opts.class }) },
-      }) as unknown as Node,
+      }) as unknown as Node<M>,
   });
 };

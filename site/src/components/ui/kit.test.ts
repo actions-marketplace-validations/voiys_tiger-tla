@@ -8,9 +8,9 @@ import { describe, expect, test } from "bun:test";
 import { markupOf, renderView } from "../../../test/support/render.ts";
 import * as tree from "../../ui/components.ts";
 import { toHtml, type UiNode } from "../../ui/tree.ts";
-import { kitFor, type Node } from "./kit.ts";
+import { kitFor, type Node, type SiteKit } from "./kit.ts";
 
-type Kit = ReturnType<typeof kitFor>;
+type Kit = SiteKit<never>;
 type Case = readonly [name: string, tree: () => UiNode, effect: (k: Kit) => Node];
 
 const COPY_WIRING = ["data-action", "data-action-arg"];

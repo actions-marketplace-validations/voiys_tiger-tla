@@ -18,10 +18,7 @@ import { FACTS } from "../../facts.ts";
 import { PRIMARY_NAV, SHELL_IDS, footerWith, notFoundWith, type NavItem } from "../../layout.ts";
 import { STATUS_REGION_ID } from "../../ui/kit.ts";
 import { cx } from "../../ui/tree.ts";
-import type { Node } from "../ui/kit.ts";
-import { kitFor } from "../ui/kit.ts";
-
-type K = ReturnType<typeof kitFor>;
+import type { Node, SiteKit } from "../ui/kit.ts";
 
 export interface ShellState<M> {
   readonly route: SiteRoute;
@@ -39,19 +36,19 @@ export interface ShellState<M> {
   readonly onDrawerClosed: M;
 }
 
-const brand = (k: K): Node => k.el("a", { class: "site-brand", href: "/" }, [k.el("span", { class: "ui-wordmark" }, ["tiger-tla"])]);
+const brand = <M>(k: SiteKit<M>): Node<M> => k.el("a", { class: "site-brand", href: "/" }, [k.el("span", { class: "ui-wordmark" }, ["tiger-tla"])]);
 
-const navLink = (k: K, item: NavItem, route: SiteRoute, className: string): Node =>
+const navLink = <M>(k: SiteKit<M>, item: NavItem, route: SiteRoute, className: string): Node<M> =>
   k.el("a", { class: className, href: item.href, ...(item.isActive(route) ? { "aria-current": "page" } : {}) }, [item.label]);
 
 /** A control the served page shows in its final place before the app runs: inert, and hidden without scripting. */
 const UNTIL_MOUNT = { inert: "", "data-requires-js": "" } as const;
 
-const githubLink = (k: K, className: string): Node =>
+const githubLink = <M>(k: SiteKit<M>, className: string): Node<M> =>
   k.el("a", { class: className, href: FACTS.repo.url, rel: "noopener" }, ["GitHub", k.icon("external", "ui-ext")]);
 
 /** The site header. */
-export const Header = <M>(h: Html.H<M>, k: K, s: ShellState<M>) =>
+export const Header = <M>(h: Html.H<M>, k: SiteKit<M>, s: ShellState<M>) =>
   h.header.attrs({ class: "site-header" }).children(
     brand(k),
     k.el("nav", { class: "site-nav", "aria-label": "Main navigation" }, [
@@ -113,7 +110,7 @@ export const Header = <M>(h: Html.H<M>, k: K, s: ShellState<M>) =>
  * The drawer below 1024: a modal `<dialog>` while the Model says open (`.modal`: top layer, the page
  * behind inert, focus kept inside; Escape and the backdrop come back as `cancel`).
  */
-export const Drawer = <M>(h: Html.H<M>, k: K, s: ShellState<M>) =>
+export const Drawer = <M>(h: Html.H<M>, k: SiteKit<M>, s: ShellState<M>) =>
   h.dialog
     .attrs({ class: "site-drawer", id: SHELL_IDS.drawer, "aria-label": "Menu" })
     .modal(s.drawerOpen)
@@ -139,10 +136,10 @@ export const Drawer = <M>(h: Html.H<M>, k: K, s: ShellState<M>) =>
       ),
     );
 
-export const Footer = (k: K): Node => footerWith(k);
+export const Footer = <M>(k: SiteKit<M>): Node<M> => footerWith(k);
 
-export const NotFound = (k: K, path: string): Node => notFoundWith(k, path);
+export const NotFound = <M>(k: SiteKit<M>, path: string): Node<M> => notFoundWith(k, path);
 
 /** The skip link and the shell's polite live region (#ui-status: copy results, route titles). */
-export const SkipLink = (k: K): Node => k.skipLink(`#${SHELL_IDS.main}`);
-export const StatusRegion = (k: K): Node => k.liveRegion({ id: STATUS_REGION_ID });
+export const SkipLink = <M>(k: SiteKit<M>): Node<M> => k.skipLink(`#${SHELL_IDS.main}`);
+export const StatusRegion = <M>(k: SiteKit<M>): Node<M> => k.liveRegion({ id: STATUS_REGION_ID });

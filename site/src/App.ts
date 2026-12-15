@@ -228,7 +228,7 @@ export const App = Html.component({
       SkipLink(k),
       h.div.attrs({ class: "site-frame" }).children(
         Header(h, k, shell),
-        h.main.attrs({ id: SHELL_IDS.main, class: "site-main", tabindex: "-1" }).children(page as never),
+        h.main.attrs({ id: SHELL_IDS.main, class: "site-main", tabindex: "-1" }).children(page),
         Footer(k),
       ),
       Drawer(h, k, shell),

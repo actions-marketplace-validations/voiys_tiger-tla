@@ -25,5 +25,5 @@ export const Page = Html.component({
   init: () => null,
   update: ($) => $.model,
   head: () => [Head.title(DOWNLOADS.title)],
-  view: (h) => downloadsContent(kitFor(h), { installTabs: InstallMethodTabs(h, { key: "install", props: { initialTab: NEUTRAL_INSTALL_TAB } }) }) as never,
+  view: (h) => downloadsContent(kitFor(h), { installTabs: InstallMethodTabs(h, { key: "install", props: { initialTab: NEUTRAL_INSTALL_TAB } }) }),
 });
