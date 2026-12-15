@@ -23,7 +23,7 @@ import type { Outcome } from "./script.ts";
 
 const Vars = Schema.Record(Schema.String, Schema.String);
 
-export const RunSchema = Schema.Struct({
+const RunSchema = Schema.Struct({
   kind: Schema.Literals(["counterexample", "example"]),
   steps: Schema.Array(Schema.Struct({ action: Schema.NullOr(Schema.String), vars: Vars })),
   violatedAt: Schema.NullOr(Schema.Number),
@@ -31,7 +31,7 @@ export const RunSchema = Schema.Struct({
   status: Schema.NullOr(Schema.Literals(["invariant", "deadlock", "property"])),
 });
 
-export const OutcomeSchema = Schema.Union([
+const OutcomeSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("breaks"), run: RunSchema }),
   Schema.Struct({ kind: Schema.Literal("unreadable"), message: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("error"), message: Schema.String }),
@@ -48,13 +48,13 @@ const Purpose = Schema.Literals(["counterexample", "example", "answer"]);
 const Requests = Schema.Array(WasmCheckRequest);
 const Results = Schema.Array(WasmCheckResult);
 
-export const BusySchema = Schema.Union([
+const BusySchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("idle") }),
   Schema.Struct({ kind: Schema.Literal("checking"), id: Schema.Number, key: Schema.String, purpose: Purpose, requests: Requests, got: Results }),
   Schema.Struct({ kind: Schema.Literal("failed"), key: Schema.String, purpose: Purpose, requests: Requests, got: Results, message: Schema.String, retry: Schema.Boolean }),
 ]);
 
-export const ShownSchema = Schema.Struct({
+const ShownSchema = Schema.Struct({
   key: Schema.String,
   run: RunSchema,
   step: Schema.Number,

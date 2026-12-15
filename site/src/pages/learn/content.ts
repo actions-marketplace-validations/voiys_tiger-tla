@@ -13,11 +13,11 @@ import type { Html } from "effect/ui/html";
 
 import type { Child, Node, SiteKit } from "../../components/ui/kit.ts";
 import { LEARN_CHAPTER_COPY, LEARN_INDEX_COPY as I } from "./copy.ts";
-import type { ChapterProgress } from "./progress.ts";
 import { GRAPH_HEADING_ID } from "./studioMarkup.ts";
+import type { ChapterProgress } from "./progress.ts";
 
 /** What the index needs from a chapter. */
-export type LearnIndexEntry = Pick<LearnChapterDef, "index" | "slug" | "title" | "toyName" | "estimatedMinutes">;
+type LearnIndexEntry = Pick<LearnChapterDef, "index" | "slug" | "title" | "toyName" | "estimatedMinutes">;
 
 const MARKED = /(`[^`]+`)/;
 
@@ -76,7 +76,7 @@ export const learnIndexContent = <M>(
 export type LearnChapterPage = Omit<LearnChapterDef, "mountToy">;
 
 /** The tag in a chapter's header (nothing for Not started: the row keeps its height, learn.css). */
-export const progressTag = <M>(k: SiteKit<M>, progress: ChapterProgress): Node<M> | null =>
+const progressTag = <M>(k: SiteKit<M>, progress: ChapterProgress): Node<M> | null =>
   progress === "solved" ? k.tag(I.progress.solved, "pass") : progress === "viewed" ? k.tag(I.progress.viewed) : null;
 
 /**
@@ -181,7 +181,7 @@ const pager = <M>(k: SiteKit<M>, chapter: LearnChapterPage, chapters: ReadonlyAr
   ]);
 };
 
-export interface ChapterFrame {
+interface ChapterFrame {
   /** Every chapter, in order (the pager). */
   readonly chapters: ReadonlyArray<LearnIndexEntry>;
   /** The reader's level on this chapter ("none" on the server). */
@@ -222,7 +222,7 @@ export const learnLessonChapterContent = <M, R>(h: Html.H<M>, k: SiteKit<M>, cha
   );
 
 /** The live parts of an exercise chapter, drawn by the caller (Effect UI components and hosts). */
-export interface ExerciseParts<M> {
+interface ExerciseParts<M> {
   /** The prediction's options and result (hidden without scripting). */
   readonly prediction: Child<M>;
   /** The toy's host. */
@@ -275,6 +275,3 @@ export const learnExerciseChapterContent = <M>(k: SiteKit<M>, chapter: LearnChap
     challengeCell(k, chapter, parts.challenge),
     pager(k, chapter, frame.chapters),
   ]);
-
-/** The graph cell's heading (drawn with a `ref`, so the example's Check can focus it). */
-export const graphHeadingWith = <M>(k: SiteKit<M>): Node<M> => k.heading(2, [LEARN_CHAPTER_COPY.graphHeading], { id: GRAPH_HEADING_ID, size: "h3" });

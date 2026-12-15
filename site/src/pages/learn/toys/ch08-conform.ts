@@ -36,7 +36,7 @@ interface AtmState {
 }
 
 /** True when the spec uses the single atomic withdraw: label (the fixed spec). */
-export const usesAtomicWithdraw = (spec: BilingualSpec): boolean =>
+const usesAtomicWithdraw = (spec: BilingualSpec): boolean =>
   spec.lines.some((line) => line.tla.trim() === "withdraw:");
 
 const initialAtm = (atomic: boolean): AtmState => ({
@@ -110,12 +110,12 @@ const matches = (st: AtmState, obs: Observation): boolean => {
   return true;
 };
 
-export type LineVerdict =
+type LineVerdict =
   | { readonly kind: "match"; readonly via: string }
   | { readonly kind: "diverged"; readonly expected: string }
   | { readonly kind: "parse_error"; readonly message: string };
 
-export interface ConformRun {
+interface ConformRun {
   readonly verdicts: ReadonlyArray<LineVerdict>;
   /** Final verdict once every line is consumed (or the run stopped early). */
   readonly exitCode: number | null;
@@ -190,7 +190,7 @@ export const replayTrace = (lines: ReadonlyArray<string>, upTo: number, requireA
 const L1 = '{"balance": 10, "pc": {"1": "withdraw", "2": "withdraw"}}';
 const L2 = '{"balance": 3, "pc": {"1": "Done", "2": "withdraw"}}';
 
-export interface TracePreset {
+interface TracePreset {
   readonly id: string;
   readonly label: string;
   readonly command: string;

@@ -53,7 +53,7 @@ export type StudioEvent =
   | { readonly _tag: "Shortcut"; readonly play: boolean }
   | { readonly _tag: "WidgetFailed"; readonly widget: "editor" | "graph" | "lsp" | "figure"; readonly message: string };
 
-export interface TraceSummary {
+interface TraceSummary {
   readonly vars: ReadonlyArray<string>;
   readonly rows: ReadonlyArray<{ readonly action: string | null; readonly values: Readonly<Record<string, string>> }>;
   readonly loopTo: number | null;
@@ -93,7 +93,7 @@ interface Assets {
 const DIAGNOSTICS_THROTTLE_MS = 120;
 
 /** id of the visible line under the editor that says how Tab behaves in it. */
-export const EDITOR_HINT_ID = "pg-editor-hint";
+const EDITOR_HINT_ID = "pg-editor-hint";
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

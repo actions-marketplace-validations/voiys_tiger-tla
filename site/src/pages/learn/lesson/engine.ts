@@ -33,7 +33,7 @@ export interface Shown {
   readonly kind: "buggy" | "fixed";
 }
 
-export type Busy =
+type Busy =
   | { readonly kind: "idle" }
   | {
       readonly kind: "checking";
@@ -106,7 +106,7 @@ export interface Stepped {
 // ---------------------------------------------------------------------------------------------
 
 /** One string per spec: which script lines are in force, and the reader's condition. */
-export const specKey = (lines: ReadonlyArray<string>, answer: string | null): string => JSON.stringify([[...lines].sort(), answer]);
+const specKey = (lines: ReadonlyArray<string>, answer: string | null): string => JSON.stringify([[...lines].sort(), answer]);
 
 export const keyOf = (state: Pick<LessonState, "lines" | "answer">): string => specKey(state.lines, state.answer);
 
@@ -162,7 +162,7 @@ const stillAfterEdit = (script: LessonScript, state: LessonState, next: Pick<Les
 /** The beat after the reader's line (or the worked fix) passes. It is not a script beat: it shows the pass. */
 export const FINAL = "final";
 
-export const beatOf = (script: LessonScript, id: string): Beat => script.beats.find((beat) => beat.id === id) ?? fail(`no beat "${id}"`);
+const beatOf = (script: LessonScript, id: string): Beat => script.beats.find((beat) => beat.id === id) ?? fail(`no beat "${id}"`);
 
 /** The script beat on screen, or null on the final screen. */
 export const beatAt = (script: LessonScript, id: string): Beat | null => (id === FINAL ? null : beatOf(script, id));

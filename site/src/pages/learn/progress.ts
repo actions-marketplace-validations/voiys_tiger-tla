@@ -49,7 +49,7 @@ export const progressIn = (snapshot: ProgressSnapshot, slug: string): ChapterPro
   snapshot.solved.includes(slug) ? "solved" : snapshot.viewed.includes(slug) ? "viewed" : "none";
 
 /** The reader's progress in the browser's localStorage. Builds on the server too: nothing is read until a Command runs. */
-export const progressStorageLayer = KeyValueStore.layerStorage(() => storageOrNone("localStorage", () => globalThis.localStorage));
+const progressStorageLayer = KeyValueStore.layerStorage(() => storageOrNone("localStorage", () => globalThis.localStorage));
 
 export class LearnProgress extends Context.Service<
   LearnProgress,

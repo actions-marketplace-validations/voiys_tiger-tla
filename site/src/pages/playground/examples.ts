@@ -95,9 +95,6 @@ export const startExampleById = (id: string): StartExample | undefined => BY_ID.
 
 export const isStartExampleId = (id: string): id is StartExampleId => BY_ID.has(id);
 
-/** The URL the home page links to. */
-export const startExampleHref = (id: StartExampleId): string => `/playground?preset=${id}`;
-
 /** The first `INVARIANT` a config names (the rule an example is built to break). */
 export const ruleOf = (cfg: string): string | null => {
   for (const raw of cfg.split("\n")) {

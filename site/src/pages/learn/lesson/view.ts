@@ -82,10 +82,11 @@ const valuesOf = (k: K, values: PanelView["values"]): Kids =>
 const claimsOf = (k: K, claims: PanelView["claims"]) => claims.map((claim) => k.el("p", { class: "ls-claim" }, [...tagsOf(k, [claim.tag]), claim.text]));
 
 /** The spec and config as the checker gets them, and the playground link that carries them. */
-const fullBodyOf = (k: K, full: PanelView["full"], file: string): Kids => [
+/** `copy`: false for the copy that shows without scripting (a copy button needs scripts; one pair per file on the page). */
+const fullBodyOf = (k: K, full: PanelView["full"], file: string, copy = true): Kids => [
   k.el("p", {}, [full.heading]),
-  k.codeBlock({ title: file, code: full.tla, lang: "tla", numbered: true }),
-  k.codeBlock({ title: file.replace(/\.tla$/, ".cfg"), code: full.cfg, lang: "cfg" }),
+  k.codeBlock({ title: file, code: full.tla, lang: "tla", numbered: true, copy }),
+  k.codeBlock({ title: file.replace(/\.tla$/, ".cfg"), code: full.cfg, lang: "cfg", copy }),
   k.el("p", { class: "ui-small" }, [full.options]),
   k.el("p", {}, [k.link({ href: full.playground, label: LESSON_COPY.playground })]),
 ];
@@ -333,7 +334,7 @@ const startNoJs = (k: K, script: LessonScript) => {
   return k.el("div", { class: "ls-nojs" }, [
     k.el("div", { class: "ui-code ls-lines" }, [k.el("pre", { class: "ui-code-pre ls-code" }, [k.el("code", { class: "ui-code-body" }, linesOf(k, view.lines?.before ?? []))])]),
     view.task === null ? null : k.el("p", {}, [view.task]),
-    k.details({ summary: LESSON_COPY.full, class: "ls-full" }, [k.el("div", { class: "ui-flow" }, fullBodyOf(k, view.full, script.spec.file))]),
+    k.details({ summary: LESSON_COPY.full, class: "ls-full" }, [k.el("div", { class: "ui-flow" }, fullBodyOf(k, view.full, script.spec.file, false))]),
   ]);
 };
 

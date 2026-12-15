@@ -86,7 +86,7 @@ export const chapterMarkdown = (origin: string, slug: string): string => {
   if (hasLesson(slug)) {
     // A lesson chapter as its page shows it: the lesson (from the lesson's own walk), the read-through under it,
     // and the answer last, under "Solution" (src/pages/learn/lesson/markdown.ts).
-    const twin = lessonTwin(slug);
+    const twin = lessonTwin(slug, origin);
     return [
       chapter.subtitle,
       "",
@@ -96,6 +96,8 @@ export const chapterMarkdown = (origin: string, slug: string): string => {
       "",
       ...readThroughMarkdown(chapter, 3),
       twin.solution,
+      "",
+      twin.full,
       "",
       chapterPagerMarkdown(slug, link),
     ].join("\n");

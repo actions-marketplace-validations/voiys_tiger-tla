@@ -18,7 +18,7 @@ import { actionMatches } from "../engine/spec.ts";
 import { isActionEnabled, isActionHighlighted, toyValues } from "../engine/toyKit.ts";
 import { createToyChrome, markActionButton, type ToyChrome, type ToyTone } from "./chrome.ts";
 
-export interface ToyFrameOptions {
+interface ToyFrameOptions {
   readonly viewBox: string;
   /** aria-label of the drawing. */
   readonly stageLabel: string;
@@ -28,7 +28,7 @@ export interface ToyFrameOptions {
   readonly initialValues: Readonly<Record<string, string>>;
 }
 
-export interface ToyFrame {
+interface ToyFrame {
   readonly chrome: ToyChrome;
   readonly stage: SVGSVGElement;
   /** True once the studio shows a real graph state. */

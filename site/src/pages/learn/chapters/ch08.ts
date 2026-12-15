@@ -67,7 +67,7 @@ const tail: ReadonlyArray<SpecRow> = [
   ["footer", "====", "End of the file."],
 ];
 
-export const ATM_STARTER_SPEC = defineSpec(
+const ATM_STARTER_SPEC = defineSpec(
   {
     id: "ch08-bank-atm-starter",
     moduleName: "BankATM",
@@ -79,7 +79,7 @@ export const ATM_STARTER_SPEC = defineSpec(
   [...head, ...starterSteps, ...tail],
 );
 
-export const ATM_FIXED_SPEC = defineSpec(
+const ATM_FIXED_SPEC = defineSpec(
   {
     id: "ch08-bank-atm-fixed",
     moduleName: "BankATM",

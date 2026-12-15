@@ -55,7 +55,7 @@ export interface ToyChrome {
 
 const TAG_TEXT: Readonly<Record<"violated" | "pass", string>> = { violated: "Violated", pass: "Passed" };
 
-export interface ToyChromeOptions {
+interface ToyChromeOptions {
   /** Pointer or focus enters / leaves a button with `data-action` (the studio lights the matching spec rows). */
   readonly onHover?: (action: string | null) => void;
 }

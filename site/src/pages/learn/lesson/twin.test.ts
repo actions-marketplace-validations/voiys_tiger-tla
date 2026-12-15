@@ -9,7 +9,10 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { serve } from "../../../../test/support/golden.ts";
 import { chapterMarkdown } from "../../../content/agent/pages.ts";
 import { SCRIPT } from "./ch02.ts";
+import { initialState } from "./engine.ts";
 import { panelView, type PanelView } from "./panel.ts";
+import { LESSON_COPY } from "./script.ts";
+import { startRun } from "./start.ts";
 import { Driver } from "./testDriver.ts";
 import { MARK_WORD, valuesText } from "./walk.ts";
 import { figureWordsFor } from "./words.ts";
@@ -29,6 +32,8 @@ const stringsOf = (view: PanelView): ReadonlyArray<string> => [
   ...(view.picks ?? []),
   ...(view.lines === null ? [] : [...view.lines.before, ...view.lines.after].map((line) => line.text.trim())),
   ...view.claims.flatMap((claim) => [claim.tag.text, claim.text]),
+  view.full.heading,
+  view.full.options,
 ];
 
 /** The component's strings on the real checker's runs: the reader's way, each candidate, the typed answer, Show the fix. */
@@ -40,7 +45,7 @@ const rendered = (): ReadonlyArray<string> => {
     toBlank().send({ kind: "draft", text: SCRIPT.demo.line }).press().settle(),
     new Driver(SCRIPT).press().settle().send({ kind: "fix" }).settle(),
   ];
-  const strings = new Set<string>(Object.values(MARK_WORD).filter((word): word is string => word !== null));
+  const strings = new Set<string>([...Object.values(MARK_WORD).filter((word): word is string => word !== null), LESSON_COPY.full, LESSON_COPY.playground]);
   for (const d of drivers) for (const state of d.states) for (const text of stringsOf(panelView(SCRIPT, state, words))) if (text.trim() !== "") strings.add(text);
   // Longest first, so a sentence goes before a word inside it.
   return [...strings].sort((a, b) => b.length - a.length);
@@ -70,7 +75,7 @@ describe("chapter 2's twin is the lesson", () => {
     const lines = twin.split("\n").filter((line) => line.trim() !== "" && !line.startsWith("```") && !PAGER.test(line) && !line.startsWith("*Chapter "));
     expect(lines.length).toBeGreaterThan(40);
     for (const line of lines) {
-      let rest = line.replace(/^(#+|-|>)\s+/, "").replace(/\*\*|`/g, "");
+      let rest = line.replace(/^(#+|-|>)\s+/, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\*\*|`/g, "");
       for (const text of [...strings, ...OWN]) rest = rest.replace(whole(text), " ");
       // What is left must be sentences of the served page (the read-through), or punctuation and step numbers.
       const left = rest.split(/(?<=[.!?:])\s+/).map((part) => part.trim()).filter((part) => !/^[\s\p{P}\d\\]*$/u.test(part));
@@ -88,10 +93,22 @@ describe("chapter 2's twin is the lesson", () => {
       "### 3. Let Bob buy first",
       "## Read it through",
       "## Solution",
+      "## Full spec",
     ]);
     expect(headings.indexOf("## Solution") - headings.indexOf("## Read it through")).toBeGreaterThan(1);
     expect(twin.indexOf("What must be true when Alice buys?")).toBeLessThan(twin.indexOf("## Solution"));
     expect(twin.slice(twin.indexOf("## Solution"))).toContain(`/\\ ${SCRIPT.demo.line}`);
     for (const old of ["## Predict", "Your challenge", "Hint:", "Line by line", "Run it locally", "Try next"]) expect(twin, old).not.toContain(old);
+  });
+
+  test("it ends with Full spec as the page has it: the spec and the config ttla runs, and the playground link", () => {
+    const full = panelView(SCRIPT, initialState(SCRIPT, startRun())).full;
+    const end = twin.slice(twin.indexOf("## Full spec"));
+    expect(twin.indexOf("## Full spec")).toBeGreaterThan(twin.indexOf("## Solution"));
+    expect(end).toContain(["```tla", full.tla.trimEnd(), "```"].join("\n"));
+    expect(end).toContain(["```text", full.cfg.trimEnd(), "```"].join("\n"));
+    expect(end).toContain(`[${LESSON_COPY.playground}](${ORIGIN}${full.playground})`);
+    // What the read-through cites is now in the twin: the config's file name is in the page, its contents here.
+    expect(full.cfg).toContain("INVARIANT NeverOversold");
   });
 });

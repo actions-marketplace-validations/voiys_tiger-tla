@@ -138,7 +138,7 @@ const body: ReadonlyArray<SpecRow> = [
   ["footer", "====", "End of the file."],
 ];
 
-export const DINING_STARTER_SPEC = defineSpec(
+const DINING_STARTER_SPEC = defineSpec(
   {
     id: "ch05-dining-engineers-starter",
     moduleName: "DiningEngineers",
@@ -150,7 +150,7 @@ export const DINING_STARTER_SPEC = defineSpec(
   [...head, ...starterOrdering, ...body],
 );
 
-export const DINING_FIXED_SPEC = defineSpec(
+const DINING_FIXED_SPEC = defineSpec(
   {
     id: "ch05-dining-engineers-fixed",
     moduleName: "DiningEngineers",

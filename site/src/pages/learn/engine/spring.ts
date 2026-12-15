@@ -8,7 +8,7 @@ export interface SpringValue {
   readonly target: number;
 }
 
-export const TIGER_SPRING = {
+const TIGER_SPRING = {
   stiffness: 220, // Crisp mechanical detent (no sluggish floatiness)
   damping: 24, // Slight authoritative settle, zero cartoon bounce
   restEps: 0.002,

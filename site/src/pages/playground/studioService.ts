@@ -58,7 +58,7 @@ const studioLsp = (wasm: typeof WasmClient.Service, failed: (error: WasmClientEr
     return lsp;
   });
 
-export class PlaygroundStudio extends Context.Service<
+class PlaygroundStudio extends Context.Service<
   PlaygroundStudio,
   {
     readonly studio: Studio;

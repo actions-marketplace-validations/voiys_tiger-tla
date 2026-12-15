@@ -68,7 +68,7 @@ export interface ShownLine {
 }
 
 /** A beat's code lines. `blank` sits between `before` and `after` when the beat has the reader's blank. */
-export interface CodeLines {
+interface CodeLines {
   readonly before: ReadonlyArray<ShownLine>;
   /** The slot the reader writes in (its id in `slots`), shown as `prefix` + an input. */
   readonly blank?: string;
@@ -76,7 +76,7 @@ export interface CodeLines {
 }
 
 /** What a beat shows once its run has played. Every string is a function of what the checker returned. */
-export interface AfterView {
+interface AfterView {
   readonly claim?: keyof typeof LESSON_COPY.claim;
   /** The one sentence about the run ("" for none). */
   readonly say: (ctx: SayContext) => string;
@@ -89,7 +89,7 @@ export interface AfterView {
   readonly note?: string;
 }
 
-export interface SayContext {
+interface SayContext {
   /** The run the drawing shows (the beat's run, played to its end). */
   readonly run: Run;
   /** Results of the check this beat made or replays: the verdict first, then (if it was made) the whole graph. */
@@ -104,7 +104,7 @@ export const graphResult = (results: ReadonlyArray<WasmCheckResult>): WasmCheckR
 };
 
 /** How a beat gets the run it plays. */
-export type BeatRun =
+type BeatRun =
   /** Nothing to run (the start). */
   | { readonly kind: "none" }
   /** Check the spec in force; the rule must break; play the counterexample. */

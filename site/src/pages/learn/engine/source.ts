@@ -144,7 +144,7 @@ export const checkerProblem = (result: WasmCheckResult): string | null => {
 };
 
 /** The state a toy mirrors: its values and its depth from the start. */
-export interface StudioState {
+interface StudioState {
   /** `var -> TLA+ value text` of the graph state the studio shows. */
   readonly values: Readonly<Record<string, string>>;
   /** BFS depth of that state (Init = 1). */

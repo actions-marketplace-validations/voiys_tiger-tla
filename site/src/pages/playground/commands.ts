@@ -28,7 +28,7 @@ export class PeekChecker extends Command.Service<PeekChecker>()("playground/Peek
 /** Loads the checker and says when it is in (or why it is not). */
 export class WatchChecker extends Command.Service<WatchChecker>()("playground/WatchChecker", { success: Msg }) {}
 
-export const CheckFigure = Schema.Struct({ id: Schema.String, kind: Variant });
+const CheckFigure = Schema.Struct({ id: Schema.String, kind: Variant });
 
 /**
  * Checks the spec. Hands the full result to the Studio (the graph's model, the live figure) and returns

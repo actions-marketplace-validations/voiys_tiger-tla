@@ -50,7 +50,7 @@ export const Source = Schema.Union([
 ]);
 export type Source = typeof Source.Type;
 
-export const TraceSchema = Schema.Struct({
+const TraceSchema = Schema.Struct({
   vars: Schema.Array(Schema.String),
   rows: Schema.Array(Schema.Struct({ action: Schema.NullOr(Schema.String), values: Schema.Record(Schema.String, Schema.String) })),
   loopTo: Schema.NullOr(Schema.Number),
@@ -90,8 +90,8 @@ export const FigureState = Schema.Union([
 ]);
 export type FigureState = typeof FigureState.Type;
 
-export const DiagCount = Schema.Struct({ errors: Schema.Number, warnings: Schema.Number });
-export type DiagCount = typeof DiagCount.Type;
+const DiagCount = Schema.Struct({ errors: Schema.Number, warnings: Schema.Number });
+type DiagCount = typeof DiagCount.Type;
 
 export const ShareState = Schema.Struct({
   phase: Schema.Literals(["closed", "editing", "posting", "done", "failed"]),
@@ -185,7 +185,7 @@ export const DEFAULT_START_ID: StartExampleId = DEFAULT_EXAMPLE.id;
 
 /** What a route loads: a Start here example, a synced preset (any other `?preset=`), or a share. */
 /** What a route opens, and the note said above the editors (a link that could not be read). */
-export interface Arrival {
+interface Arrival {
   readonly source: Source;
   readonly notes: ReadonlyArray<string>;
 }
@@ -204,7 +204,7 @@ export const arrivalOf = (route: PlaygroundRoute): Arrival => {
   return { source: isStartExampleId(preset) ? { _tag: "Start", id: preset } : { _tag: "Preset", id: preset }, notes: [] };
 };
 
-export const sourceOfRoute = (route: PlaygroundRoute): Source => arrivalOf(route).source;
+const sourceOfRoute = (route: PlaygroundRoute): Source => arrivalOf(route).source;
 
 /**
  * The URL the Worker renders a playground request at: its canonical path (which never carries a spec, so
@@ -468,7 +468,7 @@ export const resultStateFor = (model: Model): ResultState =>
           },
   });
 
-export const brokenRuleOf = (state: ResultState): BrokenAt | null =>
+const brokenRuleOf = (state: ResultState): BrokenAt | null =>
   state.kind === "violated" || state.kind === "liveness"
     ? { rule: state.rule, said: `${state.rule} broken` }
     : state.kind === "deadlock"

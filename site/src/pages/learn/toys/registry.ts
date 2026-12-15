@@ -16,9 +16,9 @@ import { describeScheduler, labelScheduler, mountFairSchedulerToy } from "./ch06
 import { describeTwoPhase, labelTwoPhase, mountTwoPhaseCommitToy } from "./ch07-two-phase.ts";
 import { describeAtm, labelAtm, mountTraceConformanceToy } from "./ch08-conform.ts";
 
-export type StateValues = Readonly<Record<string, string>>;
+type StateValues = Readonly<Record<string, string>>;
 
-export interface ToyDef {
+interface ToyDef {
   readonly mount: (host: HTMLElement, ctx: ToyMountContext) => ToyController;
   /** One plain sentence for a situation of the chapter's spec (graph node names, the hidden list). */
   readonly describe: (values: StateValues) => string;

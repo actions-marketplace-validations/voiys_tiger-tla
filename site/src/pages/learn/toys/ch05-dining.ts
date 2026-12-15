@@ -29,7 +29,7 @@ interface DiningState {
 const initialState = (): DiningState => ({ state: ["coding", "coding", "coding"], probe: [FREE, FREE, FREE] });
 
 /** True when the spec uses the fixed lower-ID-first ordering (line 6). */
-export const usesOrderedProbes = (spec: BilingualSpec): boolean =>
+const usesOrderedProbes = (spec: BilingualSpec): boolean =>
   spec.lines.some((line) => line.tla.startsWith("First(s) == IF"));
 
 const makeOrdering = (ordered: boolean) => {

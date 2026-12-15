@@ -13,14 +13,14 @@ import * as Result from "effect/Result";
 import { SHARE_LIMITS, ShareFlagsSchema } from "../../contracts.ts";
 
 /** A spec as the playground opens it: both files and the check's flags. */
-export const SpecSourceSchema = Schema.Struct({ tla: Schema.String, cfg: Schema.String, flags: ShareFlagsSchema });
-export type SpecSource = typeof SpecSourceSchema.Type;
+const SpecSourceSchema = Schema.Struct({ tla: Schema.String, cfg: Schema.String, flags: ShareFlagsSchema });
+type SpecSource = typeof SpecSourceSchema.Type;
 
 // ---------------------------------------------------------------------------
 // Hash links
 // ---------------------------------------------------------------------------
 
-export type HashSource =
+type HashSource =
   | { readonly _tag: "None" }
   | { readonly _tag: "Preset"; readonly id: string }
   | { readonly _tag: "Spec"; readonly spec: SpecSource }
@@ -68,7 +68,7 @@ const SpecFromPayload = Schema.Struct({
 );
 
 /** A `#spec=` value (base64url of the UTF-8 JSON payload) and the `SpecSource` it carries. */
-export const HashSpec = Utf8FromBase64Url.pipe(Schema.decodeTo(Schema.fromJsonString(SpecFromPayload)));
+const HashSpec = Utf8FromBase64Url.pipe(Schema.decodeTo(Schema.fromJsonString(SpecFromPayload)));
 
 /** A `#spec=` link that is not a spec: the reader's sentence, and what the Schema said as `cause`. */
 export class BadHashSpec extends Schema.TaggedError<BadHashSpec>()("BadHashSpec", {
@@ -104,7 +104,7 @@ export const readHashSource = (hash: string): HashSource => {
 
 const encoder = new TextEncoder();
 
-export interface ShareSizes {
+interface ShareSizes {
   readonly specBytes: number;
   readonly cfgBytes: number;
   readonly titleChars: number;

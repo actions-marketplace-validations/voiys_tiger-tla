@@ -96,7 +96,7 @@ const after: ReadonlyArray<SpecRow> = [
   ["footer", "====", "End of the file."],
 ];
 
-export const FAIR_STARTER_SPEC = defineSpec(
+const FAIR_STARTER_SPEC = defineSpec(
   {
     id: "ch06-fair-scheduler-starter",
     moduleName: "FairScheduler",
@@ -108,7 +108,7 @@ export const FAIR_STARTER_SPEC = defineSpec(
   [...before, starterSpecLine, ...after],
 );
 
-export const FAIR_FIXED_SPEC = defineSpec(
+const FAIR_FIXED_SPEC = defineSpec(
   {
     id: "ch06-fair-scheduler-fixed",
     moduleName: "FairScheduler",

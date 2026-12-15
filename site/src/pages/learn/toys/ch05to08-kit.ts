@@ -28,7 +28,6 @@ export {
   type RowMeta,
   type SpecHeader,
   type SpecRow,
-  type StudioState,
 } from "../engine/source.ts";
 import { actionMatches } from "../engine/source.ts";
 

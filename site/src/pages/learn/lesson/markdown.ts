@@ -6,8 +6,11 @@
  * punctuation. src/content/agent/pages.ts puts the chapter's read-through and pager around it.
  */
 import { WALK as CH02 } from "./ch02.gen.ts";
+import { initialState } from "./engine.ts";
 import { scriptFor } from "./lessons.ts";
-import type { ShownLine } from "./script.ts";
+import { panelView } from "./panel.ts";
+import { LESSON_COPY, type ShownLine } from "./script.ts";
+import { startRun } from "./start.ts";
 import { MARK_WORD, type SeenView, type Walk } from "./walk.ts";
 
 const WALKS: ReadonlyMap<string, Walk> = new Map([["02-nondeterminism", CH02]]);
@@ -39,16 +42,39 @@ const change = (view: SeenView): string => {
   return `- ${view.counter}${view.tags.length === 0 ? "" : ` (${view.tags.join(" · ")})`}: ${view.say ?? ""}${line === undefined ? "" : ` \`${line.text.trim()}\``} (${view.values})`;
 };
 
-export interface LessonTwin {
+interface LessonTwin {
   /** The lesson: its heading, the start, each press and what it shows, the reader's question. */
   readonly lesson: string;
   /** The answer, under its own heading, for the end of the twin. */
   readonly solution: string;
+  /** Last: Full spec as the page's own disclosure has it (the spec and config ttla runs, the playground link). */
+  readonly full: string;
 }
 
-export const hasLessonTwin = (slug: string): boolean => WALKS.has(slug);
+/** The page's "Full spec" at the start (panel.ts `full`, as view.ts draws it), with the playground link made absolute. */
+const fullSpec = (slug: string, origin: string): string => {
+  const script = scriptFor(slug);
+  const full = panelView(script, initialState(script, startRun())).full;
+  return [
+    `## ${LESSON_COPY.full}`,
+    "",
+    full.heading,
+    "",
+    "```tla",
+    full.tla.trimEnd(),
+    "```",
+    "",
+    "```text",
+    full.cfg.trimEnd(),
+    "```",
+    "",
+    full.options,
+    "",
+    `[${LESSON_COPY.playground}](${origin}${full.playground})`,
+  ].join("\n");
+};
 
-export const lessonTwin = (slug: string): LessonTwin => {
+export const lessonTwin = (slug: string, origin: string): LessonTwin => {
   const walk = WALKS.get(slug);
   if (walk === undefined) throw new Error(`[lesson] no recorded walk for "${slug}": the lesson generator has not recorded one`);
   const question = walk.presses.at(-1)?.rest ?? walk.start;
@@ -73,5 +99,5 @@ export const lessonTwin = (slug: string): LessonTwin => {
     ...answer.claims.flatMap((claim) => [`**${claim.tag}** ${claim.text}`, ""]),
     ...paragraphs(answer.limits),
   ];
-  return { lesson: lesson.join("\n").trimEnd(), solution: solution.join("\n").trimEnd() };
+  return { lesson: lesson.join("\n").trimEnd(), solution: solution.join("\n").trimEnd(), full: fullSpec(slug, origin) };
 };

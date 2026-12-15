@@ -51,7 +51,7 @@ const chapterOf = (slug: string) => {
 };
 
 /** The toy's view of the studio: the spec on screen, the result, the state showing, the step lit elsewhere. */
-export const ToyArgs = {
+const ToyArgs = {
   slug: ChapterSlug,
   which: Schema.Literals(["starter", "fixed"]),
   result: Schema.NullOr(CheckResult),
@@ -97,7 +97,7 @@ export const AttachToy = Mount.makeStream("AttachToy", { args: ToyArgs, beforeCo
 );
 
 /** The graph's view of the studio. */
-export const StateGraphArgs = {
+const StateGraphArgs = {
   slug: ChapterSlug,
   idBase: Schema.String,
   result: Schema.NullOr(CheckResult),

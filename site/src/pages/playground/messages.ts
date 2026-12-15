@@ -11,13 +11,13 @@ import { AppRoute } from "../../routes.ts";
 import { EditorFile, FigureState, FlagNameSchema, FlagsSchema, Summary, Variant } from "./model.ts";
 
 /** What a `#…` link asked for (read in the browser: the server never sees a hash). */
-export const LinkRead = Schema.Union([
+const LinkRead = Schema.Union([
   Schema.TaggedStruct("None", {}),
   Schema.TaggedStruct("Preset", { id: Schema.String }),
   Schema.TaggedStruct("Spec", { tla: Schema.String, cfg: Schema.String, flags: FlagsSchema }),
   Schema.TaggedStruct("BadSpec", { reason: Schema.String }),
 ]);
-export type LinkRead = typeof LinkRead.Type;
+type LinkRead = typeof LinkRead.Type;
 
 export const StepKey = Schema.Literals(["first", "prev", "next", "last"]);
 export type StepKey = typeof StepKey.Type;

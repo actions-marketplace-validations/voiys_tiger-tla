@@ -221,7 +221,7 @@ const after: ReadonlyArray<SpecRow> = [
   ["footer", "====", "End of the file."],
 ];
 
-export const TPC_STARTER_SPEC = defineSpec(
+const TPC_STARTER_SPEC = defineSpec(
   {
     id: "ch07-two-phase-commit-starter",
     moduleName: "TwoPhaseCommit",
@@ -233,7 +233,7 @@ export const TPC_STARTER_SPEC = defineSpec(
   [...before, starterCommitGuard, ...after],
 );
 
-export const TPC_FIXED_SPEC = defineSpec(
+const TPC_FIXED_SPEC = defineSpec(
   {
     id: "ch07-two-phase-commit-fixed",
     moduleName: "TwoPhaseCommit",

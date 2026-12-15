@@ -1,4 +1,4 @@
----- MODULE Retry ----
+---- MODULE RetryWithKey ----
 \* Fix: every attempt carries the same Idempotency-Key. The server stores the
 \* keys it has charged and answers a repeat with the saved result instead.
 EXTENDS Integers

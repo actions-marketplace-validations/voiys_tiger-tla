@@ -136,6 +136,7 @@ const run = (link: MarkdownLink): ReadonlyArray<string> => [
   RUN_CELL.setup,
   fence(RUN_CELL.log.code, "json"),
   fence(RUN_CELL.terminal.output, ""),
+  rich(link, [{ link: RUN_CELL.open }]),
   points(link, RUN_CELL.points),
   figureMarkdown("oracle", FIG.oracle),
 ];

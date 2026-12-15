@@ -19,6 +19,7 @@ import type { Trace } from "../../figures/runtime/types.ts";
 import { OVERSELL_DIFF_TRACE } from "./fixtures/oversell-diff-trace.ts";
 import { RETRY_TRACE_CHECK } from "./fixtures/retry-trace-check.ts";
 import { RUN_LOG } from "./fixtures/run-log.gen.ts";
+import { encodeHashSpec } from "../playground/source.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Rich text
@@ -390,6 +391,15 @@ export const RUN_CELL = {
   lead: "A check that passes says your description holds up. It says nothing about your code. So record what the app does, one line per step, and ttla tells you the first line the description does not allow.",
   setup: "Here an app asked a payment service to charge twice for the same payment. The service is supposed to charge once.",
   log: { title: "run.ndjson", code: RUN_LOG, violatedLine: DIVERGED.line, note: "a second charge" },
+  /**
+   * The spec the command checks, opened in the playground as it is (a `#spec=` link): the retry with an
+   * Idempotency-Key (src/figures/oracle/spec/fixed.tla), not the buggy `Retry` preset the double-charge card
+   * opens. The command, this link and the output all name and use the same file.
+   */
+  open: {
+    href: `/playground#spec=${encodeHashSpec({ tla: SPECS.oracle.fixed.tla, cfg: SPECS.oracle.fixed.cfg, flags: { deadlock: false, symbolic: false, symmetry: false } })}`,
+    label: ["Open ", c(`${SPECS.oracle.fixed.module}.tla`), " in the playground"],
+  } satisfies InlineLink,
   terminal: {
     command: RETRY_TRACE_CHECK.command,
     /** The real output from its first line to `Candidate actions:` (the matched prefix after it is left out). */
@@ -406,6 +416,9 @@ export const RUN_CELL = {
     { lead: "Inside a test.", body: ["Call ", c("push"), " once per step from C, C++, Zig or JavaScript (", c(FACTS.install.npmSdk), ")."] as Rich },
   ],
 } as const;
+
+// The command names the file the run cell's link opens (and the captured output is that file's).
+if (!RETRY_TRACE_CHECK.command.endsWith(` ${SPECS.oracle.fixed.module}.tla`)) throw new Error(`[home] the trace check runs "${RETRY_TRACE_CHECK.command}", not the oracle's spec ${SPECS.oracle.fixed.module}.tla`);
 
 /**
  * The bars, shortest first, as the chart draws them. A sighted reader sees lengths and no numbers, so

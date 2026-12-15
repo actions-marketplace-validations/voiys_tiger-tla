@@ -22,7 +22,7 @@ import { html, r2, svg } from "./motion.ts";
 import { actionMatches, parseStateText } from "./spec.ts";
 import type { WalkStep } from "./trace.ts";
 
-export interface StateGraphOptions {
+interface StateGraphOptions {
   readonly result: WasmCheckResult | null;
   readonly walk: ReadonlyArray<WalkStep>;
   readonly cursor: number;
@@ -39,14 +39,14 @@ export interface StateGraphOptions {
   readonly idBase?: string;
 }
 
-export interface StateGraphHandle {
+interface StateGraphHandle {
   readonly update: (next: Partial<StateGraphOptions>) => void;
   /** How many states are drawn vs how many exist. */
   readonly coverage: () => { readonly shown: number; readonly total: number };
   readonly destroy: () => void;
 }
 
-export const MAX_NODES = 160;
+const MAX_NODES = 160;
 const ROW_GAP = 72;
 const COL_GAP = 16;
 const NODE_H = 32;
@@ -75,7 +75,7 @@ interface Layout {
 }
 
 /** Which states to draw: the walk first, then the rest in id order, up to MAX_NODES. */
-export const chooseStates = (stateCount: number, keep: ReadonlySet<number>): ReadonlyArray<number> => {
+const chooseStates = (stateCount: number, keep: ReadonlySet<number>): ReadonlyArray<number> => {
   const chosen = [...keep].filter((id) => id >= 0 && id < stateCount);
   for (let id = 0; id < stateCount && chosen.length < MAX_NODES; id += 1) if (!keep.has(id)) chosen.push(id);
   return chosen;

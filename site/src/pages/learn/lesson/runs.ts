@@ -12,7 +12,7 @@ import { outgoingEdges, parseStateText } from "../engine/spec.ts";
 
 export type Vars = Readonly<Record<string, string>>;
 
-export interface RunStep {
+interface RunStep {
   /** The step that led here; null for the start state. */
   readonly action: string | null;
   readonly vars: Vars;

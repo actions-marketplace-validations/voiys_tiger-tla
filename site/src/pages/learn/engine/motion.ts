@@ -24,7 +24,7 @@ let reduceQuery: MediaQueryList | null | undefined;
  * its `matches` is live, so a change in the OS setting applies on the next
  * call without a listener (nothing to clean up).
  */
-export const prefersReducedMotion = (): boolean => {
+const prefersReducedMotion = (): boolean => {
   if (reduceQuery === undefined) {
     reduceQuery =
       typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -65,8 +65,6 @@ export const html = <K extends keyof HTMLElementTagNameMap>(
   return el;
 };
 
-export const setAttrs = applyAttrs;
-
 /** Rounds to 2 decimals so SVG/transform strings stay short. */
 export const r2 = (n: number): string => (Math.round(n * 100) / 100).toString();
 
@@ -75,7 +73,7 @@ export const r2 = (n: number): string => (Math.round(n * 100) / 100).toString();
  * runs while something moves. `render` gets the current positions every
  * frame. Under reduced motion `set` lands instantly and `kick` does nothing.
  */
-export interface SpringSet {
+interface SpringSet {
   /** Sets a target (creating the spring at `target` the first time). `snap` jumps without animating. */
   readonly set: (key: string, target: number, snap?: boolean) => void;
   readonly get: (key: string) => number;

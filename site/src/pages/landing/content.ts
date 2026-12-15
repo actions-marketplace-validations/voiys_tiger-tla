@@ -263,6 +263,7 @@ const run = <M>(k: SiteKit<M>, slots: HomeSlots<M>) => {
       }),
       // One marker for one meaning: the line that does not fit gets the signal bar and the same word as the log line.
       k.terminalBlock({ command: terminal.command, output: terminal.output, violated: [{ line: lineOf(terminal.output, terminal.markLine), note: RUN_CELL.log.note }] }),
+      k.el("p", { class: "home-bug-links" }, inline(k, { link: RUN_CELL.open })),
       k.points(RUN_CELL.points.map((point) => ({ lead: point.lead, body: rich(k, point.body) }))),
     ]),
     // Fig 4 takes seven columns so the plate is about as tall as the copy beside it.

@@ -28,7 +28,7 @@ const nextHref = (): string => {
 
 const status = (vars: Vars, who: Buyer): string => unquote(vars[who]);
 /** A count as the page prints it: the checker's "-1" with a real minus sign (U+2212), as the drawing prints it. */
-export const shownCount = (value: string): string => value.replace(/^-(?=\d)/, "\u2212");
+const shownCount = (value: string): string => value.replace(/^-(?=\d)/, "\u2212");
 const count = (vars: Vars): string => {
   const value = vars.tickets;
   if (value === undefined) throw new Error(`[lesson] state has no tickets: ${JSON.stringify(vars)}`);

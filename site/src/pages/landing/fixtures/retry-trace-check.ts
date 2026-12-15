@@ -1,18 +1,19 @@
 /**
- * Real output of `ttla --trace run.ndjson Retry.tla`, captured, not typed.
+ * Real output of `ttla --trace run.ndjson RetryWithKey.tla`, captured, not typed.
  *
  * Provenance
- *   command   npx -y tiger-tla@0.12.1 --trace run.ndjson Retry.tla   // facts-allow: provenance of a captured run, must not follow FACTS.version
+ *   command   npx -y tiger-tla@0.12.1 --trace run.ndjson RetryWithKey.tla   // facts-allow: provenance of a captured run, must not follow FACTS.version
  *   version   ttla 0.12.1 (npm tiger-tla@0.12.1), macOS ARM64   // facts-allow: provenance of a captured run
- *   date      2026-12-15; identical to research/illustration-material/conformance/cli-output.txt   // facts-allow: provenance of a captured run
- *   files     Retry.tla and Retry.cfg copied from src/figures/oracle/spec/fixed.{tla,cfg};
+ *   date      2026-12-15; re-run 2026-12-16 with ttla 0.12.1 on the renamed module, identical   // facts-allow: provenance of a captured run
+ *   files     RetryWithKey.tla and RetryWithKey.cfg copied from src/figures/oracle/spec/fixed.{tla,cfg}
+ *             (the retry with an Idempotency-Key; home's run cell links it, not the buggy `Retry` preset);
  *             run.ndjson copied from src/figures/oracle/spec/diverging.ndjson
  *   exit code 20 (a log line the spec does not allow)
  *
  * landing.test.ts checks it against RUNS.diverging in src/figures/oracle/session.gen.ts.
  */
 export const RETRY_TRACE_CHECK = {
-  command: "ttla --trace run.ndjson Retry.tla",
+  command: "ttla --trace run.ndjson RetryWithKey.tla",
   exitCode: 20,
   output: `Trace validation: diverged (exit 20)
 Lines: 7, matched: 5, hidden steps: 0, stutters: 0

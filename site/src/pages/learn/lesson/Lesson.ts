@@ -34,7 +34,7 @@ import { figureWordsFor } from "./words.ts";
 
 export { hasLesson, LessonEvents, LessonSlug };
 
-export const LessonProps = Schema.Struct({ slug: LessonSlug });
+const LessonProps = Schema.Struct({ slug: LessonSlug });
 
 /** The figure's words for each lesson (pure: the server's frame says what the browser's does). */
 const wordsOf = new Map<string, FigureWords>();
@@ -74,7 +74,7 @@ interface Planned {
 type Control = "skip" | "fix" | "pick" | "swap" | "write" | "choose";
 
 /** Runs the engine on `event` and turns its effects into Commands and events. */
-export const planEvent = (script: LessonScript, model: LessonModel, event: LessonEvent, from: Control | null = null): Planned => {
+const planEvent = (script: LessonScript, model: LessonModel, event: LessonEvent, from: Control | null = null): Planned => {
   const next = step(script, model, event);
   const after: LessonModel = { ...model, ...next.state };
   const commands: Array<LessonCommand> = [];

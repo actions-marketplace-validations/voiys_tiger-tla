@@ -268,7 +268,7 @@ export class FakeElement extends FakeTarget {
   scrollTo(): void {}
 }
 
-export class FakeText {
+class FakeText {
   constructor(readonly textContent: string) {}
 }
 

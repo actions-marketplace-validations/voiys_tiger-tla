@@ -19,9 +19,9 @@ import { changedVariables, findEdge, initialWalk, pathToState } from "./engine/t
 import { EMPTY_SPEC_WORDS, checkerFailureWords, checkerWords } from "../../wasm/words.ts";
 import { SpecFlash } from "./schemas.ts";
 
-export type StudioChapter = Pick<LearnChapterDef, "slug" | "starterSpec" | "fixedSpec" | "challenge">;
+type StudioChapter = Pick<LearnChapterDef, "slug" | "starterSpec" | "fixedSpec" | "challenge">;
 
-export const VIOLATION_STATUSES: ReadonlySet<string> = new Set(["invariant", "deadlock", "property", "action_property", "assertion"]);
+const VIOLATION_STATUSES: ReadonlySet<string> = new Set(["invariant", "deadlock", "property", "action_property", "assertion"]);
 
 export const WalkStep = Schema.Struct({ state: Schema.Number, action: Schema.NullOr(Schema.String) });
 export type WalkStep = typeof WalkStep.Type;
@@ -31,10 +31,10 @@ export const CheckArgs = Schema.Struct({ tla: Schema.String, cfg: Schema.String,
 export type CheckArgs = typeof CheckArgs.Type;
 
 /** The challenge's judgment; `tag` when it is not about a check at all (an empty editor). */
-export const ChallengeVerdict = Schema.Struct({ passed: Schema.Boolean, feedback: Schema.String, tag: Schema.optionalKey(Schema.String) });
-export type ChallengeVerdict = typeof ChallengeVerdict.Type;
+const ChallengeVerdict = Schema.Struct({ passed: Schema.Boolean, feedback: Schema.String, tag: Schema.optionalKey(Schema.String) });
+type ChallengeVerdict = typeof ChallengeVerdict.Type;
 
-export const CheckerPhase = Schema.Literals(["idle", "loading", "ready", "failed"]);
+const CheckerPhase = Schema.Literals(["idle", "loading", "ready", "failed"]);
 
 export const Studio = Schema.Struct({
   /** The challenge editor's text. */
@@ -82,7 +82,7 @@ export const initialStudio = (chapter: StudioChapter): Studio => ({
 });
 
 /** The chapter's spec the buffer matches exactly, if any. */
-export const syncedOf = (chapter: StudioChapter, buffer: string): "starter" | "fixed" | null =>
+const syncedOf = (chapter: StudioChapter, buffer: string): "starter" | "fixed" | null =>
   buffer === specTla(chapter.starterSpec) ? "starter" : buffer === specTla(chapter.fixedSpec) ? "fixed" : null;
 
 const specOf = (chapter: StudioChapter, which: "starter" | "fixed"): BilingualSpec => (which === "starter" ? chapter.starterSpec : chapter.fixedSpec);
@@ -117,7 +117,7 @@ const jumpTo = (studio: Studio, result: WasmCheckResult, state: number): Studio 
 };
 
 /** One step of the walk, or the mark that the step cannot happen from here. */
-export const applyStep = (studio: Studio, result: WasmCheckResult, tag: string): Studio => {
+const applyStep = (studio: Studio, result: WasmCheckResult, tag: string): Studio => {
   if (result.graph === undefined) return studio;
   if (tag === "Init") return jumpTo(studio, result, result.graph.init_indices[0] ?? 0);
   const from = studio.walk[studio.cursor]?.state ?? -1;

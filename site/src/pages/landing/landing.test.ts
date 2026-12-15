@@ -376,7 +376,8 @@ describe("no benchmark numerals on the home page", () => {
   const needles = arenaNeedles();
   // Drawings are geometry: their coordinates are not text a reader sees. The whole page is checked,
   // the bar table's visually hidden text included.
-  const visible = HTML.replace(/<svg[\s\S]*?<\/svg>/g, "");
+  // The run cell's `#spec=` link carries the spec as base64url: an opaque payload, not text (it can hold any digits).
+  const visible = HTML.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/#spec=[A-Za-z0-9_-]+/g, "#spec=");
 
   test("the needles cover the Arena run", () => {
     for (const text of ["83.7", "2,379.1", fmt.arenaDate(), FACTS.arena.runDate, fmt.arenaMeasuredVersion(), FACTS.arena.measuredRevision])
@@ -714,9 +715,11 @@ describe("regression fixes", () => {
     const mirrorPresets = mirrorLinks().filter((link) => link.url.includes("/playground?preset=")).map((link) => link.url);
     expect(new Set(mirrorPresets)).toEqual(new Set(pagePresets));
     expect(mirrorPresets.length).toBe(7);
-    // The page's example links all carry a preset; none of them lands on the bare playground twin.
+    // The page's example links all carry a preset; none of them lands on the bare playground twin. The run
+    // cell's link is the one exception: it opens the spec its command checks (`#spec=`, not a preset).
+    const runSpec = `${MIRROR_ORIGIN}${COPY.RUN_CELL.open.href}`;
     const examples = mirrorLinks().filter((link) => /^Try this bug|^Open `/.test(link.label));
-    expect(examples.filter((link) => !link.url.includes("?preset="))).toEqual([]);
+    expect(examples.filter((link) => !link.url.includes("?preset=")).map((link) => link.url)).toEqual([runSpec]);
   });
 
   test("[P1] Oversell.tla has one copy button, on the whole file: copying and the refused-clipboard selection act on the 37 lines", () => {
@@ -784,7 +787,8 @@ describe("regression fixes", () => {
 
   test("[P2] no mirror link points at an anchor of a Markdown file: anchors go to the HTML page", () => {
     expect(mirrorLinks().filter((link) => /\.md#/.test(link.url))).toEqual([]);
-    const anchors = mirrorLinks().filter((link) => link.url.includes("#")).map((link) => link.url);
+    // A `#spec=` link carries a spec, not an anchor (the run cell's, to the HTML playground).
+    const anchors = mirrorLinks().filter((link) => link.url.includes("#") && !link.url.includes("#spec=")).map((link) => link.url);
     expect(anchors).toEqual([`${MIRROR_ORIGIN}/#benchmarks`, `${MIRROR_ORIGIN}/#a-harder-one`, `${MIRROR_ORIGIN}/downloads#channel-mcp`]);
   });
 

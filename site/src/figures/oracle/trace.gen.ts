@@ -4,7 +4,7 @@ import type { SearchStats, Trace } from "../runtime/types.ts";
 export const TRACES: { readonly fixed: Trace } = {
   fixed: {
     "id": "oracle.fixed",
-    "spec": "Retry",
+    "spec": "RetryWithKey",
     "verdict": "ok",
     "violated": null,
     "violatedAtStep": null,

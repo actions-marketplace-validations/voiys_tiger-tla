@@ -73,7 +73,7 @@ const same = (a: Readonly<Record<string, string>>, b: Readonly<Record<string, st
 };
 
 /** The caption and the spec line of one change of a run. */
-export const changeAt = (script: LessonScript, state: Pick<LessonState, "answer">, run: Run, step: number, kind: "buggy" | "fixed", figure: FigureWords | null): { readonly caption: string; readonly line: ShownLine | null } => {
+const changeAt = (script: LessonScript, state: Pick<LessonState, "answer">, run: Run, step: number, kind: "buggy" | "fixed", figure: FigureWords | null): { readonly caption: string; readonly line: ShownLine | null } => {
   if (step === 0) return { caption: LESSON_COPY.startSay, line: null };
   const here = run.steps[step];
   const before = run.steps[step - 1];

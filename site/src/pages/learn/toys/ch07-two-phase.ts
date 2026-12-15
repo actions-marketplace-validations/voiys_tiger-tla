@@ -42,7 +42,7 @@ const initialState = (): TpcState => ({
 });
 
 /** True when line 30 waits for every RM (the fixed spec). */
-export const commitWaitsForAll = (spec: BilingualSpec): boolean =>
+const commitWaitsForAll = (spec: BilingualSpec): boolean =>
   spec.lines.some((line) => line.actionTag === "Commit" && /prepared\s*=\s*RMs/.test(line.tla));
 
 const has = (st: TpcState, m: Msg): boolean => st.msgs.includes(m);
@@ -164,7 +164,7 @@ const SLOT_Y = BAG.y + BAG.h / 2;
 const MSG_SHORT = (m: Msg): string => (m === "commit" ? "commit" : m === "abort" ? "abort" : `ok ${m.slice(9)}`);
 
 /** The split-brain order from the prediction checkpoint (ch05to08.test.ts checks it on the real graph). */
-export const SPLIT_BRAIN_SCRIPT: ReadonlyArray<{ readonly rm?: Rm; readonly kind: RmKind | TmKind }> = [
+const SPLIT_BRAIN_SCRIPT: ReadonlyArray<{ readonly rm?: Rm; readonly kind: RmKind | TmKind }> = [
   { rm: "rm1", kind: "Prepare" },
   { rm: "rm1", kind: "ReceivePrepared" },
   { rm: "rm2", kind: "CrashAbort" },

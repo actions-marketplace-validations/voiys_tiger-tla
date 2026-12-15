@@ -19,7 +19,7 @@ import { SITE_TITLES } from "../../contracts.ts";
 import { AppRoute } from "../../routes.ts";
 import { PLAYGROUND_SUMMARY, SHARE_SUMMARY } from "./copy.ts";
 import { playgroundHead } from "./head.ts";
-import { START_EXAMPLES, isStartExampleId, ruleOf, startExampleById, startExampleHref, type StartExampleId } from "./examples.ts";
+import { START_EXAMPLES, isStartExampleId, ruleOf, startExampleById, type StartExampleId } from "./examples.ts";
 import { nameFromTitle, playgroundRenderPath } from "./model.ts";
 import { encodeHashSpec } from "./source.ts";
 import { NO_SHARES_OR_PRESETS, renderAppHtml } from "../../server/render.ts";
@@ -42,7 +42,6 @@ describe("Start here examples", () => {
       expect(isStartExampleId(id)).toBe(true);
       expect(example.buggy).toEqual(SPECS[id].buggy);
       expect(example.fixed).toEqual(SPECS[id].fixed);
-      expect(startExampleHref(id)).toBe(`/playground?preset=${id}`);
     }
     expect(startExampleById("last-ticket")).toBeUndefined();
   });

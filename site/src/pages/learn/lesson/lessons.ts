@@ -13,7 +13,7 @@ import type { LessonScript } from "./script.ts";
 export type LessonProgress = "viewed" | "solved";
 
 /** Every chapter with a switched-on lesson. A script can exist, and be tested, before its slug is here. */
-export const LESSON_SLUGS = ["02-nondeterminism"] as const;
+const LESSON_SLUGS = ["02-nondeterminism"] as const;
 export const LessonSlug = Schema.Literals(LESSON_SLUGS);
 export type LessonSlug = typeof LessonSlug.Type;
 

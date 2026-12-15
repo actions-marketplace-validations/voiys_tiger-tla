@@ -20,7 +20,7 @@ import { ShareLoadError, ShareNotFound, ShareSource } from "../../data/ShareSour
 import { FlagsSchema, type Loaded, type SharedSpec } from "./model.ts";
 
 /** A share as the page reads it; `createdAt` is for the head (its JSON-LD). */
-export const SharedSpecSchema = Schema.Struct({ title: Schema.String, tla: Schema.String, cfg: Schema.String, flags: FlagsSchema, createdAt: Schema.String });
+const SharedSpecSchema = Schema.Struct({ title: Schema.String, tla: Schema.String, cfg: Schema.String, flags: FlagsSchema, createdAt: Schema.String });
 
 export class GetShare extends Query.Service<GetShare>()("playground/GetShare", {
   args: { id: Schema.String },

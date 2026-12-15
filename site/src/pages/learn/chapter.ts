@@ -67,7 +67,7 @@ import { TOYS } from "./toys/registry.ts";
 import { specTla } from "./engine/spec.ts";
 
 /** How long a step that cannot happen stays marked in the spec. */
-export const FLASH_MS = 900;
+const FLASH_MS = 900;
 
 export const chapterOf = (slug: string): LearnChapterPage => {
   const chapter = LEARN_CHAPTERS.find((entry) => entry.slug === slug);
@@ -76,17 +76,17 @@ export const chapterOf = (slug: string): LearnChapterPage => {
 };
 
 /** The verdict's heading: the example's Check moves focus here. */
-export const VerdictHeading = Html.ref("LearnVerdictHeading", "h2");
+const VerdictHeading = Html.ref("LearnVerdictHeading", "h2");
 
-export const ExerciseChapterProps = Schema.Struct({
+const ExerciseChapterProps = Schema.Struct({
   slug: ChapterSlug,
   progress: Schema.Literals(["none", "viewed", "solved"]),
   /** The prediction option the reader picked (the page keeps it across chapters). */
   pick: Schema.NullOr(Schema.String),
 });
 
-export const ExerciseChapterModel = Schema.Struct({ studio: Studio });
-export type ExerciseChapterModel = typeof ExerciseChapterModel.Type;
+const ExerciseChapterModel = Schema.Struct({ studio: Studio });
+type ExerciseChapterModel = typeof ExerciseChapterModel.Type;
 
 export const ExerciseChapterMessage = UiSchema.TaggedEnum({
   PickedPrediction: { id: Schema.String },

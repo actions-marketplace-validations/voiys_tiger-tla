@@ -59,7 +59,7 @@ function summaryOf(result: TraceResult): FinishSummary {
 export async function generate(): Promise<Record<string, string>> {
   const ttla = await loadTigerTla();
   const model = ttla.prepare({
-    root: { name: "Retry", source: readFileSync(join(SPEC, "fixed.tla"), "utf8") },
+    root: { name: "RetryWithKey", source: readFileSync(join(SPEC, "fixed.tla"), "utf8") },
     config: readFileSync(join(SPEC, "fixed.cfg"), "utf8"),
   });
   const runs: Record<string, CheckedRun> = {};

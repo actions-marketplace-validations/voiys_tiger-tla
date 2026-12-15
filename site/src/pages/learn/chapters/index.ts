@@ -10,6 +10,3 @@ import { CHAPTERS_PART1 } from "./part1.ts";
 import { CHAPTERS_PART2 } from "./part2.ts";
 
 export const LEARN_CHAPTERS: ReadonlyArray<LearnChapterDef> = [...CHAPTERS_PART1, ...CHAPTERS_PART2];
-
-export const findLearnChapter = (slug: string): LearnChapterDef | undefined =>
-  LEARN_CHAPTERS.find((chapter) => chapter.slug === slug);

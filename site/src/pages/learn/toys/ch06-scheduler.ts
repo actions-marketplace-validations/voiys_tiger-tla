@@ -32,7 +32,7 @@ interface SchedState {
 const initialState = (): SchedState => ({ status: { alice: "idle", bob: "idle" }, lock: "free" });
 
 /** True when line 28 uses strong fairness on Enter (the fixed spec). */
-export const usesStrongFairness = (spec: BilingualSpec): boolean =>
+const usesStrongFairness = (spec: BilingualSpec): boolean =>
   spec.lines.some((line) => line.role === "spec" && /SF_vars\s*\(\s*Enter/.test(line.tla));
 
 const enabled = (st: SchedState, kind: Kind, w: Worker): boolean => {

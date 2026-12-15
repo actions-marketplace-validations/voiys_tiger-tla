@@ -26,7 +26,7 @@ export const toyValues = (ctx: Pick<ToyMountContext, "wasmResult" | "activeStep"
   stateValues(ctx.wasmResult, ctx.activeStep);
 
 /** Action labels enabled from the current state. */
-export const enabledActions = (ctx: Pick<ToyMountContext, "wasmResult" | "activeStep">): ReadonlyArray<string> =>
+const enabledActions = (ctx: Pick<ToyMountContext, "wasmResult" | "activeStep">): ReadonlyArray<string> =>
   outgoingEdges(ctx.wasmResult, ctx.activeStep).map((edge) => edge.action);
 
 /** Whether `tag` can fire now (full labels match exactly, bare tags match any instance). */
