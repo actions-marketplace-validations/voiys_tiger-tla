@@ -8,7 +8,8 @@
 import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, markdownPathFor, parseSitePath, type DocEntry, type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
 import { DOCS_CATALOG } from "../docs/index.ts";
 import { LEARN_CHAPTERS } from "../../pages/learn/chapters/index.ts";
-import { CLAIMS, FACTS, fmt } from "../../facts.ts";
+import { CLAIMS, FACTS, fmt, type Channel } from "../../facts.ts";
+import { DOWNLOADS, DOWNLOADS_PATH, INSTALL_TABS, plain, type Rich } from "../../pages/downloads/copy.ts";
 import { BENCHMARK_POINTER, BENCHMARKS_PATH, CLI_SUBCOMMANDS, EXIT_STATUS, INSTALLERS, RELEASE } from "./facts.ts";
 import type { PresetCatalog } from "./presets.ts";
 
@@ -81,9 +82,9 @@ const docsByQuadrant = (origin: string, headingLevel: "##" | "###"): string =>
     .filter((block) => block !== "")
     .join("\n");
 
-/** One install path as Markdown: inline code, or a fenced block for multi-line snippets (the Action). */
+/** One install path as Markdown: inline code, or a fenced block for multi-line snippets (the Action); the channel's note after a dot. */
 const installerMarkdown = (installer: (typeof INSTALLERS)[number]): string => {
-  const note = installer.note === undefined ? "" : ` (${installer.note.replace(/\.$/, "")})`;
+  const note = installer.note === undefined ? "" : ` · ${installer.note}`;
   if (!installer.command.includes("\n")) return `- ${installer.label}: \`${installer.command}\`${note}`;
   const block = fence(installer.command, "yaml")
     .split("\n")
@@ -112,6 +113,8 @@ export const homeMarkdown = (origin: string): string =>
     "## Install",
     "",
     ...INSTALLERS.map(installerMarkdown),
+    "",
+    `${INSTALL_TABS.allDownloads.label}: ${origin}${DOWNLOADS_PATH}.md`,
     "",
     "## Commands",
     "",
@@ -285,3 +288,56 @@ export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): stri
       ];
     }),
   ].join("\n");
+
+// ----------------------------------------------------------------------------
+// /downloads.md: from FACTS.channels, the same list the page renders (live channels only)
+// ----------------------------------------------------------------------------
+
+/** Rich copy (pages/downloads/copy.ts) as Markdown. */
+const richMarkdown = (origin: string, parts: Rich): string =>
+  parts
+    .map((part) => {
+      if (typeof part === "string") return part;
+      if ("code" in part) return `\`${part.code}\``;
+      if ("strong" in part) return `**${part.strong}**`;
+      return `[${part.link.label}](${part.link.href.startsWith("/") ? markdownUrlFor(origin, part.link.href) : part.link.href})`;
+    })
+    .join("");
+
+/** A channel note with its site-relative links made absolute (their Markdown mirrors). */
+const noteMarkdown = (origin: string, note: string): string =>
+  note.replace(/\[([^\]]+)\]\((\/[^)\s]*)\)/g, (_match, label: string, href: string) => `[${label}](${markdownUrlFor(origin, href)})`);
+
+const channelMarkdown = (origin: string, channel: Channel): ReadonlyArray<string> => [
+  `### ${channel.label}`,
+  "",
+  ...channel.commands.flatMap((command) => [fence(command, "sh"), ""]),
+  ...(channel.note === undefined ? [] : [noteMarkdown(origin, channel.note), ""]),
+  ...(channel.snippet === undefined ? [] : [fence(channel.snippet.code, channel.snippet.lang), ""]),
+  ...(channel.links.length === 0
+    ? []
+    : [channel.links.map((link) => `[${link.label}](${link.url.startsWith("/") ? markdownUrlFor(origin, link.url) : link.url})`).join(" · "), ""]),
+  ...(channel.id !== "release"
+    ? []
+    : [
+        `| ${DOWNLOADS.releaseTable.head.join(" | ")} |`,
+        "|---|---|",
+        ...FACTS.platforms.releases.map((release) => `| ${cell(release.label)} | [\`${release.asset}\`](${fmt.releaseAssetUrl(release.asset)}) |`),
+        "",
+      ]),
+];
+
+export const downloadsMarkdown = (origin: string): string =>
+  [
+    richMarkdown(origin, DOWNLOADS.lead),
+    "",
+    ...DOWNLOADS.groupOrder.flatMap((group) => {
+      const channels = fmt.liveChannels(group);
+      if (channels.length === 0) return [];
+      return [`## ${DOWNLOADS.groups[group].h2}`, "", ...channels.flatMap((channel) => channelMarkdown(origin, channel))];
+    }),
+    richMarkdown(origin, DOWNLOADS.missing),
+  ].join("\n");
+
+/** One line for /llms.txt. */
+export const downloadsSummary = (): string => plain(DOWNLOADS.lead);

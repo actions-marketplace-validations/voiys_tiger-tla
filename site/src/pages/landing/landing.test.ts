@@ -531,13 +531,29 @@ describe("links", () => {
     expect(links).toContain(specHref("oversell", "cfg"));
   });
 
-  test("the install rows and the hero command come from facts.ts and the spec", () => {
+  test("the hero command comes from facts.ts and the spec", () => {
     expect(HERO.command).toBe(`npx ${FACTS.sdk.cliNpmPackage} -workers auto --diff-trace ${SPECS.oversell.buggy.module}.tla`);
-    const commands = [...COPY.INSTALL.rows, ...COPY.INSTALL.moreRows].map((row) => row.command);
-    for (const id of ["unix", "windows", "brew", "nix", "npmSdk"] as const) {
-      expect(commands).toContain(fmt.installers().find((entry) => entry.id === id)!.command);
-    }
-    expect(COPY.INSTALL.action.snippet).toBe(fmt.actionSnippet());
-    expect(COPY.INSTALL.action.snippet).toContain(`version: ${FACTS.install.actionVersionInput}`);
+  });
+
+  test("the install half is the shared install tabs (live channels only), the link to /downloads and the Spec.tla line", () => {
+    const cell = byId.get(COPY.ANCHORS.install);
+    if (cell === undefined) throw new Error("no install cell");
+    const inside = elements(cell);
+    const tabs = inside.filter((node) => node.attrs.role === "tab");
+    expect(tabs.map((tab) => textOf(tab))).toEqual(fmt.installTabs().map((channel) => channel.tab.label));
+    expect(inside.find((node) => node.attrs.role === "tablist")?.attrs["aria-label"]).toBe("Install method");
+    expect(inside.some((node) => node.tag === "details")).toBe(false);
+    expect(inside.some((node) => node.tag === "a" && node.attrs.href === "/downloads" && textOf(node) === "All downloads")).toBe(true);
+    expect(textOf(cell)).toContain("For your own file, put its name where Spec.tla is.");
+    // The client selects the visitor's tab; the default (and the Worker's HTML) is Shell.
+    const selected = (tree: UiElement): ReadonlyArray<string> =>
+      elements(tree)
+        .filter((node) => node.attrs.role === "tab" && (node.attrs.id ?? "").startsWith("install-method-tab-") && node.attrs["aria-selected"] === "true")
+        .map((node) => textOf(node));
+    expect(selected(tree)).toEqual(["Shell"]);
+    expect(selected(landingTree({ installTab: "homebrew" }))).toEqual(["Homebrew"]);
+    expect(selected(landingTree({ target: "edge", figures: FIGURE_FALLBACK, installTab: "homebrew" }))).toEqual(["Shell"]);
+    // The hero's "Install ttla" still jumps to this cell.
+    expect(links).toContain(`#${COPY.ANCHORS.install}`);
   });
 });

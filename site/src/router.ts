@@ -84,6 +84,9 @@ import { STATUS_REGION_ID, liveRegion, skipLink } from "./ui/components.ts";
 import { toFoldkit, toFoldkitElement } from "./ui/foldkit.ts";
 import { toHtml } from "./ui/tree.ts";
 import { leaseWasmClient } from "./wasm/client.ts";
+// Page layout CSS the Worker's no-JS HTML needs (the install tabs on / and /downloads): imported here,
+// in the entry's graph, so Vite links it from index.html instead of only from the page chunk.
+import "./pages/downloads/downloads.css";
 
 // ============================================================================
 // Route
@@ -101,6 +104,7 @@ export const AppRoute = defineRouteUnion({
   DocsArticle: { quadrant: DocQuadrantSchema, slug: Schema.String },
   Playground: { presetId: Schema.optional(Schema.String) },
   SharedPlayground: { id: Schema.String },
+  Downloads: {},
   NotFound: { path: Schema.String },
 });
 export type AppRoute = typeof AppRoute.Type;
@@ -121,6 +125,8 @@ export const toAppRoute = (route: SiteRoute): AppRoute => {
       return route.presetId === undefined ? AppRoute.Playground({}) : AppRoute.Playground({ presetId: route.presetId });
     case "SharedPlayground":
       return AppRoute.SharedPlayground({ id: route.id });
+    case "Downloads":
+      return AppRoute.Downloads();
     case "NotFound":
       return AppRoute.NotFound({ path: route.path });
   }
@@ -240,6 +246,7 @@ const PAGE_LOADERS: { readonly [Id in PageId]: () => Promise<PageView> } = {
   learn: async () => (await import("./pages/learn/index.ts")).learnPage,
   docs: async () => (await import("./pages/docs/index.ts")).docsPage,
   playground: async () => (await import("./pages/playground/index.ts")).playgroundPage,
+  downloads: async () => (await import("./pages/downloads/index.ts")).downloadsPage,
 };
 
 const PAGE_EXPORTS: { readonly [Id in PageId]: string } = {
@@ -247,6 +254,7 @@ const PAGE_EXPORTS: { readonly [Id in PageId]: string } = {
   learn: "learnPage",
   docs: "docsPage",
   playground: "playgroundPage",
+  downloads: "downloadsPage",
 };
 
 const loadedPages = new Map<PageId, PageView>();

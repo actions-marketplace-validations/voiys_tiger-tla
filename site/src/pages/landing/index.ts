@@ -3,7 +3,9 @@
  *
  * The page is static content: every action on it is a link (the primary button, the in-page jumps
  * to #benchmarks, #install and the late-save cell, the playground links), so it works the same with
- * and without JavaScript; the router's link handling does the navigation. The only imperative parts
+ * and without JavaScript; the router's link handling does the navigation. The install tabs are the
+ * kit's static tabs; the tab for the visitor's system is chosen before the first render, and a click
+ * on one is remembered for the visit (src/pages/downloads/installChoice.ts). The only imperative parts
  * are the figure hosts, mounted with `mountFigureHost` inside a Foldkit Mount (acquireRelease).
  *
  * Figures come from src/figures/host.ts: a ready figure is a host holding its card posed at the last
@@ -24,6 +26,7 @@ import { toFoldkitElement } from "../../ui/foldkit.ts";
 import { mountFigureHost } from "../../figures/host.ts";
 import { figureIdOfMount } from "./figures.ts";
 import { landingTree } from "./tree.ts";
+import { initialInstallTab, watchInstallChoice } from "../downloads/installChoice.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Program
@@ -47,7 +50,8 @@ const SetTitle = Command.define("SetTitle", {
 });
 
 const makeProgram = (container: HTMLElement) => {
-  const tree = landingTree({ target: "client" });
+  // The install tab for the visitor's system (or their earlier choice), fixed before the first render.
+  const tree = landingTree({ target: "client", installTab: initialInstallTab() });
 
   const MountFigure = Mount.define("MountFigure", {
     messages: [Message.MountedFigure],
@@ -91,7 +95,13 @@ const makeProgram = (container: HTMLElement) => {
 export const landingPage: PageView = {
   id: "landing",
   mount: (container) => {
+    const stopWatching = watchInstallChoice(document);
     const handle = Runtime.embed(makeProgram(container));
-    return { dispose: () => handle.dispose() };
+    return {
+      dispose: () => {
+        stopWatching();
+        handle.dispose();
+      },
+    };
   },
 };

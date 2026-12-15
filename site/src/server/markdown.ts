@@ -46,12 +46,14 @@ import {
   chapterTitle,
   docMarkdown,
   docsIndexMarkdown,
+  downloadsMarkdown,
   findChapter,
   homeMarkdown,
   learnIndexMarkdown,
   playgroundMarkdown,
 } from "../content/agent/pages.ts";
 import { loadPresetCatalog } from "../content/agent/presets.ts";
+import { DOWNLOADS } from "../pages/downloads/copy.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 
 // ----------------------------------------------------------------------------
@@ -293,6 +295,17 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
         origin,
       );
     }
+    case "Downloads":
+      return markdownResponse(
+        200,
+        markdownDocument(origin, route, {
+          title: DOWNLOADS.title,
+          heading: DOWNLOADS.h1.replace(/\.$/, ""),
+          description: DOWNLOADS.metaDescription,
+          body: downloadsMarkdown(origin),
+        }),
+        origin,
+      );
     case "SharedPlayground":
       return notFound(origin, sitePathFor(route));
     case "NotFound":

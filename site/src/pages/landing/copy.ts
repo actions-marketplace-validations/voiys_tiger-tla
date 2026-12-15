@@ -518,41 +518,13 @@ export const TLC = {
   limits: { label: "What ttla does not do", href: LINKS.limits },
 } as const;
 
-const installer = (id: "unix" | "windows" | "brew" | "nix" | "npmSdk" | "action"): string => {
-  const found = fmt.installers().find((entry) => entry.id === id);
-  if (found === undefined) throw new Error(`[home] fmt.installers() has no ${id}`);
-  return found.command;
-};
-
-export interface InstallRow {
-  readonly label: string;
-  readonly command: string;
-}
-
+/**
+ * The install half of cell 9 (COPY.md v6): the heading here; the tabs, the "All downloads" link and the
+ * line under them are the shared install block (src/pages/downloads/installTabs.ts, words in
+ * src/pages/downloads/copy.ts), built from FACTS.channels.
+ */
 export const INSTALL = {
   h2: "Install.",
-  rows: [
-    { label: "No install, needs Node.js", command: HERO_COMMAND },
-    { label: "macOS and Linux", command: installer("unix") },
-    { label: "Windows (PowerShell)", command: installer("windows") },
-  ] as ReadonlyArray<InstallRow>,
-  more: "More ways to install",
-  moreRows: [
-    { label: "Homebrew", command: installer("brew") },
-    { label: "Nix", command: installer("nix") },
-    { label: "JavaScript and WebAssembly library", command: installer("npmSdk") },
-  ] as ReadonlyArray<InstallRow>,
-  /** Several lines (it always pins `version:`), so it is a code block, not a command row. */
-  action: { label: "GitHub Actions", snippet: installer("action") },
-  note: [
-    "The command is ",
-    c(FACTS.binary),
-    ". For your own file, put its name where ",
-    c(specName("oversell", "tla")),
-    " is. Add ",
-    c("-workers auto"),
-    " to use every core.",
-  ] as Rich,
 } as const;
 
 export const CLOSE = {

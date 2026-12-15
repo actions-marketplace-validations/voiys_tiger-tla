@@ -102,7 +102,23 @@ const NOT_A_NEEDLE: ReadonlyArray<RegExp> = [
   // Generic on their own; matched in context instead (see CONTEXT_NEEDLES).
   /^debugger\.host$/,
   /^lspVersion$/,
+  // A channel's words are copy, not facts: names, notes, groups, systems, link and tab labels,
+  // snippet titles. Its commands, snippet and external URLs stay needles.
+  /^channels\.\d+\.(id|label|group|status|note)$/,
+  /^channels\.\d+\.os\.\d+$/,
+  /^channels\.\d+\.links\.\d+\.label$/,
+  /^channels\.\d+\.tab\.(label|note)$/,
+  /^channels\.\d+\.snippet\.(title|lang)$/,
+  /^platforms\.libraryArchives\.\d+\.label$/,
 ];
+
+/**
+ * Channel leaves that are needles by path but not by value: a link to one of this site's own pages
+ * ("/docs/guides/editor-lsp") and a bare subcommand ("ttla lsp") are written all over the docs.
+ */
+const notAFactValue = (path: string, value: string | number): boolean =>
+  (/^channels\.\d+\.links\.\d+\.url$/.test(path) && String(value).startsWith("/")) ||
+  (/^channels\.\d+\.commands\.\d+$/.test(path) && String(value).startsWith(`${FACTS.binary} `));
 
 /** Leaves that are only distinctive with their context. */
 const CONTEXT_NEEDLES: ReadonlyArray<readonly [string, string]> = [
@@ -166,7 +182,7 @@ const buildNeedles = (): ReadonlyArray<Needle> => {
     if (!out.has(text)) out.set(text, needle(text, from, flags));
   };
   for (const [path, value] of FACT_LEAVES) {
-    if (NOT_A_NEEDLE.some((re) => re.test(path))) continue;
+    if (NOT_A_NEEDLE.some((re) => re.test(path)) || notAFactValue(path, value)) continue;
     // History numbers match only with their unit ("17.2 MB", "27.5×"): bare, they collide with figure geometry.
     const unit = path.startsWith("history.") ? historyUnit(path) : undefined;
     if (typeof value === "number" && unit !== undefined) {
@@ -196,7 +212,10 @@ const buildNeedles = (): ReadonlyArray<Needle> => {
       [`fmt.arenaCpu(${checker.id})`, fmt.arenaCpu(checker.id)] as const,
       [`fmt.arenaSolved(${checker.id})`, fmt.arenaSolved(checker.id)] as const,
     ]),
-    ...fmt.installers().map((installer) => [`fmt.installers().${installer.id}`, installer.command] as const),
+    ...fmt
+      .installers()
+      .filter((installer) => !installer.command.startsWith(`${FACTS.binary} `))
+      .map((installer) => [`fmt.installers().${installer.id}`, installer.command] as const),
     ...Object.entries(CLAIMS).map(([key, sentence]) => [`CLAIMS.${key}`, sentence] as const),
   ];
   for (const [from, text] of fmtOutputs) for (const line of outputLines(text)) if (stringNeedle(line)) add(line, from);
@@ -364,23 +383,26 @@ describe("facts match the product's own sources", () => {
     expect(repoFile("LICENSE").startsWith(`${FACTS.license} License`)).toBe(true);
   });
 
-  test("every install command appears in ../README.md", () => {
+  test("every live channel command is in ../README.md, except the short list the README does not carry", () => {
     const readme = repoFile("README.md");
-    const commands: ReadonlyArray<readonly [string, string]> = [
-      ["unix", FACTS.install.unix],
-      ["windows", FACTS.install.windows],
-      ["npx", FACTS.install.npx],
-      ["npmSdk", FACTS.install.npmSdk],
-      ["brew", FACTS.install.brew],
-      ["nix", FACTS.install.nix],
-      ["agentSkill", FACTS.install.agentSkill],
-      ["source", FACTS.install.source],
-    ];
-    // The README writes `a && b` chains as one command per line.
-    for (const [id, command] of commands) {
-      for (const part of command.split(" && ")) expect({ id, part, inReadme: readme.includes(part) }).toEqual({ id, part, inReadme: true });
+    // `npx -y tiger-tla mcp` is not in the README (it names `ttla mcp`); drop an id here once it is.
+    const notInReadme: ReadonlySet<string> = new Set(["mcp"]);
+    for (const channel of fmt.liveChannels()) {
+      for (const command of channel.commands) {
+        // The README writes `a && b` chains as one command per line.
+        const inReadme = command.split(" && ").every((part) => readme.includes(part));
+        expect({ id: channel.id, command, inReadme }).toEqual({ id: channel.id, command, inReadme: !notInReadme.has(channel.id) });
+      }
     }
     expect(readme).toContain(`- uses: ${FACTS.install.actionUses}`);
+    // The old names are the channels' own commands.
+    const install = FACTS.install;
+    expect([install.unix, install.windows, install.npx, install.npmSdk, install.brew, install.nix, install.agentSkill, install.source]).toEqual(
+      (["shell", "powershell", "npm", "js-sdk", "homebrew", "nix", "skill", "source"] as const).map((id) => fmt.channel(id).commands[0] ?? ""),
+    );
+    expect(FACTS.installScripts.sh).toBe(`https://raw.githubusercontent.com/${FACTS.repo.slug}/main/install.sh`);
+    expect(install.unix).toBe(`curl -fsSL ${FACTS.installScripts.sh} | sh`);
+    expect(install.windows).toBe(`irm ${FACTS.installScripts.ps1} | iex`);
   });
 
   test("the Action snippet pins the same version as FACTS.version", () => {
@@ -391,6 +413,40 @@ describe("facts match the product's own sources", () => {
     expect(snippet).toMatch(new RegExp(`^ {4}version: v${escapeRe(FACTS.version)}$`, "m"));
     const action = fmt.installers().find((installer) => installer.id === "action");
     expect(action?.command).toBe(snippet);
+  });
+
+  test("FACTS.channels: unique ids, something to show, sane links, a live tab for every system", () => {
+    const ids = FACTS.channels.map((channel) => channel.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const channel of FACTS.channels) {
+      const shows = channel.commands.length + (channel.snippet === undefined ? 0 : 1) + channel.links.length;
+      expect({ id: channel.id, shows: shows > 0 }).toEqual({ id: channel.id, shows: true });
+      for (const command of channel.commands) expect({ id: channel.id, oneLine: !command.includes("\n") }).toEqual({ id: channel.id, oneLine: true });
+      for (const link of channel.links) expect({ id: channel.id, url: link.url, ok: /^(https:\/\/|\/[a-z])/.test(link.url) }).toEqual({ id: channel.id, url: link.url, ok: true });
+      expect(channel.os.length).toBeGreaterThan(0);
+    }
+    const orders = fmt.installTabs().map((tab) => tab.tab.order);
+    expect(new Set(orders).size).toBe(orders.length);
+    for (const os of ["macos", "windows", "linux", "other"] as const) expect(fmt.installTabs().some((tab) => tab.id === fmt.defaultChannelFor(os))).toBe(true);
+    // Pending ones never reach a rendering helper.
+    for (const channel of FACTS.channels.filter((c) => c.status === "pending")) {
+      expect(fmt.liveChannels().includes(channel)).toBe(false);
+      expect(fmt.installers().some((installer) => installer.id === channel.id)).toBe(false);
+    }
+  });
+
+  test("`npx ttla` appears nowhere under src/ (the npm package `ttla` is not ours: 404 on the registry)", () => {
+    const wrong = new RegExp(`\\bnpx\\s+(-y\\s+)?${FACTS.binary}\\b`);
+    const hits: string[] = [];
+    for (const file of new Bun.Glob("src/**/*").scanSync({ cwd: SITE, dot: false })) {
+      if (/\.(png|woff2|bin|wasm|ttf|ico|webp)$/.test(file)) continue;
+      readFileSync(join(SITE, file), "utf8")
+        .split("\n")
+        .forEach((line, index) => {
+          if (wrong.test(line)) hits.push(`${file}:${index + 1}`);
+        });
+    }
+    expect(hits).toEqual([]);
   });
 
   test("Arena numbers that ../BENCHMARKS.md also carries match it", () => {
@@ -612,18 +668,22 @@ describe("served outputs carry the current facts and nothing stale", () => {
     const meta = await resolveRouteMeta(edgeFor("/"), { _tag: "Home" });
     const homeHtml = injectEdgeMeta(SHELL, meta, ORIGIN);
     const indexMd = await (await handleMarkdownRoute(edgeFor("/index.md"), { _tag: "Home" })).text();
+    const downloadsMeta = await resolveRouteMeta(edgeFor("/downloads"), { _tag: "Downloads" });
+    const downloadsMd = await (await handleMarkdownRoute(edgeFor("/downloads.md"), { _tag: "Downloads" })).text();
     return [
       ["/ (Worker HTML)", homeHtml],
       ["/index.md", indexMd],
       ["/llms.txt", buildLlmsTxt(ORIGIN)],
       ["/llms-full.txt", buildLlmsFullTxt(ORIGIN)],
       ["/skill.md", SKILL_MD],
+      ["/downloads (Worker HTML)", injectEdgeMeta(SHELL, downloadsMeta, ORIGIN)],
+      ["/downloads.md", downloadsMd],
     ];
   };
 
   /** The summaries: they carry the headline and a link to the receipts, never the receipts themselves. */
   const summaries = async (): Promise<ReadonlyArray<readonly [string, string]>> =>
-    (await served()).filter(([name]) => name !== "/llms-full.txt");
+    (await served()).filter(([name]) => name !== "/llms-full.txt" && !name.startsWith("/downloads"));
 
   test("each names the current version", async () => {
     for (const [name, text] of await served()) {
@@ -664,6 +724,27 @@ describe("served outputs carry the current facts and nothing stale", () => {
     expect(forbiddenIn(doc.markdown)).toEqual([]);
   });
 
+  test("no page output contains a pending channel's command, snippet or link", async () => {
+    const pending = FACTS.channels.filter((channel) => channel.status === "pending");
+    expect(pending.length).toBeGreaterThan(0);
+    // The client renders of the two pages that show channels, besides what the Worker serves.
+    const { downloadsTree } = await import("../src/pages/downloads/tree.ts");
+    const { landingTree } = await import("../src/pages/landing/tree.ts");
+    const { toHtml } = await import("../src/ui/tree.ts");
+    const outputs: ReadonlyArray<readonly [string, string]> = [
+      ...(await served()),
+      ["/downloads (client tree)", toHtml(downloadsTree({ target: "client", installTab: "homebrew" }))],
+      ["/ (client tree)", toHtml(landingTree())],
+    ];
+    for (const channel of pending) {
+      const needles = [...channel.commands, ...channel.links.map((link) => link.url), ...(channel.snippet === undefined ? [] : [channel.snippet.code])];
+      for (const [name, text] of outputs) {
+        const found = needles.filter((needle) => text.includes(needle));
+        expect({ channel: channel.id, name, found }).toEqual({ channel: channel.id, name, found: [] });
+      }
+    }
+  });
+
   test("none contains a STALE needle or a forbidden claim", async () => {
     for (const [name, text] of await served()) {
       expect({ name, stale: staleIn(text) }).toEqual({ name, stale: [] });
@@ -695,6 +776,7 @@ describe("served outputs carry the current facts and nothing stale", () => {
       "learn",
       "docs",
       "playground",
+      "downloads",
       ...LEARN_CHAPTER_SLUGS.map((slug) => `learn-${slug}`),
       ...DOCS_CATALOG.map((doc) => `docs-${doc.quadrant}-${doc.slug}`),
     ];

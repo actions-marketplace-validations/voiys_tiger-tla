@@ -18,7 +18,7 @@ const BASE = process.env.V01_BASE_URL ?? "";
 const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
 const live = BASE !== "";
 
-const HTML_ROUTES = ["/", "/learn", "/learn/01-states", "/docs", "/docs/reference/cli", "/playground"] as const;
+const HTML_ROUTES = ["/", "/learn", "/learn/01-states", "/docs", "/docs/reference/cli", "/playground", "/downloads"] as const;
 const NOT_FOUND = [
   "/nonexistent",
   "/nonexistent-page",
@@ -220,7 +220,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
   });
 
   describe("V-05/V-06 G-04 markdown negotiation + .md mirrors", () => {
-    const negotiated = ["/", "/learn", "/learn/01-states", "/docs/reference/cli"];
+    const negotiated = ["/", "/learn", "/learn/01-states", "/docs/reference/cli", "/downloads"];
     for (const accept of ["text/markdown", "text/markdown, */*", "text/markdown, text/html;q=0.8"]) {
       test(`Accept: ${accept}`, async () => {
         for (const route of negotiated) {
@@ -243,7 +243,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
         }
       });
     }
-    for (const mirror of ["/index.md", "/learn.md", "/learn/01-states.md", "/docs/reference/cli.md", "/playground.md", "/docs.md"]) {
+    for (const mirror of ["/index.md", "/learn.md", "/learn/01-states.md", "/docs/reference/cli.md", "/playground.md", "/docs.md", "/downloads.md"]) {
       test(`${mirror} 200 text/markdown, single frontmatter`, async () => {
         const res = await get(mirror);
         expect(res.status).toBe(200);
@@ -364,6 +364,37 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     });
   });
 
+  describe("installer redirects and the downloads page", () => {
+    const installers: ReadonlyArray<readonly [string, string]> = [
+      ["/install.sh", FACTS.installScripts.sh],
+      ["/install.ps1", FACTS.installScripts.ps1],
+    ];
+    for (const [path, target] of installers) {
+      test(`${path} -> 302 ${target}, short cache, no body; HEAD too`, async () => {
+        for (const method of ["GET", "HEAD"] as const) {
+          const res = await get(path, { method });
+          const body = await res.text();
+          expect({ path, method, status: res.status, location: res.headers.get("location"), body }).toEqual({ path, method, status: 302, location: target, body: "" });
+          expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+        }
+        expect((await get(path, { method: "POST" })).status).toBe(405);
+      });
+    }
+
+    test("/downloads lists every live channel's command in the no-JS HTML and never a pending one", async () => {
+      const html = decodeEntities(await (await get("/downloads")).text());
+      const main = /<main\b[\s\S]*?<\/main>/.exec(rootFallback(html))?.[0] ?? "";
+      for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect({ id: channel.id, found: main.includes(command) }).toEqual({ id: channel.id, found: true });
+      for (const channel of FACTS.channels.filter((c) => c.status === "pending")) {
+        for (const needle of [...channel.commands, ...channel.links.map((link) => link.url)]) expect({ id: channel.id, needle, found: html.includes(needle) }).toEqual({ id: channel.id, needle, found: false });
+      }
+      // The page's layout CSS reaches the no-JS page through index.html's stylesheet.
+      const sheets = [...html.matchAll(/<link rel="stylesheet"[^>]*href="([^"]+)"/g)].map((m) => m[1] ?? "");
+      const css = (await Promise.all(sheets.map(async (href) => (await get(href)).text()))).join("\n");
+      expect(css).toContain(".dl-install");
+    });
+  });
+
   describe("V-10..V-13 G-06 share KV CRUD, caps, XSS", () => {
     test("V-10 POST 201 -> GET /api/share/:id 200 -> GET /p/:id 200", async () => {
       expect(share.id).toMatch(/^[A-Za-z0-9_-]{8,16}$/);
@@ -446,6 +477,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       "/og/page/learn-01-states.png": "og-learn-01-states.png",
       "/og/page/learn-04-sets-functions.png": "og-learn-04-sets-functions.png",
       "/og/page/docs-reference-cli.png": "og-docs-reference-cli.png",
+      "/og/page/downloads.png": "og-downloads.png",
     };
     test("page cards + share card", async () => {
       const targets = [...Object.keys(save), `/og/p/${share.id}.png`];

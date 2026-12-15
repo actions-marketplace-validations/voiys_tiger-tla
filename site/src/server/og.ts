@@ -2,7 +2,7 @@
  * Edge OG PNG cards, 1200x630, rendered in workerd by `@cf-wasm/og/workerd`
  * (Satori 0.32 + resvg wasm, both imported statically). Owned by P-06.
  *
- *   /og/page/<slug>.png   home | learn | docs | playground
+ *   /og/page/<slug>.png   home | learn | docs | playground | downloads
  *                         learn-<chapter>          (closed LEARN_CHAPTER_SLUGS set)
  *                         docs-<quadrant>-<slug>   (must exist in DOCS_CATALOG)
  *   /og/p/<id>.png        a share that exists in SHARES_KV
@@ -20,6 +20,7 @@ import { OG_FONT_FAMILY, OG_FONTS } from "../assets/fonts/index.ts";
 import { STATE_SPACE_MARK_URI } from "../assets/og/index.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 import { CLAIMS } from "../facts.ts";
+import { DOWNLOADS, DOWNLOADS_PATH, plain } from "../pages/downloads/copy.ts";
 import {
   DOC_QUADRANTS,
   LEARN_CHAPTER_SLUGS,
@@ -630,6 +631,16 @@ export const pageCardFor = (slug: string): PageCard | null => {
           eyebrow: "",
           title: "Model-check TLA+ in your browser.",
           subtitle: "Write a spec, run the checker as WebAssembly, and step through the counterexample trace.",
+        },
+      };
+    case "downloads":
+      return {
+        path: DOWNLOADS_PATH,
+        card: {
+          kind: "downloads",
+          eyebrow: "",
+          title: DOWNLOADS.h1,
+          subtitle: plain(DOWNLOADS.lead),
         },
       };
   }

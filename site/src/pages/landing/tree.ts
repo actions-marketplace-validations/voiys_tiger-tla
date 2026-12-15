@@ -19,7 +19,6 @@ import {
   codeBlock,
   col,
   commandRow,
-  details,
   flow,
   heading,
   inkCell,
@@ -27,7 +26,6 @@ import {
   lead,
   link,
   points,
-  ruledList,
   small,
   table,
   tabs,
@@ -53,10 +51,11 @@ import {
   specLineOf,
   type HomeFigureId,
   type Inline,
-  type InstallRow,
   type Rich,
 } from "./copy.ts";
 import { EAGER, FIGURES_API, slot, type FigureStaticApi, type LandingTarget } from "./figures.ts";
+import type { ChannelId } from "../../facts.ts";
+import { NEUTRAL_INSTALL_TAB, installTabsBlock } from "../downloads/installTabs.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -363,20 +362,14 @@ const commandsAndTlc = (): UiElement =>
 // 9. Install | the closing ink block
 // ---------------------------------------------------------------------------------------------
 
-const installRow = (row: InstallRow): ReadonlyArray<Child> => [small([row.label]), commandRow({ command: row.command })];
-
-const installAndClose = (): UiElement =>
+/** Left: the install tabs (the visitor's system selected; Shell in the Worker's HTML), "All downloads" and the line under them. */
+const installAndClose = (installTab: ChannelId): UiElement =>
   cellRow(
     [
       cell({ as: "section", labelledBy: ID.install, span: 7, id: ANCHORS.install, class: "home-install" }, [
         flow([
           heading(2, [INSTALL.h2], { id: ID.install }),
-          ruledList(INSTALL.rows.map(installRow)),
-          details({ summary: INSTALL.more }, [
-            ruledList(INSTALL.moreRows.map(installRow)),
-            codeBlock({ title: INSTALL.action.label, code: INSTALL.action.snippet, lang: "yaml" }),
-          ]),
-          para(INSTALL.note, "ui-small"),
+          installTabsBlock({ selected: installTab, allDownloads: true }),
         ]),
       ]),
       inkCell({ as: "section", labelledBy: ID.close, span: 5, class: "home-close" }, [
@@ -402,6 +395,8 @@ export interface LandingTreeOptions {
   readonly target?: LandingTarget;
   /** The figures API (tests pass a fallback or a fake). */
   readonly figures?: FigureStaticApi;
+  /** The install tab to select (client only: the visitor's, from downloads/installChoice.ts). The Worker's HTML selects Shell. */
+  readonly installTab?: ChannelId;
 }
 
 /** The whole content of `main` on `/`. */
@@ -416,6 +411,6 @@ export function landingTree(options: LandingTreeOptions = {}): UiElement {
     run(figures),
     bench(),
     commandsAndTlc(),
-    installAndClose(),
+    installAndClose(figures.target === "edge" ? NEUTRAL_INSTALL_TAB : (options.installTab ?? NEUTRAL_INSTALL_TAB)),
   ]);
 }

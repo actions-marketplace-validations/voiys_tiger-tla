@@ -120,6 +120,7 @@ describe("llms.txt / llms-full.txt", () => {
     expect(text.startsWith("# tiger-tla\n")).toBe(true);
     expect(text).toContain(`${ORIGIN}/skill.md`);
     expect(text).toContain(`${ORIGIN}/llms-full.txt`);
+    expect(text).toContain(`[Downloads](${ORIGIN}/downloads.md)`);
     for (const slug of LEARN_CHAPTER_SLUGS) expect(text).toContain(`${ORIGIN}/learn/${slug}.md`);
     for (const doc of DOCS_CATALOG) expect(text).toContain(`${ORIGIN}${doc.path}.md`);
   });
@@ -132,6 +133,8 @@ describe("llms.txt / llms-full.txt", () => {
     expect(text).not.toMatch(/^# [^\n]*\n+# /m);
     for (const slug of LEARN_CHAPTER_SLUGS) expect(text).toContain(`<!-- source: ${ORIGIN}/learn/${slug} -->`);
     for (const doc of DOCS_CATALOG) expect(text).toContain(`<!-- source: ${ORIGIN}${doc.path} -->`);
+    expect(text).toContain(`<!-- source: ${ORIGIN}/downloads -->`);
+    for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect(text).toContain(command);
   });
 });
 
@@ -239,6 +242,32 @@ describe("Edge meta", () => {
     expect(meta.semanticFallbackHtml).not.toMatch(/#1\b|ranked|telemetry|zero network/i);
   });
 
+  test("downloads meta: canonical, markdown alternate, WebPage + breadcrumb, and the page's own tree as the no-JS HTML", async () => {
+    const meta: RouteMeta = await resolveRouteMeta(edgeFor("/downloads", null), { _tag: "Downloads" });
+    expect(meta.status).toBe(200);
+    expect(meta.title).toBe("Downloads · tiger-tla");
+    expect(meta.ogImagePath).toBe("/og/page/downloads.png");
+    const html = injectEdgeMeta(SHELL, meta, ORIGIN);
+    expect(html).toContain(`<link rel="canonical" href="${ORIGIN}/downloads" />`);
+    expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}/downloads.md" />`);
+    expect(meta.jsonLd["@type"]).toBe("WebPage");
+    expect(meta.breadcrumbJsonLd).toBeDefined();
+    // Rendered from downloadsTree through edgeShellTree + toHtml: the shell's header, main#page-host and footer, then the page.
+    const fallback = meta.semanticFallbackHtml;
+    expect(fallback.startsWith('<div class="edge-fallback">')).toBe(true);
+    expect(fallback).toContain('<main class="site-main" id="page-host" tabindex="-1">');
+    expect(fallback).toContain('<header class="site-header">');
+    expect(fallback).toContain('<footer class="site-footer">');
+    expect(fallback).toContain('aria-current="page"');
+    expect(fallback).toContain(">Downloads.</h1>");
+    for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect(fallback).toContain(command.replace(/&/g, "&amp;"));
+    // The Worker's page selects the neutral tab.
+    expect(fallback).toMatch(/<button class="ui-tab" id="install-method-tab-shell"[^>]* aria-selected="true"/);
+    const markdown = await (await handleMarkdownRoute(edgeFor("/downloads.md", null), { _tag: "Downloads" })).text();
+    expect(markdown.startsWith("---\n")).toBe(true);
+    expect(markdown).toContain("# Downloads\n");
+  });
+
   test("chapter meta uses chapter data when present, 200 for every closed slug", async () => {
     for (const slug of LEARN_CHAPTER_SLUGS) {
       const meta = await resolveRouteMeta(edgeFor(`/learn/${slug}`, null), { _tag: "LearnChapter", slug });
@@ -328,7 +357,7 @@ describe("robots + sitemap", () => {
 
   test("sitemap lists every page and agent file", () => {
     const xml = renderSitemapXml(ORIGIN);
-    for (const path of ["/", "/learn", "/docs", "/playground", "/skill.md", "/llms.txt", "/llms-full.txt", ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}`), ...DOCS_CATALOG.map((doc) => doc.path)]) {
+    for (const path of ["/", "/learn", "/docs", "/playground", "/downloads", "/skill.md", "/llms.txt", "/llms-full.txt", ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}`), ...DOCS_CATALOG.map((doc) => doc.path)]) {
       expect(xml).toContain(`<loc>${ORIGIN}${path}</loc>`);
     }
   });
@@ -420,7 +449,7 @@ describe("OG text hygiene", () => {
       return textsOf(Reflect.get(props, "children"));
     };
 
-    for (const slug of ["home", "learn", "docs", "playground", "learn-01-states", "docs-reference-cli"]) {
+    for (const slug of ["home", "learn", "docs", "playground", "downloads", "learn-01-states", "docs-reference-cli"]) {
       const page = pageCardFor(slug);
       expect(page).not.toBeNull();
       expect(page?.card.eyebrow).toBe("");

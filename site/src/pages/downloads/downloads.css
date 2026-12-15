@@ -1,0 +1,33 @@
+/*
+ * /downloads layout, and the install block (tabs, link, note) that the home page shares. Layout only:
+ * where things sit and the gaps between them, from the 8px scale. No colours, no type, no component
+ * restyling (those live in src/tokens.css).
+ *
+ * router.ts imports this file (as well as the page), so Vite puts it in the entry stylesheet that
+ * index.html links: the Worker's no-JS HTML for /downloads and for the home page gets it without a
+ * script, the same way it gets tokens.css.
+ */
+
+/* Cells inside the page paint their top rules whole, in page order (see landing.css). */
+.dl > * { position: relative; }
+
+/* --- the install block: tabs, then the link and the note under them ------------------------------ */
+.dl-install { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); align-content: start; }
+.dl-install > .ui-tabs { min-width: 0; }
+/* Inside a panel: the command, then its one line. */
+.dl-install .ui-tabpanel > .ui-small { margin: var(--s2) 0 0; }
+
+/* --- intro: the heading and lead left (cols 1-4), the tabs right (cols 5-12, the rows' column) ---- */
+/* Stacked below 1024 the cell's 32px row gap is the lead-to-commands step of the rhythm. */
+.cell.dl-intro { align-items: start; }
+
+/* --- groups: the heading left (cols 1-4), the rows right (cols 5-12) ------------------------------ */
+/* Stacked below 1024: H2 to the first row is 24px (DESIGN 3a), not the cell's 32. */
+@media (max-width: 1023px) {
+  .cell.dl-group { row-gap: var(--s4); }
+}
+.dl-rows > li > :is(h3, .ui-label) { margin: 0; }
+/* A row's snippet and table sit a little apart from the lines above them. */
+.dl-rows > li > :is(.ui-code, .dl-releases) { margin-top: var(--s1); }
+.dl-links { margin: 0; }
+.dl-missing { margin-top: var(--s4); }

@@ -11,6 +11,7 @@
  *   /api/*  (anything else)           -> JSON 404
  *   /og/*                       GET   -> P-06 handleOgRequest (owns its own 404s)
  *   /skill.md /llms.txt /llms-full.txt /robots.txt /sitemap.xml -> P-06 text
+ *   /install.sh /install.ps1    GET   -> 302 to the raw installer scripts on GitHub (FACTS.installScripts)
  *   *.md mirrors (/index.md, /learn/01-states.md, ...)          -> P-06 markdown
  *   page routes (Accept prefers text/markdown)                  -> P-06 markdown + Vary
  *   page routes (HTML)          -> SPA shell from ASSETS + P-06 injectEdgeMeta
@@ -33,6 +34,7 @@ import {
   type WorkerEnv,
 } from "./contracts.ts";
 import { SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./content/agent/index.ts";
+import { FACTS } from "./facts.ts";
 import { CONTENT_SIGNAL, buildAgentLinkHeader, estimateMarkdownTokens, handleMarkdownRoute, wantsMarkdown } from "./server/markdown.ts";
 import { handleOgRequest } from "./server/og.ts";
 import { injectEdgeMeta, renderRobotsTxt, renderSitemapXml, resolveRouteMeta } from "./server/seo.ts";
@@ -75,6 +77,19 @@ const methodNotAllowed = (allowed: ReadonlyArray<string>, isApi: boolean): Respo
 
 const redirect = (status: 301 | 308, location: string): Response =>
   new Response(null, { status, headers: { location, "cache-control": "public, max-age=3600" } });
+
+/**
+ * `curl -fsSL https://tiger-tla.dev/install.sh | sh` works: the two installer paths answer 302 with
+ * no body to the scripts on main (a temporary redirect, cached 5 minutes, so a move of the scripts
+ * is picked up quickly). The site's own commands keep the raw GitHub URLs the README has.
+ */
+const INSTALLER_REDIRECTS: Readonly<Record<string, string>> = {
+  "/install.sh": FACTS.installScripts.sh,
+  "/install.ps1": FACTS.installScripts.ps1,
+};
+
+const installerRedirect = (location: string): Response =>
+  new Response(null, { status: 302, headers: { location, "cache-control": "public, max-age=300" } });
 
 /** Re-wraps a response (handler responses may carry immutable headers). */
 const withHeaders = (response: Response, mutate: (headers: Headers) => void): Response => {
@@ -126,6 +141,7 @@ const isNegotiable = (route: SiteRoute): boolean => {
     case "DocsIndex":
     case "DocsArticle":
     case "Playground":
+    case "Downloads":
       return true;
     case "SharedPlayground":
     case "NotFound":
@@ -177,6 +193,9 @@ const dispatch = async (edge: EdgeContext): Promise<Response> => {
 
   const path = normalizeSitePath(rawPath);
   if (path !== rawPath) return redirect(301, `${path}${url.search}`);
+
+  const installer = INSTALLER_REDIRECTS[path];
+  if (installer !== undefined) return installerRedirect(installer);
 
   switch (path) {
     case "/skill.md":

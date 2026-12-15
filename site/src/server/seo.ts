@@ -38,6 +38,11 @@ import {
 } from "../contracts.ts";
 import { BENCHMARK_POINTER, BENCHMARKS_PATH, CLI_SUBCOMMANDS, INSTALLERS, SITE_DESCRIPTION } from "../content/agent/facts.ts";
 import { CLAIMS, FACTS, fmt } from "../facts.ts";
+import { edgeShellTree } from "../layout.ts";
+import { DOWNLOADS, DOWNLOADS_PATH, INSTALL_TABS } from "../pages/downloads/copy.ts";
+import { downloadsTree } from "../pages/downloads/tree.ts";
+import { codeBlock as kitCodeBlock } from "../ui/components.ts";
+import { toHtml, type UiNode } from "../ui/tree.ts";
 import { loadPresetCatalog, type PresetCatalog } from "../content/agent/presets.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
@@ -280,6 +285,7 @@ const NAV_HTML = `<header><nav aria-label="Primary"><ul>${[
   link("/learn", "Learn"),
   link("/docs", "Docs"),
   link("/playground", "Playground"),
+  link(DOWNLOADS_PATH, "Downloads"),
   link("/skill.md", "skill.md"),
   link("/llms.txt", "llms.txt"),
   link(GITHUB_REPO_URL, "GitHub"),
@@ -329,11 +335,12 @@ const headlineHtml = (): string =>
   `<p>${escapeHtml(CLAIMS.lead)}</p>` +
   `<p>${escapeHtml(BENCHMARK_POINTER.before)} ${link(BENCHMARKS_PATH, BENCHMARK_POINTER.linkText)}. ${link(FACTS.arena.url, "Results on the TLA+ Arena")}.</p>`;
 
-/** One install path: inline code, or a block for multi-line snippets (the Action). */
+/** One install path: inline code, or a block for multi-line snippets (the Action); the channel's note after a dot. */
 const installerHtml = (installer: (typeof INSTALLERS)[number]): string => {
-  const note = installer.note === undefined ? "" : ` (${escapeHtml(installer.note.replace(/\.$/, ""))})`;
+  const note = installer.note === undefined ? "" : ` · ${renderInline(installer.note)}`;
   return installer.command.includes("\n")
-    ? `${escapeHtml(installer.label)}:${note}${codeBlock(installer.command, "yaml")}`
+    ? // The kit's code block: its <pre> is a labelled region that scrolls sideways, so a long line never widens the page at 390.
+      `${escapeHtml(installer.label)}${note}${toHtml(kitCodeBlock({ title: installer.label, code: installer.command, lang: "yaml" }))}`
     : `${escapeHtml(installer.label)}: <code>${escapeHtml(installer.command)}</code>${note}`;
 };
 
@@ -350,7 +357,7 @@ const AGENT_SECTION = section(
 const homeHtml = (): string =>
   fallbackPage(
     headlineHtml() +
-      section("Install", listHtml(INSTALLERS.map(installerHtml))) +
+      section("Install", `${listHtml(INSTALLERS.map(installerHtml))}<p>${link(INSTALL_TABS.allDownloads.href, INSTALL_TABS.allDownloads.label)}</p>`) +
       section("Commands", listHtml(CLI_SUBCOMMANDS.map((command) => `<code>${escapeHtml(command.usage)}</code> — ${escapeHtml(command.summary)}`))) +
       section("Learn TLA+", `<p>Eight interactive chapters, checked live in the browser.</p>${chapterListHtml()}`) +
       section("Documentation", docsListHtml("h3") || `<p>${link("/docs", "Browse the docs")}</p>`) +
@@ -467,6 +474,18 @@ const notFoundHtml = (path: string): string =>
       section("Try instead", listHtml([link("/", "Home"), link("/learn", "Learn TLA+"), link("/docs", "Documentation"), link("/playground", "Playground"), link("/llms.txt", "Every page (llms.txt)")])),
   );
 
+/**
+ * The no-JS page for a route whose page is a ui tree: the same tree the client renders (pass its
+ * `target: "edge"` form), inside the static shell (skip link, header, `main#page-host`, footer),
+ * serialised by `toHtml`. One markup for both renderers, so the Worker's page cannot drift from the
+ * client's. /downloads is the first route on it; another page adopts it by replacing its hand-written
+ * fallback, e.g. `semanticFallbackHtml: edgePageHtml(route, landingTree({ target: "edge" }))` (the
+ * home page also needs `import "../figures/static.ts"` here, for the figures' drawings). Its page
+ * CSS must reach index.html too: import it from router.ts as downloads.css is.
+ */
+export const edgePageHtml = (route: SiteRoute, main: UiNode | ReadonlyArray<UiNode>): string =>
+  toHtml(edgeShellTree(route, Array.isArray(main) ? (main as ReadonlyArray<UiNode>) : [main as UiNode]));
+
 // ----------------------------------------------------------------------------
 // JSON-LD
 // ----------------------------------------------------------------------------
@@ -486,7 +505,7 @@ const softwareApplication = (origin: string) => ({
   softwareVersion: FACTS.version,
   license: `https://opensource.org/licenses/${FACTS.license}`,
   downloadUrl: FACTS.repo.releasesUrl,
-  installUrl: `${origin}/docs`,
+  installUrl: `${origin}${DOWNLOADS_PATH}`,
   sameAs: [GITHUB_REPO_URL],
   isAccessibleForFree: true,
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
@@ -721,6 +740,26 @@ export const resolveRouteMeta: ResolveRouteMeta = async (edge, route) => {
         initialShare: record,
       });
     }
+    case "Downloads":
+      return pageMeta(route, {
+        title: DOWNLOADS.title,
+        description: DOWNLOADS.metaDescription,
+        ogImagePath: "/og/page/downloads.png",
+        jsonLd: {
+          "@context": SCHEMA,
+          "@type": "WebPage",
+          name: DOWNLOADS.title,
+          url: `${origin}${DOWNLOADS_PATH}`,
+          description: DOWNLOADS.metaDescription,
+          publisher: publisher(origin),
+          mainEntity: softwareApplication(origin),
+        },
+        breadcrumbJsonLd: breadcrumbList(origin, [
+          ["tiger-tla", "/"],
+          ["Downloads", DOWNLOADS_PATH],
+        ]),
+        semanticFallbackHtml: edgePageHtml(route, downloadsTree({ target: "edge" })),
+      });
     case "NotFound":
       return notFoundMeta(origin, route.path);
   }
@@ -812,6 +851,7 @@ export const sitemapPaths = (): ReadonlyArray<string> => [
   "/docs",
   ...DOC_QUADRANTS.flatMap((quadrant) => docsInOrder(quadrant).map((doc) => doc.path)),
   "/playground",
+  DOWNLOADS_PATH,
   "/skill.md",
   "/llms.txt",
   "/llms-full.txt",

@@ -14,9 +14,12 @@ import {
   chapterTitle,
   docMarkdown,
   docsInOrder,
+  downloadsMarkdown,
+  downloadsSummary,
   findChapter,
   homeMarkdown,
 } from "./pages.ts";
+import { DOWNLOADS } from "../../pages/downloads/copy.ts";
 import { SKILL_MD } from "./skill.ts";
 
 export { SKILL_MD } from "./skill.ts";
@@ -77,6 +80,7 @@ export const buildLlmsTxt: BuildAgentText = (origin) =>
     `- [Agent Skills index](${origin}/.well-known/agent-skills/index.json): RFC 8615 discovery catalog with SHA-256 digest`,
     `- [llms-full.txt](${origin}/llms-full.txt): this whole site in one file`,
     `- [Home](${origin}/index.md): what tiger-tla is, install, commands, exit codes`,
+    `- [Downloads](${origin}/downloads.md): ${downloadsSummary()}`,
     "",
     "## Learn TLA+ (interactive course)",
     "",
@@ -115,6 +119,7 @@ export const buildLlmsFullTxt: BuildAgentText = (origin) => {
     // Drop the skill's frontmatter and its own `# tiger-tla` H1: part() supplies the heading.
     part(origin, "/skill.md", "Agent skill (skill.md)", SKILL_MD.replace(/^---\n[\s\S]*?\n---\n+/, "").replace(/^# tiger-tla\n+/, "")),
     part(origin, "/", "tiger-tla", homeMarkdown(origin)),
+    part(origin, "/downloads", DOWNLOADS.h1.replace(/\.$/, ""), downloadsMarkdown(origin)),
     ...LEARN_CHAPTER_SLUGS.map((slug) => part(origin, `/learn/${slug}`, `Learn TLA+: ${chapterTitle(slug)}`, chapterMarkdown(origin, slug))),
     ...docs.map((doc) => part(origin, doc.path, `${doc.title} (${QUADRANT_TITLES[doc.quadrant]})`, docMarkdown(origin, doc))),
   ].join("\n");

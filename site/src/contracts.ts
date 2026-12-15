@@ -245,7 +245,7 @@ export interface ShareCreateResponse {
 // 5. Edge OG PNG & SEO/AEO Metadata Contract
 // ============================================================================
 
-export type OgCardKind = "landing" | "learn" | "chapter" | "docs" | "playground" | "share";
+export type OgCardKind = "landing" | "learn" | "chapter" | "docs" | "playground" | "downloads" | "share";
 
 export interface OgCardSpec {
   readonly kind: OgCardKind;
@@ -358,6 +358,7 @@ export type SiteRoute =
   | { readonly _tag: "DocsArticle"; readonly quadrant: DocQuadrant; readonly slug: string }
   | { readonly _tag: "Playground"; readonly presetId?: string }
   | { readonly _tag: "SharedPlayground"; readonly id: string }
+  | { readonly _tag: "Downloads" }
   | { readonly _tag: "NotFound"; readonly path: string };
 
 export type ThemeMode = "light" | "dark";
@@ -378,7 +379,7 @@ export interface PageMountHandle {
 }
 
 export interface PageView {
-  readonly id: "landing" | "learn" | "docs" | "playground";
+  readonly id: "landing" | "learn" | "docs" | "playground" | "downloads";
   readonly mount: (container: HTMLElement, ctx: PageContext) => PageMountHandle;
 }
 
@@ -475,6 +476,7 @@ export const parseSitePath = (pathname: string, search?: string): SiteRoute => {
   if (first === "p" && second !== undefined && third === undefined && SHARE_LIMITS.ID_PATTERN.test(second)) {
     return { _tag: "SharedPlayground", id: second };
   }
+  if (first === "downloads" && second === undefined) return { _tag: "Downloads" };
   return { _tag: "NotFound", path };
 };
 
@@ -495,6 +497,8 @@ export const sitePathFor = (route: SiteRoute): string => {
       return route.presetId === undefined ? "/playground" : `/playground?preset=${encodeURIComponent(route.presetId)}`;
     case "SharedPlayground":
       return `/p/${route.id}`;
+    case "Downloads":
+      return "/downloads";
     case "NotFound":
       return route.path;
   }
@@ -515,6 +519,8 @@ export const markdownPathFor = (route: SiteRoute): string | null => {
       return `/docs/${route.quadrant}/${route.slug}.md`;
     case "Playground":
       return "/playground.md";
+    case "Downloads":
+      return "/downloads.md";
     case "SharedPlayground":
     case "NotFound":
       return null;
@@ -532,6 +538,7 @@ export const parseMarkdownPath = (pathname: string): SiteRoute | null => {
     case "LearnChapter":
     case "DocsIndex":
     case "DocsArticle":
+    case "Downloads":
       return route;
     case "Playground":
       return route.presetId === undefined ? route : { _tag: "Playground" };
@@ -554,6 +561,8 @@ export const pageIdForRoute = (route: SiteRoute): PageView["id"] | null => {
     case "Playground":
     case "SharedPlayground":
       return "playground";
+    case "Downloads":
+      return "downloads";
     case "NotFound":
       return null;
   }
@@ -649,6 +658,7 @@ export const SITE_TITLES = {
   playground: "Playground · tiger-tla",
   preset: (presetTitle: string): string => `${presetTitle} · Playground · tiger-tla`,
   share: (shareTitle: string): string => `${shareTitle} · tiger-tla playground`,
+  downloads: "Downloads · tiger-tla",
   notFound: "Page not found · tiger-tla",
 } as const;
 
@@ -685,6 +695,8 @@ export const fallbackTitleForRoute = (route: SiteRoute): string => {
       return route.presetId === undefined ? SITE_TITLES.playground : SITE_TITLES.preset(route.presetId);
     case "SharedPlayground":
       return SITE_TITLES.share(`Shared spec ${route.id}`);
+    case "Downloads":
+      return SITE_TITLES.downloads;
     case "NotFound":
       return SITE_TITLES.notFound;
   }

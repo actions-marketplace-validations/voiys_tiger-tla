@@ -23,12 +23,299 @@ const RAW_MAIN = `https://raw.githubusercontent.com/${REPO_SLUG}/main`;
 const ARENA_ROOT = "https://tlaplus-arena.julin.ai";
 /** TLA+ Foundation FuzzTLA repo (`gh api repos/tlaplus/model-checker-hardening`, checked 2026-12-15). */
 const FUZZTLA_REPO = "https://github.com/tlaplus/model-checker-hardening";
+/** ../mise.toml `zig = "0.17.1"`; ../build.zig.zon `.minimum_zig_version`; README "Build from source" (checked 2026-12-15). */
+const ZIG = "0.17.1";
+/** npm `tiger-tla` (the CLI launcher) and `@tiger-tla/core` (the WebAssembly SDK), both 0.12.1 on the registry (checked 2026-12-15). */
+const CLI_NPM = "tiger-tla";
+const SDK_NPM = "@tiger-tla/core";
+/** The installer scripts on main: both answer 200 (checked 2026-12-15). The Worker redirects /install.sh and /install.ps1 here. */
+const INSTALL_SH = `${RAW_MAIN}/install.sh`;
+const INSTALL_PS1 = `${RAW_MAIN}/install.ps1`;
+const LATEST_RELEASE_URL = `${REPO_URL}/releases/latest`;
+/** The Action at the release tag. Its action.yml says `version: default: 'v0.12.0'`, so the snippet always sets `with: version:`. */
+const ACTION_USES = `${REPO_SLUG}@v${VERSION}`;
+const ACTION_VERSION_INPUT = `v${VERSION}`;
+
+/** GitHub Actions step with `with: version:` set (the action's default installs an older release). */
+const actionSnippet = (spec = "specs/MyProtocol.tla", args = "-workers auto --diff-trace"): string =>
+  [`- uses: ${ACTION_USES}`, `  with:`, `    version: ${ACTION_VERSION_INPUT}`, `    spec: ${spec}`, `    args: ${args}`].join("\n");
+
+// ============================================================================
+// Distribution channels: every way to get the product, one ordered list
+// ============================================================================
+
+export type ChannelId =
+  | "homebrew"
+  | "shell"
+  | "powershell"
+  | "npm"
+  | "nix"
+  | "pypi"
+  | "release"
+  | "source"
+  | "js-sdk"
+  | "native-sdk"
+  | "action"
+  | "mcp"
+  | "skill"
+  | "editor";
+/** The three ruled groups of /downloads (COPY.md "Downloads"). */
+export type ChannelGroup = "install" | "code" | "tools";
+/** `live`: shown everywhere. `pending`: never rendered anywhere; flip it to "live" once `bun scripts/check-channels.ts` says so. */
+export type ChannelStatus = "live" | "pending";
+export type ChannelOs = "macos" | "windows" | "linux";
+/** What the visitor's browser reports, reduced (src/pages/downloads/os.ts); "other" covers phones, ChromeOS and unknowns. */
+export type VisitorOs = ChannelOs | "other";
+
+export interface ChannelLink {
+  readonly label: string;
+  /** Absolute for external pages, root-relative for this site's own. */
+  readonly url: string;
+}
+
+export interface ChannelSnippet {
+  /** Shown in the code block's title bar; the copy button says "Copy {title}". */
+  readonly title: string;
+  readonly lang: "yaml" | "json";
+  readonly code: string;
+}
+
+export interface ChannelTab {
+  /** The tab's label in the install tabs (home and /downloads). */
+  readonly label: string;
+  /** The small line under the command in the tab. */
+  readonly note?: string;
+  /** Position in the tab row (COPY.md "Install": Homebrew, Shell, PowerShell, npm, Nix, MCP, WASM SDK, PyPI). */
+  readonly order: number;
+}
+
+export interface Channel {
+  readonly id: ChannelId;
+  /** The row's name on /downloads. */
+  readonly label: string;
+  readonly group: ChannelGroup;
+  readonly status: ChannelStatus;
+  /** One copyable line each; empty for a channel that is only a download. */
+  readonly commands: ReadonlyArray<string>;
+  /** A multi-line block (the Action step, the MCP config). */
+  readonly snippet?: ChannelSnippet;
+  /** The plain line from COPY.md. `code` in backticks, `[label](/path)` for a link. */
+  readonly note?: string;
+  readonly links: ReadonlyArray<ChannelLink>;
+  /** The operating systems it serves. */
+  readonly os: ReadonlyArray<ChannelOs>;
+  /** Set when the channel is one of the install tabs. */
+  readonly tab?: ChannelTab;
+}
+
+const EVERY_OS: ReadonlyArray<ChannelOs> = ["macos", "linux", "windows"];
+
+/** The MCP server entry for an agent's config file: the same launcher as the command (arrays of words kept on one line). */
+const MCP_CONFIG = JSON.stringify({ mcpServers: { [CLI_NPM]: { command: "npx", args: ["-y", CLI_NPM, "mcp"] } } }, null, 2).replace(
+  /\[\s+((?:"[^"]*",?\s*)+)\]/g,
+  (_match, items: string) => `[${items.trim().split(/,\s*/).join(", ")}]`,
+);
+
+/**
+ * Every way to get ttla, in display order (COPY.md v6 "Downloads" and home cell 9 "Install").
+ * Each entry says where it was checked and when. `bun scripts/check-channels.ts` re-checks all
+ * of them against the registries, GitHub and the running launcher before a deploy.
+ */
+const CHANNELS: ReadonlyArray<Channel> = [
+  /** github.com/voiys/homebrew-tap Formula/tiger-tla.rb `version "0.12.1"`, macOS and Linux archives of v0.12.1 (raw file, checked 2026-12-15); README "Install". */
+  {
+    id: "homebrew",
+    label: "Homebrew",
+    group: "install",
+    status: "live",
+    commands: ["brew install voiys/tap/tiger-tla"],
+    note: "macOS and Linux.",
+    links: [{ label: "voiys/homebrew-tap", url: "https://github.com/voiys/homebrew-tap" }],
+    os: ["macos", "linux"],
+    tab: { label: "Homebrew", note: "macOS and Linux.", order: 1 },
+  },
+  /** install.sh on main answers 200 (checked 2026-12-15): latest release, SHA-256 checked, ~/.local/bin, macOS and Linux (ledger rows 46-54); README "Install". */
+  {
+    id: "shell",
+    label: "Shell installer",
+    group: "install",
+    status: "live",
+    commands: [`curl -fsSL ${INSTALL_SH} | sh`],
+    note: "macOS and Linux. Checks the download and puts `ttla` in `~/.local/bin`.",
+    links: [{ label: "install.sh", url: `${REPO_URL}/blob/main/install.sh` }],
+    os: ["macos", "linux"],
+    tab: { label: "Shell", note: "macOS and Linux. Puts `ttla` in `~/.local/bin`.", order: 2 },
+  },
+  /** install.ps1 on main answers 200 (checked 2026-12-15): x86_64 Windows; README "Install". */
+  {
+    id: "powershell",
+    label: "PowerShell installer",
+    group: "install",
+    status: "live",
+    commands: [`irm ${INSTALL_PS1} | iex`],
+    note: "Windows.",
+    links: [{ label: "install.ps1", url: `${REPO_URL}/blob/main/install.ps1` }],
+    os: ["windows"],
+    tab: { label: "PowerShell", note: "Windows.", order: 3 },
+  },
+  /** npm `tiger-tla` 0.12.1, bins `ttla` and `tiger-tla`, engines node >=20 (registry, checked 2026-12-15): fetches the release archive on first run and checks its pinned SHA-256; README "Install". */
+  {
+    id: "npm",
+    label: "npm",
+    group: "install",
+    status: "live",
+    commands: [`npx ${CLI_NPM} -workers auto Spec.tla`],
+    note: "No install. Fetches the release for your system the first time.",
+    links: [{ label: "tiger-tla on npm", url: `https://www.npmjs.com/package/${CLI_NPM}` }],
+    os: EVERY_OS,
+    tab: { label: "npm", note: "No install. Needs Node.js.", order: 4 },
+  },
+  /** flake.nix on main answers 200 (aarch64/x86_64 darwin and linux), checked 2026-12-15; README "Install". */
+  {
+    id: "nix",
+    label: "Nix",
+    group: "install",
+    status: "live",
+    commands: [`nix run github:${REPO_SLUG} -- -workers auto Spec.tla`],
+    links: [{ label: "flake.nix", url: `${REPO_URL}/blob/main/flake.nix` }],
+    os: ["macos", "linux"],
+    tab: { label: "Nix", order: 5 },
+  },
+  /** PyPI `tiger-tla`: https://pypi.org/pypi/tiger-tla/json and /simple/tiger-tla/ answer 404 (checked 2026-12-15). Not published, so never rendered. */
+  {
+    id: "pypi",
+    label: "PyPI",
+    group: "install",
+    status: "pending",
+    commands: [`uvx ${CLI_NPM} -workers auto Spec.tla`],
+    links: [{ label: "tiger-tla on PyPI", url: `https://pypi.org/project/${CLI_NPM}/` }],
+    os: EVERY_OS,
+    tab: { label: "PyPI", order: 8 },
+  },
+  /** GitHub release v0.12.1 (published 2026-12-14) with the archives in FACTS.platforms and SHA256SUMS.txt (`gh api …/releases/latest`, checked 2026-12-15). */
+  {
+    id: "release",
+    label: "Release archives",
+    group: "install",
+    status: "live",
+    commands: [],
+    note: "macOS, Linux and Windows builds with checksums.",
+    links: [{ label: "Latest release", url: LATEST_RELEASE_URL }],
+    os: EVERY_OS,
+  },
+  /** README "Build from source": "Requires Zig 0.17.1" and the three commands (checked 2026-12-15). */
+  {
+    id: "source",
+    label: "From source",
+    group: "install",
+    status: "live",
+    commands: [`git clone ${REPO_URL}.git && cd tiger-tla && zig build -Doptimize=safe`],
+    note: `Needs Zig ${ZIG}.`,
+    links: [],
+    os: EVERY_OS,
+  },
+  /** npm `@tiger-tla/core` 0.12.1 (registry, checked 2026-12-15): the zero-import WebAssembly SDK; README "Install". */
+  {
+    id: "js-sdk",
+    label: "JavaScript and TypeScript",
+    group: "code",
+    status: "live",
+    commands: [`npm i ${SDK_NPM}`],
+    note: "The checker as a WebAssembly library.",
+    links: [{ label: "@tiger-tla/core on npm", url: `https://www.npmjs.com/package/${SDK_NPM}` }],
+    os: EVERY_OS,
+    tab: { label: "WASM SDK", note: "The checker as a library for JavaScript and TypeScript.", order: 7 },
+  },
+  /**
+   * Every macOS, Linux and Windows archive of v0.12.1 holds lib/libtiger_tla.* (tiger_tla.lib on
+   * Windows) and include/tiger_tla.{h,hpp}; the wasm32 archive does not (tar and zip listings, checked
+   * 2026-12-15). Shared Linux builds are in the two `-sdk-…-linux-gnu` archives.
+   */
+  {
+    id: "native-sdk",
+    label: "C, C++ and Zig",
+    group: "code",
+    status: "live",
+    commands: [],
+    note: "`libtiger_tla` and its headers are in the macOS, Linux and Windows release archives.",
+    links: [
+      { label: "Embedding guide", url: "/docs/guides/embed-sdk" },
+      { label: "Latest release", url: LATEST_RELEASE_URL },
+    ],
+    os: EVERY_OS,
+  },
+  /** action.yml at tag v0.12.1 answers 200; its `version` input defaults to v0.12.0, so the snippet sets it (checked 2026-12-15). */
+  {
+    id: "action",
+    label: "GitHub Actions",
+    group: "tools",
+    status: "live",
+    commands: [],
+    snippet: { title: "GitHub Actions", lang: "yaml", code: actionSnippet() },
+    links: [{ label: "action.yml", url: `${REPO_URL}/blob/v${VERSION}/action.yml` }],
+    os: EVERY_OS,
+  },
+  /**
+   * `npx -y tiger-tla mcp` answers `initialize` and `tools/list` (run 2026-12-15); `ttla mcp` is
+   * ../src/mcp.zig. No listing in the official MCP registry (0 results for tiger-tla, checked 2026-12-15).
+   */
+  {
+    id: "mcp",
+    label: "MCP server",
+    group: "tools",
+    status: "live",
+    commands: [`npx -y ${CLI_NPM} mcp`],
+    snippet: { title: "MCP config", lang: "json", code: MCP_CONFIG },
+    note: "For Claude Code, Cursor, Codex and any agent that speaks MCP. With ttla installed, `ttla mcp` does the same.",
+    links: [],
+    os: EVERY_OS,
+    tab: { label: "MCP", note: "For coding agents. Editor config is on [the downloads page](/downloads#channel-mcp).", order: 6 },
+  },
+  /** skills/tiger-tla/SKILL.md on main answers 200 (checked 2026-12-15); README "Coding agent skill … via skills.sh". The `skills add` run itself was not tried. */
+  {
+    id: "skill",
+    label: "Agent skill",
+    group: "tools",
+    status: "live",
+    commands: [`npx skills add ${REPO_SLUG}`],
+    note: "A short instruction file that teaches a coding agent to use ttla.",
+    links: [],
+    os: EVERY_OS,
+  },
+  /** `ttla lsp`: LSP 3.17 on stdio (../src/lsp.zig; live `initialize`, checked 2026-12-15). */
+  {
+    id: "editor",
+    label: "Editor",
+    group: "tools",
+    status: "live",
+    commands: ["ttla lsp"],
+    note: "Completions, errors and go-to-definition.",
+    links: [{ label: "Editor guide", url: "/docs/guides/editor-lsp" }],
+    os: EVERY_OS,
+  },
+];
+
+const channelById = (id: ChannelId): Channel => {
+  const found = CHANNELS.find((channel) => channel.id === id);
+  if (found === undefined) throw new Error(`facts: no channel ${id}`);
+  return found;
+};
+
+/** The first command of a channel (FACTS.install reads these, so the old names keep working). */
+const commandOf = (id: ChannelId): string => {
+  const command = channelById(id).commands[0];
+  if (command === undefined) throw new Error(`facts: channel ${id} has no command`);
+  return command;
+};
+
+/** The install tab picked for each operating system (COPY.md v6: macOS Homebrew, Windows PowerShell, Linux Shell, else npm). */
+const DEFAULT_CHANNEL: Readonly<Record<VisitorOs, ChannelId>> = { macos: "homebrew", windows: "powershell", linux: "shell", other: "npm" };
 
 export const FACTS = {
   /** ../src/main.zig:15 `pub const version = "0.12.1";`; ../build.zig.zon:3; GitHub release v0.12.1 published 2026-12-14; npm `latest` (checked 2026-12-15). */
   version: VERSION,
   /** ../mise.toml `zig = "0.17.1"`; ../build.zig.zon `.minimum_zig_version`; README "Build from source" (checked 2026-12-15). */
-  zig: "0.17.1",
+  zig: ZIG,
   /** ../LICENSE:1-3; GitHub API `license: MIT` (checked 2026-12-15). */
   license: "MIT",
   /** First GitHub release v0.1.0 (`gh api …/releases`, checked 2026-12-15). */
@@ -43,39 +330,41 @@ export const FACTS = {
     slug: REPO_SLUG,
     url: REPO_URL,
     releasesUrl: `${REPO_URL}/releases`,
-    latestReleaseUrl: `${REPO_URL}/releases/latest`,
+    latestReleaseUrl: LATEST_RELEASE_URL,
     tagUrl: `${REPO_URL}/releases/tag/v${VERSION}`,
     benchmarksUrl: `${REPO_URL}/blob/main/BENCHMARKS.md`,
     issuesUrl: `${REPO_URL}/issues`,
     embeddingDocUrl: `${REPO_URL}/blob/main/docs/EMBEDDING.md`,
     licenseUrl: `${REPO_URL}/blob/main/LICENSE`,
   },
-  /** ../README.md "Install" (lines 25-61), verified by test/facts.test.ts; behaviour per ledger rows 46-54 (checked 2026-12-15). */
+  /**
+   * Every way to get ttla (see CHANNELS above): the downloads page, the install tabs, the Markdown
+   * mirror and the agent files all render from this list. Only `live` entries are ever shown.
+   */
+  channels: CHANNELS,
+  /** The installer scripts' raw URLs on main; the Worker answers /install.sh and /install.ps1 with a 302 to these. */
+  installScripts: { sh: INSTALL_SH, ps1: INSTALL_PS1 },
+  /**
+   * The old names for the install commands, derived from FACTS.channels (one source). Kept for the
+   * pages, docs and agent files that already read them; test/facts.test.ts checks them against ../README.md.
+   */
   install: {
-    /** install.sh: latest release, SHA-256 verified, ~/.local/bin, macOS + Linux. */
-    unix: `curl -fsSL ${RAW_MAIN}/install.sh | sh`,
-    /** install.ps1: x86_64 Windows only. */
-    windows: `irm ${RAW_MAIN}/install.ps1 | iex`,
-    /** npm `tiger-tla`: downloads the release archive on first run, checks pinned SHA-256; 5 OS/CPU pairs; Node >= 20. */
-    npx: "npx tiger-tla -workers auto Spec.tla",
-    /** npm `@tiger-tla/core` (zero-import WebAssembly SDK). */
-    npmSdk: "npm i @tiger-tla/core",
-    /** github.com/voiys/homebrew-tap, Formula/tiger-tla.rb at 0.12.1 (checked 2026-12-15); README "Install". */
-    brew: "brew install voiys/tap/tiger-tla",
-    /** flake.nix (aarch64/x86_64 darwin and linux). */
-    nix: `nix run github:${REPO_SLUG} -- -workers auto Spec.tla`,
-    /** skills/tiger-tla/SKILL.md via skills.sh. */
-    agentSkill: `npx skills add ${REPO_SLUG}`,
-    /** README "Build from source" (needs Zig 0.17.1). */
-    source: `git clone ${REPO_URL}.git && cd tiger-tla && zig build -Doptimize=safe`,
+    unix: commandOf("shell"),
+    windows: commandOf("powershell"),
+    npx: commandOf("npm"),
+    npmSdk: commandOf("js-sdk"),
+    brew: commandOf("homebrew"),
+    nix: commandOf("nix"),
+    agentSkill: commandOf("skill"),
+    source: commandOf("source"),
     /** GitHub Action at the release tag. */
-    actionUses: `${REPO_SLUG}@v${VERSION}`,
+    actionUses: ACTION_USES,
     /**
      * action.yml at tag v0.12.1 has `version: default: 'v0.12.0'` (ledger row 53,
      * `gh api …/contents/action.yml?ref=v0.12.1`, checked 2026-12-15), so a snippet
      * must always set `with: version:` or it installs 0.12.0.
      */
-    actionVersionInput: `v${VERSION}`,
+    actionVersionInput: ACTION_VERSION_INPUT,
   },
   /**
    * Independent TLA+ Arena run of 2026-12-14 (ledger rows 12-23). Pages
@@ -184,8 +473,8 @@ export const FACTS = {
   },
   /** docs/EMBEDDING.md:21-215, include/, npm `@tiger-tla/core` (ledger row 40, checked 2026-12-15). */
   sdk: {
-    npmPackage: "@tiger-tla/core",
-    cliNpmPackage: "tiger-tla",
+    npmPackage: SDK_NPM,
+    cliNpmPackage: CLI_NPM,
     /** Shipped bindings. */
     languages: ["C11", "C++17", "Zig", "JavaScript (WebAssembly)"],
     /** Docs recipes through the C ABI, not shipped bindings (README:138). */
@@ -222,6 +511,12 @@ export const FACTS = {
       { label: "Windows x86_64", asset: "tiger-tla-x86_64-windows.zip" },
       { label: "WebAssembly (wasm32)", asset: "tiger-tla-wasm32.tar.gz" },
     ],
+    /** The other v0.12.1 assets: shared and static libtiger_tla for glibc Linux, and the checksum file (checked 2026-12-15). */
+    libraryArchives: [
+      { label: "Linux ARM64 library (glibc)", asset: "tiger-tla-sdk-aarch64-linux-gnu.tar.gz" },
+      { label: "Linux x86_64 library (glibc)", asset: "tiger-tla-sdk-x86_64-linux-gnu.tar.gz" },
+    ],
+    checksums: "SHA256SUMS.txt",
   },
   limits: {
     /** src/liveness.zig:31 `const product_max: u64 = 1 << 31;` (ledger Part 5 item 5). */
@@ -336,12 +631,20 @@ function longDate(iso: string): string {
   return `${Number(m[3])} ${month} ${m[1]}`;
 }
 
+/** One install path as a summary renders it (/index.md, /llms-full.txt, the Worker's home HTML). */
 export interface Installer {
-  readonly id: "unix" | "windows" | "npx" | "npmSdk" | "brew" | "nix" | "agentSkill" | "action" | "source";
+  readonly id: ChannelId;
   readonly label: string;
+  /** One line, or the snippet (several lines) for a channel that has no command. */
   readonly command: string;
+  /** The channel's note: `code` in backticks, `[label](/path)` links. */
   readonly note?: string;
 }
+
+/** A live channel that is an install tab. */
+export type TabChannel = Channel & { readonly tab: ChannelTab };
+
+const isLive = (channel: Channel): boolean => channel.status === "live";
 
 export const fmt = {
   /** "v0.12.1" */
@@ -385,27 +688,40 @@ export const fmt = {
   debuggerAddress: (): string => `${FACTS.debugger.host}:${FACTS.debugger.port}`,
   /** "https://github.com/tlaplus/model-checker-hardening/pull/542" */
   fuzztlaPrUrl: (pr: number): string => `${FACTS.fuzztla.repoUrl}/pull/${pr}`,
-  /** Every install path, in display order. The action entry always pins `version:`. */
-  installers: (): ReadonlyArray<Installer> => [
-    { id: "unix", label: "macOS and Linux", command: FACTS.install.unix, note: "Installs the latest release to ~/.local/bin after a SHA-256 check." },
-    { id: "windows", label: "Windows (PowerShell)", command: FACTS.install.windows, note: "x86_64 only." },
-    { id: "npx", label: "npx (no install)", command: FACTS.install.npx, note: `Downloads the release archive on first run and checks its SHA-256. Node ${FACTS.sdk.nodeMin} or later.` },
-    { id: "npmSdk", label: "JS / WASM SDK", command: FACTS.install.npmSdk },
-    { id: "brew", label: "Homebrew", command: FACTS.install.brew },
-    { id: "nix", label: "Nix", command: FACTS.install.nix },
-    { id: "agentSkill", label: "Coding agent skill", command: FACTS.install.agentSkill },
-    { id: "action", label: "GitHub Actions", command: fmt.actionSnippet(), note: "The step pins version explicitly, because the action's own default installs an older release." },
-    { id: "source", label: "Build from source", command: FACTS.install.source, note: `Needs Zig ${FACTS.zig}.` },
-  ],
+  /** The channel with this id, live or pending (throws on an unknown id). */
+  channel: (id: ChannelId): Channel => channelById(id),
+  /** Live channels in display order, optionally one group of /downloads. Pending ones never appear. */
+  liveChannels: (group?: ChannelGroup): ReadonlyArray<Channel> =>
+    FACTS.channels.filter((channel) => isLive(channel) && (group === undefined || channel.group === group)),
+  /** The install tabs: live channels that are tabs, in tab order. */
+  installTabs: (): ReadonlyArray<TabChannel> =>
+    fmt
+      .liveChannels()
+      .filter((channel): channel is TabChannel => channel.tab !== undefined)
+      .slice()
+      .sort((a, b) => a.tab.order - b.tab.order),
+  /**
+   * The tab selected for a visitor: macOS Homebrew, Windows PowerShell, Linux Shell, anything else npm.
+   * Throws if that channel stopped being a live tab or does not serve the system.
+   */
+  defaultChannelFor: (os: VisitorOs): ChannelId => {
+    const id = DEFAULT_CHANNEL[os];
+    const channel = fmt.installTabs().find((tab) => tab.id === id);
+    if (channel === undefined) throw new Error(`facts: the default install tab for ${os} (${id}) is not a live tab`);
+    if (os !== "other" && !channel.os.includes(os)) throw new Error(`facts: the default install tab for ${os} (${id}) does not serve ${os}`);
+    return id;
+  },
+  /** "https://github.com/voiys/tiger-tla/releases/download/v0.12.1/<asset>" */
+  releaseAssetUrl: (asset: string): string => `${FACTS.repo.url}/releases/download/v${FACTS.version}/${asset}`,
+  /** Every live install path with a command or a snippet, in display order (the Action's snippet always pins `version:`). */
+  installers: (): ReadonlyArray<Installer> =>
+    fmt.liveChannels().flatMap((channel): ReadonlyArray<Installer> => {
+      const note = channel.note === undefined ? {} : { note: channel.note };
+      const command = channel.commands[0] ?? channel.snippet?.code;
+      return command === undefined ? [] : [{ id: channel.id, label: channel.label, command, ...note }];
+    }),
   /** GitHub Actions step with `with: version:` set (the action's default installs an older release). */
-  actionSnippet: (spec = "specs/MyProtocol.tla", args = "-workers auto --diff-trace"): string =>
-    [
-      `- uses: ${FACTS.install.actionUses}`,
-      `  with:`,
-      `    version: ${FACTS.install.actionVersionInput}`,
-      `    spec: ${spec}`,
-      `    args: ${args}`,
-    ].join("\n"),
+  actionSnippet: (spec?: string, args?: string): string => actionSnippet(spec, args),
   /** "All 10 findings FuzzTLA filed against ttla are closed (as of v0.12.1)." */
   fuzztlaLine: (): string =>
     `All ${FACTS.fuzztla.filed} findings FuzzTLA filed against ttla are closed (as of v${FACTS.fuzztla.closedAsOfVersion}).`,
