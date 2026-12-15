@@ -1,8 +1,7 @@
 # Figures: the author contract
 
-Isometric "anatomy" figures that step through a real checker trace. Built once at build time with the
-vendored kit (`kit/`, MIT, anatomy@1482e84), shipped as a static SVG plus a small runtime, shown in a
-plate (the card). Long-form background: `/tmp/tiger-site-redesign/research/anatomy-guide.md`.
+Isometric "anatomy" figures stepping through a real checker trace: drawn at build time with the vendored kit
+(`kit/`, MIT, anatomy@1482e84), shipped as SVG plus a small runtime, shown in a plate (the card).
 
 ## Layout
 ```
@@ -13,8 +12,9 @@ src/figures/
   runtime/__fixtures__/demo/   THE SKELETON: copy it. Never registered. fake-dom.ts: the runtime tests' DOM
   figures.css          1. TOKENS (the tone ramp, from site tokens) · 2. KIT (generated) · 3. CHROME (the plate)
   registry.ts          one line per figure (every folder with a build.ts): id -> lazy art + module
-  static.ts            page API: isFigureReady, staticFigureCardHtml (reads static.gen.ts, GENERATED)
-  host.ts              page API: figureHostTree, mountFigureHost
+  host.ts              page API: figureHostTree, figureStepsTree, mountFigureHost, provideFigure, isFigureReady
+  manifest.gen.ts      GENERATED: each ready figure's viewBox and every word (card + steps); no drawing, no model
+  static.ts            the Worker's and previews' entry: provides every ready drawing (static.gen.ts, GENERATED)
   specs.gen.ts         GENERATED: every spec file's text, for pages and the playground
   <id>/
     spec/              buggy.tla buggy.cfg · fixed.tla fixed.cfg · fixed-witness.cfg (see Specs)
@@ -33,7 +33,7 @@ A folder with only `spec/` (retry, cache, crash) is traced and checked but needs
   prefix), `violated`, and `position`: the plate's ONE counter in COPY's words ("Start", "Step 3 of 7",
   "After 2 steps", "Line 5 of 7", "Shortest way found"). The card shows it and speaks
   `position + ": " + spoken`. Give every step a position or none (none: legacy "Step n of N" from 1).
-- `CardMeta` = `title`, `hint` (keyboard), `hintTouch` (shown at `(hover: none), (max-width: 767px)`),
+- `CardMeta` = `title`, `hint` (keyboard), `hintTouch` (shown on touch screens: `(pointer: coarse)`),
   `label` (the drawing's aria-label, as on the art's `<svg>`), `stageLabel` (the stepper's aria-label),
   `variants: { default: { label, caption, keys }, fixed?: {…} }` (switch labels, caption and legend per
   variant), and `caption`/`keys` (the default variant's words: the fallback for cards without `variants`).
@@ -64,20 +64,19 @@ pass instead. Then `controller.setModel(model, { step: model.count - 1 })` on a 
 ```sh
 cd site
 bun run traces                  # specs -> trace.gen.ts (needs public/tiger-tla.wasm: bun run sync-assets)
-bun run figures                 # specs.gen.ts, build.ts -> <id>.art.ts, the KIT block, static.gen.ts
+bun run figures                 # specs.gen.ts, build.ts -> <id>.art.ts, the KIT block, static.gen.ts, manifest.gen.ts
 bun run figures:check           # all of it and the traces, without writing: exit 1 on drift
 bun test src/figures            # contract, runtime (fake DOM), contrast, API tests; bun run typecheck
 bun scripts/build-figures.ts --preview <id> [--fig "Fig 1"] [--width 600] [--ground paper|panel] [--out dir]
-#   -> /tmp/site-visual-review/figures/<id>/preview-{light,dark}.html (mounted) and preview-nojs-{light,dark}.html,
-#      both on the LAST step, with the real tokens.css and fonts (copied to fonts/): the figure as on the site
+#   -> /tmp/site-visual-review/figures/<id>/preview-{light,dark}.html (host + step list, mounted by host.ts) and
+#      preview-nojs-{light,dark}.html (target "edge"), on the LAST step, with the real tokens.css and fonts
 ```
-New figure: `cp -r runtime/__fixtures__/demo src/figures/<id>`, delete its `*.gen.ts`/`*.art.ts`, fix the
-relative imports, rename `demo`, add the registry line and the id to `FIGURE_IDS` in static.ts, then
-`bun run traces && bun run figures && bun test src/figures`.
+New figure: copy `runtime/__fixtures__/demo` to `src/figures/<id>`, drop its generated files, fix the imports, add the
+registry line and the id to `FIGURE_IDS` (host.ts), then `bun run traces && bun run figures && bun test src/figures`.
 
 ## The plate (runtime/chrome.ts, figures.css; DESIGN 3 "Plate", 3a "Figures")
-- Markup comes only from `figureCardHtml` (via `posedCardHtml` / static.ts); box for box it is
-  `platePlaceholder` in src/ui (a test checks every placeholder class path is in the card, same viewBox).
+- Markup comes only from `figureCardHtml` (via `posedCardHtml`, or `reservedCardHtml` whose stage is an empty
+  `svg[data-reserve]` with the drawing's viewBox); the two are identical outside the stage (tested).
 - Panel fill, 1px ink frame, radius 0. Four mono corner labels: Fig n · title (top), hint · readout (bottom);
   below 480 they stack in pairs and the readout wraps. Controls row: First, Previous, Play/Pause/Replay,
   Next, Last (`ui-btn ui-btn--line`, the site's focus ring), the position, the variant pair (`aria-pressed`,
@@ -87,29 +86,31 @@ relative imports, rename `demo`, add the registry line and the id to `FIGURE_IDS
   moves until the reader asks. Tween 520 ms cubic in-out; reduced motion and offscreen: instant.
 - The focused stage (role=slider) speaks its own value text; the polite live region is written only when the
   step changes while focus is elsewhere (a button, Play). Keys: ← → ↑ ↓ PageUp/Down step, Home/End, Space plays.
-- Inert until mounted: the stage is not focusable and `.fig-js` controls are invisible (box kept), so a no-JS
-  card shows nothing that does nothing and mounting moves nothing (inside `.edge-fallback` they collapse).
+- Inert until mounted: the stage is not focusable, the controls are `disabled`, the hint is hidden (box kept),
+  so mounting moves nothing; inside `.edge-fallback` (the Worker's no-JS page) the controls collapse.
 - Tones: `figures.css` TOKENS derive the whole ramp from `--panel --paper --ink` per theme (no typed colour;
   the dark block is mirrored for `:root:not([data-theme])`). Red fills are `--signal-fill` with the ink
   outline kept, red digits `--signal`, green `--pass`. Contrast of every plate text is tested in both themes.
 
-## Putting a figure on a page (static.ts, host.ts)
+## Putting a figure on a page (host.ts)
 ```ts
-import { isFigureReady, staticFigureCardHtml } from "../../figures/static.ts";  // DOM-free; Worker-safe
-import { figureHostTree, mountFigureHost } from "../../figures/host.ts";        // DOM only inside mountFigureHost
-const node = isFigureReady("oversell") ? figureHostTree("oversell", { fig: "Fig 1" }) : fallback;  // a src/ui node
-toHtml(node);                                                  // Worker: the whole card, last step, no script
-toFoldkit(h, node, { mount: (name) => name === "figure:oversell" ? h.OnMount(MountFigure()) : fail(name) });
-// MountFigure = acquireRelease(sync(() => mountFigureHost(host)), (m) => sync(() => m.destroy()))
+import { figureHostTree, figureStepsTree, isFigureReady, mountFigureHost, provideFigure } from "../../figures/host.ts";
+provideFigure("oversell", { art, card: CARD, models: MODELS });        // only for a figure in the first paint
+figureHostTree("oversell", { fig: "Fig 1", eager: true })             // drawing in the card (and the chunk)
+figureHostTree("lease", { fig: "Fig 2" })                             // every word; the drawing's box reserved
+figureHostTree("lease", { fig: "Fig 2", target: "edge" })             // the Worker: full card (import static.ts)
+figureStepsTree("lease", { target })                                  // the step list that follows the figure
+// client Mount: acquireRelease(sync(() => mountFigureHost(host)), (m) => sync(() => m.destroy()))
 ```
-- `figureHostTree(id, { variant?, fig? })`: keyed `div.fig-host[data-mount="figure:<id>"]` holding
-  `staticFigureCardHtml(id, opts)` as trusted markup. Without `fig` the card has no figure label.
-- `mountFigureHost(host)` reads the id and mounts the existing card with the art and model static.ts already
-  holds (same chunk: nothing to fetch, nothing re-rendered). Throws on a wrong host; `destroy()` is idempotent.
-- Not ready yet (art or model not in the tree): `static.gen.ts` (written by `bun run figures`, checked by
-  `figures:check`) lists only registered figures whose `<id>.art.ts` and `model.ts` exist, so an unfinished
-  figure never breaks the build: `isFigureReady(id)` is false and `staticFigureCardHtml` throws until it is.
-- static.ts imports every ready figure's art and model: import it only where a card must be in the first HTML.
+- Browser code never imports static.ts (it ships every drawing). A lazy host's card renders from manifest.gen.ts;
+  `mountFigureHost` loads the drawing and model (registry.ts chunks) when the host is within 600 px of the
+  viewport, swaps the reserve for the drawing (no layout shift) and mounts. A failed load shows "The drawing did
+  not load: {error}. Reload the page to try again." and a Reload button in the stage. `destroy()` is idempotent.
+- `figureStepsTree`: every step as position and sentence, both variants (the other hidden), the last one
+  `aria-current="step"`; client items are buttons that jump the figure, edge items are text. `mountFigureHost`
+  finds `[data-figure-steps="<id>"]` on the page, follows steps, play and the variant, keeps the live region quiet
+  while focus is in the list, and collapses it under "All {n} steps" at `(max-width: 767px)`.
+- Not ready (art or model missing): absent from static.gen.ts and manifest.gen.ts, so `isFigureReady(id)` is false.
 
 ## Drawing rules (the runtime only translates, toggles and writes text)
 - Moving parts: `part(id, svg, { className })` drawn at REST; poses translate them. No rotation: design LINEAR
@@ -124,11 +125,10 @@ toFoldkit(h, node, { mount: (name) => name === "figure:oversell" ? h.OnMount(Mou
 ```sh
 bun scripts/build-figures.ts --preview <id> && tar czf /tmp/p.tgz -C /tmp/site-visual-review/figures <id>   # incl. fonts/
 boat scp /tmp/p.tgz <boat>:/home/user/<dir>/p.tgz           # then on the Boat (bash -lc), A=<anatomy>/scripts:
-node $A/capture.mjs preview-light.html --out shots/light-1440.png --select .fig-root
 node $A/drive.mjs preview-dark.html '[["wait",800],["key","Home"],["wait",1500],["shot","shots/first.png",".fig-root"]]'
 node $A/lines.mjs preview-light.html --out shots/lines.png  # and preview-dark, preview-nojs-*: "line ends: 0"
 ```
-Headless Chrome reports `(hover: none)`, so shots show the touch hint at every width. LOOK at every PNG.
+The touch hint follows `(pointer: coarse)`: the toolkit's 390 shots (touch emulated) show it, drive.mjs does not. LOOK at every PNG.
 
 ## Done means
 - [ ] `bun run typecheck`, `bun run figures:check`, `bun test src/figures` pass; registry line + `FIGURE_IDS`.

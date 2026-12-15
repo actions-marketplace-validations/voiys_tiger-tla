@@ -15,7 +15,9 @@ import { join, relative, sep } from "node:path";
 import { platePlaceholder } from "../ui/components.ts";
 import { toHtml } from "../ui/tree.ts";
 import { figureDirs, FIGURES_DIR, traceDirs, type FigureDir } from "./build/discover.ts";
-import { figureHostTree } from "./host.ts";
+import { figureHostTree, figureStepsTree } from "./host.ts";
+import { MANIFEST } from "./manifest.gen.ts";
+import { manifestEntryOf, reservedCardHtml, viewBoxOf } from "./runtime/card.ts";
 import { FIGURES } from "./registry.ts";
 import { CONTROLS, figureCardHtml } from "./runtime/chrome.ts";
 import { posedSvg } from "./runtime/stepper.ts";
@@ -144,15 +146,15 @@ describe("figures: models, art and markup agree (b)", () => {
 
 describe("figures: card chrome", () => {
   const base = { id: "x", fig: "Fig 1", title: "T", hint: "h", caption: "c", keys: ["term · what it is"], label: "L", svg: "<svg></svg>", readout: "r", spoken: "s.", violated: true };
-  test("mountable card: inert until mounted (no focusable stage, controls invisible), every control named by COPY", () => {
+  test("mountable card: inert until mounted (no focusable stage, controls disabled), every control named by COPY", () => {
     const html = figureCardHtml({ ...base, step: 2, count: 3 });
     expect(html).not.toContain("tabindex");
     expect(html).not.toContain('role="slider"');
     expect(html).toContain('data-stage data-label="L"');
     expect(html).toContain('<span class="fig-buttons fig-js">');
     for (const name of ["first", "prev", "next", "last"] as const) expect(html).toContain(`data-control="${name}" aria-label="${CONTROLS[name]}"`);
-    expect(html).toMatch(/data-control="play" data-playing="false">Replay<\/button>/);
-    expect(html).toContain('data-control="next" aria-label="Next step" aria-disabled="true"');
+    expect(html).toMatch(/data-control="play" data-playing="false" disabled>Replay<\/button>/);
+    expect(html).toContain('data-control="next" aria-label="Next step" aria-disabled="true" disabled');
     expect(html).toContain('data-control="first" aria-label="First step" aria-disabled="false"');
     expect(html).toContain('<span class="fig-stepcount" data-stepcount>Step 3 of 3</span>');
     expect(html).toContain('<p class="fig-sr" role="status" aria-live="polite" data-status></p>');
@@ -176,8 +178,8 @@ describe("figures: card chrome", () => {
   test("variants: labels, captions and legends per variant; the pressed one is solid; the other caption is hidden", () => {
     const variants = { default: { label: "A", caption: "cap A", keys: ["ka"] }, fixed: { label: "B", caption: "cap B", keys: ["kb"] } };
     const html = figureCardHtml({ ...base, variants, active: "fixed", step: 0, count: 3 });
-    expect(html).toContain('class="ui-btn ui-btn--line fig-btn fig-variant" data-variant="default" aria-pressed="false">A</button>');
-    expect(html).toContain('class="ui-btn ui-btn--solid fig-btn fig-variant" data-variant="fixed" aria-pressed="true">B</button>');
+    expect(html).toContain('class="ui-btn ui-btn--line fig-btn fig-variant" data-variant="default" aria-pressed="false" disabled>A</button>');
+    expect(html).toContain('class="ui-btn ui-btn--solid fig-btn fig-variant" data-variant="fixed" aria-pressed="true" disabled>B</button>');
     expect(html).toContain('<ul class="fig-keys" data-for="default" hidden><li>ka</li></ul><p data-for="default" hidden>cap A</p>');
     expect(html).toContain('<ul class="fig-keys" data-for="fixed"><li>kb</li></ul><p data-for="fixed">cap B</p>');
     expect(html).toContain('data-variant="fixed"');
@@ -231,13 +233,64 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       expect(staticFigureCardHtml(id)).not.toContain("fig-label");
     });
   }
-  test("figureHostTree: a keyed div[data-mount=figure:<id>] holding the static card as trusted markup", () => {
-    const id = FIGURE_IDS.find((candidate) => isFigureReady(candidate));
-    if (!id) return;
-    const node = figureHostTree(id, { fig: "Fig 1" });
-    expect(node.attrs.key).toBe(`figure:${id}`);
-    expect(node.attrs["data-mount"]).toBe(`figure:${id}`);
-    expect(toHtml(node)).toBe(`<div class="fig-host" data-mount="figure:${id}">${staticFigureCardHtml(id, { fig: "Fig 1" })}</div>`);
+  test("figureHostTree: a keyed div[data-mount=figure:<id>]; edge and eager hold the full card, client the reserved one", () => {
+    for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
+      const edge = figureHostTree(id, { fig: "Fig 1", target: "edge" });
+      expect(edge.attrs.key).toBe(`figure:${id}`);
+      expect(edge.attrs["data-mount"]).toBe(`figure:${id}`);
+      expect(toHtml(edge)).toBe(`<div class="fig-host" data-mount="figure:${id}">${staticFigureCardHtml(id, { fig: "Fig 1" })}</div>`);
+      expect(toHtml(figureHostTree(id, { fig: "Fig 1", eager: true }))).toBe(toHtml(edge));
+      const client = toHtml(figureHostTree(id, { fig: "Fig 1" }));
+      expect(client).toBe(`<div class="fig-host" data-mount="figure:${id}">${reservedCardHtml(id, MANIFEST[id]!, { fig: "Fig 1" })}</div>`);
+      expect(client).toContain("data-reserve");
+      expect(client).not.toContain('<g data-part="');
+    }
+  });
+  test("the reserved card is the full card box for box: same classed elements in the same places, same stage ratio", () => {
+    for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
+      for (const variant of ["default", "fixed"] as const) {
+        if (variant === "fixed" && !READY[id]!.models.fixed) continue;
+        const full = staticFigureCardHtml(id, { variant, fig: "Fig 2" });
+        const reserved = reservedCardHtml(id, MANIFEST[id]!, { variant, fig: "Fig 2" });
+        const stageOf = (html: string): string => html.slice(html.indexOf("data-stage"), html.indexOf("</div>", html.indexOf("data-stage")));
+        expect(full.replace(stageOf(full), "")).toBe(reserved.replace(stageOf(reserved), ""));
+        // Inside the stage: the same <div data-stage …> and a root svg.iso-svg with the same viewBox (the drawing's box).
+        const stageTag = (html: string): string => html.match(/<div class="fig-stage"[^>]*>/)![0];
+        const rootSvg = (html: string): string => html.match(/<div class="fig-stage"[^>]*><svg [^>]*class="iso-svg" viewBox="([^"]+)"/)![1]!;
+        expect(stageTag(reserved)).toBe(stageTag(full));
+        expect(rootSvg(reserved)).toBe(rootSvg(full));
+      }
+    }
+  });
+  test("manifest.gen.ts: every ready figure, its reserved ratio is its drawing's viewBox, its words are its model's", () => {
+    expect(Object.keys(MANIFEST).sort()).toEqual(Object.keys(READY).sort());
+    for (const [id, parts] of Object.entries(READY)) {
+      const entry = MANIFEST[id]!;
+      expect(entry.viewBox).toBe(parts.art.svg.match(/^<svg[^>]* viewBox="([^"]+)"/)![1]!);
+      const [, , w, h] = entry.viewBox.split(" ").map(Number);
+      const [, , aw, ah] = viewBoxOf(parts.art).split(" ").map(Number);
+      expect(w! / h!).toBe(aw! / ah!);
+      expect(entry).toEqual(manifestEntryOf(parts));
+    }
+  });
+  test("figureStepsTree: every step of both variants as position and sentence; client items are buttons, edge items text", () => {
+    for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
+      const entry = MANIFEST[id]!;
+      const client = toHtml(figureStepsTree(id));
+      const edge = toHtml(figureStepsTree(id, { target: "edge" }));
+      const total = entry.steps.default.length + (entry.steps.fixed?.length ?? 0);
+      expect(client.match(/<button type="button" class="fig-step" data-step=/g)?.length).toBe(total);
+      expect(edge).not.toContain("<button");
+      expect(edge.match(/<span class="fig-step" data-step=/g)?.length).toBe(total);
+      expect(client).toContain(`<ol class="fig-steps-list" data-for="default" aria-labelledby="fig-steps-${id}-summary">`);
+      if (entry.steps.fixed) expect(client).toContain(`<ol class="fig-steps-list" data-for="fixed" aria-labelledby="fig-steps-${id}-summary" hidden>`);
+      expect(client).toContain("<details class=\"ui-details fig-steps-details\" open>");
+      expect(client).not.toMatch(/aria-live|role="status"/);
+    }
+    expect(toHtml(figureStepsTree("lease"))).toContain("<span>All 7 steps</span>");
+    expect(toHtml(figureStepsTree("oversell"))).toContain("<span>All 4 steps</span>");
+    // The oracle's two runs have 6 and 7 lines: one summary per variant, the other hidden.
+    expect(toHtml(figureStepsTree("oracle"))).toContain('<span data-for="default">All 6 steps</span><span data-for="fixed" hidden>All 7 steps</span>');
   });
 });
 

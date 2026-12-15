@@ -8,7 +8,9 @@
  *  - the terminal output agrees with the generated traces, and the log with its source file;
  *  - every link points at a route the router knows, a docs page that exists, an id on the page or a
  *    spec file sync-assets publishes;
- *  - the phone order of the hero and the search cell; a figure that is not ready keeps its story.
+ *  - the phone order of the hero and the search cell; a figure that is not ready keeps its story;
+ *  - figures: the browser tree ships Fig 1's drawing only (the others reserve their box and carry every
+ *    word); the Worker tree (target "edge") has every full static card; the step list beside Fig 2.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -28,6 +30,9 @@ import { OVERSELL_DIFF_TRACE } from "./fixtures/oversell-diff-trace.ts";
 import { RETRY_TRACE_CHECK } from "./fixtures/retry-trace-check.ts";
 import { FIGURE_FALLBACK, type FigureStaticApi } from "./figures.ts";
 import { landingTree } from "./tree.ts";
+// The Worker imports static.ts to render target "edge": it provides every drawing (after the client tree is built).
+import "../../figures/static.ts";
+import { MANIFEST } from "../../figures/manifest.gen.ts";
 
 const tree = landingTree();
 
@@ -131,16 +136,72 @@ describe("phone order", () => {
 
 describe("figures", () => {
   test("every figure on the page is the figures API's host, labelled by its place", () => {
+    for (const target of ["client", "edge"] as const) {
+      const hosts = elements(landingTree({ target })).filter((node) => node.attrs["data-mount"] !== undefined);
+      expect(hosts.map((node) => node.attrs["data-mount"])).toEqual(COPY.FIGURE_ORDER.map((id) => `figure:${id}`));
+      hosts.forEach((host, index) => {
+        const id = COPY.FIGURE_ORDER[index]!;
+        expect(host.attrs.inner?.html).toContain(`<span class="fig-label">${FIGURES[id].fig}</span>`);
+      });
+    }
+  });
+
+  test("client: only Fig 1's drawing ships with the page; Figs 2 to 4 reserve the drawing's box and carry every word", () => {
     const hosts = ALL.filter((node) => node.attrs["data-mount"] !== undefined);
-    expect(hosts.map((node) => node.attrs["data-mount"])).toEqual(COPY.FIGURE_ORDER.map((id) => `figure:${id}`));
-    hosts.forEach((host, index) => {
-      const id = COPY.FIGURE_ORDER[index]!;
-      expect(host.attrs.inner?.html).toContain(`<span class="fig-label">${FIGURES[id].fig}</span>`);
-    });
+    for (const host of hosts) {
+      const id = host.attrs["data-mount"]!.slice("figure:".length) as COPY.HomeFigureId;
+      const html = host.attrs.inner!.html;
+      const entry = MANIFEST[id]!;
+      const last = entry.steps.default.at(-1)!;
+      if (id === "oversell") {
+        expect(html).toContain('<g data-part="');
+        expect(html).not.toContain("data-reserve");
+      } else {
+        expect(html).not.toContain('<g data-part="');
+        expect(html).toContain(`<svg class="iso-svg" viewBox="${entry.viewBox}" aria-hidden="true" focusable="false" data-reserve=""></svg>`);
+      }
+      expect(html).toContain(entry.card.title);
+      expect(html).toContain(entry.card.caption);
+      expect(html).toContain(`data-stepcount>${last.position}</span>`);
+      expect(html).toMatch(/data-control="play" data-playing="false" disabled>Replay<\/button>/);
+    }
+  });
+
+  test("edge: every figure is its full static card, posed at the last step, nothing to press", () => {
+    const edge = elements(landingTree({ target: "edge" }));
+    const hosts = edge.filter((node) => node.attrs["data-mount"] !== undefined);
+    expect(hosts.length).toBe(4);
+    for (const host of hosts) {
+      expect(host.attrs.inner!.html).toContain('<g data-part="');
+      expect(host.attrs.inner!.html).not.toContain("data-reserve");
+    }
+    expect(edge.filter((node) => node.attrs.class === "fig-steps-host").map((node) => node.attrs.inner!.html.includes("<button"))).toEqual([false]);
+  });
+
+  test("the step list follows Fig 2: every step of both variants as position and sentence, the last one current", () => {
+    const lists = ALL.filter((node) => node.attrs.class === "fig-steps-host");
+    expect(lists.map((node) => node.attrs.key)).toEqual(["figure-steps:lease"]);
+    for (const list of lists) {
+      const id = list.attrs.key!.slice("figure-steps:".length) as COPY.HomeFigureId;
+      const html = list.attrs.inner!.html;
+      const steps = MANIFEST[id]!.steps.default;
+      expect(html.match(/<button type="button" class="fig-step"/g)?.length).toBe(steps.length + (MANIFEST[id]!.steps.fixed?.length ?? 0));
+      expect(html.match(/aria-current="step"/g)?.length).toBe(1 + (MANIFEST[id]!.steps.fixed ? 1 : 0));
+      for (const step of steps) expect(html).toContain(step.spoken.replace(/"/g, "&quot;").replace(/'/g, "'"));
+      expect(html).toContain(`data-figure-steps="${id}"`);
+    }
+    // Below 1024 the lease list comes after the figure (DOM order), so it sits under it.
+    const order = (match: (node: UiElement) => boolean): number => ALL.findIndex(match);
+    expect(order((node) => node.attrs["data-figure-slot"] === "lease")).toBeLessThan(order((node) => node.attrs.key === "figure-steps:lease"));
+  });
+
+  test("no figure is a plate placeholder any more", () => {
+    expect(ALL.some((node) => hasClass(node, "ui-plate-placeholder"))).toBe(false);
+    expect(readFileSync(new URL("./tree.ts", import.meta.url), "utf8")).not.toContain("platePlaceholder");
   });
 
   test("a figure that is not ready keeps its story: the step sentences as an ordered list", () => {
-    const FALLBACK = elements(landingTree(FIGURE_FALLBACK));
+    const FALLBACK = elements(landingTree({ figures: FIGURE_FALLBACK }));
     const expected: Record<string, number> = {
       oversell: OVERSELL.buggy.states.length,
       lease: LEASE.buggy.states.length,
@@ -155,23 +216,35 @@ describe("figures", () => {
       expect(textOf(slot!)).toContain(FIGURES[id].caption);
       expect(textOf(slot!)).toContain(FIGURES[id].fig);
     }
+    expect(FALLBACK.some((node) => node.attrs.class === "fig-steps-host")).toBe(false);
   });
 
   test("figure labels follow the page order", () => {
     expect(COPY.FIGURE_ORDER.map((id) => FIGURES[id].fig)).toEqual(["Fig 1", "Fig 2", "Fig 3", "Fig 4"]);
   });
 
-  test("a ready figure renders the figures API's host with the page's label, nothing else", () => {
-    const calls: string[] = [];
+  test("a ready figure renders the figures API's host with the page's label (Fig 1 eager), nothing else", () => {
+    for (const target of ["client", "edge"] as const) {
+      const calls: string[] = [];
+      const ready: FigureStaticApi = {
+        isFigureReady: () => true,
+        figureHostTree: (id, { fig, eager, target: at }) => {
+          calls.push(`${id}:${fig}:${eager ? "eager" : "lazy"}:${at}`);
+          return el("div", { "data-mount": `figure:${id}`, key: id }, [fig]);
+        },
+        figureStepsTree: (id, { target: at }) => el("div", { key: `steps:${id}` }, [`${id}:${at}`]),
+      };
+      const withFigures = elements(landingTree({ target, figures: ready }));
+      expect(calls).toEqual([`oversell:Fig 1:eager:${target}`, `lease:Fig 2:lazy:${target}`, `checker:Fig 3:lazy:${target}`, `oracle:Fig 4:lazy:${target}`]);
+      expect(withFigures.filter((node) => node.attrs["data-mount"] !== undefined).length).toBe(4);
+      expect(withFigures.some((node) => hasClass(node, "home-steps"))).toBe(false);
+    }
     const ready: FigureStaticApi = {
       isFigureReady: () => true,
-      figureHostTree: (id, { fig }) => {
-        calls.push(`${id}:${fig}`);
-        return el("div", { "data-mount": `figure:${id}`, key: id }, [fig]);
-      },
+      figureHostTree: (id, { fig }) => el("div", { "data-mount": `figure:${id}`, key: id }, [fig]),
+      figureStepsTree: (id) => el("div", { key: `steps:${id}` }, [id]),
     };
-    const withFigures = elements(landingTree(ready));
-    expect(calls).toEqual(["oversell:Fig 1", "lease:Fig 2", "checker:Fig 3", "oracle:Fig 4"]);
+    const withFigures = elements(landingTree({ figures: ready }));
     expect(withFigures.filter((node) => node.attrs["data-mount"] !== undefined).length).toBe(4);
     expect(withFigures.some((node) => hasClass(node, "home-steps"))).toBe(false);
   });

@@ -47,6 +47,7 @@ export function mountFigure(root: HTMLElement, options: MountFigureOptions): Fig
     for (const node of texts) node.hidden = node.dataset.for !== variant;
   };
   sync();
+  for (const button of buttons) button.removeAttribute("disabled");
   const initialModel = modelFor(variant);
   const stepper = mountStepper(root, art, initialModel, options);
 
@@ -76,6 +77,7 @@ export function mountFigure(root: HTMLElement, options: MountFigureOptions): Fig
       if (destroyed) return;
       destroyed = true;
       root.removeEventListener("click", onClick);
+      for (const button of buttons) button.setAttribute("disabled", "");
       stepper.destroy();
     },
   };

@@ -123,7 +123,7 @@ export const WORDS = {
   readout: (fresh: number, filed: number): string => `${fresh} new · ${filed} on file`,
   readoutLast: (back: number): string => `an older save got through · ${back} steps back to the start`,
   caption: (failLevel: number, back: number): string =>
-    `Each card is one snapshot of the two servers in Fig 2. The top shelf is the start, before either server moves. ` +
+    `Each card is one snapshot of the two servers in the late save. The top shelf is the start, before either server moves. ` +
     `ttla tries one step, then two, filling a shelf each time. Repeats go in the bin. ` +
     `The first bad save is on shelf ${failLevel}. The lit line is the shortest way there: ${back} steps.`,
   keys: [
@@ -147,7 +147,7 @@ export const WORDS = {
     () => `${LEVELS[5]!.fresh} more, among them one where both servers have started saving.`,
     () => `${LEVELS[6]!.fresh} more, among them one where server 2's save is in and server 1's is still on its way.`,
     () => `One of the ${LEVELS[7]!.fresh} new snapshots has ticket 2 saved and then ticket 1, so the rule is broken and the search stops.`,
-    () => `ttla follows the broken snapshot back through one snapshot on each shelf to the start, and those ${BACK} steps are the replay in Fig 2.`,
+    () => `ttla follows the broken snapshot back through one snapshot on each shelf to the start, and those ${BACK} steps are the replay of the late save.`,
   ],
 } as const;
 

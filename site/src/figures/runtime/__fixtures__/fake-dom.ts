@@ -18,7 +18,6 @@ export interface FakeEvent {
   preventDefault(): void;
 }
 
-const camel = (name: string): string => name.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());
 const kebab = (name: string): string => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
 export class FakeElement {
@@ -106,6 +105,17 @@ export class FakeElement {
     for (const child of this.children) child.parent = null;
     this.children = [];
     for (const node of parseHtml(html, this.doc)) this.append(node);
+  }
+  insertAdjacentHTML(where: "beforeend", html: string): void {
+    if (where !== "beforeend") throw new Error(`fake-dom: insertAdjacentHTML("${where}") is not supported`);
+    for (const node of parseHtml(html, this.doc)) this.append(node);
+  }
+  /** `details.open`. */
+  get open(): boolean {
+    return this.hasAttribute("open");
+  }
+  set open(value: boolean) {
+    this.toggleAttribute("open", value);
   }
 
   append(child: FakeElement): void {
@@ -255,6 +265,9 @@ export function parseHtml(html: string, doc: FakeDocument): FakeElement[] {
 export class FakeDocument {
   activeElement: FakeElement | null = null;
   readonly body: FakeElement = new FakeElement("body", this);
+  querySelector<T = FakeElement>(selector: string): T | null {
+    return this.body.querySelector<T>(selector);
+  }
 }
 
 /** A controllable environment: a clock, rAF, timers, reduced motion and intersection, installed as globals. */
@@ -262,6 +275,10 @@ export class FakeWorld {
   readonly doc = new FakeDocument();
   now = 0;
   reducedMotion = false;
+  /** `(max-width: 767px)` matches. */
+  phone = false;
+  /** The options every IntersectionObserver was made with. */
+  readonly observerOptions: Array<{ rootMargin?: string } | undefined> = [];
   private frames = new Map<number, (time: number) => void>();
   private timers = new Map<number, { at: number; run: () => void }>();
   private nextId = 1;
@@ -275,11 +292,15 @@ export class FakeWorld {
     g.document = this.doc;
     g.window = {
       matchMedia: (query: string) => {
-        if (query !== "(prefers-reduced-motion: reduce)") throw new Error(`fake-dom: unexpected media query ${query}`);
+        const read: Record<string, () => boolean> = { "(prefers-reduced-motion: reduce)": () => world.reducedMotion, "(max-width: 767px)": () => world.phone };
+        const matches = read[query];
+        if (!matches) throw new Error(`fake-dom: unexpected media query ${query}`);
         return {
           get matches() {
-            return world.reducedMotion;
+            return matches();
           },
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
         };
       },
       setTimeout: (run: () => void, ms = 0) => {
@@ -301,9 +322,10 @@ export class FakeWorld {
     };
     g.IntersectionObserver = class {
       private readonly record: { callback: (entries: Array<{ isIntersecting: boolean }>) => void; targets: Set<unknown>; connected: boolean };
-      constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void, options?: { rootMargin?: string }) {
         this.record = { callback, targets: new Set(), connected: true };
         world.observers.push(this.record);
+        world.observerOptions.push(options);
       }
       observe(target: unknown): void {
         this.record.targets.add(target);
@@ -362,4 +384,3 @@ export class FakeWorld {
   }
 }
 
-export { camel };

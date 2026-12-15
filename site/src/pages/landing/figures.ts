@@ -1,30 +1,42 @@
 /**
  * The home page's seam to the figures API (DOM-free, Worker-safe):
  *
- *   src/figures/static.ts   isFigureReady(id)                                  (tree side)
- *   src/figures/host.ts     figureHostTree(id, { fig }), mountFigureHost(host)  (tree side, client Mount)
+ *   src/figures/host.ts   isFigureReady(id), figureHostTree(id, { fig, eager, target }), figureStepsTree(id, { target }),
+ *                         mountFigureHost(host) (client Mount), provideFigure(id, parts)
  *
- * A figure that is ready renders as its host (the static card posed at the last step, upgraded in
- * the browser by mountFigureHost). One that is not renders its fallback: the plate placeholder with
- * the real title and caption, and the step sentences as an ordered list (tree.ts). Tests pass
- * FIGURE_FALLBACK or a fake API to landingTree to cover both.
+ * Fig 1 (oversell) is in the first paint, so its drawing ships in this chunk (provided below). Figs 2 to 4
+ * render every word with their drawing's box reserved, and load the drawing when they come near.
+ * `target: "edge"` (the Worker) renders every figure's full static card: the Worker imports
+ * src/figures/static.ts, which provides every drawing. A figure that is not ready renders its fallback
+ * (tree.ts): its title, caption and step sentences as text. Tests pass FIGURE_FALLBACK or a fake API.
  */
-import { figureHostTree } from "../../figures/host.ts";
-import { isFigureReady } from "../../figures/static.ts";
+import { figureHostTree, figureStepsTree, isFigureReady, provideFigure } from "../../figures/host.ts";
+import { CARD as OVERSELL_CARD, MODELS as OVERSELL_MODELS } from "../../figures/oversell/model.ts";
+import { ART as OVERSELL_ART } from "../../figures/oversell/oversell.art.ts";
 import { el, type UiElement } from "../../ui/tree.ts";
 import type { HomeFigureId } from "./copy.ts";
+
+/** Where the page is rendered: the Worker's no-JS HTML, or the browser. */
+export type LandingTarget = "edge" | "client";
+
+/** Figures whose drawing is in the page's own chunk (above the fold on every width). */
+export const EAGER: ReadonlySet<HomeFigureId> = new Set<HomeFigureId>(["oversell"]);
+provideFigure("oversell", { art: OVERSELL_ART, card: OVERSELL_CARD, models: OVERSELL_MODELS });
 
 /** The part of the figures API the tree uses. */
 export interface FigureStaticApi {
   readonly isFigureReady: (id: HomeFigureId) => boolean;
-  /** A keyed `div[data-mount="figure:<id>"]` holding the static card posed at the last step. */
-  readonly figureHostTree: (id: HomeFigureId, options: { readonly fig: string }) => UiElement;
+  /** A keyed `div[data-mount="figure:<id>"]` holding the card posed at the last step. */
+  readonly figureHostTree: (id: HomeFigureId, options: { readonly fig: string; readonly eager: boolean; readonly target: LandingTarget }) => UiElement;
+  /** The figure's step list (position and sentence per step), kept in step by mountFigureHost. */
+  readonly figureStepsTree: (id: HomeFigureId, options: { readonly target: LandingTarget }) => UiElement;
 }
 
 /** The real figures API. */
 export const FIGURES_API: FigureStaticApi = {
   isFigureReady,
-  figureHostTree: (id, { fig }) => figureHostTree(id, { fig }),
+  figureHostTree: (id, { fig, eager, target }) => figureHostTree(id, { fig, eager, target }),
+  figureStepsTree: (id, { target }) => figureStepsTree(id, { target }),
 };
 
 /** No figure is ready: every figure cell renders its fallback. */
@@ -33,17 +45,9 @@ export const FIGURE_FALLBACK: FigureStaticApi = {
   figureHostTree: (id) => {
     throw new Error(`[home] figureHostTree("${id}") called on the fallback API (isFigureReady said false)`);
   },
-};
-
-/**
- * The art's viewBox per figure, so a placeholder reserves the drawing's shape
- * (src/figures/<id>/<id>.art.ts; read here rather than importing ~200 KB of art for four numbers).
- */
-export const FIGURE_VIEWBOX: Readonly<Record<HomeFigureId, string>> = {
-  oversell: "0 0 600 540",
-  lease: "0 0 600 520",
-  checker: "0 0 600 600",
-  oracle: "0 0 600 380",
+  figureStepsTree: (id) => {
+    throw new Error(`[home] figureStepsTree("${id}") called on the fallback API (isFigureReady said false)`);
+  },
 };
 
 /** `figure:<id>` -> id, for the Foldkit mount handler. */

@@ -98,15 +98,13 @@ const STEPS = BUGGY.states.length - 1;
 type Step = { readonly action: string | null; readonly sentence: string };
 
 export const WORDS = {
-  /** The page assigns the figure's number; CardMeta needs a non-empty label, so this one carries none. */
-  fig: "Fig",
   title: "TWO SERVERS, ONE TICKET AT A TIME",
   /** Keyboard hint (hidden from screen readers in the site's chrome). */
   hint: "ARROW KEYS STEP · SPACE PLAYS",
-  /** Hint at touch widths. CardMeta has one hint slot; the chrome picks this one up when it learns to. */
+  /** Hint for touch screens (`(pointer: coarse)`). */
   hintTouch: "TAP PLAY TO WATCH IT HAPPEN",
   variants: { default: "Save every change", fixed: "Reject older tickets" },
-  /** Position text, the only counter on the plate: "Start", then "Step {n} of {7}". Not yet a StepInfo field. */
+  /** Position text, the only counter on the plate: "Start", then "Step {n} of {7}". */
   position: (step: number, total: number) => (step === 0 ? "Start" : `Step ${step} of ${total}`),
   caption: `Server 1 checks its ticket and then freezes. The ticket runs out, server 2 gets a new one and saves, and server 1's old save lands on top. ttla found these ${STEPS} steps. No shorter order breaks the rule.`,
   captionFixed: `Now storage remembers the highest ticket number it has saved and turns away anything older. The same ${STEPS} steps end with server 1's save rejected.`,
@@ -370,18 +368,24 @@ export const FIGURE: FigureDef<View> = {
       readout: WORDS.readout(ctx.state.action ?? WORDS.initAction, violated ? ctx.trace.violated : null),
       spoken: spokenOf(view, ctx),
       violated,
+      position: WORDS.position(ctx.state.step, ctx.trace.states.length - 1),
     };
   },
   between: betweenLease,
 };
 
 export const CARD: CardMeta = {
-  fig: WORDS.fig,
   title: WORDS.title,
   hint: WORDS.hint,
+  hintTouch: WORDS.hintTouch,
   caption: WORDS.caption,
   keys: WORDS.keys,
-  label: WORDS.stage,
+  label: WORDS.drawing,
+  stageLabel: WORDS.stage,
+  variants: {
+    default: { label: WORDS.variants.default, caption: WORDS.caption, keys: WORDS.keys },
+    fixed: { label: WORDS.variants.fixed, caption: WORDS.captionFixed, keys: WORDS.keysFixed },
+  },
 };
 
 export const MODELS: FigureModels = {

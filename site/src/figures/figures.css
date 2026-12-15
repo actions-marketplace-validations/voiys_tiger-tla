@@ -188,7 +188,7 @@
 
 /* ==== 3. CHROME: the plate (DESIGN 3 "Plate", 3a "Figures") ================================================ */
 .fig-root { margin: 0; min-width: 0; color: var(--fig-ink); font-family: var(--sans); }
-.fig-root [hidden] { display: none !important; }
+.fig-root [hidden], .fig-steps [hidden] { display: none !important; }
 .fig-plate.iso-plate { padding: var(--s3); border: 1px solid var(--fig-card-rule); border-radius: 0; box-shadow: none; background: var(--anatomy-card); }
 
 /* Four corner labels (Label role: mono 12/16, 0.06em): Fig n and the title on top, the hint and the readout below. */
@@ -232,10 +232,15 @@
 .fig-plate .ui-btn--line:hover { background: var(--panel-2); }
 .fig-plate .ui-btn[aria-disabled="true"]:hover { background: transparent; }
 .fig-stepcount { margin-right: auto; color: var(--fig-ink); font-family: var(--fig-mono); font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
-/* Script-only controls and the hint keep their box but stay invisible (and unfocusable) until the stepper mounts.
-   The Worker's no-JS page (tokens.css section 9) is replaced whole when the client boots, so there they collapse. */
-.fig-root:not([data-mounted]) :is(.fig-js, .fig-hint) { visibility: hidden; }
+/* Until the stepper mounts the controls are `disabled` (chrome.ts) and the hint keeps its box but stays hidden:
+   mounting moves nothing. The Worker's no-JS page (tokens.css section 9) is replaced whole when the client
+   boots, so there the controls collapse. */
+.fig-root:not([data-mounted]) .fig-hint { visibility: hidden; }
 .edge-fallback .fig-root:not([data-mounted]) .fig-js { display: none; }
+
+/* A drawing that did not load: a real line and a Reload button over the reserved box (nothing moves). */
+.fig-error { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s3); padding: var(--s4); background: var(--fig-paper); color: var(--fig-ink); text-align: center; }
+.fig-error p { margin: 0; max-width: 44ch; }
 
 /* Legend and caption under the plate, as real text (Small role). */
 .fig-caption { display: grid; gap: var(--s2); margin-top: var(--s3); color: var(--fig-muted); font-size: 14px; line-height: 20px; }
@@ -263,8 +268,9 @@
 .fig-hide { opacity: 0; transition: opacity 0.3s var(--anatomy-ease); }
 .fig-hide[data-on] { opacity: 1; }
 
-/* Touch widths: the touch hint replaces the keyboard hint. */
-@media (hover: none), (max-width: 767px) {
+/* Touch screens: the touch hint replaces the keyboard hint. Keyed on the primary pointer, not the width: the
+   hint is about the input you have (a narrow desktop window still has arrow keys; a tablet has none). */
+@media (pointer: coarse) {
   .fig-hint-keys { display: none; }
   .fig-hint-touch { display: inline; }
 }
@@ -281,6 +287,21 @@
   .fig-play { min-width: 88px; }
   .fig-variants, .fig-variant { flex: 1 1 100%; }
 }
+/* The step list beside a figure (figureStepsTree): every step, the current one marked with a 2px ink bar. */
+.fig-steps-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.fig-steps-list > li + li { border-top: 1px solid var(--rule-soft); }
+.fig-step { display: block; width: 100%; padding: 12px 12px 12px var(--s3); border: 0; background: transparent; color: var(--fig-muted); font-family: var(--sans); font-size: 14px; line-height: 20px; text-align: left; text-wrap: pretty; box-shadow: inset 2px 0 0 transparent; }
+button.fig-step { cursor: pointer; }
+button.fig-step:hover { background: var(--panel); }
+button.fig-step:focus-visible { outline-offset: -2px; }
+.fig-step[aria-current="step"] { color: var(--fig-ink); box-shadow: inset 2px 0 0 var(--fig-ink); }
+.fig-step-at { color: var(--fig-ink); font-family: var(--fig-mono); font-size: 12px; letter-spacing: 0.06em; }
+.fig-step[aria-current="step"] .fig-step-at { font-weight: 500; }
+/* The summary ("All 7 steps") only matters where the list starts collapsed: phones. */
+@media (min-width: 768px) {
+  .fig-steps-details > summary { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fig-root *, .fig-root *::before, .fig-root *::after { transition: none !important; animation: none !important; }
 }

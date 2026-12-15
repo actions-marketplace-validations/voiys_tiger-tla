@@ -1,8 +1,9 @@
 /**
- * The home page as one ui tree (DOM-free, Worker-safe): `landingTree()` is the whole content of
- * `main`. The browser renders it with `toFoldkit` (index.ts), the Worker's no-JS page with
- * `toHtml(edgeShellTree(route, [landingTree()]))`. Built only from src/ui/components.ts; every word
- * comes from copy.ts; layout classes (`home-*`) live in landing.css.
+ * The home page as one ui tree (DOM-free, Worker-safe): `landingTree({ target })` is the whole content
+ * of `main`. The browser renders `landingTree()` (target "client") with `toFoldkit` (index.ts); the
+ * Worker's no-JS page is `toHtml(edgeShellTree(route, [landingTree({ target: "edge" })]))` and needs
+ * src/figures/static.ts imported (it provides every drawing for the full static cards). Built only from
+ * src/ui/components.ts; every word comes from copy.ts; layout classes (`home-*`) live in landing.css.
  *
  * Nine cells (DESIGN.md 4 "Home", v4): hero with Fig 1 · what you write · more bugs · a harder one
  * with Fig 2 · how the search works with Fig 3 · a real run with Fig 4 · the benchmark · other
@@ -25,7 +26,6 @@ import {
   label,
   lead,
   link,
-  platePlaceholder,
   points,
   ruledList,
   small,
@@ -56,7 +56,7 @@ import {
   type InstallRow,
   type Rich,
 } from "./copy.ts";
-import { FIGURES_API, FIGURE_VIEWBOX, slot, type FigureStaticApi } from "./figures.ts";
+import { EAGER, FIGURES_API, slot, type FigureStaticApi, type LandingTarget } from "./figures.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -97,36 +97,36 @@ const section = (labelledBy: string, className: string, children: ReadonlyArray<
 // Figures: the real host when the figure is ready, else its fallback
 // ---------------------------------------------------------------------------------------------
 
+/** What the figure cells need: the figures API and where the page is rendered. */
+interface Figures {
+  readonly api: FigureStaticApi;
+  readonly target: LandingTarget;
+}
+
 /**
- * The fallback for a figure that is not ready: the plate placeholder (real title, caption and
- * legend, posed like the card at its last step) and, under it, the same story as an ordered list of
- * the step sentences. That list is also what a screen reader gets.
+ * The fallback for a figure that is not ready: no plate, just its story as text: the label and title,
+ * the step sentences as an ordered list, and the caption. That list is also what a screen reader gets.
  */
 const figureFallback = (id: HomeFigureId): UiElement => {
   const words = FIGURES[id];
-  const last = words.steps[words.steps.length - 1];
-  if (last === undefined) throw new Error(`[home] figure ${id} has no steps`);
+  if (words.steps.length === 0) throw new Error(`[home] figure ${id} has no steps`);
   return flow([
-    platePlaceholder({
-      fig: words.fig,
-      title: words.title,
-      viewBox: FIGURE_VIEWBOX[id],
-      hint: "",
-      readout: words.lastReadout,
-      stepText: last.position,
-      caption: words.caption,
-      keys: words.keys,
-    }),
+    label([`${words.fig} · ${words.title}`]),
     el(
       "ol",
       { class: "home-steps ui-small", "aria-label": `${words.fig}, ${words.title}` },
       words.steps.map((step) => el("li", {}, [el("span", { class: "home-step-at" }, [`${step.position}: `]), step.sentence])),
     ),
+    para(words.caption, "ui-small"),
   ]);
 };
 
-const figure = (figures: FigureStaticApi, id: HomeFigureId): UiElement =>
-  slot(id, figures.isFigureReady(id) ? figures.figureHostTree(id, { fig: FIGURES[id].fig }) : figureFallback(id));
+const figure = (figures: Figures, id: HomeFigureId): UiElement =>
+  slot(id, figures.api.isFigureReady(id) ? figures.api.figureHostTree(id, { fig: FIGURES[id].fig, eager: EAGER.has(id), target: figures.target }) : figureFallback(id));
+
+/** The figure's step list beside it, when the figure is ready (a fallback already carries its steps). */
+const steps = (figures: Figures, id: HomeFigureId): UiElement | null =>
+  figures.api.isFigureReady(id) ? el("div", { class: "home-figure-steps", "data-steps-for": id }, [figures.api.figureStepsTree(id, { target: figures.target })]) : null;
 
 // ---------------------------------------------------------------------------------------------
 // 1. Hero
@@ -137,7 +137,7 @@ const figure = (figures: FigureStaticApi, id: HomeFigureId): UiElement =>
  * the copy under the intro. Below 1024 they stack in DOM order, so on a phone the figure comes right
  * after the button (COPY.md v5 "Order on a phone").
  */
-const hero = (figures: FigureStaticApi): UiElement =>
+const hero = (figures: Figures): UiElement =>
   section(ID.hero, "home-hero", [
     cellRow(
       [
@@ -253,10 +253,15 @@ const bugs = (): UiElement =>
 // 4. A harder one
 // ---------------------------------------------------------------------------------------------
 
-const harder = (figures: FigureStaticApi): UiElement =>
+/**
+ * Fig 2 right; left, the heading and lead and under them the step list that follows the figure. The list
+ * comes after the figure in the DOM, so below 1024 it sits under the figure (landing.css places it left).
+ */
+const harder = (figures: Figures): UiElement =>
   cell({ as: "section", labelledBy: ID.harder, id: ANCHORS.harder, class: "home-harder" }, [
-    col(1, 5, [heading(2, [HARDER.h2], { id: ID.harder }), lead([HARDER.lead])]),
-    col(6, 12, [figure(figures, "lease"), para(HARDER.under, "ui-small")]),
+    col(1, 5, [heading(2, [HARDER.h2], { id: ID.harder }), lead([HARDER.lead])], { class: "home-harder-head" }),
+    col(6, 12, [figure(figures, "lease"), para(HARDER.under, "ui-small")], { class: "home-harder-figure" }),
+    col(1, 5, [steps(figures, "lease")], { class: "home-harder-steps" }),
   ]);
 
 // ---------------------------------------------------------------------------------------------
@@ -264,12 +269,13 @@ const harder = (figures: FigureStaticApi): UiElement =>
 // ---------------------------------------------------------------------------------------------
 
 /** Below 1024 the first point comes before the figure: the points are split around it in the DOM. */
-const search = (figures: FigureStaticApi): UiElement => {
+const search = (figures: Figures): UiElement => {
   const [first, ...rest] = SEARCH_CELL.points;
   if (first === undefined) throw new Error("[home] the search cell has no points");
   return cell({ as: "section", labelledBy: ID.search, class: "home-search" }, [
     col(8, 12, [heading(2, [SEARCH_CELL.h2], { id: ID.search }), points([first])], { class: "home-search-head" }),
     col(1, 7, [figure(figures, "checker")], { class: "home-search-figure" }),
+    // No step list here: open, it made the cell taller than Fig 3 (10px at 1440, more between 1024 and 1279).
     col(8, 12, [points(rest), para([SEARCH_CELL.link])], { class: "home-search-rest" }),
   ]);
 };
@@ -278,7 +284,7 @@ const search = (figures: FigureStaticApi): UiElement => {
 // 6. A real run
 // ---------------------------------------------------------------------------------------------
 
-const run = (figures: FigureStaticApi): UiElement => {
+const run = (figures: Figures): UiElement => {
   const terminal = RUN_CELL.terminal;
   return cell({ as: "section", labelledBy: ID.run, class: "home-run" }, [
     col(1, 6, [
@@ -391,8 +397,16 @@ const installAndClose = (): UiElement =>
 // The page
 // ---------------------------------------------------------------------------------------------
 
-/** The whole content of `main` on `/`. `figures` is the figures API (tests pass a fallback or a fake). */
-export function landingTree(figures: FigureStaticApi = FIGURES_API): UiElement {
+export interface LandingTreeOptions {
+  /** "client" (default): the browser. "edge": the Worker's no-JS HTML (import src/figures/static.ts first). */
+  readonly target?: LandingTarget;
+  /** The figures API (tests pass a fallback or a fake). */
+  readonly figures?: FigureStaticApi;
+}
+
+/** The whole content of `main` on `/`. */
+export function landingTree(options: LandingTreeOptions = {}): UiElement {
+  const figures: Figures = { api: options.figures ?? FIGURES_API, target: options.target ?? "client" };
   return el("div", { class: "home" }, [
     hero(figures),
     write(),

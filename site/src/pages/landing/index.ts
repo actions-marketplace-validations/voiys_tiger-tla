@@ -6,9 +6,10 @@
  * and without JavaScript; the router's link handling does the navigation. The only imperative parts
  * are the figure hosts, mounted with `mountFigureHost` inside a Foldkit Mount (acquireRelease).
  *
- * Figures come from src/figures (static.ts, host.ts): a ready figure is a host holding its static
- * card posed at the last step; `mountFigureHost` upgrades it in place. A figure that is not ready
- * renders its fallback in the tree and nothing is mounted for it.
+ * Figures come from src/figures/host.ts: a ready figure is a host holding its card posed at the last
+ * step (Fig 1 with its drawing; the others with the drawing's box reserved, loaded near the viewport);
+ * `mountFigureHost` upgrades it in place and keeps the page's step lists in step. A figure that is not
+ * ready renders its fallback in the tree and nothing is mounted for it.
  */
 import "./landing.css";
 
@@ -21,7 +22,7 @@ import { defineMessageUnion } from "foldkit/message";
 import { SITE_TITLES, setPageTitle, type PageView } from "../../contracts.ts";
 import { toFoldkitElement } from "../../ui/foldkit.ts";
 import { mountFigureHost } from "../../figures/host.ts";
-import { FIGURES_API, figureIdOfMount } from "./figures.ts";
+import { figureIdOfMount } from "./figures.ts";
 import { landingTree } from "./tree.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -46,7 +47,7 @@ const SetTitle = Command.define("SetTitle", {
 });
 
 const makeProgram = (container: HTMLElement) => {
-  const tree = landingTree(FIGURES_API);
+  const tree = landingTree({ target: "client" });
 
   const MountFigure = Mount.define("MountFigure", {
     messages: [Message.MountedFigure],

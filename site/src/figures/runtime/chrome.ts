@@ -1,13 +1,14 @@
 /**
- * The ONE source of truth for figure card markup, as a pure string function (DOM-free, Worker-safe).
- * Previews, static.ts (the Worker's no-JS HTML and first paint) and host.ts all render it; the
- * stepper finds its elements by `data-*`. Box for box it is `platePlaceholder` in src/ui/components.ts
- * (same classes, same stage ratio), so a placeholder, a no-JS card and a mounted card are the same size.
+ * The ONE source of truth for figure card markup (and the step list beside it), as pure string
+ * functions (DOM-free, Worker-safe). card.ts, static.ts and host.ts render it; the stepper finds its
+ * elements by `data-*`. A card with its drawing, a card whose stage only reserves the drawing's box
+ * (`reserveSvg`: the drawing loads later), and a mounted card are the same size, box for box.
  *
  *   figure.iso.fig-root[data-figure][data-variant][data-violated]   (+ data-mounted once the stepper runs)
  *     div.iso-plate.fig-plate                    panel fill, 1px ink frame
  *       div.fig-head    span.fig-label (Fig n, only if given) · span.fig-title        top corners
- *       div.fig-stage   the posed SVG; becomes role=slider tabindex=0 when mounted (data-label)
+ *       div.fig-stage   the posed SVG, or svg[data-reserve] (same viewBox, empty) until the drawing loads;
+ *                       becomes role=slider tabindex=0 when mounted (data-label)
  *       div.fig-foot    span.fig-hint (aria-hidden; keys / touch; shown once mounted) · span.fig-readout
  *       div.fig-controls
  *         span.fig-buttons.fig-js   First, Previous, Play|Pause|Replay, Next, Last (ui-btn--line)
@@ -16,8 +17,8 @@
  *       p.fig-sr        role=status aria-live=polite, empty at load
  *     figcaption.fig-caption   ul.fig-keys + p per variant (data-for; the other variant hidden)
  *
- * `.fig-js` controls and the hint keep their box but stay invisible (and unfocusable) until the stepper
- * mounts, so the no-JS card shows nothing that does nothing and mounting moves nothing.
+ * Until the stepper mounts, the controls are `disabled` (visible, unfocusable) and the hint is hidden
+ * (box kept), so mounting moves nothing; in the Worker's no-JS page (`.edge-fallback`) they collapse.
  */
 import type { CardMeta, CardVariant, FigureVariant, StepInfo } from "./types.ts";
 
@@ -89,8 +90,16 @@ const icon = (name: keyof typeof ICONS): string =>
   `<svg class="ui-icon fig-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true" focusable="false">` +
   ICONS[name].map((d) => `<path d="${d}" vector-effect="non-scaling-stroke"/>`).join("") +
   `</svg>`;
-const iconButton = (name: keyof typeof ICONS, disabled: boolean): string =>
-  `<button type="button" class="ui-btn ui-btn--line fig-btn fig-btn--icon" data-control="${name}" aria-label="${CONTROLS[name]}" aria-disabled="${disabled}">${icon(name)}</button>`;
+/** ` disabled` while the card is not mounted: the controls show but do nothing yet. */
+const inertAttr = (inert: boolean): string => (inert ? " disabled" : "");
+const iconButton = (name: keyof typeof ICONS, atEnd: boolean, inert: boolean): string =>
+  `<button type="button" class="ui-btn ui-btn--line fig-btn fig-btn--icon" data-control="${name}" aria-label="${CONTROLS[name]}" aria-disabled="${atEnd}"${inertAttr(inert)}>${icon(name)}</button>`;
+
+/** The stage of a card whose drawing is not loaded yet: an empty SVG with the drawing's viewBox reserves its exact box. */
+export const reserveSvg = (viewBox: string): string => {
+  if (!/^-?[\d.]+ -?[\d.]+ [\d.]+ [\d.]+$/.test(viewBox)) throw new Error(`reserveSvg: viewBox "${viewBox}" is not "minX minY width height"`);
+  return `<svg class="iso-svg" viewBox="${viewBox}" aria-hidden="true" focusable="false" data-reserve=""></svg>`;
+};
 
 interface ResolvedVariants {
   /** Words per variant; both point at the same words when the figure has one caption. */
@@ -141,16 +150,17 @@ export function figureCardHtml(o: FigureCardOptions): string {
   const hint = o.hintTouch
     ? `<span class="fig-hint" aria-hidden="true"><span class="fig-hint-keys">${escape(o.hint)}</span><span class="fig-hint-touch">${escape(o.hintTouch)}</span></span>`
     : `<span class="fig-hint" aria-hidden="true">${escape(o.hint)}</span>`;
+  const inert = !o.interactive;
   const buttons =
-    `<span class="fig-buttons fig-js">${iconButton("first", first)}${iconButton("prev", first)}` +
-    `<button type="button" class="ui-btn ui-btn--line fig-btn fig-play" data-control="play" data-playing="false">${playText(false, o.step, o.count)}</button>` +
-    `${iconButton("next", last)}${iconButton("last", last)}</span>`;
+    `<span class="fig-buttons fig-js">${iconButton("first", first, inert)}${iconButton("prev", first, inert)}` +
+    `<button type="button" class="ui-btn ui-btn--line fig-btn fig-play" data-control="play" data-playing="false"${inertAttr(inert)}>${playText(false, o.step, o.count)}</button>` +
+    `${iconButton("next", last, inert)}${iconButton("last", last, inert)}</span>`;
   const switcher = variants.switchable
     ? `<span class="fig-variants fig-js">` +
       (["default", "fixed"] as const)
         .map(
           (which) =>
-            `<button type="button" class="ui-btn ${which === active ? "ui-btn--solid" : "ui-btn--line"} fig-btn fig-variant" data-variant="${which}" aria-pressed="${which === active}">${escape(variants.words[which].label)}</button>`,
+            `<button type="button" class="ui-btn ${which === active ? "ui-btn--solid" : "ui-btn--line"} fig-btn fig-variant" data-variant="${which}" aria-pressed="${which === active}"${inertAttr(inert)}>${escape(variants.words[which].label)}</button>`,
         )
         .join("") +
       `</span>`
@@ -177,3 +187,63 @@ export function figureCardHtml(o: FigureCardOptions): string {
     `</figure>`
   );
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// The step list: every step as position and sentence, beside the figure (host.ts figureStepsTree)
+// ---------------------------------------------------------------------------------------------------------
+
+export interface StepWords {
+  readonly position?: string;
+  readonly spoken: string;
+}
+
+export interface FigureStepsOptions {
+  /** The figure's id; the list is found by `[data-figure-steps="<id>"]`. */
+  readonly id: string;
+  readonly steps: { readonly default: ReadonlyArray<StepWords>; readonly fixed?: ReadonlyArray<StepWords> };
+  readonly active?: FigureVariant;
+  /** The `details` summary, shown at phone widths where the list starts collapsed ("All 7 steps"); per variant when they differ. */
+  readonly summary: string | { readonly default: string; readonly fixed?: string };
+  /** false (the Worker's no-JS page): plain items. true: each item is a button that jumps the figure there. */
+  readonly interactive: boolean;
+}
+
+/**
+ * `div.fig-steps[data-figure-steps]` > `details.ui-details[open]` > one `ol` per variant (the other
+ * hidden). The current step (the last, as the card opens) carries `aria-current="step"`. Not a live
+ * region: the figure speaks for itself, the list only follows it.
+ */
+export function figureStepsHtml(o: FigureStepsOptions): string {
+  const active = o.active ?? "default";
+  if (active === "fixed" && !o.steps.fixed) throw new Error(`figureStepsHtml(${o.id}): active "fixed" but there are no fixed steps`);
+  const summaryId = `fig-steps-${o.id}-summary`;
+  const list = (which: FigureVariant, steps: ReadonlyArray<StepWords>): string => {
+    if (steps.length === 0) throw new Error(`figureStepsHtml(${o.id}): ${which} has no steps`);
+    const items = steps
+      .map((step, index) => {
+        const current = index === steps.length - 1 ? ' aria-current="step"' : "";
+        const body = `${step.position !== undefined ? `<span class="fig-step-at">${escape(step.position)}</span><span class="fig-step-sep">: </span>` : ""}<span class="fig-step-text">${escape(step.spoken)}</span>`;
+        return o.interactive
+          ? `<li><button type="button" class="fig-step" data-step="${index}"${current}>${body}</button></li>`
+          : `<li><span class="fig-step" data-step="${index}"${current}>${body}</span></li>`;
+      })
+      .join("");
+    const hidden = which === active ? "" : " hidden";
+    return `<ol class="fig-steps-list" data-for="${which}" aria-labelledby="${summaryId}"${hidden}>${items}</ol>`;
+  };
+  const summaries = typeof o.summary === "string" ? { default: o.summary } : o.summary;
+  const summaryText =
+    summaries.fixed === undefined || summaries.fixed === summaries.default
+      ? `<span>${escape(summaries.default)}</span>`
+      : (["default", "fixed"] as const).map((which) => `<span data-for="${which}"${which === active ? "" : " hidden"}>${escape(summaries[which]!)}</span>`).join("");
+  return (
+    `<div class="fig-steps" data-figure-steps="${escape(o.id)}" data-variant="${active}">` +
+    `<details class="ui-details fig-steps-details" open>` +
+    `<summary class="ui-details-summary" id="${summaryId}">${summaryText}<span class="ui-details-mark" aria-hidden="true"></span></summary>` +
+    `<div class="ui-details-body">${list("default", o.steps.default)}${o.steps.fixed ? list("fixed", o.steps.fixed) : ""}</div>` +
+    `</details></div>`
+  );
+}
+
+/** "All {n} steps" (the lead's words): n counts the steps after "Start", as the captions do ("these 7 steps"). */
+export const stepsSummary = (steps: ReadonlyArray<StepWords>): string => `All ${steps[0]?.position === "Start" ? steps.length - 1 : steps.length} steps`;

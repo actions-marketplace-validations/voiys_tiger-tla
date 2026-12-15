@@ -4,12 +4,6 @@
  * Every gap is a token from the rhythm table (DESIGN.md 3a).
  */
 
-/* --- stacking: every cell's top rule stays visible --------------------------------------------- */
-/* Cells inside a .cell-row are grid items, and grid items paint after block borders, so a cell or row
-   that follows a .cell-row loses the top rule it overlaps by 1px. Positioning each top-level block
-   (no z-index, no stacking context) paints them whole in page order, later ones on top. */
-.home > * { position: relative; }
-
 /* --- figures: the card sits flush in its column; the fallback's step list ----------------------- */
 .home-figure .fig-root { margin-block: 0; }
 /* A figure is a plate with its caption: what follows it is a new block of text (32px). */
@@ -30,6 +24,16 @@
 .cell.home-bug { align-content: stretch; }
 .home-bug > .ui-flow { display: flex; flex-direction: column; }
 .home-bug .home-bug-rule { margin-top: auto; padding-top: var(--s3); }
+
+/* --- 4. a harder one: Fig 2 right over both rows, the heading left and the step list under it ---- */
+.home-figure-steps { margin-top: var(--s5); }
+.home-harder > .home-harder-steps > .home-figure-steps { margin-top: 0; }
+@media (min-width: 1024px) {
+  .cell.home-harder { grid-template-rows: auto 1fr; row-gap: var(--s5); }
+  .home-harder > .home-harder-head { grid-row: 1; }
+  .home-harder > .home-harder-figure { grid-row: 1 / 3; }
+  .home-harder > .home-harder-steps { grid-row: 2; align-self: start; }
+}
 
 /* --- 5. how the search works: Fig 3 left over both rows, the points right ------------------------ */
 @media (min-width: 1024px) {

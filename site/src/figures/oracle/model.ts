@@ -1,5 +1,5 @@
 /**
- * Fig 3 · oracle: a recorded run of a payment service checked line by line against the retry spec.
+ * oracle (Fig 4 on the home page): a recorded run of a payment service checked line by line against the retry spec.
  * The object is a reel-to-reel tape reader lying on a bench. The service's log is the tape, one frame
  * per logged line; each step pushes one line through a real `@tiger-tla/core` TraceSession
  * (`session.gen.ts`, written by `data.build.ts` through `bun run traces`). Steps are log lines, not
@@ -73,13 +73,11 @@ const pinsUp = (k: number): string => `${k} ${k === 1 ? "pin" : "pins"} up`;
  * states and throws if the data no longer match it.
  */
 export const WORDS = {
-  /** Required by CardMeta; the page overrides it with the figure's place on the page. */
-  fig: "Fig 4",
-  title: "One payment, checked line by line",
+  title: "ONE PAYMENT, CHECKED LINE BY LINE",
   hint: "ARROW KEYS STEP · SPACE PLAYS",
   hintTouch: "TAP PLAY TO WATCH IT HAPPEN",
   variants: { default: "A run with two charges", fixed: "A run with one charge" },
-  /** The position text ("Line n of 7"); StepInfo has no position field yet, so it is exported here. */
+  /** The position text, the only counter on the plate: "Line {n} of {7}" (the log's length, in both runs). */
   position: (line: number, lines: number): string => `Line ${line} of ${lines}`,
   caption:
     "The tape is the app's log, one line per frame. Each raised pin is one way things could be right now, given the rules and every line read so far. The log does not record everything, so sometimes two pins are up.",
@@ -200,11 +198,11 @@ function poseOf(run: CheckedRun, l: CheckedLine, passed: boolean): Pose {
   return { move, on, text };
 }
 
-function infoOf(l: CheckedLine, passed: boolean): StepInfo {
+function infoOf(run: CheckedRun, l: CheckedLine, passed: boolean): StepInfo {
   const diverged = l.status === "diverged";
   const diff = l.diffs[0];
   const readout = diverged && diff ? WORDS.readoutDiverged(diff) : passed ? WORDS.readoutPassed(l) : WORDS.readout(l);
-  return { readout, spoken: sentenceOf(l), violated: diverged };
+  return { readout, spoken: sentenceOf(l), violated: diverged, position: WORDS.position(l.line, run.log.length) };
 }
 
 /** 0..1 within [a, b] of an already eased t, smoothed at both ends. */
@@ -247,7 +245,7 @@ function modelOf(run: CheckedRun): StepperModel {
   return {
     count: lines.length,
     stateAt: (step) => poseOf(run, at(step), step === passedAt),
-    infoAt: (step) => infoOf(at(step), step === passedAt),
+    infoAt: (step) => infoOf(run, at(step), step === passedAt),
     between,
   };
 }
@@ -255,23 +253,23 @@ function modelOf(run: CheckedRun): StepperModel {
 const divergedLine = RUNS.diverging.lines[RUNS.diverging.lines.length - 1]!;
 if (divergedLine.status !== "diverged") throw new Error("oracle: diverging.ndjson did not diverge");
 
+/** The caption for the "A run with one charge" variant. */
+export const CAPTION_FIXED = `${WORDS.caption} ${WORDS.captionEnd.fixed(RUNS.conforming.finish?.linesProcessed ?? 0)}`;
+const CAPTION_DEFAULT = `${WORDS.caption} ${WORDS.captionEnd.default(divergedLine.line)}`;
+
 export const CARD: CardMeta = {
-  fig: WORDS.fig,
   title: WORDS.title,
   hint: WORDS.hint,
-  caption: `${WORDS.caption} ${WORDS.captionEnd.default(divergedLine.line)}`,
+  hintTouch: WORDS.hintTouch,
+  caption: CAPTION_DEFAULT,
   keys: WORDS.keys,
-  label: WORDS.stepper(RUNS.diverging.log.length),
+  label: WORDS.drawing,
+  stageLabel: WORDS.stepper(RUNS.diverging.log.length),
+  variants: {
+    default: { label: WORDS.variants.default, caption: CAPTION_DEFAULT, keys: WORDS.keys },
+    fixed: { label: WORDS.variants.fixed, caption: CAPTION_FIXED, keys: WORDS.keys },
+  },
 };
-
-/** The caption for the "A run with one charge" variant (the card chrome has one caption today). */
-export const CAPTION_FIXED = `${WORDS.caption} ${WORDS.captionEnd.fixed(RUNS.conforming.finish?.linesProcessed ?? 0)}`;
-
-/** "Line n of 7" for each step of each variant, for the chrome's position text once it takes one. */
-export const POSITIONS = {
-  default: RUNS.diverging.lines.map((l) => WORDS.position(l.line, RUNS.diverging.log.length)),
-  fixed: RUNS.conforming.lines.map((l) => WORDS.position(l.line, RUNS.conforming.log.length)),
-} as const;
 
 /** default: the run whose line 6 no spec state fits; fixed: the run that passes. Labels: WORDS.variants. */
 export const MODELS: FigureModels = {

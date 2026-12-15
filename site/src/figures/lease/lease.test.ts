@@ -4,9 +4,15 @@
  * this file feeds it states off the traces, a live-looking trace, and states `read` must refuse.
  */
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { check } from "../../../scripts/build-traces.ts";
+import { spokenText } from "../runtime/chrome.ts";
+import { modelFromLive } from "../runtime/trace.ts";
 import type { FigureContext, Pose, Trace, TraceState } from "../runtime/types.ts";
+import { ART } from "./lease.art.ts";
 import { CLOCK_STEP, DOCK_DY, HOLDER_SHIFT, MID_DY, NOTCH, POCKET_DX, SHUTTER_DROP, STOP_DY, TICKET_RISE } from "./layout.ts";
-import { FIGURE, GATE_PARTS, MODELS, WORDS, betweenLease, readLease } from "./model.ts";
+import { CARD, FIGURE, GATE_PARTS, MODELS, WORDS, betweenLease, readLease } from "./model.ts";
 import { TRACES } from "./trace.gen.ts";
 
 const BASE: Record<string, string> = {
@@ -152,5 +158,35 @@ describe("lease: in-flight paths", () => {
   test("the canned traces are the ones the words were written for", () => {
     expect(TRACES.buggy.states.map((state) => state.action)).toEqual(WORDS.buggy.map((step) => step.action));
     expect(TRACES["fixed-witness"].states.map((state) => state.action)).toEqual(WORDS.buggy.map((step) => step.action));
+  });
+});
+
+describe("lease: the card (COPY.md v5, Fig 2 plate)", () => {
+  test("one counter: Start, then Step n of 7, spoken `position: sentence`; readouts carry no counter", () => {
+    for (const model of [MODELS.default, MODELS.fixed!]) {
+      expect(Array.from({ length: model.count }, (_, step) => model.infoAt(step).position)).toEqual(["Start", ...Array.from({ length: 7 }, (_, i) => `Step ${i + 1} of 7`)]);
+      for (let step = 0; step < model.count; step++) expect(model.infoAt(step).readout).not.toMatch(/step \d+ of|violated/i);
+    }
+    expect(spokenText(MODELS.default.infoAt(0), 0, MODELS.default.count)).toBe("Start: Neither server has a ticket yet, and nothing has been saved.");
+    expect(MODELS.default.infoAt(7).readout).toBe("Write(n1) · NoStaleWrite broken");
+  });
+  test("card words: the variants' labels, captions and legends; the drawing label is the art's; no figure label", () => {
+    expect(CARD.fig).toBeUndefined();
+    expect(CARD.variants?.default.label).toBe("Save every change");
+    expect(CARD.variants?.fixed?.label).toBe("Reject older tickets");
+    expect(CARD.variants?.fixed?.caption).toBe(WORDS.captionFixed);
+    expect(CARD.variants?.fixed?.keys).toEqual(["lit cartridge · server 1's save, still on its way", "closed shutter · a save that storage turned away"]);
+    expect(CARD.hintTouch).toBe("TAP PLAY TO WATCH IT HAPPEN");
+    expect(CARD.stageLabel).toBe("Late save example, 7 steps. Arrow keys step, Home and End jump to the ends, Space plays.");
+    expect(ART.svg).toContain(`aria-label="${CARD.label}"`);
+  });
+  test("a live run of the real buggy spec (`lease.buggy-live`) speaks the live sentences, red only at its violation", () => {
+    const spec = join(import.meta.dir, "spec");
+    const model = modelFromLive(FIGURE, "buggy", check(readFileSync(join(spec, "buggy.tla"), "utf8"), readFileSync(join(spec, "buggy.cfg"), "utf8")), { spec: "Lease" });
+    const last = model.count - 1;
+    expect(model.infoAt(last).violated).toBe(true);
+    expect(model.infoAt(last).readout).toBe(`${TRACES.buggy.states[last]!.action} · NoStaleWrite broken`);
+    expect(model.infoAt(0).position).toBe("Start");
+    for (let step = 0; step < model.count; step++) expect(model.infoAt(step).spoken).toMatch(/^[A-Z][^\n]+\.$/);
   });
 });

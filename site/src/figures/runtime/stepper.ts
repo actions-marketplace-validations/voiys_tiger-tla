@@ -23,6 +23,11 @@ export interface StepperOptions {
   /** Transition length between neighbouring steps, ms. */
   readonly tweenMs?: number;
   readonly onStep?: (step: number) => void;
+  /**
+   * True when the focused element already says the step (a step list item the reader just pressed):
+   * then the live region stays quiet, as it does for the focused stage.
+   */
+  readonly speaksForItself?: (focused: Element | null) => boolean;
 }
 
 export interface StepperController {
@@ -96,8 +101,9 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   const stageLabel = stage.dataset.label ?? stage.getAttribute("aria-label");
   if (!stageLabel) throw new Error("[figure] the stage has no data-label (render the card with figureCardHtml)");
 
-  // The SVG may already be in the DOM (server or first paint); only parse it when it is not.
-  if (!stage.querySelector("svg")) stage.innerHTML = art.svg;
+  // The SVG may already be in the DOM (server or first paint); only parse it when it is not, or when the
+  // stage only holds the reserved box (svg[data-reserve], same viewBox: swapping it moves nothing).
+  if (stage.querySelector("[data-reserve]") || !stage.querySelector("svg")) stage.innerHTML = art.svg;
   const parts = new Map<string, SVGGElement>();
   for (const node of stage.querySelectorAll<SVGGElement>("g[data-part]")) parts.set(node.dataset.part!, node);
   const texts = new Map<string, SVGTextElement>();
@@ -178,7 +184,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   /** The focused slider announces its own value text; anything else (a button, Play) needs the live region. */
   const announce = (step: number): void => {
     const doc = root.ownerDocument ?? document;
-    if (doc.activeElement === stage) return;
+    if (doc.activeElement === stage || options.speaksForItself?.(doc.activeElement)) return;
     status.textContent = spokenText(model.infoAt(step), step, model.count);
   };
 
@@ -291,7 +297,9 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     { rootMargin: "120px 0px" },
   );
 
-  // Upgrade the card: the stage becomes the slider, the controls appear (CSS: .fig-root[data-mounted]).
+  // Upgrade the card: the stage becomes the slider, the controls work (CSS: .fig-root[data-mounted]).
+  const controls = [...root.querySelectorAll<HTMLButtonElement>("[data-control]")];
+  for (const button of controls) button.removeAttribute("disabled");
   stage.setAttribute("tabindex", "0");
   stage.setAttribute("role", "slider");
   stage.setAttribute("aria-label", stageLabel);
@@ -337,6 +345,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
       root.removeEventListener("click", onClick);
       // Back to the inert card: nothing focusable that does nothing.
       root.removeAttribute("data-mounted");
+      for (const button of controls) button.setAttribute("disabled", "");
       for (const name of ["tabindex", "role", "aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-valuetext"]) stage.removeAttribute(name);
     },
   };
