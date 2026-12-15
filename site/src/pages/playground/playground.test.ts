@@ -1,6 +1,7 @@
 /**
  * The playground's DOM-free parts: the Start here examples, the table of result states, the
- * heading, the trace stepper and the Worker's static page. Run: `bun test src/pages/playground`.
+ * toolbar, the trace stepper, a Start here result in its own words, and the page the Worker serves
+ * (the app's first frame). Run: `bun test src/pages/playground`.
  */
 import { describe, expect, test } from "bun:test";
 
@@ -10,16 +11,18 @@ import { START_EXAMPLES, isStartExampleId, ruleOf, startExampleById, startExampl
 import { toPresetCatalog } from "./legacy.ts";
 import { SAMPLE_STATES, parseErrorOf, resultCopy, resultStateOf, type ResultInput, type ResultState } from "./states.ts";
 import {
+  PG_ACTIONS,
+  STORY_ACTIONS,
   graphSummary,
   graphTree,
-  headTree,
   playgroundTree,
   positionText,
   resultTree,
   stepAnnouncement,
+  toolbarTree,
   traceLead,
   traceTree,
-  type HeadInput,
+  type ToolbarInput,
   type TraceInput,
 } from "./tree.ts";
 
@@ -35,6 +38,10 @@ const elements = (root: UiNode, tag: string): Array<UiElement> => {
 
 /** Collapses whitespace so text from nested nodes compares as one sentence. */
 const flat = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/** The text a reader gets: what `aria-hidden` keeps out (the before-check box's other paragraph) is left out. */
+const shownText = (node: UiNode): string =>
+  node.kind === "text" ? node.text : node.kind === "el" && node.attrs["aria-hidden"] !== "true" ? node.children.map(shownText).join("") : "";
 
 describe("Start here examples", () => {
   test("the five home-page examples resolve by id and their text equals SPECS", () => {
@@ -71,6 +78,26 @@ describe("Start here examples", () => {
     const rules = Object.fromEntries(IDS.map((id) => [id, ruleOf(SPECS[id].buggy.cfg)]));
     expect(rules).toEqual({ oversell: "NoOversell", lease: "NoStaleWrite", retry: "ChargedAtMostOnce", cache: "CacheNotStale", crash: "MoneyConserved" });
   });
+
+  test("each example tells its result in its own words: no rule name, no digits; its fix marks name definitions of the fixed spec", () => {
+    expect(startExampleById("oversell")?.violatedSentence).toBe("Both shoppers paid for one item.");
+    expect(startExampleById("oversell")?.passedSentence).toBe("With two shoppers and one item, only one shopper can pay.");
+    for (const example of START_EXAMPLES) {
+      const rule = ruleOf(example.buggy.cfg) ?? "";
+      for (const sentence of [example.violatedSentence, example.passedSentence]) {
+        expect({ id: example.id, sentence, rule: sentence.includes(rule), digits: /\d/.test(sentence), stop: sentence.endsWith(".") }).toEqual({
+          id: example.id,
+          sentence,
+          rule: false,
+          digits: false,
+          stop: true,
+        });
+      }
+      for (const name of example.fixMarks) {
+        expect({ id: example.id, name, defined: new RegExp(`^${name}(?:\\([^)]*\\))?\\s*==`, "m").test(example.fixed.tla) }).toEqual({ id: example.id, name, defined: true });
+      }
+    }
+  });
 });
 
 describe("result states: one table", () => {
@@ -82,8 +109,8 @@ describe("result states: one table", () => {
       expect(copy.tag).toMatch(/^[A-Z ]+$/);
       const pane = resultTree({ state, stale: false, counts: null, trace: null, gotoLine: null });
       const tags = elements(pane, "span").filter((node) => (node.attrs.class ?? "").includes("ui-tag"));
-      expect({ kind: state.kind, tags: tags.map((node) => textOf(node)) }).toEqual({ kind: state.kind, tags: [copy.tag] });
-      const paragraph = elements(pane, "p").find((node) => node.attrs.class === "pg-verdict-text");
+      expect({ kind: state.kind, tags: tags.map((node) => shownText(node)) }).toEqual({ kind: state.kind, tags: [copy.tag] });
+      const paragraph = elements(pane, "p").find((node) => (node.attrs.class ?? "").includes("pg-verdict-text") && node.attrs["aria-hidden"] === undefined);
       expect(paragraph).toBeDefined();
       if (paragraph === undefined) continue;
       expect(flat(textOf(paragraph))).toBe(flat(textOf({ kind: "el", tag: "p", attrs: {}, children: copy.text.map((child) => (typeof child === "string" ? { kind: "text", text: child } : (child as UiNode))) })));
@@ -97,7 +124,7 @@ describe("result states: one table", () => {
   test("the COPY.md states read exactly as COPY.md writes them", () => {
     const text = (state: ResultState): string => {
       const copy = resultCopy(state);
-      return `${copy.tag} | ${flat(textOf(resultTree({ state, stale: false, counts: null, trace: null, gotoLine: null }).children[1] as UiNode).replace(copy.tag, ""))}`;
+      return `${copy.tag} | ${flat(shownText(resultTree({ state, stale: false, counts: null, trace: null, gotoLine: null }).children[1] as UiNode).replace(copy.tag, ""))}`;
     };
     expect(text({ kind: "notChecked" })).toBe(
       "NOT CHECKED | Press Check to run the spec in the editor, a TLA+ file that lists steps and rules. Edit it or paste your own. The checker runs in this tab.",
@@ -163,23 +190,24 @@ describe("result states: one table", () => {
   });
 });
 
-const HEADS: ReadonlyArray<HeadInput> = [
-  { title: null, description: null, variant: null, edited: false, notes: [] },
-  { title: "One item, two buyers", description: "One item left, two shoppers. Press Check to see how both get charged.", variant: "buggy", edited: false, notes: [] },
-  { title: "One item, two buyers", description: "This is the fixed version.", variant: "fixed", edited: true, notes: ["A note."] },
-  { title: "Bounded counter overflow", description: "Shared.", variant: null, edited: false, notes: [] },
+const TOOLBAR: ToolbarInput = { title: null, caption: null, marks: [], waiting: false, checkOff: false, pickerOpen: false, optionsOpen: false, dialogs: true };
+const TOOLBARS: ReadonlyArray<ToolbarInput> = [
+  TOOLBAR,
+  { ...TOOLBAR, title: "Sold twice", caption: "One item left, two shoppers, and both get charged.", waiting: true },
+  { ...TOOLBAR, title: "Sold twice", caption: "One item left, two shoppers, and both get charged.", marks: ["fixed", "edited"] },
+  { ...TOOLBAR, title: "Bounded counter overflow", caption: "Opened from a shared link." },
 ];
 
 describe("one h1 with text in every state", () => {
-  test("heading + result pane + graph pane: exactly one h1, always 'Playground'", () => {
-    for (const head of HEADS) {
+  test("toolbar + result pane + graph pane: exactly one h1, always 'Playground'", () => {
+    for (const toolbar of TOOLBARS) {
       for (const state of SAMPLE_STATES) {
         const page: UiElement = {
           kind: "el",
           tag: "div",
           attrs: {},
           children: [
-            headTree(head),
+            toolbarTree(toolbar),
             resultTree({ state, stale: true, counts: null, trace: null, gotoLine: null }),
             graphTree({ state, distinct: null, drawn: false, hasPath: false, minWidth: 0 }),
           ],
@@ -190,11 +218,14 @@ describe("one h1 with text in every state", () => {
     }
   });
 
-  test("the Start here example offers its fixed version, and the way back", () => {
-    const buggy = headTree(HEADS[1] as HeadInput);
-    expect(textOf(buggy)).toContain("Load the fixed version");
-    const fixed = headTree(HEADS[2] as HeadInput);
-    expect(textOf(fixed)).toContain("Load the version with the bug");
+  test("one band: the title and its sentence sit in the toolbar; the fixed version and an edit are said after the title", () => {
+    const tree = toolbarTree(TOOLBARS[2] as ToolbarInput);
+    const example = elements(tree, "button").find((node) => node.attrs.id === "pg-example-btn");
+    expect(flat(textOf(example as UiElement))).toBe("Example: Sold twice · fixed version · edited");
+    expect(elements(tree, "p").find((node) => node.attrs.id === "pg-caption")?.children.map((child) => (child.kind === "text" ? child.text : ""))).toEqual([
+      "One item left, two shoppers, and both get charged.",
+    ]);
+    expect(textOf(tree)).not.toContain("Load the fixed version");
   });
 });
 
@@ -257,8 +288,8 @@ describe("trace stepper and table", () => {
   });
 });
 
-describe("static page for the Worker", () => {
-  test("each Start here example: heading, description, both files, the JavaScript line", () => {
+describe("the page the Worker serves is the app's first frame", () => {
+  test("each Start here example: the toolbar, both files in the editor's box, the result pane while the checker loads, the graph pane", () => {
     for (const id of IDS) {
       const example = startExampleById(id);
       if (example === undefined) throw new Error(`no example ${id}`);
@@ -269,14 +300,74 @@ describe("static page for the Worker", () => {
       expect(text).toContain(example.description);
       expect(text).toContain(`${example.buggy.module}.tla`);
       expect(text).toContain(`${example.buggy.module}.cfg`);
-      const regions = elements(tree, "pre").map((node) => node.attrs["aria-label"]);
-      expect(regions).toEqual([`${example.buggy.module}.tla`, `${example.buggy.module}.cfg`]);
+      // The same panes the app draws, the editor's box holding both files until CodeMirror is in.
+      const classes = elements(tree, "section").map((node) => node.attrs.class);
+      expect(classes).toEqual(["pg-pane pg-editor", "pg-pane pg-result", "pg-pane pg-graph"]);
+      const host = elements(tree, "div").find((node) => node.attrs.id === "pg-editor-panel");
+      expect(host?.attrs["data-tab"]).toBe("tla");
+      expect(elements(host as UiElement, "div").map((node) => node.attrs["data-file"]).filter(Boolean)).toEqual(["tla", "cfg"]);
       // Every line of both files is in the page (line numbers are separate, aria-hidden spans).
       for (const line of example.buggy.tla.split("\n").filter((l) => l.trim() !== "")) expect(text).toContain(line);
       for (const line of example.buggy.cfg.split("\n").filter((l) => l.trim() !== "")) expect(text).toContain(line);
+      // Controls in their places, off until the app mounts; the loading line, and the line for no JavaScript.
+      const check = elements(tree, "button").find((node) => (node.attrs.class ?? "").includes("pg-check"));
+      expect(check?.attrs["aria-disabled"]).toBe("true");
+      expect(text).toContain("The checker is loading.");
       expect(text).toContain("needs JavaScript");
+      expect(text).toContain("Every state the checker finds is drawn here.");
       expect(() => toHtml(tree)).not.toThrow();
     }
+  });
+
+  test("before a check the result pane holds the loading line and the not-checked paragraph in one box", () => {
+    for (const kind of ["loading", "notChecked"] as const) {
+      const tree = resultTree({ state: { kind }, stale: false, counts: null, trace: null, gotoLine: null });
+      const paragraphs = elements(tree, "p").filter((node) => (node.attrs.class ?? "").includes("pg-before"));
+      expect(paragraphs.map((node) => [(node.attrs.class ?? "").includes("pg-before--ghost"), node.attrs["aria-hidden"] ?? null])).toEqual(
+        kind === "loading" ? [[false, null], [true, "true"]] : [[true, "true"], [false, null]],
+      );
+    }
+  });
+});
+
+describe("a Start here result says it in the example's words first", () => {
+  const violated: ResultState = { kind: "violated", rule: "NoOversell", steps: 3, distinct: 12 };
+  const counts = { distinct: 12, generated: 13, depth: 5, time: "1 ms" };
+
+  test("violated: the sentence, the drawing, the replay controls with Try the fix; the rule, counts and table under Details", () => {
+    const figure = { status: "shown", id: "oversell", edited: false } as const;
+    for (const detailsOpen of [true, false]) {
+      const tree = resultTree({ state: violated, stale: false, counts, trace: { ...TRACE, figure }, gotoLine: null, story: { sentence: "Both shoppers paid for one item.", next: "fixed", detailsOpen } });
+      const top = tree.children.filter((child): child is UiElement => child.kind === "el").map((child) => child.attrs.class ?? child.tag);
+      expect(top).toEqual(["ui-label pg-pane-h", "pg-verdict", "pg-trace", "ui-details pg-details"]);
+      const verdict = (tree.children[1] as UiElement).children.filter((child): child is UiElement => child.kind === "el");
+      expect(verdict.map((child) => flat(textOf(child)))).toEqual(["VIOLATED", "Both shoppers paid for one item. Step through to see how."]);
+      const stepper = elements(tree, "div").find((node) => node.attrs["data-pg-stepper"] !== undefined) as UiElement;
+      const fix = elements(stepper, "button").find((node) => textOf(node) === STORY_ACTIONS.fixed);
+      expect(fix?.attrs.on?.click).toEqual([PG_ACTIONS.variant, "fixed"]);
+      const details = elements(tree, "details")[0] as UiElement;
+      expect(details.attrs.open === true).toBe(detailsOpen);
+      expect(textOf(details)).toContain("NoOversell");
+      expect(elements(details, "table")).toHaveLength(1);
+      expect(elements(details, "dl")).toHaveLength(1);
+    }
+  });
+
+  test("violated without a drawing: the table stays under the replay controls (it is what they drive)", () => {
+    const tree = resultTree({ state: violated, stale: false, counts, trace: TRACE, gotoLine: null, story: { sentence: "x.", next: "fixed", detailsOpen: false } });
+    const details = elements(tree, "details")[0] as UiElement;
+    expect(elements(details, "table")).toHaveLength(0);
+    expect(elements(tree, "table")).toHaveLength(1);
+  });
+
+  test("passed: the sentence and Back to the bug; the general paragraph and counts under Details", () => {
+    const passed: ResultState = { kind: "passed", distinct: 14, generated: 15, depth: 5 };
+    const tree = resultTree({ state: passed, stale: false, counts, trace: null, gotoLine: null, story: { sentence: "With two shoppers and one item, only one shopper can pay.", next: "buggy", detailsOpen: false } });
+    const verdict = (tree.children[1] as UiElement).children.filter((child): child is UiElement => child.kind === "el");
+    expect(verdict.map((child) => flat(textOf(child)))).toEqual(["PASSED", "With two shoppers and one item, only one shopper can pay. The marked lines in the editor are the fix."]);
+    const back = elements(tree, "button").find((node) => textOf(node) === STORY_ACTIONS.buggy);
+    expect(back?.attrs.on?.click).toEqual([PG_ACTIONS.variant, "buggy"]);
+    expect(textOf(elements(tree, "details")[0] as UiElement)).toContain("No rule was broken.");
   });
 });
 
@@ -310,12 +401,14 @@ describe("graph node names use the page's counter", () => {
 });
 
 describe("the example's figure in the trace", () => {
-  test("shown: a keyed figure host with the card, before the stepper; unparsed: one plain line instead", async () => {
+  test("shown: the figures host's card without its own controls, before the stepper; unparsed: one plain line instead", async () => {
     const { FIGURE_UNPARSED } = await import("./tree.ts");
-    const shown = traceTree({ ...TRACE, figure: { status: "shown", id: "oversell", html: '<figure class="iso fig-root" data-figure="oversell"></figure>', edited: false } });
+    const shown = traceTree({ ...TRACE, figure: { status: "shown", id: "oversell", edited: false } });
     const host = elements(shown, "div").find((node) => node.attrs["data-mount"] === "figure:oversell");
-    expect(host?.attrs.key).toBe("pg-figure-oversell");
+    expect(host?.attrs.class).toContain("pg-figure");
     expect(host?.attrs.inner?.html).toContain('data-figure="oversell"');
+    expect(host?.attrs.inner?.html).toContain('data-controls="none"');
+    expect(host?.attrs.inner?.html).not.toContain("fig-controls");
     const order = shown.children.map((child) => (child.kind === "el" ? (child.attrs["data-mount"] ?? child.attrs.class ?? child.tag) : "text"));
     expect(order.indexOf("figure:oversell")).toBeLessThan(order.indexOf("pg-stepper"));
     const unparsed = traceTree({ ...TRACE, figure: { status: "unparsed", id: "oversell" } });
@@ -324,7 +417,7 @@ describe("the example's figure in the trace", () => {
   });
 });
 
-describe("the first frame holds the heading's box", () => {
+describe("the first frame holds the caption's box", () => {
   test("a synced preset's name comes from the Edge's title, never from the router's id title", async () => {
     const { nameFromTitle } = await import("./tree.ts");
     const { SITE_TITLES } = await import("../../contracts.ts");
@@ -333,20 +426,24 @@ describe("the first frame holds the heading's box", () => {
     expect(nameFromTitle(SITE_TITLES.playground, "last-ticket")).toBeNull();
   });
 
-  test("a reserved sentence renders its box before the text arrives; waiting makes the variant button inert and say why", async () => {
+  test("a reserved sentence renders its box before the text arrives; while the editor loads the controls are off and say why", async () => {
     const { WAIT_REASON, WAIT_REASON_ID } = await import("./tree.ts");
-    const pending = headTree({ title: "Two buyers, one last ticket", description: null, variant: null, edited: false, notes: [], reserve: "preset", waiting: true });
-    const desc = elements(pending, "p").find((node) => (node.attrs.class ?? "").includes("pg-desc"));
-    expect(desc?.attrs.class).toContain("pg-desc--reserve-preset");
-    const landed = headTree({ title: "Two buyers, one last ticket", description: "Both buyers see 1 ticket left.", variant: null, edited: false, notes: [], reserve: "preset" });
-    expect(elements(landed, "p").find((node) => (node.attrs.class ?? "").includes("pg-desc"))?.attrs.class).toContain("pg-desc--reserve-preset");
-    const start = headTree({ title: "One item, two buyers", description: "One item left.", variant: "buggy", edited: false, notes: [], waiting: true });
-    const button = elements(start, "button")[0];
-    expect(button?.attrs["aria-disabled"]).toBe("true");
-    expect(button?.attrs["aria-describedby"]).toBe(WAIT_REASON_ID);
-    expect(elements(start, "p").find((node) => node.attrs.id === WAIT_REASON_ID) !== undefined).toBe(true);
-    expect(textOf(start)).toContain(WAIT_REASON);
-    const ready = headTree({ title: "One item, two buyers", description: "One item left.", variant: "buggy", edited: false, notes: [] });
-    expect(elements(ready, "button")[0]?.attrs["aria-disabled"]).toBeUndefined();
+    const pending = toolbarTree({ ...TOOLBAR, title: "Two buyers, one last ticket", reserve: "preset", waiting: true });
+    expect(elements(pending, "p").find((node) => node.attrs.id === "pg-caption")?.attrs.class).toContain("pg-caption--reserve-preset");
+    const landed = toolbarTree({ ...TOOLBAR, title: "Two buyers, one last ticket", caption: "Both buyers see 1 ticket left.", reserve: "preset" });
+    expect(elements(landed, "p").find((node) => node.attrs.id === "pg-caption")?.attrs.class).toContain("pg-caption--reserve-preset");
+    const offNames = ["pg-example-btn", "pg-check", "pg-share-btn"];
+    const off = (tree: UiElement): ReadonlyArray<UiElement> =>
+      elements(tree, "button").filter((node) => offNames.some((name) => node.attrs.id === name || (node.attrs.class ?? "").includes(name)));
+    for (const node of off(pending)) {
+      expect({ name: textOf(node), disabled: node.attrs["aria-disabled"], why: node.attrs["aria-describedby"], click: node.attrs.on?.click ?? null }).toEqual({
+        name: textOf(node),
+        disabled: "true",
+        why: WAIT_REASON_ID,
+        click: null,
+      });
+    }
+    expect(textOf(pending)).toContain(WAIT_REASON);
+    for (const node of off(landed)) expect(node.attrs["aria-disabled"]).toBeUndefined();
   });
 });

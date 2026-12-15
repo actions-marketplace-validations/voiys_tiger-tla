@@ -2,9 +2,9 @@
  * /playground, /playground?preset=<id> and /p/:id.
  *
  * One embedded Foldkit runtime per mount owns every piece of UI state. The
- * markup comes from DOM-free trees (tree.ts: heading, result pane, trace,
- * state graph pane; built here: toolbar, editor pane, dialogs), rendered with
- * `toFoldkit`, so the Worker's no-JS page and this view share their parts.
+ * markup comes from DOM-free trees (tree.ts: toolbar, options, editor pane,
+ * result pane, trace, state graph pane; built here: the dialogs), rendered
+ * with `toFoldkit`, so the page the Worker serves is this view's first frame.
  *
  * The third-party widgets (CodeMirror 6 + LSP, the visualizer's state graph)
  * live in a Studio (./studio.ts) whose hosts are keyed, childless elements
@@ -35,27 +35,34 @@ import {
   type SiteRoute,
 } from "../../contracts.ts";
 import { announce } from "../../ui/behaviors.ts";
-import { button, checkbox, input as textInput } from "../../ui/components.ts";
+import { button, input as textInput } from "../../ui/components.ts";
 import { toFoldkit } from "../../ui/foldkit.ts";
 import { el, type Child, type UiElement } from "../../ui/tree.ts";
-import { START_EXAMPLES, START_GROUP, startExampleById, type StartExample } from "./examples.ts";
+import { START_EXAMPLES, START_GROUP, ruleOf, startExampleById, type StartExample } from "./examples.ts";
 import type { PresetCatalog } from "./legacy.ts";
 import { createShare, fetchShare, measureShare, readEmbeddedShare, readHashSource, shareOverLimit, type ShareFetch } from "./source.ts";
 import { resultCopy, resultStateOf, type ResultState } from "./states.ts";
-import { EDITOR_HINT_ID, Studio, type ResultSummary, type StudioEvent } from "./studio.ts";
+import { Studio, type ResultSummary, type StudioEvent } from "./studio.ts";
 import {
-  WAIT_REASON_ID,
-  nameFromTitle,
-  FIXED_DESCRIPTION,
   PG_ACTIONS,
+  PG_IDS,
   PG_INPUTS,
   PG_MOUNTS,
+  LINK_DESCRIPTION,
+  LINK_TITLE,
+  SHARE_DESCRIPTION,
+  editorTree,
   graphTree,
-  headTree,
+  nameFromTitle,
+  noteLines,
+  optionsTree,
+  pageTree,
   resultTree,
   stepAnnouncement,
+  toolbarTree,
   traceLead,
-  type HeadInput,
+  type StoryInput,
+  type ToolbarInput,
   type TraceInput,
 } from "./tree.ts";
 
@@ -92,7 +99,8 @@ const SourceState = Schema.Union([
   Schema.TaggedStruct("None", {}),
   Schema.TaggedStruct("Preset", { id: Schema.String, name: Schema.String, note: Schema.String }),
   /** A synced preset named by the route before /presets.js is in: its name if the Edge's title gave it. */
-  Schema.TaggedStruct("Pending", { id: Schema.String, name: Schema.NullOr(Schema.String) }),
+  /** `note`: its sentence as the served page shows it (a cold load), or null (it comes with /presets.js). */
+  Schema.TaggedStruct("Pending", { id: Schema.String, name: Schema.NullOr(Schema.String), note: Schema.NullOr(Schema.String) }),
   Schema.TaggedStruct("Share", { id: Schema.String, title: Schema.String }),
   Schema.TaggedStruct("Link", {}),
 ]);
@@ -137,7 +145,7 @@ const Summary = Schema.Struct({
 type Summary = typeof Summary.Type;
 
 const FigureState = Schema.Union([
-  Schema.Struct({ status: Schema.Literal("shown"), id: Schema.String, html: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("shown"), id: Schema.String }),
   Schema.Struct({ status: Schema.Literal("unparsed"), id: Schema.String }),
 ]);
 
@@ -169,7 +177,7 @@ const Model = Schema.Struct({
   loadSeq: Schema.Number,
   edited: Schema.Boolean,
   notes: Schema.Array(Schema.String),
-  /** The heading's box held from the first frame for a sentence still on its way (see tree.ts HeadInput). */
+  /** The caption's box held for a sentence still on its way (see tree.ts ToolbarInput). */
   headReserve: Schema.Literals(["none", "preset", "share"]),
   /** Check was pressed before the editor was ready: it runs once the example is in. */
   pendingCheck: Schema.Boolean,
@@ -184,6 +192,12 @@ const Model = Schema.Struct({
   checkModule: Schema.String,
   /** The reader asked for this check (scroll the result into view on narrow screens). */
   checkByReader: Schema.Boolean,
+  /** Try the fix / Back to the bug: focus the result's heading when the check they started is done. */
+  focusResult: Schema.Boolean,
+  /** Which version of a Start here example the latest check ran on. */
+  checkedVariant: Schema.Literals(["buggy", "fixed"]),
+  /** A Start here result's Details starts open on wide screens, closed under 1024 px (set when the check is done). */
+  detailsOpen: Schema.Boolean,
   result: Schema.NullOr(Summary),
   /** The example's figure for the latest result (Start here examples with a finished figure). */
   figure: Schema.NullOr(FigureState),
@@ -235,7 +249,8 @@ const Message = defineMessageUnion({
   PressedCheckKey: {},
   PressedEscape: {},
   PreparedCheck: { module: Schema.String, tla: Schema.String, cfg: Schema.String },
-  CompletedCheck: { seq: Schema.Number, summary: Summary, figure: Schema.NullOr(FigureState) },
+  /** `wide`: the screen was 1024 px or wider when the check finished (Details starts open). */
+  CompletedCheck: { seq: Schema.Number, summary: Summary, figure: Schema.NullOr(FigureState), wide: Schema.Boolean },
   FailedCheck: { seq: Schema.Number, message: Schema.String },
   MeasuredShare: { placeholder: Schema.String, overLimit: Schema.NullOr(Schema.String) },
   CreatedShare: { id: Schema.String, url: Schema.String, title: Schema.String },
@@ -286,6 +301,21 @@ const startSource = (example: StartExample): SourceState => ({ _tag: "Preset", i
  * Start here examples, the default example, a legacy #spec= link and an embedded share are all known
  * locally; a synced preset or a share fetched later get a reserved box instead (tree.ts HeadInput).
  */
+/**
+ * A synced preset before /presets.js is in. On a cold load the Edge's head names it (`<title>`) and gives
+ * its sentence (`<meta name="description">`, the served caption's own words): take both, so the first
+ * frame shows what the served page showed. After a client navigation the head is the router's: the
+ * sentence's box is held instead.
+ */
+const pendingHead = (id: string, doc: Document): FirstHead => {
+  const name = nameFromTitle(doc.title, id);
+  const served = name === null ? null : (doc.querySelector<HTMLMetaElement>('meta[name="description"]')?.content ?? null);
+  const plain = { notes: [], flags: DEFAULT_FLAGS } as const;
+  return served !== null && served.trim() !== "" && name !== null
+    ? { ...plain, source: { _tag: "Pending", id, name, note: served }, reserve: "none" }
+    : { ...plain, source: { _tag: "Pending", id, name, note: null }, reserve: "preset" };
+};
+
 const firstHead = (route: RouteState, hash: string, doc: Document): FirstHead => {
   const fallback = START_EXAMPLES[0];
   if (fallback === undefined) throw new Error("playground: no Start here example");
@@ -294,7 +324,7 @@ const firstHead = (route: RouteState, hash: string, doc: Document): FirstHead =>
     const start = startExampleById(id);
     return start !== undefined
       ? { ...plain, source: startSource(start) }
-      : { ...plain, source: { _tag: "Pending", id, name: nameFromTitle(doc.title, id) }, reserve: "preset" };
+      : pendingHead(id, doc);
   };
   if (route._tag === "Shared") {
     let record: ShareRecord | null = null;
@@ -352,7 +382,7 @@ const sourceLabel = (source: SourceState): string => {
     case "Share":
       return source.title;
     case "Link":
-      return "From a shared link";
+      return LINK_TITLE;
   }
 };
 
@@ -431,17 +461,43 @@ const traceInputFor = (model: Model, state: ResultState): TraceInput | null => {
   };
 };
 
+interface Story {
+  readonly example: StartExample;
+  readonly passed: boolean;
+}
+
+/**
+ * A Start here result told in the example's own words: the unedited version with the bug broke the rule
+ * its config names, or the unedited fixed version passed. Anything else is told the general way.
+ */
+const storyOf = (model: Model, state: ResultState): Story | null => {
+  if (model.checkPhase !== "done" || model.checkedEdited || model.source._tag !== "Preset") return null;
+  const example = startExampleById(model.source.id);
+  if (example === undefined) return null;
+  if (model.checkedVariant === "buggy") return state.kind === "violated" && state.rule === ruleOf(example.buggy.cfg) ? { example, passed: false } : null;
+  return state.kind === "passed" ? { example, passed: true } : null;
+};
+
+const storyInputFor = (model: Model, state: ResultState): StoryInput | null => {
+  const story = storyOf(model, state);
+  if (story === null) return null;
+  return {
+    sentence: story.passed ? story.example.passedSentence : story.example.violatedSentence,
+    next: story.passed ? "buggy" : "fixed",
+    detailsOpen: model.detailsOpen,
+  };
+};
+
 // ============================================================================
 // Program
 // ============================================================================
 
-const PICKER_ID = "pg-picker";
+const PICKER_ID = PG_IDS.picker;
 const PICKER_SEARCH_ID = "pg-picker-search";
-const SHARE_ID = "pg-share";
+const SHARE_ID = PG_IDS.share;
 const SHARE_TITLE_ID = "pg-share-title";
 const SHARE_LINK_ID = "pg-share-link";
 const SHARE_COPY_ID = "pg-share-copy";
-const OPTIONS_ID = "pg-options";
 
 interface ProgramDeps {
   readonly container: HTMLElement;
@@ -552,14 +608,15 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
         Effect.flatMap((result): Effect.Effect<CheckOutcome> => {
           if (seq !== latestCheckSeq) return Effect.succeed(Message.FailedCheck({ seq, message: "superseded" }));
           const summary: ResultSummary = studio.showResult(result, { presetId, title, tla, cfg });
+          const wide = window.matchMedia("(min-width: 1024px)").matches;
           // A figure draws a path: only a run that broke a rule has one.
-          if (figure === null || summary.trace === null || result.status === "ok") return Effect.succeed(Message.CompletedCheck({ seq, summary, figure: null }));
+          if (figure === null || summary.trace === null || result.status === "ok") return Effect.succeed(Message.CompletedCheck({ seq, summary, figure: null, wide }));
           return Effect.tryPromise({ try: () => studio.prepareFigure(figure.id, figure.kind, result), catch: (error) => error }).pipe(
             Effect.catch((error) => {
               console.error(`[tiger-tla] the ${figure.id} figure could not be prepared:`, error);
               return Effect.succeed(null);
             }),
-            Effect.map((prepared) => Message.CompletedCheck({ seq, summary, figure: prepared })),
+            Effect.map((prepared) => Message.CompletedCheck({ seq, summary, figure: prepared, wide })),
           );
         }),
         Effect.catch((error) => {
@@ -739,30 +796,37 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
   });
 
   /**
-   * The share's navigation to /p/<id> settles with the router focusing main#page-host; the dialog is
-   * still open (it shows the link), so focus goes back into it, onto "Copy link".
+   * Brings the result to the reader: on a stacked layout (under 1024 px) it sits under the editor, so it
+   * scrolls to the top of the screen and its heading takes focus. `always`: the button that started this
+   * check is gone (Try the fix, Back to the bug), so its heading takes focus on any width.
    */
-  const RefocusShare = Command.define("RefocusShare", {
+  const RevealResult = Command.define("RevealResult", {
+    args: { always: Schema.Boolean },
     messages: [Message.Completed],
-    execute: Effect.sync(() => {
-      window.setTimeout(() => {
-        const dialog = container.ownerDocument.getElementById(SHARE_ID);
-        const target = container.ownerDocument.getElementById(SHARE_COPY_ID);
-        if (dialog instanceof HTMLDialogElement && dialog.open && target instanceof HTMLElement) target.focus();
-      }, 150);
-      return Message.Completed();
-    }),
+    execute: ({ always }) =>
+      Effect.sync(() => {
+        const doc = container.ownerDocument;
+        const narrow = window.matchMedia("(max-width: 1023px)").matches;
+        if (!narrow && !always) return Message.Completed();
+        const heading = doc.getElementById(PG_IDS.resultHeading);
+        const pane = doc.getElementById(PG_IDS.result);
+        if (heading === null || pane === null) throw new Error("playground: the result pane or its heading is missing");
+        const box = heading.getBoundingClientRect();
+        if (narrow || box.top < 0 || box.bottom > window.innerHeight) pane.scrollIntoView({ block: "start" });
+        heading.focus({ preventScroll: true });
+        return Message.Completed();
+      }),
   });
 
-  /** On a stacked layout the result sits under the editor: bring it into view after a check. */
-  const RevealResult = Command.define("RevealResult", {
+  /** After the fixed version passes, the editor marks the definitions the fix changed (not `Init`). */
+  const MarkFix = Command.define("MarkFix", {
+    args: { names: Schema.Array(Schema.String) },
     messages: [Message.Completed],
-    execute: Effect.sync(() => {
-      if (window.matchMedia("(max-width: 1023px)").matches) {
-        container.ownerDocument.getElementById("pg-result")?.scrollIntoView({ block: "start" });
-      }
-      return Message.Completed();
-    }),
+    execute: ({ names }) =>
+      Effect.sync(() => {
+        studio.markFix(names);
+        return Message.Completed();
+      }),
   });
 
   const OpenDialog = Command.define("OpenDialog", {
@@ -791,6 +855,7 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
     step: 0,
     playing: false,
     edited: false,
+    focusResult: false,
   });
 
   const startCheck = (model: Model, byReader: boolean): UpdateReturn => {
@@ -847,7 +912,7 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
       if (!isBoot && model.source._tag === "Preset" && model.source.id === route.presetId && !model.edited) {
         return { model: withRoute, commands: [SetTitle({ title: titleFor(withRoute) })] };
       }
-      return loadPreset(withRoute, route.presetId, { arrival: isBoot, ...(isBoot ? { variant: keptVariant(model, route.presetId) } : {}) });
+      return loadPreset(withRoute, route.presetId, { arrival: isBoot });
     }
     if (!isBoot && model.source._tag !== "None") {
       // Plain /playground after client navigation: keep whatever is in the editors.
@@ -858,7 +923,7 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
     const hash = readHashSource(window.location.hash);
     switch (hash._tag) {
       case "Preset":
-        return loadPreset(withRoute, hash.id, { arrival: true, variant: keptVariant(model, hash.id) });
+        return loadPreset(withRoute, hash.id, { arrival: true });
       case "Spec": {
         const next: Model = { ...cleared(withRoute), source: { _tag: "Link" }, flags: hash.spec.flags, notes: [] };
         return { model: next, commands: [ApplyDocs({ tla: hash.spec.tla, cfg: hash.spec.cfg, run: warmAtMount() }), SetTitle({ title: titleFor(next) })] };
@@ -870,13 +935,9 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
           notes: [`This shared link could not be read (${hash.reason}). Showing the first example instead.`],
         });
       case "None":
-        return loadPreset(withRoute, model.defaultPresetId, { arrival: true, variant: keptVariant(model, model.defaultPresetId) });
+        return loadPreset(withRoute, model.defaultPresetId, { arrival: true });
     }
   };
-
-  /** The variant the reader chose on the first frame (before the editor was in) for example `id`. */
-  const keptVariant = (model: Model, id: string): "buggy" | "fixed" =>
-    model.source._tag === "Preset" && model.source.id === id ? model.variant : "buggy";
 
   /** The editors hold share `id` (we just created it): adopt it as the source without refetching. */
   const ownShare = (model: Model, id: string, shareTitle: string): Model => ({
@@ -960,12 +1021,12 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
         if (arg !== "tla" && arg !== "cfg") throw new Error(`playground: unknown tab ${arg}`);
         return { model: { ...model, tab: arg } };
       case PG_ACTIONS.variant: {
+        // Try the fix / Back to the bug, offered by a Start here result: load that version and check it.
         if (arg !== "buggy" && arg !== "fixed") throw new Error(`playground: unknown variant ${arg}`);
-        if (model.source._tag !== "Preset" || startExampleById(model.source.id) === undefined) return { model };
-        // Before the editor is in, the choice is kept and applied when the example loads (enterRoute).
-        if (model.assets !== "ready") return { model: { ...model, variant: arg } };
-        const next: Model = { ...cleared(model), variant: arg, notes: [] };
-        return { model: next, commands: [ApplyPreset({ id: model.source.id, variant: arg, run: false })] };
+        if (model.source._tag !== "Preset" || startExampleById(model.source.id) === undefined) throw new Error(`playground: no Start here example to switch to ${arg}`);
+        if (model.assets !== "ready") throw new Error("playground: a version switch before the editor is in");
+        const next: Model = { ...cleared(model), variant: arg, notes: [], focusResult: true };
+        return { model: next, commands: [ApplyPreset({ id: model.source.id, variant: arg, run: true })] };
       }
       case PG_ACTIONS.step: {
         const index = Number(arg);
@@ -1064,18 +1125,37 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
         const start = model.source._tag === "Preset" ? startExampleById(model.source.id) : undefined;
         const figure = start === undefined ? null : { id: start.id, kind: model.variant };
         return {
-          model: { ...model, checkSeq: seq, checkPhase: "checking", checkFailure: "", checkModule: module, checkedEdited: model.edited, stale: false, playing: false },
-          commands: [RunCheck({ seq, flags: model.flags, presetId, title: sourceLabel(model.source), tla, cfg, figure })],
+          model: {
+            ...model,
+            checkSeq: seq,
+            checkPhase: "checking",
+            checkFailure: "",
+            checkModule: module,
+            checkedEdited: model.edited,
+            checkedVariant: model.variant,
+            stale: false,
+            playing: false,
+          },
+          // On a phone the result is under the editor: it comes on screen (and takes focus) as the check starts.
+          commands: [RunCheck({ seq, flags: model.flags, presetId, title: sourceLabel(model.source), tla, cfg, figure }), ...(model.checkByReader ? [RevealResult({ always: false })] : [])],
         };
       },
-      CompletedCheck: ({ seq, summary, figure }) => {
+      CompletedCheck: ({ seq, summary, figure, wide }) => {
         if (seq !== model.checkSeq) return { model };
         const steps = summary.trace?.rows.length ?? 0;
-        const next: Model = { ...model, checkPhase: "done", result: summary, figure, step: Math.max(0, steps - 1), playing: false };
-        const said = resultCopy(resultStateFor(next)).announce;
+        const next: Model = { ...model, checkPhase: "done", result: summary, figure, step: Math.max(0, steps - 1), playing: false, detailsOpen: wide, focusResult: false };
+        const state = resultStateFor(next);
+        const said = resultCopy(state).announce;
+        const story = storyOf(next, state);
+        const fix = story !== null && story.passed ? story.example.fixMarks : null;
         return {
           model: next,
-          commands: [...(said === null ? [] : [Announce({ text: said })]), FollowStep(), ...(model.checkByReader ? [RevealResult()] : [])],
+          commands: [
+            ...(said === null ? [] : [Announce({ text: said })]),
+            FollowStep(),
+            ...(fix === null ? [] : [MarkFix({ names: [...fix] })]),
+            ...(model.focusResult ? [RevealResult({ always: true })] : []),
+          ],
         };
       },
       FailedCheck: ({ seq, message: reason }) => {
@@ -1092,7 +1172,7 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
           const next = ownShare({ ...model, share }, id, title);
           return { model: next, commands: [CopyText({ text: url }), SetTitle({ title: titleFor(next) })] };
         }
-        return { model: { ...model, lastSharedId: id, share }, commands: [CopyText({ text: url }), Navigate({ href: `/p/${id}` }), RefocusShare()] };
+        return { model: { ...model, lastSharedId: id, share }, commands: [CopyText({ text: url }), Navigate({ href: `/p/${id}` })] };
       },
       FailedCreateShare: ({ message: reason }) => ({ model: { ...model, share: { ...model.share, phase: "failed", error: reason } } }),
       CopiedLink: ({ ok }) => ({ model: { ...model, share: { ...model.share, copy: ok ? "copied" : "failed" } } }),
@@ -1194,6 +1274,9 @@ const makeProgram = ({ container, ctx, studio, warmAtMount }: ProgramDeps) => {
         checkFailure: "",
         checkModule: "",
         checkByReader: false,
+        focusResult: false,
+        checkedVariant: "buggy",
+        detailsOpen: true,
         result: null,
         figure: null,
         checkedEdited: false,
@@ -1233,180 +1316,72 @@ interface Mounts {
   readonly MountFigure: () => Parameters<HtmlBuilder<Message>["OnMount"]>[0];
 }
 
-const headInputFor = (model: Model): HeadInput => {
-  const notes: Array<string> = [...model.notes];
+interface ToolbarView {
+  readonly toolbar: ToolbarInput;
+  readonly notes: ReadonlyArray<string>;
+  /** A share that did not load offers a way on, under the toolbar. */
+  readonly noteButton: UiElement | null;
+}
+
+const toolbarFor = (model: Model): ToolbarView => {
+  const notes: ReadonlyArray<string> = model.notes;
   const base = {
-    edited: model.edited,
-    notes,
+    marks: [] as ReadonlyArray<"fixed" | "edited">,
     waiting: model.assets === "loading",
+    checkOff: model.wasm === "failed" || model.assets === "failed",
+    pickerOpen: model.pickerOpen,
+    optionsOpen: model.optionsOpen,
+    dialogs: true,
     ...(model.headReserve === "none" ? {} : { reserve: model.headReserve }),
   };
+  const edited = (marks: ReadonlyArray<"fixed" | "edited">): ReadonlyArray<"fixed" | "edited"> => (model.edited ? [...marks, "edited"] : marks);
+  const plain = (title: string | null, caption: string | null, marks: ReadonlyArray<"fixed" | "edited"> = []): ToolbarView => ({
+    toolbar: { ...base, title, caption, marks: edited(marks) },
+    notes,
+    noteButton: null,
+  });
   switch (model.load._tag) {
     case "LoadingShare":
-      // The Edge embedded this share: its heading is final from the first frame.
+      // The Edge embedded this share: its toolbar is final from the first frame.
       if (model.source._tag === "Share" && model.source.id === model.load.id) break;
       // (not in COPY.md) Replaced in place by the share's title and sentence.
-      return { ...base, title: "Shared spec", description: `Loading the shared spec ${model.load.id}.`, variant: null };
+      return plain("Shared spec", `Loading the shared spec ${model.load.id}.`);
     case "MissingShare":
       // (not in COPY.md)
-      return { ...base, title: "No such shared spec", description: `There is no shared spec called ${model.load.id}. Check the link, or pick an example.`, variant: null };
+      return {
+        ...plain("No such shared spec", `There is no shared spec called ${model.load.id}. Check the link, or pick an example.`),
+        noteButton: button({ label: "Open the playground", variant: "line", href: "/playground" }),
+      };
     case "ShareFailed":
       // (not in COPY.md)
-      return { ...base, title: "The shared spec did not load", description: `${model.load.message}.`, variant: null };
+      return { ...plain("The shared spec did not load", `${model.load.message}.`), noteButton: button({ label: "Try again", variant: "line", on: [PG_ACTIONS.retryShare, ""] }) };
     case "Idle":
       break;
   }
   switch (model.source._tag) {
     case "Preset": {
       const start = startExampleById(model.source.id);
-      if (start !== undefined) {
-        return { ...base, title: start.title, description: model.variant === "fixed" ? FIXED_DESCRIPTION : start.description, variant: model.variant };
-      }
-      return { ...base, title: model.source.name, description: model.source.note, variant: null };
+      if (start !== undefined) return plain(start.title, start.description, model.variant === "fixed" ? ["fixed"] : []);
+      return plain(model.source.name, model.source.note);
     }
     case "Pending":
       // (not in COPY.md) Only when the Edge's title did not name the preset (a legacy #preset= link).
-      return { ...base, title: model.source.name ?? "Loading the example", description: null, variant: null };
+      return plain(model.source.name ?? "Loading the example", model.source.note);
     case "Share":
-      // (not in COPY.md)
-      return { ...base, title: model.source.title, description: "Opened from a shared link. Your edits stay in this tab until you press Share.", variant: null };
+      return plain(model.source.title, SHARE_DESCRIPTION);
     case "Link":
-      // (not in COPY.md)
-      return { ...base, title: "Shared spec", description: "Opened from an older shared link. Your edits stay in this tab until you press Share.", variant: null };
+      // A `#spec=` link (a lesson hands the reader's spec over this way): true for every way of arriving.
+      return plain(LINK_TITLE, LINK_DESCRIPTION);
     case "None":
-      return { ...base, title: null, description: null, variant: null };
+      return plain(null, null);
   }
 };
-
-const ICON_CHEVRON = "M4 6l4 4 4-4";
-
-const toolbarTree = (model: Model, headTitle: string | null): UiElement => {
-  const ready = model.assets === "ready";
-  const notReady = ready ? {} : { "aria-disabled": "true" };
-  return el("div", { class: "pg-toolbar", role: "group", "aria-label": "Playground controls" }, [
-    el(
-      "button",
-      {
-        class: "pg-example-btn",
-        type: "button",
-        id: "pg-example-btn",
-        "aria-haspopup": "dialog",
-        "aria-expanded": model.pickerOpen ? "true" : "false",
-        "aria-controls": PICKER_ID,
-        ...notReady,
-        on: { click: [PG_ACTIONS.picker, ""] },
-      },
-      [
-        el("span", { class: "ui-label pg-example-label" }, ["Example"]),
-        // (not in COPY.md) Before an example is chosen.
-        el("span", { class: "pg-example-name" }, [headTitle ?? "Choose one"]),
-        el("svg", { class: "pg-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false" }, [
-          el("path", { d: ICON_CHEVRON, fill: "none", stroke: "currentColor", "stroke-width": "1.5" }),
-        ]),
-      ],
-    ),
-    el("div", { class: "pg-toolbar-actions" }, [
-      el(
-        "button",
-        {
-          class: "ui-btn ui-btn--solid pg-check",
-          type: "button",
-          "aria-keyshortcuts": "Control+Enter Meta+Enter",
-          // A checker that failed to load cannot check: the result pane says why. While the editor loads
-          // the button is inert too, says why, and a press is kept (startCheck).
-          ...(model.wasm === "failed" || model.assets === "failed" ? { "aria-disabled": "true" } : {}),
-          ...(model.assets === "loading" && model.wasm !== "failed" ? { "aria-disabled": "true", "aria-describedby": WAIT_REASON_ID } : {}),
-          on: { click: [PG_ACTIONS.check, ""] },
-        },
-        ["Check"],
-      ),
-      el(
-        "button",
-        { class: "ui-btn ui-btn--line pg-share-btn", type: "button", "aria-haspopup": "dialog", "aria-controls": SHARE_ID, ...notReady, on: { click: [PG_ACTIONS.share, ""] } },
-        ["Share"],
-      ),
-      el(
-        "button",
-        {
-          class: "ui-btn ui-btn--line pg-options-btn",
-          type: "button",
-          "aria-expanded": model.optionsOpen ? "true" : "false",
-          "aria-controls": OPTIONS_ID,
-          on: { click: [PG_ACTIONS.options, ""] },
-        },
-        ["Options"],
-      ),
-    ]),
-  ]);
-};
-
-/** (not in COPY.md) The three checker switches, in plain words. */
-const OPTION_TEXT: ReadonlyArray<{ readonly flag: FlagName; readonly label: string; readonly hint: string }> = [
-  { flag: "deadlock", label: "Check for deadlock", hint: "Report a state where no step can run." },
-  { flag: "symbolic", label: "Prove the rules", hint: "Try to prove each rule for every step, without listing every state." },
-  { flag: "symmetry", label: "Use symmetry", hint: "Count states that differ only by swapping interchangeable values once." },
-];
-
-const optionsTree = (model: Model): UiElement =>
-  el("div", { class: "pg-options", id: OPTIONS_ID, ...(model.optionsOpen ? {} : { hidden: true }) }, [
-    el(
-      "ul",
-      { class: "pg-options-list", "aria-label": "Checker options" },
-      OPTION_TEXT.map((option) =>
-        el("li", { class: "pg-option" }, [
-          checkbox({ id: `pg-opt-${option.flag}`, label: option.label, checked: model.flags[option.flag], on: [PG_ACTIONS.flag, option.flag] }),
-          el("p", { class: "ui-small pg-option-hint" }, [option.hint]),
-        ]),
-      ),
-    ),
-    // (not in COPY.md)
-    model.result !== null && model.stale ? el("p", { class: "ui-small" }, ["Press Check to use the new options."]) : null,
-  ]);
 
 const diagText = (count: { readonly errors: number; readonly warnings: number }): string | null => {
   const parts: Array<string> = [];
   if (count.errors > 0) parts.push(`${count.errors} ${count.errors === 1 ? "error" : "errors"}`);
   if (count.warnings > 0) parts.push(`${count.warnings} ${count.warnings === 1 ? "warning" : "warnings"}`);
   return parts.length === 0 ? null : parts.join(", ");
-};
-
-const editorTree = (model: Model): UiElement => {
-  const tab = (file: "tla" | "cfg", text: string, count: Model["diagTla"]): UiElement => {
-    const diag = diagText(count);
-    return el(
-      "button",
-      {
-        class: "ui-tab pg-tab",
-        type: "button",
-        role: "tab",
-        id: `pg-tab-${file}`,
-        "aria-selected": model.tab === file ? "true" : "false",
-        "aria-controls": "pg-editor-panel",
-        tabindex: model.tab === file ? 0 : -1,
-        on: { click: [PG_ACTIONS.tab, file] },
-      },
-      [text, diag === null ? null : el("span", { class: "pg-diag" }, [diag])],
-    );
-  };
-  // One block that keeps its own height: beside a long result it stays in view (sticky in its pane)
-  // instead of stretching into an empty editor.
-  return el("section", { class: "pg-pane pg-editor", "aria-label": "Editor" }, [
-    el("div", { class: "pg-editor-body" }, [
-      el("div", { class: "ui-tablist pg-tabs", role: "tablist", "aria-label": "Files" }, [tab("tla", "Spec", model.diagTla), tab("cfg", "Config", model.diagCfg)]),
-      el("div", {
-        class: "pg-editor-host",
-        id: "pg-editor-panel",
-        role: "tabpanel",
-        "aria-labelledby": `pg-tab-${model.tab}`,
-        "data-tab": model.tab,
-        "data-mount": PG_MOUNTS.editor,
-        key: "pg-editor-host",
-      }),
-      // (not in COPY.md) The editor keeps Tab for indenting.
-      el("p", { class: "ui-small pg-editor-hint", id: EDITOR_HINT_ID }, ["In the editor, Tab indents. Press Escape, then Tab, to move on."]),
-      model.widgetError === "" ? null : el("p", { class: "ui-small pg-widget-error", role: "status" }, [model.widgetError]),
-    ]),
-  ]);
 };
 
 const pickerTree = (model: Model): UiElement => {
@@ -1440,7 +1415,8 @@ const pickerTree = (model: Model): UiElement => {
     })
     .filter((section): section is UiElement => section !== null);
   const total = model.presets.filter((preset) => matchesQuery(preset, groupLabel.get(preset.group) ?? "", model.pickerQuery)).length;
-  return el("dialog", { class: "pg-dialog pg-picker", id: PICKER_ID, "aria-labelledby": "pg-picker-h" }, [
+  // Foldkit opens it with show() and isolates the page itself, so `:modal` never matches: aria-modal says it.
+  return el("dialog", { class: "pg-dialog pg-picker", id: PICKER_ID, "aria-modal": "true", "aria-labelledby": "pg-picker-h" }, [
     el("div", { class: "pg-dialog-head" }, [
       // (not in COPY.md)
       el("h2", { class: "ui-h3", id: "pg-picker-h" }, ["Pick an example"]),
@@ -1509,7 +1485,7 @@ const shareTree = (model: Model): UiElement => {
       ]),
     );
   }
-  return el("dialog", { class: "pg-dialog pg-share", id: SHARE_ID, "aria-labelledby": "pg-share-h", "aria-describedby": "pg-share-what" }, [
+  return el("dialog", { class: "pg-dialog pg-share", id: SHARE_ID, "aria-modal": "true", "aria-labelledby": "pg-share-h", "aria-describedby": "pg-share-what" }, [
     el("div", { class: "pg-dialog-head" }, [el("h2", { class: "ui-h3", id: "pg-share-h" }, ["Share"])]),
     el("div", { class: "pg-dialog-body ui-flow" }, [
       el("p", { id: "pg-share-what" }, ['"Share" stores the spec and config on tiger-tla.dev and gives you a link. Anyone with the link can read them.']),
@@ -1526,29 +1502,29 @@ const graphMinWidth = (model: Model): number => {
 
 const view = (model: Model, h: HtmlBuilder<Message>, mounts: Mounts): Html => {
   const state = resultStateFor(model);
-  const head = headInputFor(model);
+  const top = toolbarFor(model);
   const result = model.result;
   const done = model.checkPhase === "done" && result !== null;
   const trace = traceInputFor(model, state);
+  const story = storyInputFor(model, state);
   const errorLine =
     done && result.errorLine !== null && result.errorFile !== null && (state.kind === "parseError" || state.kind === "configError")
       ? { file: result.errorFile, line: result.errorLine }
       : null;
   const drawn = done && result.stateCount !== null && result.stateCount > 0 && state.kind !== "parseError" && state.kind !== "configError";
-  const tree = el("div", { class: "pg", "data-result": state.kind }, [
-    el("div", { class: "cell cell--tight pg-head-cell" }, [
-      headTree(head),
-      model.load._tag === "ShareFailed"
-        ? button({ label: "Try again", variant: "line", on: [PG_ACTIONS.retryShare, ""] })
-        : model.load._tag === "MissingShare"
-          ? button({ label: "Open the playground", variant: "line", href: "/playground" })
-          : null,
-    ]),
-    toolbarTree(model, head.title),
-    optionsTree(model),
-    el("div", { class: "pg-panes" }, [
-      editorTree(model),
-      resultTree({
+  const tree = pageTree(
+    {
+      toolbar: toolbarTree(top.toolbar),
+      options: optionsTree({ open: model.optionsOpen, flags: model.flags, staleNote: model.result !== null && model.stale }),
+      notes: [...noteLines(top.notes), top.noteButton],
+      editor: editorTree({
+        tab: model.tab,
+        diagTla: diagText(model.diagTla),
+        diagCfg: diagText(model.diagCfg),
+        widgetError: model.widgetError,
+        marks: story !== null && story.next === "buggy" ? "fix" : null,
+      }),
+      result: resultTree({
         state,
         stale: model.stale && model.checkPhase === "done",
         counts:
@@ -1557,23 +1533,27 @@ const view = (model: Model, h: HtmlBuilder<Message>, mounts: Mounts): Html => {
             : null,
         trace,
         gotoLine: errorLine,
+        story,
       }),
-      graphTree({
+      graph: graphTree({
         state,
         distinct: done ? result.distinct : null,
         drawn,
         hasPath: drawn && trace !== null,
         minWidth: drawn ? graphMinWidth(model) : 0,
       }),
-    ]),
-    // Dom.showDialog opens with show(), which draws no ::backdrop: this one dims the (inert) page.
-    el("div", { class: "pg-backdrop", "aria-hidden": "true", ...(model.pickerOpen || model.share.phase !== "closed" ? {} : { hidden: true }) }),
-    pickerTree(model),
-    shareTree(model),
-    // /visualizer.js writes step narration into #live by id. The page speaks its own trace steps (one
-    // counter), so this stays the single #live element and is silent.
-    el("div", { id: "live", class: "sr-only", "aria-hidden": "true" }),
-  ]);
+      overlays: [
+        // Dom.showDialog opens with show(), which draws no ::backdrop: this one dims the (inert) page.
+        el("div", { class: "pg-backdrop", "aria-hidden": "true", ...(model.pickerOpen || model.share.phase !== "closed" ? {} : { hidden: true }) }),
+        pickerTree(model),
+        shareTree(model),
+        // /visualizer.js writes step narration into #live by id. The page speaks its own trace steps (one
+        // counter), so this stays the single #live element and is silent.
+        el("div", { id: "live", class: "sr-only", "aria-hidden": "true" }),
+      ],
+    },
+    state.kind,
+  );
   const node = toFoldkit(h, tree, {
     action: (name, arg) => (name === PG_INPUTS.pickerQuery || name === PG_INPUTS.shareTitle ? Message.Typed({ name, value: arg }) : Message.Clicked({ name, arg })),
     mount: (name) => {

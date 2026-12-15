@@ -504,7 +504,8 @@ const announceRouteTitle = (): void => {
  * the playground's share dialog). Focus belongs inside it: moving it to `main` would pull it out
  * from under the reader, so a navigation that lands while one is open leaves focus alone.
  */
-const modalDialogOpen = (): boolean => document.querySelector("dialog[open]:modal") !== null;
+// Foldkit opens its dialogs with show(), which :modal never matches; those carry aria-modal="true".
+const modalDialogOpen = (): boolean => document.querySelector('dialog[open]:modal, dialog[open][aria-modal="true"]') !== null;
 
 /** Scroll + focus + announcement after a client navigation, once the DOM shows its route. */
 const settleNavigation = (): void => {

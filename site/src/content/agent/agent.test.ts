@@ -209,7 +209,7 @@ describe("Edge meta", () => {
     expect(html).toContain(`<meta property="og:image" content="${ORIGIN}/og/p/abcDEF1234.png" />`);
     expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
     expect(html).not.toContain(SHELL_MARKERS.ROOT_FALLBACK);
-    expect(html).toMatch(/<div id="root"><div class="edge-fallback">.*<main class="site-main" id="page-host" tabindex="-1"><div class="pg pg--static">/s);
+    expect(html).toMatch(/<div id="root"><div class="edge-fallback">.*<main class="site-main" id="page-host" tabindex="-1"><div class="pg"/s);
     const initial = /<script type="application\/json" id="tiger-initial-share">(.*?)<\/script>/s.exec(html)?.[1] ?? "";
     expect(JSON.parse(initial)).toEqual(share);
   });
@@ -282,11 +282,11 @@ describe("Edge meta", () => {
     }
   });
 
-  test("a share's static page opens with the playground's own sentence for a share (until the page exports it)", async () => {
-    const { SHARE_DESCRIPTION } = await import("../../server/seo.ts");
-    const { readFileSync } = await import("node:fs");
-    const source = readFileSync(new URL("../../pages/playground/index.ts", import.meta.url), "utf8");
-    expect(source).toContain(`"${SHARE_DESCRIPTION}"`);
+  test("a share's static page opens with the playground's own sentence for a share: one copy, imported", async () => {
+    const { SHARE_DESCRIPTION } = await import("../../pages/playground/tree.ts");
+    const source = (await import("node:fs")).readFileSync(new URL("../../server/seo.ts", import.meta.url), "utf8");
+    expect(source).toMatch(/import \{[^}]*\bSHARE_DESCRIPTION\b[^}]*\} from "\.\.\/pages\/playground\/tree\.ts"/);
+    expect(source).not.toContain(`"${SHARE_DESCRIPTION}"`);
   });
 
   test("safeJsonForScript escapes <, >, & and line separators", () => {

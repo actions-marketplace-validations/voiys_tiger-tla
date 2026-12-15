@@ -62,7 +62,7 @@ import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
 import { LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
 import { learnChapterTree, learnIndexTree } from "../pages/learn/tree.ts";
 import { START_EXAMPLES, startExampleById, type StartExample } from "../pages/playground/examples.ts";
-import { playgroundTree, staticExampleOf, type StaticExample } from "../pages/playground/tree.ts";
+import { SHARE_DESCRIPTION, playgroundTree, staticExampleOf, type StaticExample } from "../pages/playground/tree.ts";
 import { inlineText, parseInline } from "../ui/markdown.ts";
 import { toHtml, type UiNode } from "../ui/tree.ts";
 import { getShareRecord } from "./share.ts";
@@ -103,6 +103,10 @@ const metaDescription = (text: string, max = 160): string => {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
 };
 
+/** The learn index in one breath (COPY.md "Learn index"): short enough that no link preview cuts it. The page's lead is longer. */
+export const LEARN_META_DESCRIPTION =
+  "Eight chapters, each a small system with a bug in it. You fix the faulty step and check the same rule again. The checker runs in the page: nothing to install.";
+
 /** Plain text of inline Markdown (`code`, **strong**, [links](…)): what a description or a card can carry. */
 export const plainText = (markdown: string): string => inlineText(parseInline(markdown));
 
@@ -125,12 +129,6 @@ const findDoc = (quadrant: DocQuadrant, slug: string) => DOCS_CATALOG.find((doc)
 const docsInOrder = (quadrant: DocQuadrant) =>
   DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).slice().sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
 
-/**
- * The words a shared spec opens with. The playground's own view says the same
- * (src/pages/playground/index.ts, the `Share` source); agent.test.ts reads that file to keep the
- * two equal until the page exports it.
- */
-export const SHARE_DESCRIPTION = "Opened from a shared link. Your edits stay in this tab until you press Share.";
 
 // ----------------------------------------------------------------------------
 // One renderer: the page's tree inside the static shell
@@ -196,7 +194,7 @@ const course = (origin: string) => ({
   "@context": SCHEMA,
   "@type": "Course",
   name: plainHeading(LEARN_INDEX_COPY.h1),
-  description: LEARN_INDEX_COPY.lead,
+  description: LEARN_META_DESCRIPTION,
   url: `${origin}/learn`,
   provider: publisher(origin),
   isAccessibleForFree: true,
@@ -287,7 +285,7 @@ export const resolveRouteMeta: ResolveRouteMeta = async (edge, route) => {
     case "LearnIndex":
       return pageMeta(route, {
         title: SITE_TITLES.learnIndex,
-        description: LEARN_INDEX_COPY.lead,
+        description: LEARN_META_DESCRIPTION,
         ogImagePath: "/og/page/learn.png",
         jsonLd: course(origin),
         breadcrumbJsonLd: breadcrumbList(origin, [

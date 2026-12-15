@@ -1,13 +1,15 @@
 /*
  * Playground layout. Page classes only (pg-*): every ui-* class keeps its look from src/tokens.css.
- * One 48px toolbar, then ruled panes: editor, result, state graph. Editor and result side by side
- * over a full-width graph from 1024 up (three equal panes were tried at 1280: about 440px each, cramped,
- * and the graph pane was mostly empty); stacked below 1024 (editor, result, graph).
- * The graph's insides are themed in visualizer-overrides.css.
+ * One toolbar band (Playground, the example and its sentence, Check, Share, Options), then ruled panes:
+ * editor and result side by side over a full-width state graph from 1024 up, stacked below.
+ * Every text in the column starts at the cell inset (--inset), the same left edge as the header.
+ * The page the Worker serves is this layout's first frame (tree.ts playgroundTree): what only applies
+ * without JavaScript is under `@media (scripting: none)` at the end, and nowhere else.
+ * The graph's insides are themed in visualizer-overrides.css, the editor's below.
  */
 
 .pg {
-  --pg-pad: var(--s4);
+  --pg-pad: var(--inset);
   --pg-editor-h: clamp(320px, 56dvh, 560px);
   --pg-graph-h: 340px;
   display: flex;
@@ -22,52 +24,39 @@
 }
 @media (min-width: 1024px) {
   .pg {
-    --pg-editor-h: clamp(440px, calc(100dvh - 300px), 760px);
+    --pg-editor-h: clamp(440px, calc(100dvh - 260px), 760px);
     --pg-graph-h: 440px;
   }
 }
-@media (max-width: 479px) {
-  .pg { --pg-pad: var(--s3); }
-}
 
-/* --- heading block ---------------------------------------------------------------------------- */
-
-.pg-head { display: flow-root; min-width: 0; max-width: var(--measure); }
-.pg-head > * { margin: 0; }
-.pg-h1 { display: block; }
-.pg-head > .pg-title { margin-top: var(--s2); }
-.pg-head > .pg-desc { margin-top: var(--s2); }
-.pg-head > .pg-variant { margin-top: var(--s3); }
-.pg-head > .pg-note { margin-top: var(--s2); }
-.pg-edited { color: var(--muted); font-weight: 400; }
-/* A sentence still on its way (a synced preset's, a fetched share's) keeps its box from the first frame,
-   and after it lands, so nothing under the heading moves. Lines of 24px: the longest synced note fits. */
-.pg-desc--reserve-preset { min-height: 48px; }
-.pg-desc--reserve-share { min-height: 24px; }
-@media (max-width: 639px) {
-  .pg-desc--reserve-preset { min-height: 96px; }
-  .pg-desc--reserve-share { min-height: 48px; }
-}
-.pg-head-cell > .ui-btn { justify-self: start; }
-
-/* --- toolbar (48px) --------------------------------------------------------------------------- */
+/* --- toolbar: one band ------------------------------------------------------------------------ */
 
 .pg-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px var(--s2);
+  gap: var(--s2) var(--s4);
   min-height: 48px;
-  margin-top: -1px;
-  padding: 1px var(--inset);
-  border-top: 1px solid var(--rule);
+  padding: var(--s2) var(--inset);
   background: var(--paper);
 }
-.pg-toolbar-actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-left: auto; }
+.pg-toolbar-title {
+  display: flex;
+  flex: 1 1 520px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s3);
+  min-width: 0;
+}
+.pg-toolbar-title > * { margin: 0; }
+.pg-h1 { flex: none; }
+.pg-toolbar-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s2); margin-left: auto; }
+
 .pg-example-btn {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 12px;
+  gap: var(--s2);
   min-width: 0;
   max-width: 100%;
   min-height: 44px;
@@ -78,26 +67,60 @@
   color: var(--ink);
   font-size: 16px;
   line-height: 24px;
+  font-weight: 500;
   text-align: left;
 }
 .pg-example-btn:hover { background: var(--panel); }
-.pg-example-btn[aria-disabled="true"] { border-style: dashed; border-color: var(--rule-soft); color: var(--faint); cursor: not-allowed; }
+/* Off while the editor loads: drawn like the kit's off controls (a solid soft rule, faint content). */
+.pg-example-btn[aria-disabled="true"] { border-color: var(--rule-soft); color: var(--faint); cursor: not-allowed; }
 .pg-example-btn[aria-disabled="true"]:hover { background: var(--paper); }
-.pg-example-label { flex: none; }
 .pg-example-name { min-width: 0; overflow-wrap: anywhere; }
+.pg-title-mark { flex: none; color: var(--muted); font-weight: 400; }
+.pg-example-btn[aria-disabled="true"] .pg-title-mark { color: inherit; }
 .pg-chevron { flex: none; width: 16px; height: 16px; }
 
+/* The example's sentence: one line beside the title where it fits (two at most from 1024 up). */
+.pg-caption {
+  flex: 1 1 240px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+/* A sentence still on its way (after a client navigation) keeps its box, so nothing below moves. */
+.pg-caption--reserve-preset { min-height: 40px; }
+.pg-caption--reserve-share { min-height: 20px; }
+
+@media (min-width: 1024px) {
+  /* A tool's toolbar: 36px controls in a 48px band, clear of the panes' rule under it. */
+  .pg-toolbar { padding-block: 6px; }
+  .pg-toolbar .ui-btn, .pg-example-btn { min-height: 36px; padding-block: 5px; }
+}
+@media (max-width: 1023px) {
+  .pg-toolbar-title { flex-basis: 100%; }
+  .pg-caption { flex-basis: 100%; }
+  .pg-caption--reserve-preset { min-height: 60px; }
+}
 @media (max-width: 639px) {
-  .pg-toolbar { padding-block: var(--s2); gap: var(--s2); }
-  .pg-example-btn { flex: 1 1 100%; }
+  .pg-toolbar { padding-block: var(--s3); }
+  .pg-caption--reserve-preset { min-height: 80px; }
   .pg-toolbar-actions { flex: 1 1 100%; margin-left: 0; }
   .pg-toolbar-actions > .ui-btn { flex: 1 1 0; padding-inline: 12px; }
 }
 
-/* --- options (a disclosure under the toolbar) ------------------------------------------------- */
+/* --- notes and options (bands under the toolbar, only when there is something in them) -------- */
+
+.pg-notes {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+  padding: var(--s3) var(--inset);
+  border-top: 1px solid var(--rule-soft);
+}
+.pg-notes > * { margin: 0; }
+.pg-note { max-width: var(--measure); color: var(--ink); }
 
 .pg-options {
-  margin-top: -1px;
   padding: var(--s3) var(--inset);
   border-top: 1px solid var(--rule);
   background: var(--paper);
@@ -111,28 +134,35 @@
 
 /* --- panes ------------------------------------------------------------------------------------ */
 
+/* Each divider is a border of its own pane, never a gap showing the grid's ground: a pane edge on a
+   fractional pixel would otherwise let the editor paint over the line (Opus #9, x=829). */
 .pg-panes {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1px;
-  margin-top: -1px;
-  border-top: 1px solid var(--rule);
-  background: var(--rule);
   flex: 1 0 auto;
+  border-top: 1px solid var(--rule);
 }
 .pg-pane { min-width: 0; background: var(--paper); }
+.pg-result, .pg-graph { border-top: 1px solid var(--rule); }
 @media (min-width: 1024px) {
-  .pg-panes { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+  /* Equal halves: the editor wraps its long lines, and the result holds the drawing, the replay row and
+     the trace table, which fits its half at 1440 (oversell, five columns). */
+  .pg-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .pg-editor { border-right: 1px solid var(--rule); }
+  .pg-result { border-top: 0; }
   .pg-graph { grid-column: 1 / -1; }
 }
 
 .pg-pane-h { margin: 0; }
+.pg-pane-h:focus { outline: none; }
+.pg-pane-h:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 
 /* --- editor ----------------------------------------------------------------------------------- */
 
 .pg-editor { min-width: 0; }
 .pg-editor-body { display: flex; flex-direction: column; background: var(--paper); }
-.pg-tabs { padding-inline: var(--s2); }
+/* Tab labels start at the inset, like every other text in the column (a tab pads 16px itself). */
+.pg-tabs { padding-inline: max(0px, calc(var(--inset) - var(--s3))); }
 .pg-diag {
   margin-left: var(--s2);
   font-family: var(--mono);
@@ -141,20 +171,76 @@
   color: var(--ink);
 }
 .pg-editor-host { position: relative; height: var(--pg-editor-h); min-height: 0; background: var(--panel); }
-.pg-editor-host[data-tab="tla"] > .pg-cm-cfg,
-.pg-editor-host[data-tab="cfg"] > .pg-cm-tla { display: none; }
+.pg-editor-host[data-tab="tla"] > [data-file="cfg"],
+.pg-editor-host[data-tab="cfg"] > [data-file="tla"] { display: none; }
 .pg-editor-hint, .pg-widget-error {
   margin: 0;
-  padding: var(--s2) var(--s3);
+  padding: var(--s2) var(--inset);
   border-top: 1px solid var(--rule-soft);
 }
 .pg-widget-error { color: var(--ink); }
 @media (min-width: 1024px) {
   /* Beside a long result (a trace, a figure) the editor keeps its height and stays in view while the
-     reader steps through the trace below; the pane's ground shows under it. The header is not sticky,
-     so nothing covers it. */
+     reader steps through the trace; the pane's ground shows under it. The header is not sticky. */
   .pg-editor-body { position: sticky; top: 0; }
 }
+
+/* The first frame: the spec as highlighted code in the editor's box, laid out like the editor (a line
+   number gutter, 13/20 mono, long lines wrapped under their text), until CodeMirror replaces it. */
+.pg-static-file { height: 100%; overflow: auto; }
+.pg-static-name { display: none; }
+/* CodeMirror's geometry: a line-number gutter (the digits, 5px and 3px of padding), its lint gutter
+   (1.4em), a 1px soft rule, 8px above the first line, lines padded 6px and 10px. */
+.pg-static-pre {
+  --pg-gutter: calc(max(2, var(--ln-digits, 2)) * 1ch + 8px + 1.4em + 1px);
+  margin: 0;
+  padding-block: 8px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-ligatures: none;
+  color: var(--ink);
+  tab-size: 2;
+}
+.pg-static-code { display: block; font-size: inherit; white-space: normal; }
+.pg-static-line { display: grid; grid-template-columns: var(--pg-gutter) minmax(0, 1fr); }
+.pg-static-ln {
+  padding: 0 calc(3px + 1.4em) 0 5px;
+  border-right: 1px solid var(--rule-soft);
+  color: var(--faint);
+  text-align: right;
+  user-select: none;
+}
+.pg-static-text { padding-inline: 6px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 1023px) {
+  .pg-static-pre { font-size: 16px; line-height: 24px; }
+}
+
+/* --- the editor (CodeMirror, /editor.bundle.js) in the site's code colours ------------------- */
+
+/* Long lines wrap under their own text (CodeMirror reads the content's white-space and measures
+   wrapped lines), so the inline value hint at a line's end is never cut off by the pane. */
+.pg-editor .cm-content { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; flex-shrink: 1; }
+.pg-editor .cm-live-badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+/* As in the site's code blocks: constants, module names and every other identifier stay in ink. */
+.pg-editor :is(.cm-lsp-const, .cm-tok-meta, .cm-lsp-ns) { color: var(--syn-name); }
+/* CodeMirror's own colours that the bundle leaves in place (its light theme, in both of the site's):
+   the bracket match, the focused selection and the lint gutter's dots. */
+.pg-editor .cm-editor.cm-focused .cm-matchingBracket { background: var(--panel-2); outline: 1px solid var(--rule-soft); }
+.pg-editor .cm-editor.cm-focused .cm-nonmatchingBracket { background: none; box-shadow: inset 0 -2px 0 var(--signal); }
+.pg-editor .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--selection-bg); }
+.pg-editor .cm-gutter-lint .cm-lint-marker { content: normal; width: 8px; height: 8px; margin: 6px auto 0; }
+.pg-editor .cm-gutter-lint .cm-lint-marker-error { background: var(--signal); }
+.pg-editor .cm-gutter-lint .cm-lint-marker-warning { background: var(--muted); }
+.pg-editor .cm-gutter-lint .cm-lint-marker-info { background: var(--faint); }
+/* A primed variable is a name, not a link. */
+.pg-editor .cm-lsp-var-primed { text-decoration: none; }
+/* A variable the step changed is boxed, as a changed value is boxed in the trace table. */
+.pg-editor .cm-live-var-hit { box-shadow: inset 0 0 0 1px var(--rule); }
+/* After the fixed version passes, both marked definitions are the fix: the second reads like the first
+   (the bundle draws it as a broken rule, with its badge). */
+.pg-editor-host[data-marks="fix"] .cm-live-violated-line { box-shadow: inset 2px 0 0 var(--ink); }
+.pg-editor-host[data-marks="fix"] .cm-live-badge-broken { display: none; }
 
 /* --- result ----------------------------------------------------------------------------------- */
 
@@ -164,9 +250,24 @@
 .pg-verdict { display: grid; justify-items: start; gap: var(--s2); }
 .pg-verdict > * { margin: 0; }
 .pg-verdict-text { max-width: var(--measure); overflow-wrap: anywhere; }
+/* Before a check: the loading line and the not-checked paragraph share one box, the larger of the two. */
+.pg-before-stack { display: grid; }
+.pg-before-stack > * { grid-area: 1 / 1; margin: 0; }
+.pg-before--ghost { visibility: hidden; }
+.pg-before-tag { display: inline-grid; justify-items: start; }
+.pg-before-tag > * { grid-area: 1 / 1; }
+.pg-nojs { display: none; }
 .pg-stale { color: var(--ink); max-width: var(--measure); }
 .pg-stale::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: var(--s2); border: 1px solid var(--rule); vertical-align: 1px; }
 .pg-goto { margin-top: var(--s2); }
+
+/* A Start here example says it in its own words first. */
+.pg-story { max-width: var(--measure); color: var(--ink); font-size: 20px; line-height: 32px; }
+.pg-story-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.pg-details > .ui-details-summary { padding-inline: 0; }
+.pg-details-body { display: grid; gap: var(--s4); padding-block: var(--s2) var(--s4); }
+.pg-details-body > * { margin: 0; }
+.pg-details-body > .pg-counts { border-bottom: 0; }
 
 .pg-counts {
   display: flex;
@@ -200,6 +301,8 @@
   color: var(--ink);
   white-space: nowrap;
 }
+/* Try the fix sits at the end of the replay row (its own line when the row wraps). */
+.pg-stepper > .pg-story-btn { margin-left: auto; }
 
 /* Positioned, so the visually hidden "(changed)" words stay inside the scroll box. */
 .pg-table-scroll { position: relative; overflow-x: auto; min-width: 0; }
@@ -212,11 +315,14 @@
   border-bottom: 1px solid var(--rule);
 }
 .pg-trace-table :is(th, td) {
-  padding: 12px 12px 11px;
+  padding: 10px 8px 9px;
   border-bottom: 1px solid var(--rule-soft);
   text-align: left;
   vertical-align: top;
 }
+.pg-trace-table :is(th, td):first-child { padding-left: 12px; }
+/* The last cell keeps room for a changed value's box, which reaches 5px past its text. */
+.pg-trace-table :is(th, td):last-child { padding-right: 6px; }
 .pg-trace-table tbody tr:last-child > * { border-bottom: 0; }
 .pg-trace-table thead th {
   font-family: var(--mono);
@@ -229,14 +335,14 @@
   border-bottom-color: var(--rule);
 }
 .pg-trace-table thead th.pg-col-var { text-transform: none; letter-spacing: 0; color: var(--ink); }
-.pg-trace-table thead th code { font-size: 12px; white-space: nowrap; }
+.pg-trace-table thead th code { font-size: 12px; }
 .pg-trace-table tbody th { font-weight: 400; text-align: left; }
 .pg-col-step { position: sticky; left: 0; z-index: 1; background: var(--paper); }
-.pg-trace-table tbody .pg-col-step { display: table-cell; min-width: 136px; }
 .pg-step-n { display: block; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pg-step-act { display: block; font-size: 13px; line-height: 20px; white-space: nowrap; }
+.pg-step-act { display: block; font-size: 12px; line-height: 20px; }
 .pg-col-step .ui-tag { margin-top: var(--s1); }
-.pg-val-text { font-size: 13px; line-height: 20px; }
+/* A value wraps only between its pieces (after `@@` or a comma), never inside `alice :> 1`. */
+.pg-val-text { font-size: 12px; line-height: 20px; white-space: normal; }
 .pg-val-piece { white-space: pre; }
 
 /* Values: unchanged in muted, a changed value boxed in ink (the box is the cue, not the colour). */
@@ -254,10 +360,6 @@
 
 .pg-trace-key { display: flex; align-items: center; gap: var(--s2); }
 .pg-key-box { display: inline-block; flex: none; width: 20px; height: 14px; border: 1px solid var(--rule); }
-
-@media (max-width: 1023px) {
-  .pg-trace-table :is(th, td) { padding-block: 12px; }
-}
 
 /* --- state graph ------------------------------------------------------------------------------ */
 
@@ -383,9 +485,24 @@
 
 /* --- the example's figure, driven by the live trace ------------------------------------------- */
 
-/* The trace stepper under it drives the figure (one set of controls, one counter): the card's own row
-   of buttons and its variant pair stay in the markup for its runtime, out of sight. */
-.pg-figure .fig-controls { display: none; }
-/* The canned caption tells the example's own story; after an edit it may not match the run. */
-.pg-figure--edited .fig-caption > p { display: none; }
+/* The card comes without its own controls (figureHostTree controls: false): the trace stepper drives it.
+   The canned caption tells the example's own story; after an edit it may not match the run. */
+.pg-figure--edited .fig-caption p { display: none; }
 .pg-figure-note { max-width: var(--measure); color: var(--ink); }
+
+/* --- without JavaScript ----------------------------------------------------------------------- */
+
+/* The served page with scripting off: no editor, checker or drawing will come. Both files stand one
+   under the other at their full length, the toolbar keeps only the title and its sentence, and the
+   result pane says what the checker needs. ([data-requires-js] is dropped by tokens.css.) */
+@media (scripting: none) {
+  .pg-example-btn, .pg-example-btn[aria-disabled="true"] { padding-inline: 0; border-color: transparent; color: var(--ink); pointer-events: none; }
+  .pg-chevron { display: none; }
+  .pg-editor-host { height: auto; }
+  .pg-editor-host > [data-file] { display: block !important; }
+  .pg-static-file { height: auto; overflow: visible; }
+  .pg-static-file + .pg-static-file { border-top: 1px solid var(--rule-soft); }
+  .pg-static-name { display: block; margin: 0; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--rule-soft); font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--ink); }
+  .pg-nojs { display: block; max-width: var(--measure); }
+  .pg-graph { display: none; }
+}

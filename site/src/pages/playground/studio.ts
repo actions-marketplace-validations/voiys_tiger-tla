@@ -19,8 +19,8 @@
  * after the page's `dispose()`.
  */
 import type { WasmCheckResult, WasmClient } from "../../contracts.ts";
+import { isFigureId, isFigureReady, mountFigureHost, type FigureHostHandle } from "../../figures/host.ts";
 import { FIGURES } from "../../figures/registry.ts";
-import { mountFigure, type FigureController } from "../../figures/runtime/mount.ts";
 import { modelFromLive, type CheckResult as FigureCheckResult } from "../../figures/runtime/trace.ts";
 import type { StepperModel } from "../../figures/runtime/types.ts";
 import {
@@ -29,6 +29,7 @@ import {
   loadPresetCatalog,
   loadVisualizerModule,
   type Bus,
+  type EditorViewLike,
   type GraphModel,
   type LiveStepPayload,
   type LspDiagnostic,
@@ -38,7 +39,7 @@ import {
   type TigerTlaEditor,
   type VisualizerModule,
 } from "./legacy.ts";
-import { columnOrder } from "./tree.ts";
+import { PG_IDS, columnOrder } from "./tree.ts";
 
 export type EditorFile = "tla" | "cfg";
 
@@ -52,12 +53,12 @@ export type StudioEvent =
   | { readonly _tag: "WidgetFailed"; readonly widget: "editor" | "graph" | "lsp" | "figure"; readonly message: string };
 
 /**
- * The figure a Start here example can show beside its trace: `shown` with the card's first-paint
- * markup (the live trace is pushed into it once mounted), or `unparsed` when the reader's edit changed
- * the states so the figure's own `read` no longer understands them.
+ * The figure a Start here example can show beside its trace: `shown` (the page renders its host, the
+ * live trace is pushed into it once mounted), or `unparsed` when the reader's edit changed the states
+ * so the figure's own `read` no longer understands them.
  */
 export type FigureSummary =
-  | { readonly status: "shown"; readonly id: string; readonly html: string }
+  | { readonly status: "shown"; readonly id: string }
   | { readonly status: "unparsed"; readonly id: string };
 
 export interface TraceSummary {
@@ -101,9 +102,31 @@ interface Assets {
 const DIAGNOSTICS_THROTTLE_MS = 120;
 
 /** id of the visible line under the editor that says how Tab behaves in it. */
-export const EDITOR_HINT_ID = "pg-editor-hint";
+export const EDITOR_HINT_ID = PG_IDS.editorHint;
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * The bundle scrolls each marked step's line into view, and CodeMirror does that by scrolling every
+ * scrollable ancestor, the window too (`win.scrollBy`, only in its measure pass): on a phone every check
+ * and every step would carry the reader up to the editor, away from the result. The page owns the
+ * window's scroll, so the view measures with the window's `scrollBy` turned off; it still scrolls inside
+ * itself. (A drag-select past the editor's edge scrolls the window from another path, untouched.)
+ */
+const keepWindowStill = (view: EditorViewLike): void => {
+  const measure = view.measure.bind(view);
+  view.measure = (flush?: boolean): void => {
+    const win = view.dom.ownerDocument.defaultView;
+    if (win === null) return measure(flush);
+    const scrollBy = win.scrollBy;
+    win.scrollBy = (() => undefined) as typeof win.scrollBy;
+    try {
+      measure(flush);
+    } finally {
+      win.scrollBy = scrollBy;
+    }
+  };
+};
 
 export class Studio {
   private readonly wasm: WasmClient;
@@ -127,9 +150,10 @@ export class Studio {
 
   /** The live model for the figure of the latest result, and the figure mounted from it. */
   private liveFigure: { readonly id: string; readonly model: StepperModel } | null = null;
-  private figure: { readonly id: string; readonly controller: FigureController } | null = null;
-  private figureMounts = 0;
+  private figure: { readonly id: string; readonly handle: FigureHostHandle } | null = null;
   private lastLiveStep: LiveStepPayload | null = null;
+  /** After the fixed version passes: the definitions the fix changed, shown in place of the start state's `Init`. */
+  private fixMarks: LiveStepPayload | null = null;
   private busUnsubscribe: (() => void) | null = null;
 
   private readonly diagnostics = new Map<EditorFile, { errors: number; warnings: number }>();
@@ -178,6 +202,7 @@ export class Studio {
     this.docs = { tla, cfg };
     this.dirty = false;
     this.lastLiveStep = null;
+    this.fixMarks = null;
     const workspace = this.workspace;
     if (workspace === null) return;
     this.suppressChange += 1;
@@ -292,13 +317,16 @@ export class Studio {
       this.emit({ _tag: "WidgetFailed", widget: "editor", message: messageOf(error) });
       return;
     }
+    keepWindowStill(workspace.tlaView);
+    keepWindowStill(workspace.cfgView);
     workspace.tlaView.contentDOM.setAttribute("tabindex", "0");
     workspace.cfgView.contentDOM.setAttribute("tabindex", "0");
     // The editor keeps Tab for indenting: the way out (Escape, then Tab) is its description.
     workspace.tlaView.contentDOM.setAttribute("aria-describedby", EDITOR_HINT_ID);
     workspace.cfgView.contentDOM.setAttribute("aria-describedby", EDITOR_HINT_ID);
     this.workspace = workspace;
-    if (this.lastLiveStep !== null) workspace.setLiveHighlight(this.lastLiveStep);
+    const shown = this.liveHighlight(this.lastLiveStep);
+    if (shown !== null) workspace.setLiveHighlight(shown);
     this.connectLsp(workspace);
   }
 
@@ -390,7 +418,7 @@ export class Studio {
         traceEl,
         onLiveStep: (payload) => {
           this.lastLiveStep = payload;
-          this.workspace?.setLiveHighlight(payload);
+          this.workspace?.setLiveHighlight(this.liveHighlight(payload));
         },
       });
     } catch (error) {
@@ -410,7 +438,7 @@ export class Studio {
         this.emit({ _tag: "Step", index: state.activeStep, source });
         this.followStep();
         const figure = this.figure;
-        if (figure !== null && source !== "figure" && figure.controller.step() !== state.activeStep) figure.controller.goTo(state.activeStep);
+        if (figure !== null && source !== "figure" && figure.handle.step() !== state.activeStep) figure.handle.goTo(state.activeStep);
       }
       if (!changed.includes("playing") && !changed.includes("playSpeed") && !changed.includes("model")) return;
       const next = { playing: state.playing, speed: state.playSpeed, canPlay: canPlay(state.model) };
@@ -483,12 +511,11 @@ export class Studio {
   // -------------------------------------------------------------------------
 
   /**
-   * Builds the figure's model from a live result. Loads the figure's chunks on first use (the
-   * playground never carries a figure it does not show). Returns null when `id` has no ready figure.
+   * Builds the figure's model from a live result. Loads the figure's module on first use (the playground
+   * never carries a figure it does not show). Returns null when `id` has no ready figure.
    */
   async prepareFigure(id: string, kind: "buggy" | "fixed", result: WasmCheckResult): Promise<FigureSummary | null> {
-    const page = await import("../../figures/static.ts");
-    if (!page.isFigureId(id) || !page.isFigureReady(id)) return null;
+    if (!isFigureId(id) || !isFigureReady(id)) return null;
     const entry = FIGURES[id];
     if (entry === undefined) throw new Error(`playground: figure ${id} is ready but not registered`);
     const module = await entry.module();
@@ -504,44 +531,37 @@ export class Studio {
     }
     this.liveFigure = { id, model };
     const mounted = this.figure;
-    if (mounted !== null && mounted.id === id) mounted.controller.setModel(model, { step: this.activeStep(), instant: true });
-    return { status: "shown", id, html: page.staticFigureCardHtml(id) };
+    if (mounted !== null && mounted.id === id) mounted.handle.setModel(model, { step: this.activeStep(), instant: true });
+    return { status: "shown", id };
   }
 
-  /** Mounts the figure card inside `host` (rendered from FigureSummary.html) and drives it from the bus. */
+  /**
+   * Mounts the figure in its host (tree.ts: `figureHostTree(id, { controls: false })`): the page's trace
+   * stepper drives it through the handle, and a step taken on the drawing itself (its keys) moves the bus.
+   * The handle holds the live model until the drawing has loaded.
+   */
   attachFigure(host: Element): void {
     if (!(host instanceof HTMLElement)) throw new Error("playground: figure host must be an HTMLElement");
     const id = (host.dataset.mount ?? "").replace(/^figure:/, "");
-    const root = host.querySelector<HTMLElement>(".fig-root");
-    const entry = FIGURES[id];
-    if (root === null || entry === undefined) throw new Error(`playground: figure host for "${id}" holds no card or names no figure`);
     this.detachFigure();
-    const mount = ++this.figureMounts;
-    void Promise.all([entry.art(), entry.module()]).then(([art, module]) => {
-      if (this.disposed || mount !== this.figureMounts) return;
-      const controller = mountFigure(root, {
-        art,
-        models: module.MODELS,
-        onStep: (step) => {
-          const bus = this.loaded?.bus;
-          if (bus !== undefined && bus.get().activeStep !== step) bus.setActiveStep(step, "figure");
-        },
-      });
-      this.figure = { id, controller };
-      const live = this.liveFigure;
-      if (live !== null && live.id === id) controller.setModel(live.model, { step: this.activeStep(), instant: true });
-    }, (error: unknown) => {
-      if (mount !== this.figureMounts) return;
-      console.error(`[tiger-tla] the ${id} figure failed to load:`, error);
-      this.emit({ _tag: "WidgetFailed", widget: "figure", message: messageOf(error) });
+    const handle = mountFigureHost(host, {
+      onStep: (step) => {
+        const bus = this.loaded?.bus;
+        if (bus !== undefined && bus.get().activeStep !== step) bus.setActiveStep(step, "figure");
+      },
+    });
+    this.figure = { id, handle };
+    const live = this.liveFigure;
+    if (live !== null && live.id === id) handle.setModel(live.model, { step: this.activeStep(), instant: true });
+    handle.mounted.then((ok) => {
+      if (!ok && this.figure?.handle === handle) this.emit({ _tag: "WidgetFailed", widget: "figure", message: "the drawing did not load" });
     });
   }
 
   detachFigure(): void {
-    this.figureMounts += 1;
     const figure = this.figure;
     this.figure = null;
-    figure?.controller.destroy();
+    figure?.handle.destroy();
   }
 
   /** Rows in the current trace (the start counts), 0 without one. */
@@ -555,7 +575,29 @@ export class Studio {
   }
 
   clearResult(): void {
+    this.fixMarks = null;
     this.loaded?.bus.setModel(null, "shell");
+  }
+
+  /**
+   * Marks the definitions a fix changed (`names`: an action, then optionally a second definition), in
+   * place of the `Init` the visualizer marks for the start state. The bundle marks one block as the step's
+   * action (ink bar) and one as broken (signal bar): the page restyles the second as the first while its
+   * editor host says `data-marks="fix"`. A step the reader picks on the drawing still shows its own action.
+   */
+  markFix(names: ReadonlyArray<string>): void {
+    const [first, second] = names;
+    if (first === undefined || names.length > 2) throw new Error(`playground: markFix takes one or two definitions, got ${names.length}`);
+    this.fixMarks = { actionName: first, violatedName: second ?? null, changedVars: [], stateValues: {}, isHoverPreview: false };
+    this.workspace?.setLiveHighlight(this.fixMarks);
+  }
+
+  /** What the editor marks for the visualizer's `payload`: the fix's marks while they stand and the start state is on screen. */
+  private liveHighlight(payload: LiveStepPayload | null): LiveStepPayload | null {
+    const marks = this.fixMarks;
+    if (marks === null) return payload;
+    const atStart = payload === null || payload.actionName === null || payload.actionName === undefined || payload.actionName === "Init";
+    return atStart && payload?.isHoverPreview !== true ? marks : payload;
   }
 
   setPlaying(on: boolean): void {

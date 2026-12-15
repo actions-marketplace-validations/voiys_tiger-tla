@@ -94,6 +94,10 @@ export interface GraphModel {
 export interface LiveStepPayload {
   readonly actionName?: string | null;
   readonly changedVars?: ReadonlyArray<string>;
+  readonly stateValues?: Readonly<Record<string, string>>;
+  /** The editor marks this definition's block as broken (a second mark the page may restyle). */
+  readonly violatedName?: string | null;
+  readonly isHoverPreview?: boolean;
 }
 
 export interface VisualizerModule {
@@ -137,6 +141,8 @@ export interface EditorViewLike {
   dispatch(spec: unknown): void;
   focus(): void;
   destroy(): void;
+  /** CodeMirror's measure pass (run from its frame callback as `this.measure()`): reads the DOM, applies a pending scroll. */
+  measure(flush?: boolean): void;
 }
 
 export interface PlaygroundWorkspace {

@@ -7,7 +7,7 @@
  *
  * DOM-free and CSS-free: tests and the Worker import it.
  */
-import { code } from "../../ui/components.ts";
+import { code, withTlaPlus } from "../../ui/components.ts";
 import type { Child } from "../../ui/tree.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -168,9 +168,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
       return {
         tag: "NOT CHECKED",
         tone: "default",
-        text: [
-          "Press Check to run the spec in the editor, a TLA+ file that lists steps and rules. Edit it or paste your own. The checker runs in this tab.",
-        ],
+        text: withTlaPlus("Press Check to run the spec in the editor, a TLA+ file that lists steps and rules. Edit it or paste your own. The checker runs in this tab.", { plain: true }),
         announce: null,
       };
     case "loading":
