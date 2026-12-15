@@ -56,7 +56,6 @@ ttla -version
 - Windows (PowerShell): \`${FACTS.install.windows}\`
 - npx (no install): \`${FACTS.install.npx}\` · JS/WASM SDK: \`${FACTS.install.npmSdk}\`
 - Nix, no install: \`${FACTS.install.nix}\`
-- mise: \`${FACTS.install.mise}\`
 - GitHub Actions: \`uses: ${FACTS.install.actionUses}\` with \`version: ${FACTS.install.actionVersionInput}\` set (the action's default installs an older release)
 
 ## 4. Commands

@@ -518,7 +518,7 @@ export const TLC = {
   limits: { label: "What ttla does not do", href: LINKS.limits },
 } as const;
 
-const installer = (id: "unix" | "windows" | "brew" | "nix" | "mise" | "npmSdk" | "action"): string => {
+const installer = (id: "unix" | "windows" | "brew" | "nix" | "npmSdk" | "action"): string => {
   const found = fmt.installers().find((entry) => entry.id === id);
   if (found === undefined) throw new Error(`[home] fmt.installers() has no ${id}`);
   return found.command;
@@ -540,7 +540,6 @@ export const INSTALL = {
   moreRows: [
     { label: "Homebrew", command: installer("brew") },
     { label: "Nix", command: installer("nix") },
-    { label: "mise", command: installer("mise") },
     { label: "JavaScript and WebAssembly library", command: installer("npmSdk") },
   ] as ReadonlyArray<InstallRow>,
   /** Several lines (it always pins `version:`), so it is a code block, not a command row. */

@@ -460,7 +460,7 @@ describe("links", () => {
   test("the install rows and the hero command come from facts.ts and the spec", () => {
     expect(HERO.command).toBe(`npx ${FACTS.sdk.cliNpmPackage} -workers auto --diff-trace ${SPECS.oversell.buggy.module}.tla`);
     const commands = [...COPY.INSTALL.rows, ...COPY.INSTALL.moreRows].map((row) => row.command);
-    for (const id of ["unix", "windows", "brew", "nix", "mise", "npmSdk"] as const) {
+    for (const id of ["unix", "windows", "brew", "nix", "npmSdk"] as const) {
       expect(commands).toContain(fmt.installers().find((entry) => entry.id === id)!.command);
     }
     expect(COPY.INSTALL.action.snippet).toBe(fmt.actionSnippet());

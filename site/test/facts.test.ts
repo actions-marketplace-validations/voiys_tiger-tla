@@ -375,7 +375,6 @@ describe("facts match the product's own sources", () => {
       ["npmSdk", FACTS.install.npmSdk],
       ["brew", FACTS.install.brew],
       ["nix", FACTS.install.nix],
-      ["mise", FACTS.install.mise],
       ["agentSkill", FACTS.install.agentSkill],
       ["source", FACTS.install.source],
     ];

@@ -83,7 +83,6 @@ export const limits = defineDoc({
 - A run with \`--gpu\` or \`--aot\` can finish without a line that says which engine ran.
 - The PowerShell installer installs the x86_64 Windows build only.
 - \`npx tiger-tla\` covers the same operating systems and processors as the native release builds. It needs Node ${FACTS.sdk.nodeMin} or later and downloads the release archive on its first run.
-- The \`mise\` install is verified on macOS ARM64 only.
 - The GitHub Action's own default installs an older release. Set \`version\` in the step, as every snippet in these docs does.
 `,
     },

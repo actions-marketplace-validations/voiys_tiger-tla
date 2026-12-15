@@ -60,12 +60,10 @@ export const FACTS = {
     npx: "npx tiger-tla -workers auto Spec.tla",
     /** npm `@tiger-tla/core` (zero-import WebAssembly SDK). */
     npmSdk: "npm i @tiger-tla/core",
-    /** Formula/tiger-tla.rb in the main repo (single-repo tap). */
-    brew: `brew tap ${REPO_SLUG} ${REPO_URL}.git && brew install ${REPO_SLUG}/tiger-tla`,
+    /** github.com/voiys/homebrew-tap, Formula/tiger-tla.rb at 0.12.1 (checked 2026-12-15); README "Install". */
+    brew: "brew install voiys/tap/tiger-tla",
     /** flake.nix (aarch64/x86_64 darwin and linux). */
     nix: `nix run github:${REPO_SLUG} -- -workers auto Spec.tla`,
-    /** mise github backend (verified on macOS arm64 only). */
-    mise: `mise use github:${REPO_SLUG}`,
     /** skills/tiger-tla/SKILL.md via skills.sh. */
     agentSkill: `npx skills add ${REPO_SLUG}`,
     /** README "Build from source" (needs Zig 0.17.1). */
@@ -339,7 +337,7 @@ function longDate(iso: string): string {
 }
 
 export interface Installer {
-  readonly id: "unix" | "windows" | "npx" | "npmSdk" | "brew" | "nix" | "mise" | "agentSkill" | "action" | "source";
+  readonly id: "unix" | "windows" | "npx" | "npmSdk" | "brew" | "nix" | "agentSkill" | "action" | "source";
   readonly label: string;
   readonly command: string;
   readonly note?: string;
@@ -395,7 +393,6 @@ export const fmt = {
     { id: "npmSdk", label: "JS / WASM SDK", command: FACTS.install.npmSdk },
     { id: "brew", label: "Homebrew", command: FACTS.install.brew },
     { id: "nix", label: "Nix", command: FACTS.install.nix },
-    { id: "mise", label: "mise", command: FACTS.install.mise },
     { id: "agentSkill", label: "Coding agent skill", command: FACTS.install.agentSkill },
     { id: "action", label: "GitHub Actions", command: fmt.actionSnippet(), note: "The step pins version explicitly, because the action's own default installs an older release." },
     { id: "source", label: "Build from source", command: FACTS.install.source, note: `Needs Zig ${FACTS.zig}.` },
