@@ -19,7 +19,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { LearnChapterDef, ToyMountContext, WasmCheckRequest, WasmCheckResult } from "../../contracts.ts";
+import type { LearnChapterDef, ToyMountContext, WasmCheckRequest, WasmCheckResult, WasmClient } from "../../contracts.ts";
 import { walk, type UiElement, type UiNode } from "../../ui/tree.ts";
 
 // ---------------------------------------------------------------------------
@@ -157,14 +157,16 @@ describe("static trees", () => {
     expect((html.match(/class="learn-row-link"/g) ?? []).length).toBe(8);
     expect(html).toContain(">Solved<");
     expect(html).toContain(">Viewed<");
-    expect(html).toContain(">Not started<");
+    // Not started is an empty cell (POLISH L4).
+    expect(html).not.toContain("Not started");
+    expect((html.match(/class="learn-progress"/g) ?? []).length).toBe(2);
     expect(html).toContain("<caption");
   });
 
   test("every chapter, static and interactive: one h1, no skipped level, named sections", async () => {
     const { learnChapterTree } = await import("./tree.ts");
     const { toHtml } = await import("../../ui/tree.ts");
-    const { hasLesson } = await import("./lesson/index.ts");
+    const { hasLesson } = await import("./lesson/static.ts");
     expect(CHAPTERS.length).toBe(8);
     for (const chapter of CHAPTERS) {
       for (const interactive of [false, true]) {
@@ -219,11 +221,67 @@ describe("static trees", () => {
     expect(plain).not.toContain("learn-lesson-host");
   });
 
-  test("tree.ts, specTree.ts and copy.ts import no DOM, CSS, chapter or toy module", () => {
-    for (const file of ["tree.ts", "specTree.ts", "copy.ts"]) {
+  test("tree.ts and what it renders from import no DOM, CSS, chapter or toy module", () => {
+    const allowed = /^(\.\.\/\.\.\/contracts\.ts|\.\.\/\.\.\/ui\/(tree|components|highlight)\.ts|\.\/(copy|specTree|studioTrees|inline|firstFrames\.gen)\.ts|\.\/lesson\/static\.ts)$/;
+    for (const file of ["tree.ts", "specTree.ts", "studioTrees.ts", "inline.ts", "copy.ts", "firstFrames.gen.ts"]) {
       const source = readFileSync(join(import.meta.dir, file), "utf8");
-      const imports = [...source.matchAll(/^import[^"]*"([^"]+)"/gm)].map((match) => match[1] ?? "");
-      for (const path of imports) expect(/^(\.\.\/\.\.\/contracts\.ts|\.\.\/\.\.\/ui\/(tree|components|highlight)\.ts|\.\/(copy|specTree)\.ts|\.\/lesson\/index\.ts)$/.test(path), `${file} imports ${path}`).toBe(true);
+      const imports = [...source.matchAll(/^(?:import|export)[^"]*from "([^"]+)"/gm)].map((match) => match[1] ?? "");
+      for (const path of imports) expect(allowed.test(path), `${file} imports ${path}`).toBe(true);
+    }
+  });
+
+  test("the served page is the app's first frame: the Worker's tree is the app's tree without the mounts", async () => {
+    const { learnChapterTree } = await import("./tree.ts");
+    const { toHtml } = await import("../../ui/tree.ts");
+    for (const chapter of CHAPTERS) {
+      const served = toHtml(learnChapterTree(chapter, { chapters: CHAPTERS, interactive: false }));
+      const app = toHtml(learnChapterTree(chapter, { chapters: CHAPTERS, interactive: true }));
+      expect(app.replace(/ data-mount="[^"]*"/g, ""), chapter.slug).toBe(served);
+    }
+  });
+
+  test("each example's first frame (firstFrames.gen.ts) is what the toy renders now", async () => {
+    const { renderFirstFrames, firstFramesSource, GEN_PATH } = await import("./testing/genFirstFrames.ts");
+    const current = readFileSync(GEN_PATH, "utf8");
+    expect(firstFramesSource(await renderFirstFrames()), "run: bun src/pages/learn/testing/genFirstFrames.ts").toBe(current);
+  });
+
+  test("Check sits in the example, named after what the checker looks for", async () => {
+    const { checkLabel } = await import("./copy.ts");
+    const { TOY_FIRST_FRAMES } = await import("./firstFrames.gen.ts");
+    const labels = Object.fromEntries(CHAPTERS.map((chapter) => [chapter.slug, checkLabel(chapter)]));
+    expect(labels).toEqual({
+      "01-states": "Find every state",
+      "02-nondeterminism": "Check the rule",
+      "03-invariants": "Check the rule",
+      "04-sets-functions": "Check the rule",
+      "05-deadlock": "Check for deadlock",
+      "06-liveness": "Check the rule",
+      "07-protocols": "Check the rule",
+      "08-closing-the-loop": "Check the rule",
+    });
+    for (const chapter of CHAPTERS) {
+      const frame = TOY_FIRST_FRAMES[chapter.slug] ?? "";
+      const lead = /<div class="toy-lead"[^>]*>(.*?)<\/div>/.exec(frame)?.[1] ?? "";
+      const labelsInLead = [...lead.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((match) => match[1]);
+      // The one solid button first, then Check, then Reset: nothing else in the lead row.
+      expect(labelsInLead.length, `${chapter.slug}: ${labelsInLead.join(" / ")}`).toBe(3);
+      expect(labelsInLead[1], chapter.slug).toBe(checkLabel(chapter));
+      expect(labelsInLead[2], chapter.slug).toMatch(/^Reset/);
+      expect((frame.match(/ui-btn--solid/g) ?? []).length, `${chapter.slug}: one solid button`).toBe(1);
+    }
+  });
+
+  test("no code mark (backtick) reaches a chapter page's text or attributes", async () => {
+    const { learnChapterTree } = await import("./tree.ts");
+    const { toHtml } = await import("../../ui/tree.ts");
+    for (const chapter of CHAPTERS) {
+      for (const interactive of [false, true]) {
+        // The editor holds the spec's source as typed; everything else is words.
+        const html = toHtml(learnChapterTree(chapter, { chapters: CHAPTERS, interactive })).replace(/<textarea[^>]*>[^<]*<\/textarea>/g, "");
+        const at = html.indexOf("`");
+        expect(at, `${chapter.slug}: ${html.slice(Math.max(0, at - 80), at + 40)}`).toBe(-1);
+      }
     }
   });
 
@@ -301,6 +359,62 @@ describe("widgets (fake DOM)", () => {
     graph.destroy();
     expect(host.childNodes.length).toBe(0);
     expect(dom.leaks()).toEqual({ listeners: 0, timers: 0, frames: 0 });
+  });
+
+  test("every studio, mounted: the example's Check runs the check and lands on the verdict, and no code mark reaches the page", async () => {
+    const { LearnStudio } = await import("./engine/studio.ts");
+    const { checkLabel } = await import("./copy.ts");
+    const { TOY_HOST_ID, GRAPH_HEADING_ID } = await import("./studioTrees.ts");
+    const settle = async (): Promise<void> => {
+      for (let round = 0; round < 5; round += 1) await Promise.resolve();
+    };
+    for (const chapter of CHAPTERS) {
+      const client: WasmClient = {
+        whenReady: async () => ({ bytes: 0 }),
+        check: async (req) => check(req),
+        sendLsp: () => undefined,
+        resetLsp: () => undefined,
+        onLspMessage: () => () => undefined,
+        dispose: () => undefined,
+      };
+      const studio = new LearnStudio(chapter, client, { onPassed: () => undefined, isPassed: () => false });
+      const body = dom.document.body;
+      const heading = dom.document.createElement("h2");
+      heading.setAttribute("id", GRAPH_HEADING_ID);
+      const hosts = { toy: dom.document.createElement("div"), spec: dom.document.createElement("div"), graph: dom.document.createElement("div"), challenge: dom.document.createElement("div") };
+      hosts.toy.setAttribute("id", TOY_HOST_ID);
+      hosts.toy.setAttribute("data-check", checkLabel(chapter));
+      body.append(hosts.toy, hosts.spec, heading, hosts.graph, hosts.challenge);
+      for (const part of ["toy", "spec", "graph", "challenge"] as const) studio.attach(part, hosts[part] as unknown as HTMLElement);
+      const words = (): string => Object.values(hosts).map((host) => host.innerHTML.replace(/<textarea[^>]*>[^<]*<\/textarea>/g, "")).join("");
+      expect(words().includes("`"), `${chapter.slug}: before the check`).toBe(false);
+
+      const checkButton = hosts.toy.querySelectorAll("button").find((button) => button.textContent === checkLabel(chapter));
+      if (checkButton === undefined) throw new Error(`${chapter.slug}: no Check in the example`);
+      dom.click(checkButton);
+      expect(dom.document.activeElement, `${chapter.slug}: focus on the verdict's heading`).toBe(heading);
+      await settle();
+      expect(studio.state.phase, chapter.slug).toBe("ready");
+      expect(hosts.graph.querySelector('[data-part="tag"]')?.hidden, `${chapter.slug}: the verdict is shown`).toBe(false);
+
+      // The challenge's verdict is chapter text (verify feedback): for the starter and for the fix.
+      const challengeCheck = hosts.challenge.querySelector('[data-part="check"]');
+      if (challengeCheck === null) throw new Error("no Check in the challenge");
+      dom.click(challengeCheck);
+      await settle();
+      expect(words().includes("`"), `${chapter.slug}: after Check`).toBe(false);
+      const fix = hosts.challenge.querySelector('[data-part="fix"]');
+      if (fix === null) throw new Error("no Apply fix");
+      dom.click(fix);
+      await settle();
+      expect(studio.state.verdict?.passed, `${chapter.slug}: the fix passes`).toBe(true);
+      expect(words().includes("`"), `${chapter.slug}: after the fix`).toBe(false);
+
+      studio.destroy();
+      for (const node of [...Object.values(hosts), heading]) node.remove();
+      dom.document.activeElement = null;
+      expect(dom.leaks(), `${chapter.slug}: leaks`).toEqual({ listeners: 0, timers: 0, frames: 0 });
+    }
   });
 
   test("every toy mounts, takes every click before and after the checker, follows the fix and leaves nothing behind", async () => {

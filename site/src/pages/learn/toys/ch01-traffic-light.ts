@@ -35,7 +35,7 @@ export const mountTrafficLightToy = (host: HTMLElement, initial: ToyMountContext
   let ctx = initial;
   let unwrappedAngle = 0;
   const frame = createToyFrame(host, ctx, {
-    viewBox: "0 0 360 272",
+    viewBox: "51 19 299 248",
     stageLabel: "A traffic light with a red, a yellow and a green lens, and a dial that points at the colour showing.",
     readoutVars: ["light"],
     initialValues: TRAFFIC_INITIAL,

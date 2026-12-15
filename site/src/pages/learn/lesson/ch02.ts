@@ -27,10 +27,12 @@ const nextHref = (): string => {
 };
 
 const status = (vars: Vars, who: Buyer): string => unquote(vars[who]);
+/** A count as the page prints it: the checker's "-1" with a real minus sign (U+2212), as the drawing prints it. */
+export const shownCount = (value: string): string => value.replace(/^-(?=\d)/, "\u2212");
 const count = (vars: Vars): string => {
   const value = vars.tickets;
   if (value === undefined) throw new Error(`[lesson] state has no tickets: ${JSON.stringify(vars)}`);
-  return value;
+  return shownCount(value);
 };
 const buyerOf = (action: string | null): Buyer => {
   if (action !== null && action.startsWith("Alice")) return "alice";
@@ -192,6 +194,7 @@ export const SCRIPT: LessonScript = {
     },
   ],
   demo: { from: "bob", line: "tickets > 0" },
+  widestValues: { tickets: "-1", alice: '"browsing"', bob: '"browsing"' },
   values: (vars) => [
     { name: "tickets", value: count(vars), bad: !(intOf(vars.tickets) >= 0) },
     ...BUYERS.map((who) => ({ name: who, value: status(vars, who), bad: false })),

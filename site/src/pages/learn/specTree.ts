@@ -12,8 +12,10 @@
  * takes that step; the buttons form one roving tab stop (arrow keys move).
  */
 import type { BilingualLine, BilingualSpec, SpecMode } from "../../contracts.ts";
+import { withTlaPlus } from "../../ui/components.ts";
 import { highlightLines, tokenNode } from "../../ui/highlight.ts";
-import { cx, el, type UiElement } from "../../ui/tree.ts";
+import { el, type UiElement } from "../../ui/tree.ts";
+import { inline } from "./inline.ts";
 
 export const MODE_LABEL: Readonly<Record<SpecMode, string>> = { en: "Plain English", tla: "TLA+" };
 
@@ -39,7 +41,7 @@ const englishLayer = (line: BilingualLine, mode: SpecMode): UiElement => {
       ...(bullet ? { "data-bullet": "" } : {}),
       ...(indent.length > 0 ? { vars: { "--indent": String(Math.min(8, indent.length)) } } : {}),
     },
-    [body],
+    inline(body),
   );
 };
 
@@ -91,52 +93,61 @@ export const specLinesTree = (spec: BilingualSpec, opts: SpecTreeOptions): UiEle
   );
 };
 
-/** The whole spec view: a title bar (file name, language tabs or label, notices) and the scrolling lines. */
+/**
+ * The whole spec view. Live: the kit's tab strip (Plain English / TLA+) with the file name at its
+ * right end (dropped when the panel is too narrow to hold both on one row), then the lines in a
+ * panel sized in whole lines. Static: the file name and the language named, no tabs.
+ *
+ * The live markup is also what the Worker serves for a chapter, so the page's first frame already
+ * has the spec's final box; the widget mounts over identical markup (BilingualSpec.ts).
+ */
 export const bilingualSpecTree = (spec: BilingualSpec, opts: SpecTreeOptions): UiElement => {
   const panelId = `${opts.idBase}-panel`;
-  const tabs = opts.interactive
-    ? el(
-        "div",
-        { class: "bspec-tablist", role: "tablist", "aria-label": "Show the spec in" },
-        (["en", "tla"] as const).map((mode) =>
-          el(
-            "button",
-            {
-              class: "bspec-tab",
-              type: "button",
-              role: "tab",
-              id: `${opts.idBase}-tab-${mode}`,
-              "aria-selected": mode === opts.mode ? "true" : "false",
-              "aria-controls": panelId,
-              tabindex: mode === opts.mode ? 0 : -1,
-              "data-mode": mode,
-            },
-            [MODE_LABEL[mode]],
+  const module = el("span", { class: "bspec-module" }, [`${spec.moduleName}.tla`]);
+  const bar = opts.interactive
+    ? el("div", { class: "bspec-bar" }, [
+        el(
+          "div",
+          { class: "ui-tablist bspec-tablist", role: "tablist", "aria-label": "Show the spec in" },
+          (["en", "tla"] as const).map((mode) =>
+            el(
+              "button",
+              {
+                class: "ui-tab bspec-tab",
+                type: "button",
+                role: "tab",
+                id: `${opts.idBase}-tab-${mode}`,
+                "aria-selected": mode === opts.mode ? "true" : "false",
+                "aria-controls": panelId,
+                tabindex: mode === opts.mode ? 0 : -1,
+                "data-mode": mode,
+              },
+              withTlaPlus(MODE_LABEL[mode], { plain: true }),
+            ),
           ),
         ),
-      )
-    : el("span", { class: "bspec-mode-label" }, [MODE_LABEL[opts.mode]]);
+        module,
+      ])
+    : el("div", { class: "bspec-bar bspec-bar--static" }, [module, el("span", { class: "bspec-mode-label" }, [MODE_LABEL[opts.mode]])]);
   return el("section", { class: "bspec", "data-mode": opts.mode, "aria-label": `The spec, ${spec.moduleName}.tla`, ...(opts.interactive ? {} : { "data-static": "true" }) }, [
-    el("div", { class: "bspec-bar" }, [
-      el("span", { class: "bspec-module" }, [`${spec.moduleName}.tla`]),
-      opts.interactive ? el("span", { class: "bspec-stale", role: "status", hidden: true }) : null,
-      tabs,
-    ]),
+    bar,
+    opts.interactive ? el("p", { class: "bspec-stale", role: "status", hidden: true }) : null,
     el(
       "div",
       {
-        class: cx("bspec-scroll"),
+        class: "bspec-scroll",
         id: panelId,
         tabindex: 0,
         ...(opts.interactive
           ? { role: "tabpanel", "aria-labelledby": `${opts.idBase}-tab-${opts.mode}` }
           : { role: "region", "aria-label": `${spec.moduleName}.tla in ${MODE_LABEL[opts.mode]}` }),
       },
-      // Live: the step buttons are one roving tab stop, so their rows sit in a vertical toolbar.
+      // Live: the step buttons are one roving tab stop, so their rows sit in a vertical toolbar
+      // (which is also the strip that scrolls sideways for long TLA+ lines).
       [
         opts.interactive
           ? el("div", { class: "bspec-steps", role: "toolbar", "aria-orientation": "vertical", "aria-label": `Steps in ${spec.moduleName}.tla` }, [specLinesTree(spec, opts)])
-          : specLinesTree(spec, opts),
+          : el("div", { class: "bspec-steps" }, [specLinesTree(spec, opts)]),
       ],
     ),
     opts.interactive ? el("p", { class: "sr-only", id: `${opts.idBase}-hint` }, ["Enter takes this step in the example. Arrow keys move between steps."]) : null,

@@ -16,6 +16,11 @@ export const LESSON_COPY = {
   resume: "Play the rest",
   retry: "Retry",
   next: "Next chapter",
+  /** After "Show the fix": back to the blank. */
+  write: "Write it yourself",
+  /** The step buttons under the drawing. */
+  back: "Previous change",
+  forward: "Next change",
   full: "Full spec",
   lastRan: "ttla last ran this spec and config:",
   runsNext: "ttla runs this spec and config next:",
@@ -146,6 +151,8 @@ export interface LessonScript {
   readonly demo: { readonly from: string; readonly line: string };
   /** The values line: `tickets 1 · alice browsing · bob browsing`. Parts in order; `bad` marks a value that breaks the rule. */
   readonly values: (vars: Vars) => ReadonlyArray<{ readonly name: string; readonly value: string; readonly bad: boolean }>;
+  /** The widest values line (each value at its longest, the rule broken): the row under the drawing reserves it. */
+  readonly widestValues: Vars;
   /** Captions keyed by (step, state before, state after): used only when the whole run is that sequence. */
   readonly canonical: ReadonlyArray<{ readonly action: string; readonly before: Vars; readonly after: Vars; readonly line: string; readonly caption: string }>;
   /** The line a step shows when no canonical caption applies, per action. */

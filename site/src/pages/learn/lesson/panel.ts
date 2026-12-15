@@ -6,7 +6,7 @@
  * Numbers in words come only from the run, the graph or the result in hand (ch02.test.ts checks it).
  */
 import { encodeLegacySpec } from "../../playground/source.ts";
-import { blankProblem, beatAt, FINAL, isMoving, isWriting, keyOf, offersFix, specText, type LessonState } from "./engine.ts";
+import { blankProblem, beatAt, FINAL, isMoving, isWriting, keyOf, offersFix, offersWrite, specText, type LessonState } from "./engine.ts";
 import type { Run } from "./runs.ts";
 import { LESSON_COPY, graphResult, type LessonScript, type ShownLine } from "./script.ts";
 
@@ -44,7 +44,12 @@ export interface PanelView {
   /** The checker's own message, verbatim. */
   readonly detail: string | null;
   readonly primary: { readonly label: string; readonly disabled: boolean; readonly why: string | null };
-  readonly secondary: ReadonlyArray<{ readonly id: "fix" | "pick" | "swap"; readonly label: string; readonly expanded?: boolean }>;
+  readonly secondary: ReadonlyArray<{ readonly id: "fix" | "pick" | "swap" | "write"; readonly label: string; readonly expanded?: boolean }>;
+  /**
+   * The row under the drawing: the counter ("2 of 4") between two step buttons, which show once a run the
+   * checker returned is on the drawing (`on`), each off at its end of the run.
+   */
+  readonly steps: { readonly counter: string; readonly on: boolean; readonly back: boolean; readonly forward: boolean };
   readonly picks: ReadonlyArray<string> | null;
   readonly full: { readonly heading: string; readonly tla: string; readonly cfg: string; readonly options: string; readonly playground: string };
   /** The one sentence a screen reader hears for this view (written once per change). */
@@ -85,9 +90,27 @@ export const changeAt = (script: LessonScript, state: Pick<LessonState, "answer"
   return { caption, line };
 };
 
-const positionTag = (step: number, run: Run): Tag => ({ text: step === 0 ? LESSON_COPY.start : LESSON_COPY.position(step, run.steps.length - 1), tone: "default" });
+/** The counter under the drawing: "Start", then "2 of 4" (changes counted from the first one, the start is not one). */
+const positionText = (step: number, run: Run): string => (step === 0 ? LESSON_COPY.start : LESSON_COPY.position(step, run.steps.length - 1));
+
+/** What the primary does once the beat's run has played (its job on that beat). */
+const restPrimary = (script: LessonScript, state: LessonState): PanelView["primary"] => {
+  if (state.beat === FINAL) return { label: LESSON_COPY.next, disabled: false, why: null };
+  const beat = beatAt(script, state.beat);
+  if (beat === null) throw new Error("[lesson] no beat on screen");
+  if (beat.primary.to !== undefined) return { label: beat.primary.label, disabled: false, why: null };
+  const why = state.mode === "reader" ? blankProblem(script, state) : null;
+  return { label: beat.primary.label, disabled: why !== null, why };
+};
 
 const claimTag = (claim: keyof typeof LESSON_COPY.claim): Tag => ({ text: LESSON_COPY.claim[claim], tone: claim === "checked" ? "pass" : "default" });
+
+/**
+ * The arrangements with the most words (a result with its lines, the blank, the pass, a failure): on a short
+ * phone the drawing folds to its row on these so the primary stays on the first screen (lesson.css).
+ */
+export const isTall = (view: Pick<PanelView, "layer" | "lines">): boolean =>
+  view.layer === "write" || view.layer === "final" || view.layer === "failed" || (view.layer === "rest" && view.lines !== null);
 
 export const panelView = (script: LessonScript, state: LessonState, figure: FigureWords | null = null): PanelView => {
   const beat = beatAt(script, state.beat);
@@ -112,6 +135,18 @@ export const panelView = (script: LessonScript, state: LessonState, figure: Figu
   if (writing) secondary.push({ id: "pick", label: script.pick, expanded: state.picking });
   if (offersFix(script, state)) secondary.push({ id: "fix", label: script.fix });
   if (state.beat === FINAL && state.busy.kind === "idle" && shown?.play === "done") secondary.push({ id: "swap", label: script.final.swap });
+  if (offersWrite(state)) secondary.push({ id: "write", label: LESSON_COPY.write });
+
+  const lastStep = shown === null ? 0 : shown.run.steps.length - 1;
+  const steps = {
+    counter: shown === null ? "" : shown.lit ? positionText(shown.step, shown.run) : shown.step === 0 ? LESSON_COPY.start : "",
+    on: shown?.lit === true,
+    back: shown?.lit === true && shown.step > 0,
+    forward: shown?.lit === true && shown.step < lastStep,
+  };
+  // The reader stepped back through a run that has finished playing: its words and line show again,
+  // and the primary keeps its job.
+  const reviewing = shown !== null && shown.lit && state.rest && shown.step < lastStep;
 
   const tla = specText(script, state.lines, state.answer);
   const ran = inHand !== null && state.busy.kind === "idle";
@@ -136,7 +171,8 @@ export const panelView = (script: LessonScript, state: LessonState, figure: Figu
     limits: null,
     detail: null,
     secondary,
-    picks: writing && state.picking ? script.candidates.map((candidate) => candidate.text) : null,
+    steps,
+    picks: writing && state.picking && !reviewing ? script.candidates.map((candidate) => candidate.text) : null,
     full,
   } as const;
 
@@ -164,17 +200,18 @@ export const panelView = (script: LessonScript, state: LessonState, figure: Figu
   const moving = isMoving(state);
   const movingPrimary = { label: state.paused ? LESSON_COPY.resume : LESSON_COPY.pause, disabled: false, why: null };
 
-  if (shown !== null && shown.lit && !state.rest) {
+  if (shown !== null && shown.lit && (!state.rest || reviewing)) {
     const change = changeAt(script, state, shown.run, shown.step, shown.kind, figure);
-    const tags: Array<Tag> = [positionTag(shown.step, shown.run)];
-    if (shown.run.violatedAt === shown.step) tags.push({ text: LESSON_COPY.broken, tone: "violated" });
+    // The position is the counter under the drawing; the caption carries the word for a broken rule.
+    const broken = shown.run.violatedAt === shown.step;
+    const tags: Array<Tag> = broken ? [{ text: LESSON_COPY.broken, tone: "violated" }] : [];
     return {
       ...base,
       layer: "play",
       say: { tags, text: change.caption },
       lines: change.line === null ? null : { before: [change.line], blank: null, after: [] },
-      primary: moving ? movingPrimary : { label: LESSON_COPY.resume, disabled: false, why: null },
-      announce: `${tags.map((tag) => tag.text).join(", ")}: ${change.caption}`,
+      primary: reviewing && !moving ? restPrimary(script, state) : moving ? movingPrimary : { label: LESSON_COPY.resume, disabled: false, why: null },
+      announce: `${steps.counter}${broken ? `, ${LESSON_COPY.broken}` : ""}: ${change.caption}`,
     };
   }
 
@@ -196,14 +233,7 @@ export const panelView = (script: LessonScript, state: LessonState, figure: Figu
   }
 
   if (beat === null) throw new Error("[lesson] no beat on screen");
-  const primaryRest = moving
-    ? movingPrimary
-    : beat.primary.to !== undefined
-      ? { label: beat.primary.label, disabled: false, why: null }
-      : (() => {
-          const why = state.mode === "reader" ? blankProblem(script, state) : null;
-          return { label: beat.primary.label, disabled: why !== null, why };
-        })();
+  const primaryRest = moving ? movingPrimary : restPrimary(script, state);
 
   if (beat.run.kind === "none") {
     return { ...base, layer: "start", say: null, lines: linesOf(), task: beat.after.task ?? null, primary: primaryRest, announce: "" };

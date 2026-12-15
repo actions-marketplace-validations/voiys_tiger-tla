@@ -11,7 +11,7 @@
  * sentence (panel.ts), so it is written once per change from one place.
  */
 import type { WasmCheckRequest, WasmCheckResult } from "../../../contracts.ts";
-import type { LessonProgress } from "./index.ts";
+import type { LessonProgress } from "./static.ts";
 import { COUNTEREXAMPLE_STATUSES, counterexampleOf, exampleIn, sharedPrefix, type Run } from "./runs.ts";
 import { LESSON_COPY, graphResult, type Beat, type LessonScript, type Outcome } from "./script.ts";
 import { hasLineBreak, insertLine, withoutInvariants } from "./specEdit.ts";
@@ -79,6 +79,8 @@ export type LessonEvent =
   | { readonly kind: "pick" }
   | { readonly kind: "choose"; readonly index: number }
   | { readonly kind: "swap" }
+  /** After "Show the fix": back to the blank, to write the line yourself. */
+  | { readonly kind: "write" }
   | { readonly kind: "draft"; readonly text: string }
   | { readonly kind: "checked"; readonly id: number; readonly result: WasmCheckResult }
   | { readonly kind: "failed"; readonly id: number; readonly message: string; readonly retry: boolean }
@@ -404,8 +406,9 @@ const onPrimary = (script: LessonScript, state: LessonState): Stepped => {
   if (state.beat === FINAL) return out(state, { kind: "navigate", href: script.nextHref });
   const beat = beatOf(script, state.beat);
   if (beat.primary.to !== undefined) return enterBeat(script, state, beat.primary.to);
-  if (blankProblem(script, state) !== null) return out(state);
-  return checkLine(script, state, state.draft);
+  const line = lineOf(script, state.draft);
+  if (blankProblem(script, state) !== null || line === null) return out(state);
+  return checkLine(script, state, line);
 };
 
 /** A run is playing, or "Show the fix" is holding a result before it goes on: the primary pauses it. */
@@ -419,10 +422,21 @@ export const offersFix = (script: LessonScript, state: LessonState): boolean => 
   return beat !== null && state.mode === "reader" && beat.offersFix === true && state.busy.kind !== "failed" && (state.rest || state.busy.kind !== "idle");
 };
 
+/**
+ * The condition that goes into the spec for what the blank holds: the reader's text as typed, minus a
+ * leading copy of the junction the blank already shows (`/\ tickets > 0` becomes `tickets > 0`).
+ * Null when nothing is left, or when it holds a line break (a slot takes one line).
+ */
+export const lineOf = (script: LessonScript, draft: string): string | null => {
+  const junction = (script.slots[script.blank]?.prefix ?? "").trim();
+  const line = junction !== "" && draft.trimStart().startsWith(junction) ? draft.trimStart().slice(junction.length).trimStart() : draft;
+  return line.trim() === "" || hasLineBreak(line) ? null : line;
+};
+
 /** Why the reader's line cannot be checked yet (null: it can). */
 export const blankProblem = (script: LessonScript, state: LessonState): string | null => {
-  if (state.draft.trim() === "") return script.emptyBlank;
   if (hasLineBreak(state.draft)) return script.oneLine;
+  if (lineOf(script, state.draft) === null) return script.emptyBlank;
   return null;
 };
 
@@ -435,7 +449,7 @@ export const isWriting = (script: LessonScript, state: LessonState): boolean => 
 const onDraft = (script: LessonScript, state: LessonState, text: string): Stepped => {
   if (!isWriting(script, state)) return out(state);
   if (text === state.draft) return out(state);
-  const answer = text.trim() === "" || hasLineBreak(text) ? null : text;
+  const answer = lineOf(script, text);
   const target: Pick<LessonState, "lines" | "answer"> = { lines: state.lines, answer };
   // A new spec: drop the check in flight, clear the result, stop any run, back to the state both specs share.
   return out({
@@ -471,7 +485,38 @@ const onSeek = (state: LessonState, step: number): Stepped => {
     const moved = { ...state, shown: { ...shown, step: at, play: at >= last ? ("done" as const) : ("running" as const) }, paused: at < last, timer: 0 };
     return at >= last ? arrive(moved) : out(moved);
   }
-  return out({ ...state, shown: { ...shown, step: at } });
+  // At rest: the drawing (and the words, panel.ts) go back to that change. "Show the fix" waits while the reader reads.
+  const holding = state.mode === "demo" && state.rest && state.beat !== FINAL;
+  return out({ ...state, shown: { ...shown, step: at }, ...(holding ? { paused: true, timer: 0 } : {}) });
+};
+
+/** After "Show the fix": the blank again, empty, on the state both specs share. Progress stays "viewed" until the reader's own line passes. */
+export const offersWrite = (state: LessonState): boolean => state.beat === FINAL && state.mode === "demo" && state.busy.kind === "idle" && state.rest;
+
+const onWrite = (script: LessonScript, state: LessonState): Stepped => {
+  if (!offersWrite(state)) return out(state);
+  const blankBeat = script.beats.find((beat) => beat.run.kind === "answer") ?? fail("the script has no answer beat");
+  const target: Pick<LessonState, "lines" | "answer"> = { lines: blankBeat.lines, answer: null };
+  return out(
+    {
+      ...state,
+      mode: "reader",
+      beat: blankBeat.id,
+      lines: target.lines,
+      answer: null,
+      draft: "",
+      busy: { kind: "idle" },
+      results: null,
+      outcome: null,
+      shown: stillAfterEdit(script, state, target),
+      which: 0,
+      picking: false,
+      rest: true,
+      paused: false,
+      timer: 0,
+    },
+    { kind: "focus-primary" },
+  );
 };
 
 export const step = (script: LessonScript, state: LessonState, event: LessonEvent): Stepped => {
@@ -492,6 +537,8 @@ export const step = (script: LessonScript, state: LessonState, event: LessonEven
     }
     case "swap":
       return onSwap(script, state);
+    case "write":
+      return onWrite(script, state);
     case "draft":
       return onDraft(script, state, event.text);
     case "checked":

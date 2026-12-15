@@ -7,7 +7,7 @@
 import type { WasmCheckRequest, WasmCheckResult } from "../../../contracts.ts";
 import { check } from "../../../../scripts/build-traces.ts";
 import { initialState, step, type LessonEffect, type LessonEvent, type LessonState } from "./engine.ts";
-import type { LessonProgress } from "./index.ts";
+import type { LessonProgress } from "./static.ts";
 import { panelView, type PanelView } from "./panel.ts";
 import type { LessonScript } from "./script.ts";
 import { startRun } from "./tree.ts";

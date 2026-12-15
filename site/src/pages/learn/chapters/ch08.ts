@@ -121,17 +121,17 @@ export const CHAPTER_08: LearnChapterDef = {
     {
       heading: "The same steps, written like code",
       paragraphs: [
-        "Everything so far was plain TLA+: Init, Next, conditions and primes. This example is written in PlusCal, a way to write the same steps so they look like ordinary code. ttla translates it to TLA+ before it checks anything.",
-        "The PlusCal sits inside a comment, from (* --algorithm BankATM { on line 4 to } *) on line 14. variable balance = 10 is the account. process (ATM \\in {1, 2}) runs the code below it twice, as machine 1 and machine 2, and each has its own amt of 7.",
-        ":= sets a value, the way = does in Python or JavaScript. if works the way you expect.",
-        "This page translates the PlusCal each time you press Check. On your own machine the command is ttla pcal BankATM.tla.",
+        "Everything so far was plain TLA+: `Init`, `Next`, conditions and primes. This example is written in PlusCal, a way to write the same steps so they look like ordinary code. ttla translates it to TLA+ before it checks anything.",
+        "The PlusCal sits inside a comment, from `(* --algorithm BankATM {` on line 4 to `} *)` on line 14. `variable balance = 10` is the account. `process (ATM \\in {1, 2})` runs the code below it twice, as machine 1 and machine 2, and each has its own `amt` of 7.",
+        "`:=` sets a value, the way `=` does in Python or JavaScript. `if` works the way you expect.",
+        "This page translates the PlusCal each time you press Check. On your own machine the command is `ttla pcal BankATM.tla`.",
       ],
     },
     {
       heading: "A label is where the other machine can cut in",
       paragraphs: [
-        "check: on line 9 and deduct: on line 11 are labels. Everything from one label to the next is one step. Between two labels, the other machine may take a step of its own.",
-        "Press Check. NoOverdraft breaks. Machine 1 checks and sees 10, which is at least 7. Machine 2 checks and sees 10 as well. Then both deduct, and the balance is -4.",
+        "`check:` on line 9 and `deduct:` on line 11 are labels. Everything from one label to the next is one step. Between two labels, the other machine may take a step of its own.",
+        "Press Check. `NoOverdraft` breaks. Machine 1 checks and sees 10, which is at least 7. Machine 2 checks and sees 10 as well. Then both deduct, and the balance is -4.",
         "This is the last ticket from chapter 2 again: checking and acting are two steps, and somebody gets in between. Written as code it is harder to spot, which is a good reason to check it.",
       ],
       callout: {
@@ -143,21 +143,21 @@ export const CHAPTER_08: LearnChapterDef = {
       heading: "Does the real program do what the spec says?",
       paragraphs: [
         "A passing check tells you about the spec. To learn something about the real program, record what it does and compare the two.",
-        "ttla conform BankATM.tla trace.ndjson reads a log with one line for each thing that happened (.ndjson is the usual ending for such a file). Every line is a JSON object holding the values the program saw, such as {\"balance\": 3, \"pc\": {\"1\": \"Done\", \"2\": \"Done\"}}. pc is the name PlusCal gives to the label each process has reached, and Done means it has finished.",
+        "`ttla conform BankATM.tla trace.ndjson` reads a log with one line for each thing that happened (`.ndjson` is the usual ending for such a file). Every line is a JSON object holding the values the program saw, such as `{\"balance\": 3, \"pc\": {\"1\": \"Done\", \"2\": \"Done\"}}`. `pc` is the name PlusCal gives to the label each process has reached, and `Done` means it has finished.",
         "The checker goes through the log line by line and asks whether the spec allows a step from the line before to this one. If a line shows something the spec does not allow, it stops there and tells you which line. A value that a line leaves out may be anything.",
         "Try the logs in the example: one that fits the spec, and one in which the balance reaches -4.",
       ],
       callout: {
         kind: "note",
-        text: "The checker in this page can check specs and translate PlusCal. The conform command itself runs on your own machine. The logs in this page are replayed by a small JavaScript copy of the same matching rule, and it gives the same results for these files.",
+        text: "The checker in this page can check specs and translate PlusCal. The `conform` command itself runs on your own machine. The logs in this page are replayed by a small JavaScript copy of the same matching rule, and it gives the same results for these files.",
       },
     },
     {
       heading: "Keeping it checked",
       paragraphs: [
-        "conform ends with a number a script can read (its exit code). 0 means the spec allows the recorded run. 20 means the log did something the spec does not allow. 21 means the log is missing or a line could not be read. 22 means the log leaves out so much that too many states fit it. 12 still means a rule broke. A stricter way to run the same check, ttla --trace with --require-all-fields, ends with 23 when a line leaves out a value.",
-        "The command at the end of this chapter does three things. It translates the PlusCal. It checks a log. Then it runs the checker with two options: --prove tries to show that a rule holds in every state by reasoning about one step at a time, without visiting the states, and --por skips orders that differ only in steps that cannot affect each other.",
-        `Teams run these commands automatically each time the code changes. The usual name for that is CI. On GitHub there is a ready-made step for it: ${FACTS.install.actionUses}. A change that breaks the spec fails the check, and a change that makes the program drift away from the spec fails conform.`,
+        "`conform` ends with a number a script can read (its exit code). 0 means the spec allows the recorded run. 20 means the log did something the spec does not allow. 21 means the log is missing or a line could not be read. 22 means the log leaves out so much that too many states fit it. 12 still means a rule broke. A stricter way to run the same check, `ttla --trace` with `--require-all-fields`, ends with 23 when a line leaves out a value.",
+        "The command at the end of this chapter does three things. It translates the PlusCal. It checks a log. Then it runs the checker with two options: `--prove` tries to show that a rule holds in every state by reasoning about one step at a time, without visiting the states, and `--por` skips orders that differ only in steps that cannot affect each other.",
+        `Teams run these commands automatically each time the code changes. The usual name for that is CI. On GitHub there is a ready-made step for it: \`${FACTS.install.actionUses}\`. A change that breaks the spec fails the check, and a change that makes the program drift away from the spec fails \`conform\`.`,
         "That is the whole loop. Describe the part you care about. State the rule. Let the checker try every order. Fix the step. Then hold the real program to the description.",
       ],
       callout: {
@@ -175,14 +175,14 @@ export const CHAPTER_08: LearnChapterDef = {
         label: "Nothing. It has to wait until machine 1 has finished.",
         correct: false,
         explanation:
-          "It would have to wait if the check and the deduct were one step. Here deduct: is a label of its own, so a step ends right before it and machine 2 may go next.",
+          "It would have to wait if the check and the deduct were one step. Here `deduct:` is a label of its own, so a step ends right before it and machine 2 may go next.",
       },
       {
         id: "b",
         label: "Check the balance, see 10, and go on to take 7 as well.",
         correct: true,
         explanation:
-          "The label deduct: ends the step after the check. Machine 2 can run its own check before machine 1 deducts, and it still sees 10. Both take 7 and the balance ends at -4.",
+          "The label `deduct:` ends the step after the check. Machine 2 can run its own check before machine 1 deducts, and it still sees 10. Both take 7 and the balance ends at -4.",
       },
       {
         id: "c",
@@ -196,8 +196,8 @@ export const CHAPTER_08: LearnChapterDef = {
   starterSpec: ATM_STARTER_SPEC,
   fixedSpec: ATM_FIXED_SPEC,
   challenge: {
-    goal: "Make it impossible for the balance to go below 0. Leave the rule NoOverdraft, the starting balance of 10 and the amount of 7 as they are.",
-    hint: "Line 11 starts with the label deduct:, and a label is where the other machine can cut in. Think about what happens if the check and the deduct sit under one label.",
+    goal: "Make it impossible for the balance to go below 0. Leave the rule `NoOverdraft`, the starting balance of 10 and the amount of 7 as they are.",
+    hint: "Line 11 starts with the label `deduct:`, and a label is where the other machine can cut in. Think about what happens if the check and the deduct sit under one label.",
     solutionTla: specSource(ATM_FIXED_SPEC),
     solutionCfg: CFG,
     verify: (res, tla, cfg) => {

@@ -36,7 +36,7 @@ export interface ToyFrame {
   /** The values to draw: the studio's state, else the starting state. */
   readonly values: () => Readonly<Record<string, string>>;
   /** A line button firing `tag` (a bare action or a full label), kept in sync with the studio. */
-  readonly action: (tag: string, label: string, group?: HTMLElement) => HTMLButtonElement;
+  readonly action: (tag: string, label: string, group?: HTMLElement, ariaLabel?: string) => HTMLButtonElement;
   /** Removes every action button made with `action` (when the spec on screen changes its steps). */
   readonly removeActions: () => void;
   /** The primary button: plays `script` (action tags) from the start, one step per beat. */
@@ -56,7 +56,7 @@ export const createToyFrame = (host: HTMLElement, initial: ToyMountContext, opti
   const actions: Array<{ readonly tag: string; readonly node: HTMLButtonElement }> = [];
 
   const chrome = createToyChrome(host, { onHover: (action) => ctx.onHoverAction(action) });
-  const stage = svg("svg", { class: "toy-svg", viewBox: options.viewBox, role: "img", "aria-label": options.stageLabel, preserveAspectRatio: "xMidYMid meet" });
+  const stage = svg("svg", { class: "toy-svg", viewBox: options.viewBox, role: "img", "aria-label": options.stageLabel, preserveAspectRatio: "xMinYMid meet" });
   chrome.stage.append(stage);
 
   const ready = (): boolean => ctx.wasmResult?.graph !== undefined && ctx.activeStep >= 0;
@@ -100,12 +100,12 @@ export const createToyFrame = (host: HTMLElement, initial: ToyMountContext, opti
     stage,
     ready,
     values: () => (ready() ? toyValues(ctx) : options.initialValues),
-    action: (tag, label, group) => {
+    action: (tag, label, group, ariaLabel) => {
       const node = chrome.button(label, () => {
         clearTimers();
         pendingScript = null;
         ctx.onFireAction(tag);
-      }, { action: tag, ...(group !== undefined ? { group } : {}) });
+      }, { action: tag, ...(group !== undefined ? { group } : {}), ...(ariaLabel !== undefined ? { ariaLabel } : {}) });
       actions.push({ tag, node });
       return node;
     },

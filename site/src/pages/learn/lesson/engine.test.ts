@@ -104,7 +104,7 @@ describe("a check in flight", () => {
     expect(d.asked[1]).toEqual(first.request);
     d.settle();
     view = d.view();
-    expect(view.say?.text).toBe("ttla found this run. It breaks the rule at step 4: the count is -1.");
+    expect(view.say?.text).toBe("ttla found this run. It breaks the rule at step 4: the count is \u22121.");
   });
 
   test("a failure for a check that was already dropped changes nothing", () => {
@@ -225,3 +225,86 @@ describe("the rules the model checks", () => {
     });
   });
 });
+
+describe("round 2", () => {
+  test("a leading /\\ typed into the blank is dropped before the line goes into the spec", () => {
+    const d = atBlank();
+    d.send({ kind: "draft", text: "  /\\ tickets > 0" });
+    expect(d.state.answer).toBe("tickets > 0");
+    expect(d.view().lines?.blank?.value).toBe("  /\\ tickets > 0");
+    d.press().settle();
+    expect(d.state.beat).toBe(FINAL);
+    expect(d.reports).toEqual(["solved"]);
+    const bare = atBlank().send({ kind: "draft", text: "/\\ " });
+    expect(bare.view().primary).toEqual({ label: "Check my change", disabled: true, why: SCRIPT.emptyBlank });
+  });
+
+  test("Write it yourself: after Show the fix, back to the blank; Viewed until the reader's own line passes", () => {
+    const d = new Driver(SCRIPT).press().settle().send({ kind: "fix" }).settle();
+    expect(d.state.beat).toBe(FINAL);
+    expect(d.view().secondary.map((action) => action.id)).toEqual(["swap", "write"]);
+    d.send({ kind: "write" });
+    expect(d.focusPrimary.length).toBe(2);
+    let view = d.view();
+    expect(d.state.mode).toBe("reader");
+    expect(view.layer).toBe("write");
+    expect(view.lines?.blank).toEqual({ prefix: "  /\\ ", value: "", editable: true });
+    expect(view.primary).toEqual({ label: "Check my change", disabled: true, why: SCRIPT.emptyBlank });
+    expect(view.secondary.map((action) => action.id)).toEqual(["pick", "fix"]);
+    expect(d.state.shown?.lit).toBe(false);
+    expect(view.values.map((part) => `${part.name} ${part.value}`).join(" · ")).toBe("tickets 0 · alice buying · bob done");
+    expect(d.reports).toEqual(["viewed"]);
+    d.send({ kind: "draft", text: "tickets >= 0" }).press().settle();
+    expect(d.reports).toEqual(["viewed"]);
+    d.send({ kind: "draft", text: 'bob /= "done"' }).press().settle();
+    view = d.view();
+    expect(d.state.beat).toBe(FINAL);
+    expect(view.claims.map((claim) => claim.tag.text)).toEqual(["Checked", "Solved"]);
+    expect(d.reports).toEqual(["viewed", "solved"]);
+    expectNoStale(d);
+  });
+
+  test("the step buttons: back through a finished run shows that change again; the primary keeps its job", () => {
+    const d = new Driver(SCRIPT).press().settle();
+    let view = d.view();
+    expect(view.steps).toEqual({ counter: "4 of 4", on: true, back: true, forward: false });
+    d.send({ kind: "seek", step: 3 });
+    view = d.view();
+    expect(view.layer).toBe("play");
+    expect(view.steps).toEqual({ counter: "3 of 4", on: true, back: true, forward: true });
+    expect(view.say?.text).toBe("Alice bought it. The mark ' means the count after this step.");
+    expect(view.lines?.before[0]?.text).toBe("  /\\ tickets' = tickets - 1");
+    expect(view.primary).toEqual({ label: "Try it for Bob", disabled: false, why: null });
+    expect(view.announce).toBe("3 of 4: Alice bought it. The mark ' means the count after this step.");
+    d.send({ kind: "seek", step: 0 });
+    expect(d.view().steps).toEqual({ counter: "Start", on: true, back: false, forward: true });
+    d.send({ kind: "seek", step: 4 });
+    view = d.view();
+    expect(view.layer).toBe("rest");
+    expect(view.say?.text).toBe("ttla found this run. It breaks the rule at step 4: the count is \u22121.");
+    // Before any run, and on a still (after an edit), the buttons keep their place but are off.
+    expect(new Driver(SCRIPT).view().steps).toEqual({ counter: "Start", on: false, back: false, forward: false });
+    expect(atBlank().send({ kind: "draft", text: "x" }).view().steps.on).toBe(false);
+  });
+
+  test("stepping pauses a running run; stepping during the demo's hold pauses the demo", () => {
+    const d = new Driver(SCRIPT).press();
+    d.deliver();
+    d.fire();
+    d.send({ kind: "seek", step: 0 });
+    expect(d.state.paused).toBe(true);
+    expect(d.view().primary.label).toBe("Play the rest");
+    const demo = new Driver(SCRIPT).press().settle().send({ kind: "fix" });
+    demo.deliver();
+    demo.deliver();
+    while (demo.state.shown?.play === "running") demo.fire();
+    expect(demo.state.rest).toBe(true);
+    demo.send({ kind: "seek", step: 1 });
+    expect(demo.state.paused).toBe(true);
+    while (demo.timers.length > 0) demo.fire();
+    expect(demo.state.beat).toBe("bob");
+    demo.press().settle();
+    expect(demo.state.beat).toBe(FINAL);
+  });
+});
+

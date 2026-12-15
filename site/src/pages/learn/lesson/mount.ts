@@ -15,8 +15,8 @@ import "./lesson.css";
 import { WasmClientError, createWasmClient } from "../../../wasm/client.ts";
 import { toHtml, type Child, type UiNode } from "../../../ui/tree.ts";
 import { initialState, step as engineStep, type LessonEffect, type LessonEvent, type LessonState } from "./engine.ts";
-import type { LessonController, LessonDeps } from "./index.ts";
-import { panelView, type PanelView } from "./panel.ts";
+import type { LessonController, LessonDeps } from "./static.ts";
+import { isTall, panelView, type PanelView } from "./panel.ts";
 import { LESSON_COPY, type LessonScript } from "./script.ts";
 import { createStage, type Stage } from "./stage.ts";
 import { claimsTree, fullBodyTree, linesTree, sayTree, startRun, valuesTree } from "./tree.ts";
@@ -75,15 +75,16 @@ export function mountScript(host: HTMLElement, script: LessonScript, deps: Lesso
     fix: required<HTMLButtonElement>(root, "fix"),
     pick: required<HTMLButtonElement>(root, "pick"),
     swap: required<HTMLButtonElement>(root, "swap"),
+    write: required<HTMLButtonElement>(root, "write"),
+    back: required<HTMLButtonElement>(root, "back"),
+    forward: required<HTMLButtonElement>(root, "forward"),
+    counter: required<HTMLElement>(root, "counter"),
     picks: required<HTMLElement>(root, "picks"),
     full: required<HTMLElement>(root, "full"),
     announce: required<HTMLElement>(root, "announce"),
   };
   const blank = el.blankRow.querySelector<HTMLInputElement>("input") ?? (() => { throw new Error("[lesson] the blank has no input"); })();
   // Not in the kit's attribute set: the blank needs them only once scripts run.
-  blank.setAttribute("autocapitalize", "off");
-  blank.setAttribute("autocorrect", "off");
-  blank.setAttribute("enterkeyhint", "go");
 
   let state: LessonState = initialState(script, startRun());
   let destroyed = false;
@@ -104,6 +105,15 @@ export function mountScript(host: HTMLElement, script: LessonScript, deps: Lesso
   const render = (): void => {
     const view: PanelView = panelView(script, state, stage.words);
     panel.dataset.layer = view.layer;
+    panel.dataset.beat = view.beat;
+    // A checker message is on screen (CSS lets the drawing fold to its row on a phone, the box kept below).
+    panel.toggleAttribute("data-detail", view.detail !== null);
+    panel.toggleAttribute("data-tall", isTall(view));
+    if (el.counter.textContent !== view.steps.counter) el.counter.textContent = view.steps.counter;
+    for (const [button, enabled] of [[el.back, view.steps.back], [el.forward, view.steps.forward]] as const) {
+      button.toggleAttribute("data-off", !view.steps.on);
+      button.setAttribute("aria-disabled", enabled ? "false" : "true");
+    }
     setHtml(el.values, html(valuesTree(view.values)));
     setHtml(el.say, html(sayTree(view.say)));
     show(el.say, view.say !== null);
@@ -134,7 +144,7 @@ export function mountScript(host: HTMLElement, script: LessonScript, deps: Lesso
     if (el.primary.textContent !== view.primary.label) el.primary.textContent = view.primary.label;
     el.primary.setAttribute("aria-disabled", view.primary.disabled ? "true" : "false");
     const offered = new Map(view.secondary.map((action) => [action.id, action]));
-    for (const id of ["fix", "pick", "swap"] as const) show(el[id], offered.has(id));
+    for (const id of ["fix", "pick", "swap", "write"] as const) show(el[id], offered.has(id));
     el.pick.setAttribute("aria-expanded", offered.get("pick")?.expanded === true ? "true" : "false");
     show(el.picks, view.picks !== null);
     root.toggleAttribute("data-picking", view.picks !== null);
@@ -245,6 +255,12 @@ export function mountScript(host: HTMLElement, script: LessonScript, deps: Lesso
     } else if (name === "fix") dispatch({ kind: "fix" });
     else if (name === "pick") dispatch({ kind: "pick" });
     else if (name === "swap") dispatch({ kind: "swap" });
+    else if (name === "write") dispatch({ kind: "write" });
+    else if (name === "back" || name === "forward") {
+      // A step under the drawing (touch or keyboard): it pauses a running run; the primary keeps its job.
+      if (button.getAttribute("aria-disabled") === "true" || state.shown === null) return;
+      dispatch({ kind: "seek", step: state.shown.step + (name === "back" ? -1 : 1) });
+    }
     else if (name === "choose") dispatch({ kind: "choose", index: Number(button.dataset.index) });
   };
   const onInput = (): void => dispatch({ kind: "draft", text: blank.value });
@@ -273,7 +289,9 @@ export function mountScript(host: HTMLElement, script: LessonScript, deps: Lesso
   viewport?.addEventListener("resize", syncKeyboard);
 
   // Upgrade the static markup: the buttons work from here on.
-  for (const button of root.querySelectorAll<HTMLButtonElement>("button[data-ls]")) button.disabled = false;
+  // Upgrade the served markup (the first frame): the controls were in place and inert; now they work.
+  const inertParts = [...root.querySelectorAll<HTMLElement>("[inert]")];
+  for (const part of inertParts) part.inert = false;
   root.setAttribute("data-mounted", "");
   render();
 
@@ -293,7 +311,7 @@ export function mountScript(host: HTMLElement, script: LessonScript, deps: Lesso
       root.removeAttribute("data-mounted");
       root.removeAttribute("data-keyboard");
       root.removeAttribute("data-picking");
-      for (const button of root.querySelectorAll<HTMLButtonElement>("button[data-ls]")) button.disabled = true;
+      for (const part of inertParts) part.inert = true;
     },
   };
 }

@@ -7,43 +7,50 @@
  */
 
 .bspec {
-  --bspec-max-height: none;
+  /* How many English lines (24px) the panel shows; TLA+ lines are 20px and 15 x 24 = 18 x 20 = 360,
+     20 x 24 = 24 x 20 = 480, so both languages fill the same box with whole lines. */
+  --bspec-lines: 15;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
   border: 1px solid var(--rule);
   background: var(--panel);
 }
+@media (min-width: 1024px) {
+  .bspec { --bspec-lines: 20; }
+}
 
-.bspec-bar {
+/* Live: the kit's tab strip (its own rule underneath) with the file name at its right end. */
+.bspec-bar { display: flex; align-items: stretch; min-width: 0; }
+.bspec-tablist { flex: 1 1 auto; min-width: 0; }
+.bspec-tablist[hidden] { display: none; }
+.bspec-module {
+  flex: none;
   display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
+  align-items: center;
+  padding-inline: var(--s3);
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+/* A panel too narrow for the tabs and the name on one row keeps the tabs; the first line of
+   either language already names the file. */
+@container (max-width: 399px) {
+  .bspec-bar:not(.bspec-bar--static) > .bspec-module { display: none; }
+}
+/* Static (tests, previews): the file name and the language, no tabs. */
+.bspec-bar--static {
   justify-content: space-between;
-  gap: 0 var(--s3);
+  align-items: center;
   min-height: 44px;
   padding-left: var(--s3);
   border-bottom: 1px solid var(--rule-soft);
 }
-.bspec-module {
-  align-self: center;
-  padding-block: 12px;
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 20px;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-.bspec-stale {
-  align-self: center;
-  flex: 1 1 16rem;
-  padding-block: var(--s2);
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--muted);
-}
+.bspec-bar--static > .bspec-module { padding-inline: 0; border-bottom: 0; color: var(--ink); }
 .bspec-mode-label {
-  align-self: center;
   padding: 12px var(--s3);
   font-family: var(--mono);
   font-size: 12px;
@@ -53,43 +60,31 @@
   text-transform: uppercase;
   color: var(--muted);
 }
-
-.bspec-tablist { display: flex; align-items: stretch; margin-left: auto; }
-.bspec-tablist[hidden] { display: none; }
-.bspec-tab {
-  position: relative;
-  min-height: 44px;
-  padding: 10px var(--s3);
-  border: 0;
-  border-left: 1px solid var(--rule-soft);
-  border-radius: 0;
-  background: transparent;
+.bspec-stale {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border-bottom: 1px solid var(--rule-soft);
   font-size: 14px;
   line-height: 20px;
   color: var(--muted);
-  cursor: pointer;
 }
-.bspec-tab:hover { background: var(--panel-2); color: var(--ink); }
-.bspec-tab[aria-selected="true"] { color: var(--ink); }
-.bspec-tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 -1px 0;
-  height: 2px;
-  background: var(--ink);
-}
-.bspec-tab:focus-visible { outline-offset: -2px; }
+.bspec-stale[hidden] { display: none; }
 
 /* --- the lines ------------------------------------------------------------------------------- */
+/* Sized in whole lines: 12px above the first line, then exactly --bspec-lines lines, so the bottom
+   edge never cuts a line. The sideways scroll for long TLA+ lines lives on the inner strip, whose
+   scrollbar is hidden, so no scrollbar ever takes height from the last line. */
 .bspec-scroll {
   position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: var(--bspec-max-height);
-  overflow: auto;
-  padding-block: 12px;
+  box-sizing: border-box;
+  height: calc(12px + var(--bspec-lines) * 24px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-top: 12px;
 }
 .bspec-scroll:focus-visible { outline-offset: -2px; }
+.bspec-steps { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.bspec-steps::-webkit-scrollbar { display: none; }
 .bspec-lines { margin: 0; padding: 0; list-style: none; min-width: 100%; }
 .bspec[data-mode="tla"] .bspec-lines { display: inline-block; min-width: 100%; }
 
@@ -150,7 +145,7 @@
 .bspec-row[data-role="action_header"] .bspec-en,
 .bspec-row[data-role="invariant"] .bspec-en,
 .bspec-row[data-role="property"] .bspec-en { font-weight: 500; }
-.bspec[data-mode="en"] .bspec-row[data-role="blank"] { height: 8px; overflow: hidden; }
+/* A blank line is a whole line in both languages (the panel is sized in whole lines). */
 .bspec[data-mode="en"] .bspec-row[data-role="blank"] .bspec-ln { visibility: hidden; }
 
 /* TLA+: mono, highlighted, never wrapped. */
@@ -176,16 +171,26 @@
 .bspec-row[data-violated="true"] .bspec-code::after,
 .bspec-row[data-violated="true"] .bspec-act::after {
   content: "Broken";
-  display: inline-block;
-  margin-top: var(--s1);
+  display: block;
   font-family: var(--mono);
   font-size: 12px;
-  line-height: 16px;
+  line-height: 24px;
   font-weight: 500;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--signal);
 }
+/* The word takes one whole line of the language shown. */
+.bspec[data-mode="tla"] .bspec-row[data-violated="true"] :is(.bspec-code, .bspec-act)::after { line-height: 20px; }
 .bspec[data-stale="true"] .bspec-scroll { background: var(--paper); }
 .bspec-row[data-violated="true"] + .bspec-row[data-violated="true"] .bspec-code::after,
 .bspec-row[data-violated="true"] + .bspec-row[data-violated="true"] .bspec-act::after { content: none; }
+
+/* Without scripting the tabs cannot switch (the kit hides the strip): show both languages, line by
+   line, and let the panel run its full length. */
+@media (scripting: none) {
+  .bspec-layer[hidden] { display: block; }
+  .bspec-scroll { height: auto; }
+  /* The kit hides the tab strip: the file name takes the whole bar (and comes back at any width). */
+  .bspec-bar > .bspec-module { display: flex; flex: 1 1 auto; min-height: 44px; color: var(--ink); }
+}

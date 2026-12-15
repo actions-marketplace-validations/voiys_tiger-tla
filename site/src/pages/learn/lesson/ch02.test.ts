@@ -70,14 +70,14 @@ const BOB_FIRST = [null, "AliceChecks", "BobChecks", "BobBuys", "AliceBuys"];
 const ROWS: ReadonlyArray<Row> = [
   { name: "as written", lines: [], answer: null, status: "invariant", distinct: 9, trace: ALICE_FIRST },
   { name: "Bob's guard only", lines: ["bob"], answer: null, status: "invariant", trace: BOB_FIRST },
-  { name: "tickets >= 0", lines: ["bob"], answer: "tickets >= 0", status: "invariant", trace: BOB_FIRST, kind: "breaks", say: "0 passes your test. Taking one leaves -1." },
+  { name: "tickets >= 0", lines: ["bob"], answer: "tickets >= 0", status: "invariant", trace: BOB_FIRST, kind: "breaks", say: "0 passes your test. Taking one leaves \u22121." },
   { name: "tickets > 0", lines: ["bob"], answer: "tickets > 0", status: "ok", distinct: 8, kind: "solved" },
   { name: "tickets > 1", lines: ["bob"], answer: "tickets > 1", status: "ok", distinct: 6, kind: "starves", say: "No ticket is sold twice, but Alice can never buy the one ticket." },
   { name: "tickets = 1", lines: ["bob"], answer: "tickets = 1", status: "ok", distinct: 8, kind: "solved" },
   { name: "tickets /= 0", lines: ["bob"], answer: "tickets /= 0", status: "ok", distinct: 8, kind: "solved" },
   { name: 'bob /= "done"', lines: ["bob"], answer: 'bob /= "done"', status: "ok", distinct: 8, kind: "solved" },
-  { name: "TRUE", lines: ["bob"], answer: "TRUE", status: "invariant", trace: BOB_FIRST, kind: "breaks", say: "Alice bought at 0. Your condition allowed it, and the count is -1." },
-  { name: 'alice = "buying"', lines: ["bob"], answer: 'alice = "buying"', status: "invariant", trace: BOB_FIRST, kind: "breaks", say: "Alice bought at 0. Your condition allowed it, and the count is -1." },
+  { name: "TRUE", lines: ["bob"], answer: "TRUE", status: "invariant", trace: BOB_FIRST, kind: "breaks", say: "Alice bought at 0. Your condition allowed it, and the count is \u22121." },
+  { name: 'alice = "buying"', lines: ["bob"], answer: 'alice = "buying"', status: "invariant", trace: BOB_FIRST, kind: "breaks", say: "Alice bought at 0. Your condition allowed it, and the count is \u22121." },
   { name: "tickets >", lines: ["bob"], answer: "tickets >", status: "parse_error", kind: "unreadable", say: "ttla could not read that line." },
 ];
 
@@ -128,6 +128,7 @@ const numbersIn = (view: PanelView): ReadonlyArray<string> => {
   const texts = [
     view.say?.text ?? "",
     ...(view.say?.tags.map((tag) => tag.text) ?? []),
+    view.steps.counter,
     view.ask ?? "",
     view.task ?? "",
     ...view.claims.map((claim) => claim.text),
@@ -136,7 +137,8 @@ const numbersIn = (view: PanelView): ReadonlyArray<string> => {
     view.primary.why ?? "",
     ...view.values.map((part) => `${part.name} ${part.value}`),
   ];
-  return texts.flatMap((text) => text.match(/-?\d+/g) ?? []);
+  // Counts print with a real minus sign (U+2212); compare them as the checker printed them.
+  return texts.flatMap((text) => text.replace(/\u2212/g, "-").match(/-?\d+/g) ?? []);
 };
 
 /** Every integer the state's result in hand, its run and its outcome hold: where a number on screen may come from. */
@@ -196,8 +198,8 @@ describe("the reader's way through, with the real checker", () => {
     view = d.view();
     expect(view.layer).toBe("rest");
     expect(view.say?.tags.map((tag) => tag.text)).toEqual(["One run"]);
-    expect(view.say?.text).toBe("ttla found this run. It breaks the rule at step 4: the count is -1.");
-    expect(view.values.find((part) => part.name === "tickets")).toEqual({ name: "tickets", value: "-1", bad: true });
+    expect(view.say?.text).toBe("ttla found this run. It breaks the rule at step 4: the count is \u22121.");
+    expect(view.values.find((part) => part.name === "tickets")).toEqual({ name: "tickets", value: "\u22121", bad: true });
     expect(view.ask).toBe("What if Bob checks again as he buys?");
     expect(view.lines?.before.map((line) => [line.text, line.mark ?? ""])).toEqual([
       ["BobBuys ==", ""],
@@ -210,10 +212,8 @@ describe("the reader's way through, with the real checker", () => {
     expect(view.secondary.map((action) => action.label)).toEqual(["Show the fix"]);
     // The last change of the sale, as the reader saw it: 4 of 4, broken, Bob's line.
     const last = d.views.filter((entry) => entry.layer === "play").at(-1);
-    expect(last?.say?.tags.map((tag) => [tag.text, tag.tone])).toEqual([
-      ["4 of 4", "default"],
-      ["Broken", "violated"],
-    ]);
+    expect(last?.say?.tags.map((tag) => [tag.text, tag.tone])).toEqual([["Broken", "violated"]]);
+    expect(last?.steps).toEqual({ counter: "4 of 4", on: true, back: true, forward: false });
     expect(last?.say?.text).toBe("Bob was ready. That is all his Buy step asked.");
     expect(last?.lines?.before[0]?.text).toBe('  /\\ bob = "buying"');
 
@@ -260,7 +260,7 @@ describe("the reader's way through, with the real checker", () => {
     // The replay starts where the drawing already is: only the step that differs plays.
     expect(d.state.shown?.step).toBe(3);
     d.settle();
-    expect(sayOf(d)).toBe("Alice bought at 0. Your condition allowed it, and the count is -1.");
+    expect(sayOf(d)).toBe("Alice bought at 0. Your condition allowed it, and the count is \u22121.");
     expect(d.view().lines?.blank?.value).toBe("TRUE");
 
     // Pick a condition: three candidates; picking one fills the blank and checks it.
@@ -270,7 +270,7 @@ describe("the reader's way through, with the real checker", () => {
     expect(d.view().lines?.blank?.value).toBe("tickets >= 0");
     expect(d.view().picks).toBeNull();
     d.settle();
-    expect(sayOf(d)).toBe("0 passes your test. Taking one leaves -1.");
+    expect(sayOf(d)).toBe("0 passes your test. Taking one leaves \u22121.");
     d.send({ kind: "pick" }).send({ kind: "choose", index: 2 }).settle();
     expect(sayOf(d)).toBe("No ticket is sold twice, but Alice can never buy the one ticket.");
     expect(d.reports).toEqual([]);
@@ -371,3 +371,28 @@ describe("Show the fix, with the real checker", () => {
     expectNumbersFromResults(d);
   });
 });
+
+describe("round 2, with the real checker", () => {
+  test("a line ttla cannot check: the sentence and the checker's whole message (line breaks kept)", () => {
+    const d = new Driver(SCRIPT);
+    d.press().settle().press().settle().press().settle();
+    d.send({ kind: "draft", text: 'tickets > "a"' }).press();
+    const result = d.deliver();
+    expect(result.status).toBe("runtime_error");
+    const view = d.view();
+    expect(view.say?.text).toBe("ttla could not check that line.");
+    expect(view.detail).toBe(result.message ?? "");
+    expect((view.detail ?? "").split("\n").length).toBeGreaterThan(2);
+  });
+
+  test("every count on screen prints a real minus sign; the spec and the reader's line stay ASCII", () => {
+    const d = new Driver(SCRIPT);
+    d.press().settle().press().settle().press().settle().send({ kind: "draft", text: "TRUE" }).press().settle();
+    for (const view of d.views) {
+      const texts = [view.say?.text ?? "", view.ask ?? "", view.task ?? "", view.limits ?? "", ...view.claims.map((claim) => claim.text), ...view.values.map((part) => part.value)];
+      for (const text of texts) expect(/(^|[^\w])-\d/.test(text), `ASCII minus in "${text}"`).toBe(false);
+      expect(view.full.tla).not.toContain("\u2212");
+    }
+  });
+});
+

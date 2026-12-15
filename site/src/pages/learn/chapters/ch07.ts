@@ -278,18 +278,18 @@ export const CHAPTER_07: LearnChapterDef = {
     {
       heading: "The plan",
       paragraphs: [
-        "The three databases are rm1, rm2 and rm3. RM is short for resource manager, the usual name for a database that takes part in a plan like this. Each one starts out \"working\".",
-        "A database then does one of two things. It prepares: it promises it can save the change, and sends a message saying so. Or it gives up, which the spec calls \"aborted\".",
-        "The coordinator collects the promises and sends one decision to everybody: commit, which means save for good, or abort, which means throw the change away. The plan is called two-phase commit: first the promises, then the decision. tmState is where the coordinator keeps its decision (TM is short for transaction manager, another name for the coordinator).",
-        "The rule is Consistent, on lines 54 and 55. ~ means not. So it reads: for any two databases r1 and r2, it is not true that r1 is committed and r2 is aborted. In short, no database saves the change while another has thrown it away.",
+        "The three databases are rm1, rm2 and rm3. RM is short for resource manager, the usual name for a database that takes part in a plan like this. Each one starts out `\"working\"`.",
+        "A database then does one of two things. It prepares: it promises it can save the change, and sends a message saying so. Or it gives up, which the spec calls `\"aborted\"`.",
+        "The coordinator collects the promises and sends one decision to everybody: commit, which means save for good, or abort, which means throw the change away. The plan is called two-phase commit: first the promises, then the decision. `tmState` is where the coordinator keeps its decision (TM is short for transaction manager, another name for the coordinator).",
+        "The rule is `Consistent`, on lines 54 and 55. `~` means not. So it reads: for any two databases `r1` and `r2`, it is not true that `r1` is committed and `r2` is aborted. In short, no database saves the change while another has thrown it away.",
       ],
     },
     {
       heading: "Messages",
       paragraphs: [
-        "A message is a record: a few named values kept together, like a dict in Python or an object in JavaScript. [type |-> \"prepared\", rm |-> r] has two of them, type and rm.",
-        "msgs is the set of every message sent so far. It starts empty, which is written {}. Sending adds a message: msgs' = msgs \\cup {m}. Nothing is ever taken out.",
-        "A step that receives a message only asks whether the message is in msgs. Nothing says when a step happens, so it may happen at once, much later, more than once or never. That gives you a network that delays, repeats and loses messages, and you did not have to write one.",
+        "A message is a record: a few named values kept together, like a dict in Python or an object in JavaScript. `[type |-> \"prepared\", rm |-> r]` has two of them, `type` and `rm`.",
+        "`msgs` is the set of every message sent so far. It starts empty, which is written `{}`. Sending adds a message: `msgs' = msgs \\cup {m}`. Nothing is ever taken out.",
+        "A step that receives a message only asks whether the message is in `msgs`. Nothing says when a step happens, so it may happen at once, much later, more than once or never. That gives you a network that delays, repeats and loses messages, and you did not have to write one.",
       ],
       callout: {
         kind: "tip",
@@ -299,31 +299,31 @@ export const CHAPTER_07: LearnChapterDef = {
     {
       heading: "A failure is one more step",
       paragraphs: [
-        "CrashAbort(r) says a database that is still working may give up at any moment. It is an ordinary step. The checker tries it at every point where it is possible, in every order with everything else.",
+        "`CrashAbort(r)` says a database that is still working may give up at any moment. It is an ordinary step. The checker tries it at every point where it is possible, in every order with everything else.",
       ],
     },
     {
       heading: "Run it",
       paragraphs: [
-        "Press Check. Consistent breaks after five steps. rm1 prepares. The coordinator receives the promise and commits. rm1 receives the decision and commits. Then rm2, which never promised anything, gives up.",
+        "Press Check. `Consistent` breaks after five steps. rm1 prepares. The coordinator receives the promise and commits. rm1 receives the decision and commits. Then rm2, which never promised anything, gives up.",
         "Now rm1 is committed and rm2 is aborted. One saved the change and one threw it away.",
-        "Line 30 is the reason. Commit needs prepared # {}. # means not equal, so the condition is that the set of promises is not empty. One promise is enough.",
+        "Line 30 is the reason. `Commit` needs `prepared # {}`. `#` means not equal, so the condition is that the set of promises is not empty. One promise is enough.",
       ],
       callout: {
         kind: "note",
-        text: "This config file has CHECK_DEADLOCK FALSE, and here that is right. Once the decision has reached everybody the job is finished, and a finished job is not a stuck one (chapter 5).",
+        text: "This config file has `CHECK_DEADLOCK FALSE`, and here that is right. Once the decision has reached everybody the job is finished, and a finished job is not a stuck one (chapter 5).",
       },
     },
     {
       heading: "What waiting for everyone costs",
       paragraphs: [
-        "After your fix the checker reaches 288 states, and Consistent holds in every one of them.",
+        "After your fix the checker reaches 288 states, and `Consistent` holds in every one of them.",
         "The fix has a price. If the coordinator stops after it has collected the promises, the databases that promised can only wait, because nobody else knows the decision.",
         "Other plans ask for more than half of the group where this one asks for everybody. Any two groups that are each more than half share at least one member, so two opposite decisions cannot both win. Paxos is the best-known plan built on that idea.",
       ],
       callout: {
         kind: "note",
-        text: "The playground has a small Paxos example called paxos-voting.",
+        text: "The playground has a small Paxos example called `paxos-voting`.",
       },
     },
   ],
@@ -336,14 +336,14 @@ export const CHAPTER_07: LearnChapterDef = {
         label: "Nothing yet. The coordinator has to wait for rm2 and rm3.",
         correct: false,
         explanation:
-          "That is what it should do, but line 30 does not say so. Commit needs prepared to be non-empty, and prepared already holds rm1.",
+          "That is what it should do, but line 30 does not say so. `Commit` needs `prepared` to be non-empty, and `prepared` already holds rm1.",
       },
       {
         id: "b",
         label: "The coordinator commits, rm1 commits, and rm2 gives up.",
         correct: true,
         explanation:
-          "One promise is enough for Commit on line 30. rm1 receives the decision and commits. rm2 is still working, so CrashAbort can happen for it. One database is committed and one is aborted, and Consistent breaks.",
+          "One promise is enough for `Commit` on line 30. rm1 receives the decision and commits. rm2 is still working, so `CrashAbort` can happen for it. One database is committed and one is aborted, and `Consistent` breaks.",
       },
       {
         id: "c",
@@ -357,8 +357,8 @@ export const CHAPTER_07: LearnChapterDef = {
   starterSpec: TPC_STARTER_SPEC,
   fixedSpec: TPC_FIXED_SPEC,
   challenge: {
-    goal: "Make it impossible for one database to commit while another has aborted. Leave the rule Consistent and the step CrashAbort as they are.",
-    hint: "Line 30 is what the coordinator needs before it commits. Compare prepared, the set of promises it has, with RMs, the set of all databases.",
+    goal: "Make it impossible for one database to commit while another has aborted. Leave the rule `Consistent` and the step `CrashAbort` as they are.",
+    hint: "Line 30 is what the coordinator needs before it commits. Compare `prepared`, the set of promises it has, with `RMs`, the set of all databases.",
     solutionTla: specSource(TPC_FIXED_SPEC),
     solutionCfg: CFG,
     verify: (res, tla, cfg) => {

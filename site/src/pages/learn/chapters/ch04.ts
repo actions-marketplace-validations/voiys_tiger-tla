@@ -90,52 +90,52 @@ export const CHAPTER_04: LearnChapterDef = {
       heading: "One value for each client",
       paragraphs: [
         "In chapter 2, Alice and Bob each had their own steps, written out twice. Here the clients are a set, so everything is written once.",
-        "Line 2, CONSTANT Clients, is a name the spec leaves open. The config file fills it in: Clients = {\"c1\", \"c2\", \"c3\"}. Those are the limits you set: the checker considers three clients and no more.",
-        "status holds one value for each client. Line 6 builds it: [c \\in Clients |-> \"idle\"] reads \"for each c in Clients, idle\". TLA+ calls this a function. Think of a dict in Python or an object in JavaScript with one key per client. status[c] looks up the value for one client.",
-        "To change one entry you describe the whole thing after the step. [status EXCEPT ![c] = \"waiting\"] is status with the entry for c replaced and every other entry as it was.",
+        "Line 2, `CONSTANT Clients`, is a name the spec leaves open. The config file fills it in: `Clients = {\"c1\", \"c2\", \"c3\"}`. Those are the limits you set: the checker considers three clients and no more.",
+        "`status` holds one value for each client. Line 6 builds it: `[c \\in Clients |-> \"idle\"]` reads \"for each c in Clients, idle\". TLA+ calls this a function. Think of a dict in Python or an object in JavaScript with one key per client. `status[c]` looks up the value for one client.",
+        "To change one entry you describe the whole thing after the step. `[status EXCEPT ![c] = \"waiting\"]` is `status` with the entry for `c` replaced and every other entry as it was.",
       ],
       callout: {
         kind: "pitfall",
-        text: "You cannot write status[c]' = \"waiting\". The prime goes on the whole variable: status' = [status EXCEPT ![c] = \"waiting\"]. Written that way, the line also says what the other clients' entries are after the step: the same as before.",
+        text: "You cannot write `status[c]' = \"waiting\"`. The prime goes on the whole variable: `status' = [status EXCEPT ![c] = \"waiting\"]`. Written that way, the line also says what the other clients' entries are after the step: the same as before.",
       },
     },
     {
       heading: "A step with a blank in it",
       paragraphs: [
-        "Request(c), Grant(c) and Release(c) are each written once, with c standing for any client.",
-        "Next fills in the blank. \\E c \\in Clients reads \"for some c in Clients\". The checker tries every client for every step.",
+        "`Request(c)`, `Grant(c)` and `Release(c)` are each written once, with `c` standing for any client.",
+        "`Next` fills in the blank. `\\E c \\in Clients` reads \"for some c in Clients\". The checker tries every client for every step.",
       ],
     },
     {
       heading: "A rule about every pair",
       paragraphs: [
-        "MutualExclusion, on lines 31 and 32, starts with \\A a, b \\in Clients: \"for every a and b in Clients\". The rest says that if a is holding and b is holding, then a and b are the same client. => reads \"if ... then\".",
-        "The pair can be the same client twice, c1 and c1. That is why the rule ends in a = b and does not say that two holders never exist.",
-        "TypeOK uses two more pieces. [Clients -> {\"idle\", \"waiting\", \"holding\"}] is every way of giving each client one of those three words. \\cup joins two sets into one.",
+        "`MutualExclusion`, on lines 31 and 32, starts with `\\A a, b \\in Clients`: \"for every a and b in Clients\". The rest says that if `a` is holding and `b` is holding, then `a` and `b` are the same client. `=>` reads \"if ... then\".",
+        "The pair can be the same client twice, c1 and c1. That is why the rule ends in `a = b` and does not say that two holders never exist.",
+        "`TypeOK` uses two more pieces. `[Clients -> {\"idle\", \"waiting\", \"holding\"}]` is every way of giving each client one of those three words. `\\cup` joins two sets into one.",
       ],
     },
     {
       heading: "The bug: nobody looks at holder",
       paragraphs: [
-        "Press Check. MutualExclusion breaks, and the trace ends with two clients holding the lock.",
-        "Read Grant(c) on lines 14 to 17. It needs c to be waiting and nothing else. It never looks at holder. So while one client holds the lock, Grant can still happen for another.",
+        "Press Check. `MutualExclusion` breaks, and the trace ends with two clients holding the lock.",
+        "Read `Grant(c)` on lines 14 to 17. It needs `c` to be waiting and nothing else. It never looks at `holder`. So while one client holds the lock, `Grant` can still happen for another.",
         "After your fix the check passes for three clients, because the config file says three. It tells you nothing about four.",
       ],
-      callout: { kind: "tip", text: "Follow the trace one step at a time and watch holder. It changes hands while c1 still has the status holding." },
+      callout: { kind: "tip", text: "Follow the trace one step at a time and watch `holder`. It changes hands while c1 still has the status holding." },
     },
   ],
   prediction: {
-    prompt: "c1 is holding the lock and c2 is waiting. Grant happens for c2. What does the state look like afterwards?",
+    prompt: "c1 is holding the lock and c2 is waiting. `Grant` happens for c2. What does the state look like afterwards?",
     options: [
-      { id: "a", label: "c1 goes back to idle and c2 holds the lock.", correct: false, explanation: "Grant changes one entry of status, the one for the client it is given. EXCEPT leaves the entry for c1 as it was, so c1 is still holding." },
-      { id: "b", label: "c1 and c2 are both holding.", correct: true, explanation: "Grant needs c2 to be waiting and looks at nothing else, so it goes ahead. It changes the entry for c2 and leaves c1 alone. Two clients are holding, and MutualExclusion breaks." },
+      { id: "a", label: "c1 goes back to idle and c2 holds the lock.", correct: false, explanation: "`Grant` changes one entry of `status`, the one for the client it is given. `EXCEPT` leaves the entry for c1 as it was, so c1 is still holding." },
+      { id: "b", label: "c1 and c2 are both holding.", correct: true, explanation: "`Grant` needs c2 to be waiting and looks at nothing else, so it goes ahead. It changes the entry for c2 and leaves c1 alone. Two clients are holding, and `MutualExclusion` breaks." },
     ],
   },
   starterSpec,
   fixedSpec,
   challenge: {
     goal: "Make it impossible for two clients to hold the lock at the same time. Every client must still be able to get it.",
-    hint: "Grant(c), on lines 14 to 17, has one condition. One of the two values in this spec already tells you whether the lock is taken.",
+    hint: "`Grant(c)`, on lines 14 to 17, has one condition. One of the two values in this spec already tells you whether the lock is taken.",
     solutionTla: specTla(fixedSpec),
     solutionCfg: CFG,
     verify: (res, _tla, cfg) => {

@@ -142,22 +142,21 @@ export const CHAPTER_03: LearnChapterDef = {
     {
       heading: "Two rules",
       paragraphs: [
-        "This spec has two rules, and the config file lists both under INVARIANT.",
-        "TotalConserved, on line 38, says checking + savings = 100. Money moves between the accounts. None of it should appear or vanish.",
-        "TypeOK, on lines 33 to 36, says what each value may be. \\in means is one of. 0..100 is the whole numbers from 0 to 100, and {0, 40} is a set holding exactly 0 and 40. So line 36 says inFlight is 0 or 40 and nothing else.",
+        "This spec has two rules, and the config file lists both under `INVARIANT`.",
+        "`TotalConserved`, on line 38, says `checking + savings = 100`. Money moves between the accounts. None of it should appear or vanish.",
+        "`TypeOK`, on lines 33 to 36, says what each value may be. `\\in` means is one of. `0..100` is the whole numbers from 0 to 100, and `{0, 40}` is a set holding exactly 0 and 40. So line 36 says `inFlight` is 0 or 40 and nothing else.",
       ],
       callout: {
         kind: "tip",
-        text: "Write a rule like TypeOK first in every spec. It takes a few lines, and it catches typing mistakes and sums that run out of range before they turn into a confusing trace.",
+        text: "Write a rule like `TypeOK` first in every spec. It takes a few lines, and it catches typing mistakes and sums that run out of range before they turn into a confusing trace.",
       },
     },
     {
       heading: "Every state counts, not only the last one",
       paragraphs: [
-        "Press Check. TotalConserved breaks after one step. DebitChecking takes 40 out of checking and parks it in inFlight. Now checking is 60 and savings is 0, and 60 is not 100.",
-        "CreditSavings would put the 40 into savings one step later. That does not help. The checker tests every rule in every state it reaches, and this state can be reached.",
+        "Press Check. `TotalConserved` breaks after one step. `DebitChecking` takes 40 out of checking and parks it in `inFlight`. Now `checking` is 60 and `savings` is 0, and 60 is not 100.",
+        "`CreditSavings` would put the 40 into savings one step later. That does not help. The checker tests every rule in every state it reaches, and this state can be reached.",
       ],
-      callout: { kind: "pitfall", text: "A rule has to hold in the middle of a job too, not only once the job is finished." },
     },
     {
       heading: "Nearest states first",
@@ -169,23 +168,23 @@ export const CHAPTER_03: LearnChapterDef = {
       heading: "One step where there were two",
       paragraphs: [
         "If taking the money out and putting it in are one step, there is no state in between for anything to see. A step like that is called atomic: it happens completely or not at all.",
-        "Leave TotalConserved alone. It says what the bank promises. The steps are what is wrong.",
+        "Leave `TotalConserved` alone. It says what the bank promises. The steps are what is wrong.",
         "In real code you get an atomic step from a database transaction or a lock. If your code cannot do both halves at once, a spec that does them in one step describes a program you did not write. Chapter 8 comes back to this.",
       ],
     },
   ],
   prediction: {
-    prompt: "Right after DebitChecking, checking is 60, savings is 0 and inFlight is 40. Does the rule TotalConserved (checking + savings = 100) hold in this state?",
+    prompt: "Right after `DebitChecking`, `checking` is 60, `savings` is 0 and `inFlight` is 40. Does the rule `TotalConserved` (`checking + savings = 100`) hold in this state?",
     options: [
-      { id: "a", label: "Yes. CreditSavings adds the 40 to savings on the next step.", correct: false, explanation: "The next step would bring the total back to 100, but the checker tests the rule in every state. In this one the two accounts add up to 60." },
+      { id: "a", label: "Yes. `CreditSavings` adds the 40 to savings on the next step.", correct: false, explanation: "The next step would bring the total back to 100, but the checker tests the rule in every state. In this one the two accounts add up to 60." },
       { id: "b", label: "No. 60 + 0 is 60, not 100.", correct: true, explanation: "The checker tests the rule in every state it reaches, including this one in the middle of the transfer. It stops here and shows you the trace." },
     ],
   },
   starterSpec,
   fixedSpec,
   challenge: {
-    goal: "Make it impossible for the 40 to be in neither account. Leave both rules, TypeOK and TotalConserved, as they are.",
-    hint: "Lines 11 to 22 move the money in two steps, DebitChecking and then CreditSavings, and a state sits between them. Next, on line 31, lists the steps by name.",
+    goal: "Make it impossible for the 40 to be in neither account. Leave both rules, `TypeOK` and `TotalConserved`, as they are.",
+    hint: "Lines 11 to 22 move the money in two steps, `DebitChecking` and then `CreditSavings`, and a state sits between them. `Next`, on line 31, lists the steps by name.",
     solutionTla: specTla(fixedSpec),
     solutionCfg: CFG,
     verify: (res, tla, cfg) => {

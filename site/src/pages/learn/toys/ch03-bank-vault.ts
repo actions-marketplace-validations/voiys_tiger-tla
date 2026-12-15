@@ -14,11 +14,12 @@ import { createSpringSet, r2, svg } from "../engine/motion.ts";
 import { intValue } from "../engine/toyKit.ts";
 import { createToyFrame } from "./frame.ts";
 
-const LABELS: Readonly<Record<string, string>> = {
-  DebitChecking: "Take $40 out of checking",
-  CreditSavings: "Put $40 into savings",
-  TransferToSavings: "Move $40 to savings",
-  TransferBack: "Move $40 back",
+/** Short enough for the bank's steps to share one row on a phone; the name says it in full. */
+const LABELS: Readonly<Record<string, readonly [label: string, name: string]>> = {
+  DebitChecking: ["Take out", "Take out $40 from checking"],
+  CreditSavings: ["Pay in", "Pay in $40 to savings"],
+  TransferToSavings: ["Move over", "Move over $40 to savings in one step"],
+  TransferBack: ["Move back", "Move back $40 to checking"],
 };
 const BAR = 20;
 const SAFE_Y = 36;
@@ -47,7 +48,7 @@ export const mountBankVaultToy = (host: HTMLElement, initial: ToyMountContext): 
   let renderedActions = "";
   let script: ReadonlyArray<string> = [];
   const frame = createToyFrame(host, ctx, {
-    viewBox: "0 0 380 260",
+    viewBox: "19 12 342 235",
     stageLabel: "Two safes, checking and savings, joined by a tube that carries money between them, and an auditor's tape that adds up both safes.",
     readoutVars: ["checking", "savings", "inFlight"],
     initialValues: BANK_INITIAL,
@@ -105,7 +106,10 @@ export const mountBankVaultToy = (host: HTMLElement, initial: ToyMountContext): 
     if (key !== renderedActions) {
       renderedActions = key;
       frame.removeActions();
-      for (const action of actions) frame.action(action, LABELS[action] ?? action, steps);
+      for (const action of actions) {
+        const [label, name] = LABELS[action] ?? [action, action];
+        frame.action(action, label, steps, name);
+      }
       script = moveScript(actions);
       frame.primary("Move $40 to savings", script);
     }

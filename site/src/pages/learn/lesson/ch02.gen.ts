@@ -4,5 +4,6 @@ export const WORKED = {
   "saleTrace": "State 1: <Initial predicate>\n/\\ alice = \"browsing\"\n/\\ bob = \"browsing\"\n/\\ tickets = 1\n\nState 2: <AliceChecks line 9, col 3 to line 12, col 31 of module LastTicket>\n/\\ alice = \"buying\"\n/\\ bob = \"browsing\"\n/\\ tickets = 1\n\nState 3: <BobChecks line 21, col 3 to line 24, col 33 of module LastTicket>\n/\\ alice = \"buying\"\n/\\ bob = \"buying\"\n/\\ tickets = 1\n\nState 4: <AliceBuys line 15, col 3 to line 18, col 18 of module LastTicket>\n/\\ alice = \"done\"\n/\\ bob = \"buying\"\n/\\ tickets = 0\n\nState 5: <BobBuys line 27, col 3 to line 30, col 20 of module LastTicket>\n/\\ alice = \"done\"\n/\\ bob = \"done\"\n/\\ tickets = -1\n",
   "saleViolated": "NeverOversold",
   "fixedStatus": "ok",
-  "fixedDistinct": 8
+  "fixedDistinct": 8,
+  "longMessage": "The second argument of > should be a integer, but instead it is:\n\"a\"\n(evaluating the expression at line 16, col 6 to line 16, col 18 of module LastTicket)"
 } as const;

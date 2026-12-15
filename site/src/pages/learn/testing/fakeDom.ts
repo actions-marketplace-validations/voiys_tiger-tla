@@ -42,6 +42,14 @@ class FakeTarget {
     const set = this.listeners.get(type);
     if (set?.delete(listener) === true) listenerBalance -= 1;
   }
+  /** Fires `event` here and, for an element and a bubbling event, on every ancestor. */
+  dispatchEvent(event: { readonly type: string; readonly bubbles?: boolean }): boolean {
+    const wrapped: FakeEvent = { type: event.type, target: this instanceof FakeElement ? this : null, defaultPrevented: false, preventDefault: () => (wrapped.defaultPrevented = true) };
+    for (let node: FakeTarget | null = this; node !== null; node = node instanceof FakeElement && event.bubbles === true ? node.parentNode : null) {
+      for (const listener of [...(node.listeners.get(event.type) ?? [])]) listener(wrapped);
+    }
+    return !wrapped.defaultPrevented;
+  }
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -83,8 +91,12 @@ export class FakeElement extends FakeTarget {
   readonly offsetTop = 0;
   readonly offsetHeight = 0;
 
+  /** The tag as created (SVG tag names keep their case). */
+  readonly localName: string;
+
   constructor(tag: string, ns: string) {
     super();
+    this.localName = tag;
     this.tagName = tag.toUpperCase();
     this.namespaceURI = ns;
     const styles: Record<string, string> = {};
@@ -95,7 +107,10 @@ export class FakeElement extends FakeTarget {
         this.attributes.set(camelToData(key), String(value));
         return true;
       },
-      deleteProperty: (_t, key: string) => this.attributes.delete(camelToData(key)),
+      deleteProperty: (_t, key: string) => {
+        this.attributes.delete(camelToData(key));
+        return true;
+      },
     });
   }
 
@@ -172,8 +187,12 @@ export class FakeElement extends FakeTarget {
   set textContent(value: string) {
     this.replaceChildren(value);
   }
-  set innerHTML(_value: string) {
-    throw new Error("[fakeDom] innerHTML is not supported (render through the DOM helpers)");
+  /** Parses the kit's own well-formed markup (what `toHtml` writes); throws on anything else. */
+  set innerHTML(value: string) {
+    this.replaceChildren(...parseHtml(value, this.namespaceURI));
+  }
+  get innerHTML(): string {
+    return this.childNodes.map(outerHtml).join("");
   }
 
   private adopt(node: FakeElement | FakeText | string): FakeElement | FakeText {
@@ -253,6 +272,74 @@ export class FakeText {
   constructor(readonly textContent: string) {}
 }
 
+const escapeText = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escapeAttr = (value: string): string => escapeText(value).replace(/"/g, "&quot;");
+const kebab = (name: string): string => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+/**
+ * The element as HTML, the way a browser's `outerHTML` would write it (attributes in the order they
+ * were set; `style` from the style object's properties after any `style` attribute). Used to render
+ * a toy's first frame for the Worker.
+ */
+export const outerHtml = (node: FakeElement | FakeText): string => {
+  if (node instanceof FakeText) return escapeText(node.textContent);
+  const styleProps = Object.entries(node.style)
+    .filter(([name, value]) => name !== "setProperty" && typeof value === "string" && value !== "")
+    .map(([name, value]) => `${kebab(name)}:${value}`);
+  const attrs: Array<string> = [];
+  for (const [name, value] of node.attributes) {
+    if (name === "style") continue;
+    attrs.push(` ${name}="${escapeAttr(value)}"`);
+  }
+  const style = [node.attributes.get("style"), ...styleProps].filter((part): part is string => part !== undefined && part !== "").join(";");
+  if (style !== "") attrs.push(` style="${escapeAttr(style)}"`);
+  if (VOID.has(node.localName)) return `<${node.localName}${attrs.join("")}>`;
+  return `<${node.localName}${attrs.join("")}>${node.childNodes.map(outerHtml).join("")}</${node.localName}>`;
+};
+
+const VOID = new Set(["input", "br", "hr", "wbr", "img", "meta", "link"]);
+const decode = (value: string): string =>
+  value.replace(/&(amp|lt|gt|quot|#39);/g, (_m, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[name] ?? "");
+
+/**
+ * A strict parser for well-formed markup: start tags with quoted or bare boolean attributes, end
+ * tags that close the open element, text with the five escapes. `<svg>` and everything in it get the
+ * SVG namespace, like the HTML parser does.
+ */
+const parseHtml = (source: string, ns: string): Array<FakeElement | FakeText> => {
+  const root = new FakeElement("#root", ns);
+  const stack: Array<FakeElement> = [root];
+  const token = /<\/([a-zA-Z][\w-]*)\s*>|<([a-zA-Z][\w-]*)((?:\s+[\w:-]+(?:="[^"]*")?)*)\s*\/?>|([^<]+)/gy;
+  let match: RegExpExecArray | null;
+  let at = 0;
+  while (at < source.length) {
+    token.lastIndex = at;
+    match = token.exec(source);
+    if (match === null) throw new Error(`[fakeDom] cannot parse markup at ${at}: ${source.slice(at, at + 40)}`);
+    at = token.lastIndex;
+    const parent = stack[stack.length - 1] as FakeElement;
+    const [, close, open, attrs, text] = match;
+    if (text !== undefined) {
+      parent.append(new FakeText(decode(text)));
+    } else if (close !== undefined) {
+      if (parent.localName !== close || stack.length === 1) throw new Error(`[fakeDom] </${close}> closes <${parent.localName}>`);
+      stack.pop();
+    } else if (open !== undefined) {
+      const childNs = open === "svg" || parent.namespaceURI === SVG_NS ? SVG_NS : "http://www.w3.org/1999/xhtml";
+      const node = new FakeElement(open, childNs);
+      for (const attr of (attrs ?? "").matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) node.setAttribute(attr[1] ?? "", decode(attr[2] ?? ""));
+      if (open === "textarea") node.value = "";
+      parent.append(node);
+      if (!VOID.has(open)) stack.push(node);
+    }
+  }
+  if (stack.length !== 1) throw new Error(`[fakeDom] unclosed <${(stack[stack.length - 1] as FakeElement).localName}>`);
+  for (const node of root.querySelectorAll("textarea")) node.value = node.textContent;
+  const children = [...root.childNodes];
+  root.replaceChildren();
+  return children;
+};
+
 class FakeDocument extends FakeTarget {
   activeElement: FakeElement | null = null;
   readonly body = new FakeElement("body", "");
@@ -261,6 +348,10 @@ class FakeDocument extends FakeTarget {
   }
   createElementNS(ns: string, tag: string): FakeElement {
     return new FakeElement(tag, ns === SVG_NS ? SVG_NS : ns);
+  }
+  /** Searches what is attached to `body`. */
+  getElementById(id: string): FakeElement | null {
+    return this.body.querySelectorAll(`#${id}`)[0] ?? null;
   }
 }
 

@@ -144,17 +144,17 @@ export const CHAPTER_06: LearnChapterDef = {
       paragraphs: [
         "Every rule so far looked at one state at a time and asked whether it is allowed. The deadlock test looked at one state too and asked whether anything can happen from it.",
         "The trouble Alice is in shows up in neither. No state is wrong. Something can always happen, because Bob can always move. Alice never gets a turn.",
-        "NoStarvation, on lines 30 and 31, is a rule about a whole run from the start onwards. For every worker w it says status[w] = \"waiting\" ~> status[w] = \"running\". Read ~> as \"leads to\": whenever the left side is true, the right side is true at some later point. A rule that says something eventually happens is called a liveness rule.",
+        "`NoStarvation`, on lines 30 and 31, is a rule about a whole run from the start onwards. For every worker `w` it says `status[w] = \"waiting\" ~> status[w] = \"running\"`. Read `~>` as \"leads to\": whenever the left side is true, the right side is true at some later point. A rule that says something eventually happens is called a liveness rule.",
       ],
       callout: {
         kind: "note",
-        text: "The config file tests this rule with PROPERTY NoStarvation. Rules about one state go under INVARIANT. Rules about a whole run go under PROPERTY.",
+        text: "The config file tests this rule with `PROPERTY NoStarvation`. Rules about one state go under `INVARIANT`. Rules about a whole run go under `PROPERTY`.",
       },
     },
     {
       heading: "The loop the checker shows you",
       paragraphs: [
-        "Press Check. NoStarvation is violated, and the trace ends in a new way: it goes back to an earlier state.",
+        "Press Check. `NoStarvation` is violated, and the trace ends in a new way: it goes back to an earlier state.",
         "Alice asks for the lock. Bob asks, enters and leaves. Then Bob asks again, and that is a state the trace has been in before. From there the same three steps can repeat forever, and Alice is waiting the whole time.",
         "A loop is how the checker shows \"never\". It cannot run forever. But there are only 8 states here, so a run that never ends has to come round to a state it has been in before.",
       ],
@@ -162,21 +162,21 @@ export const CHAPTER_06: LearnChapterDef = {
     {
       heading: "What line 28 promises",
       paragraphs: [
-        "Line 28 describes a whole run in three parts. Init: the run starts there. [][Next]_vars: every step is a Next step, or a step in which status and lock stay exactly as they are (vars, on line 4, is a short name for the pair). WF_vars(Next): the run may not stand still forever while a Next step is possible.",
-        "That third part is called fairness. Without it the checker would tell you that everyone could stand still forever, which is true and no help. WF_vars(Next) rules that run out.",
-        "But any Next step satisfies it, and the steps Bob takes are Next steps. The spec still allows a run in which only Bob moves.",
+        "Line 28 describes a whole run in three parts. `Init`: the run starts there. `[][Next]_vars`: every step is a `Next` step, or a step in which `status` and `lock` stay exactly as they are (`vars`, on line 4, is a short name for the pair). `WF_vars(Next)`: the run may not stand still forever while a `Next` step is possible.",
+        "That third part is called fairness. Without it the checker would tell you that everyone could stand still forever, which is true and no help. `WF_vars(Next)` rules that run out.",
+        "But any `Next` step satisfies it, and the steps Bob takes are `Next` steps. The spec still allows a run in which only Bob moves.",
       ],
     },
     {
       heading: "Weak and strong",
       paragraphs: [
-        "Fairness comes in two strengths. WF_vars(A) is the weak kind: if step A stays possible without a break, it eventually happens. SF_vars(A) is the strong kind: if step A is possible again and again, even with gaps in between, it eventually happens.",
-        "Look at the Enter step for Alice in the loop. It is possible each time Bob leaves, and impossible again as soon as Bob enters. It never stays possible without a break, so the weak kind says nothing about it. It is possible again and again, so the strong kind does.",
-        "Leave is different. Once a worker is running, Leave stays possible until it happens. The weak kind is enough to say that a running worker eventually gives the lock back.",
+        "Fairness comes in two strengths. `WF_vars(A)` is the weak kind: if step `A` stays possible without a break, it eventually happens. `SF_vars(A)` is the strong kind: if step `A` is possible again and again, even with gaps in between, it eventually happens.",
+        "Look at the `Enter` step for Alice in the loop. It is possible each time Bob leaves, and impossible again as soon as Bob enters. It never stays possible without a break, so the weak kind says nothing about it. It is possible again and again, so the strong kind does.",
+        "`Leave` is different. Once a worker is running, `Leave` stays possible until it happens. The weak kind is enough to say that a running worker eventually gives the lock back.",
       ],
       callout: {
         kind: "pitfall",
-        text: "WF_vars(Enter(w)) is not enough. Each time Bob takes the lock, Enter stops being possible for Alice, so it never stays possible without a break.",
+        text: "`WF_vars(Enter(w))` is not enough. Each time Bob takes the lock, `Enter` stops being possible for Alice, so it never stays possible without a break.",
       },
     },
     {
@@ -184,27 +184,27 @@ export const CHAPTER_06: LearnChapterDef = {
       paragraphs: [
         "This fix is not like the others. You do not change a step. You tell the checker which runs to leave out: the ones in which a worker could enter again and again and never does.",
         "That is a promise about whatever hands out the lock in the real program. If the real thing keeps a queue, the promise holds. If it gives the lock to whoever happens to grab it first, Alice can still wait forever in real life.",
-        "Leave NoStarvation as it is. A rule that is always true makes the error go away and tells you nothing.",
+        "Leave `NoStarvation` as it is. A rule that is always true makes the error go away and tells you nothing.",
       ],
     },
   ],
   prediction: {
     prompt:
-      "Alice is waiting. Bob asks for the lock, enters, leaves and starts again, forever. Line 28 says WF_vars(Next): the run may not stand still while a step is possible. Does the loop Bob is in break that promise?",
+      "Alice is waiting. Bob asks for the lock, enters, leaves and starts again, forever. Line 28 says `WF_vars(Next)`: the run may not stand still while a step is possible. Does the loop Bob is in break that promise?",
     options: [
       {
         id: "a",
-        label: "No. Steps keep happening, and WF_vars(Next) does not say whose they have to be.",
+        label: "No. Steps keep happening, and `WF_vars(Next)` does not say whose they have to be.",
         correct: true,
         explanation:
-          "WF_vars(Next) is satisfied by any step of Next, and Bob keeps taking them. It says nothing about which worker moves, so this run is allowed and Alice waits forever.",
+          "`WF_vars(Next)` is satisfied by any step of `Next`, and Bob keeps taking them. It says nothing about which worker moves, so this run is allowed and Alice waits forever.",
       },
       {
         id: "b",
-        label: "Yes. The Enter step for Alice is possible and never happens.",
+        label: "Yes. The `Enter` step for Alice is possible and never happens.",
         correct: false,
         explanation:
-          "That is the promise you want, but it is not what WF_vars(Next) says. It asks for some step of Next to happen, and the steps Bob takes count.",
+          "That is the promise you want, but it is not what `WF_vars(Next)` says. It asks for some step of `Next` to happen, and the steps Bob takes count.",
       },
       {
         id: "c",
@@ -218,8 +218,8 @@ export const CHAPTER_06: LearnChapterDef = {
   starterSpec: FAIR_STARTER_SPEC,
   fixedSpec: FAIR_FIXED_SPEC,
   challenge: {
-    goal: "Make it impossible for a worker to wait forever while the lock keeps coming free. Leave the steps and the rule NoStarvation as they are.",
-    hint: "Line 28 ends in WF_vars(Next), which any step satisfies. Say something about Enter(w) and about Leave(w) instead, for every worker: \\A w \\in Workers : starts a statement about each of them. Enter is possible on and off. Leave stays possible until it happens.",
+    goal: "Make it impossible for a worker to wait forever while the lock keeps coming free. Leave the steps and the rule `NoStarvation` as they are.",
+    hint: "Line 28 ends in `WF_vars(Next)`, which any step satisfies. Say something about `Enter(w)` and about `Leave(w)` instead, for every worker: `\\A w \\in Workers :` starts a statement about each of them. `Enter` is possible on and off. `Leave` stays possible until it happens.",
     solutionTla: specSource(FAIR_FIXED_SPEC),
     solutionCfg: CFG,
     verify: (res, tla, cfg) => {

@@ -7,6 +7,7 @@
  */
 
 .toy {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--s3);
@@ -14,6 +15,8 @@
 }
 
 /* --- stage ------------------------------------------------------------------------------------ */
+/* Each toy's viewBox is cut to its first frame's drawing, so the drawing starts at the heading's left
+   edge (xMin). A later state that reaches further (chapter 5's waiting arrows) paints past it. */
 .toy-stage { min-width: 0; }
 .toy-stage > svg {
   display: block;
@@ -43,16 +46,22 @@
 .toy-sentence { min-width: 0; }
 
 /* --- controls -------------------------------------------------------------------------------- */
-.toy-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--s3) var(--s4);
+/* The lead row (above the drawing): the one solid button, then Check and Reset as line buttons.
+   Under the drawing, one row per actor, its name as the row label. */
+.toy-lead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.toy-primary:empty { display: none; }
+.toy-actors { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); min-width: 0; }
+.toy-actors[data-count="0"] { display: none; }
+.toy-actor-tabs { display: none; }
+.toy-actor {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  min-width: 0;
 }
-.toy-lead:empty, .toy-aux:empty, .toy-groups:empty { display: none; }
-.toy-groups { display: flex; flex-wrap: wrap; gap: var(--s3) var(--s4); min-width: 0; }
-.toy-group { display: grid; gap: var(--s2); min-width: 0; }
-.toy-group-label {
+.toy-actor-name {
+  margin: 0;
   font-family: var(--mono);
   font-size: 12px;
   line-height: 16px;
@@ -61,7 +70,16 @@
   text-transform: uppercase;
   color: var(--muted);
 }
-.toy-buttons, .toy-aux { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.toy-buttons { display: flex; flex-wrap: wrap; gap: var(--s2); min-width: 0; }
+.toy-more[hidden] { display: none; }
+/* Too narrow for a label and a row of buttons: the kit's tabs choose the actor, and its buttons
+   share one row under them (a single set of steps keeps its label above its row). */
+@container (max-width: 559px) {
+  .toy-actor { grid-template-columns: minmax(0, 1fr); }
+  .toy-actors:not([data-count="1"]) > .toy-actor-tabs { display: flex; }
+  .toy-actors:not([data-count="1"]) > .toy-actor > .toy-actor-name { display: none; }
+  .toy-actors:not([data-count="1"]) > .toy-actor:not([data-selected="true"]) { display: none; }
+}
 /* Studio markers on a line button: the action hovered in the spec or graph, and the step that led here. */
 .toy .ui-btn--line[data-hot="true"] { background: var(--panel-2); }
 .toy .ui-btn--line[data-active="true"] { box-shadow: inset 0 -2px 0 var(--ink); }
@@ -78,7 +96,7 @@
   line-height: 20px;
   color: var(--muted);
 }
-.toy-value { font-size: inherit; color: inherit; overflow-wrap: anywhere; }
+.toy-value { font-size: inherit; color: inherit; white-space: normal; overflow-wrap: anywhere; }
 
 /* --- the drawing vocabulary (SVG) ------------------------------------------------------------ */
 .toy svg * { vector-effect: non-scaling-stroke; }

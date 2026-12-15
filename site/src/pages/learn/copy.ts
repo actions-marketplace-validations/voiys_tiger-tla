@@ -24,8 +24,6 @@ export const LEARN_CHAPTER_COPY = {
   crumbChapter: (index: number): string => `Chapter ${index}`,
   /** NEW */
   specHeading: "The spec",
-  /** NEW: the no-JS spec cell's disclosure. */
-  specInTla: "The same spec in TLA+",
   /** NEW. "State", the word chapter 1 teaches ("A snapshot of every value at one moment is called a state"). */
   graphHeading: "Every state the checker found",
   /** NEW: the graph cell without JavaScript. */
@@ -34,8 +32,6 @@ export const LEARN_CHAPTER_COPY = {
   exampleStatic: "This example runs in your browser with JavaScript on.",
   /** Old site string, kept. */
   predictHeading: "Predict first",
-  /** NEW */
-  predictPick: "Pick an answer.",
   /** NEW */
   predictRight: "Right.",
   /** NEW */
@@ -61,3 +57,13 @@ export const LEARN_CHAPTER_COPY = {
   allChapters: "All chapters",
   callout: { tip: "Tip.", pitfall: "Pitfall.", note: "Note." },
 } as const;
+
+/**
+ * NEW: the example's Check button (beside Reset), named after what the chapter's checker looks
+ * for: a rule the config tests (`INVARIANT`, `PROPERTY`), else a state with no step left (chapter 5's
+ * deadlock), else nothing to break (chapter 1: the check finds every state, the graph cell's words).
+ */
+export const checkLabel = (chapter: { readonly starterSpec: { readonly cfg: string; readonly checkOptions: { readonly deadlock: boolean } }; readonly slug: string }): string => {
+  if (/^\s*(INVARIANTS?|PROPERTY|PROPERTIES)\b/m.test(chapter.starterSpec.cfg)) return "Check the rule";
+  return chapter.slug === "05-deadlock" && chapter.starterSpec.checkOptions.deadlock ? "Check for deadlock" : "Find every state";
+};

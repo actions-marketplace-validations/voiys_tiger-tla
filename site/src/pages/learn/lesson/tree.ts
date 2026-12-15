@@ -19,7 +19,7 @@ import { highlight } from "../../../ui/highlight.ts";
 import { el, type Child, type UiElement } from "../../../ui/tree.ts";
 import { WORKED } from "./ch02.gen.ts";
 import { initialState } from "./engine.ts";
-import { panelView, type LinesView, type PanelView, type Tag } from "./panel.ts";
+import { isTall, panelView, type LinesView, type PanelView, type Tag } from "./panel.ts";
 import { counterexampleOf, type Run } from "./runs.ts";
 import { LESSON_COPY, type LessonScript, type ShownLine } from "./script.ts";
 
@@ -98,10 +98,11 @@ const slot = (tagName: "p" | "div", name: string, content: ReadonlyArray<Child>,
  */
 const actionsTree = (script: LessonScript, primary: string, live: boolean): UiElement => {
   const ids = idsOf(script.slug);
+  // One solid button; every other action is the kit's quiet text button (DESIGN: one solid button per screen).
   const button = (name: string, label: string, solid: boolean, extra: Record<string, string> = {}): UiElement =>
     live
-      ? el("button", { class: `ui-btn ${solid ? "ui-btn--solid ls-primary" : "ui-btn--line"}`, type: "button", "data-ls": name, disabled: true, ...(solid ? {} : { hidden: true }), ...extra }, [label])
-      : el("span", { class: `ui-btn ${solid ? "ui-btn--solid" : "ui-btn--line"}` }, [label]);
+      ? el("button", { class: `ui-btn ${solid ? "ui-btn--solid ls-primary" : "ui-btn--text"}`, type: "button", "data-ls": name, ...(solid ? {} : { hidden: true }), ...extra }, [label])
+      : el("span", { class: `ui-btn ${solid ? "ui-btn--solid" : "ui-btn--text"}` }, [label]);
   return el("div", { class: "ls-actions" }, [
     el("div", { class: "ls-act-main" }, [
       button("primary", primary, true, live ? { "aria-describedby": ids.why } : {}),
@@ -111,6 +112,7 @@ const actionsTree = (script: LessonScript, primary: string, live: boolean): UiEl
       button("pick", script.pick, false, live ? { "aria-expanded": "false", "aria-controls": ids.picks } : {}),
       button("fix", script.fix, false),
       live ? button("swap", script.final.swap, false) : null,
+      live ? button("write", LESSON_COPY.write, false) : null,
     ]),
   ]);
 };
@@ -136,6 +138,9 @@ const bodyTree = (script: LessonScript, content: BodyContent, live: boolean, vie
           id: ids.blank,
           type: "text",
           autocomplete: "off",
+          autocapitalize: "off",
+          autocorrect: "off",
+          enterkeyhint: "go",
           spellcheck: "false",
           "aria-describedby": `${ids.task} ${ids.why}`,
           value: lines?.blank?.value ?? "",
@@ -146,12 +151,11 @@ const bodyTree = (script: LessonScript, content: BodyContent, live: boolean, vie
       : el("span", { class: "ui-code-line ls-blank-row" }, [el("span", {}, [blankSlot.prefix]), el("span", { class: "ui-input ui-input--mono ls-blank" }, [" "])]);
   return el("div", { class: `ls-layer ${live ? "ls-live" : "ls-sizer"}`, ...(live ? { "data-ls": "live" } : { "aria-hidden": "true" }) }, [
     slot("p", "say", sayTree(content.say), {}, live),
-    // The checker's own message, verbatim; at most two lines tall, the rest scrolls (behaviors.ts keeps the
-    // region's tab stop only while it overflows).
-    slot("div", "detail", content.detail === null ? [] : [el("samp", {}, [content.detail])], live ? { class: "ls-detail ui-small", role: "region", "aria-label": LESSON_COPY.message, tabindex: "0", "data-scroll-region": "" } : { class: "ls-detail ui-small" }, live),
+    // The checker's own message, verbatim and whole (wrapped at the cell's width; it keeps its own line breaks).
+    slot("p", "detail", content.detail === null ? [] : [el("samp", {}, [content.detail])], { class: "ls-detail ui-small" }, live),
     slot("p", "ask", content.ask === null ? [] : [content.ask], {}, live),
     el("div", { class: "ui-code ls-lines", ...(live ? { "data-ls": "lines" } : {}), ...(lines === null ? { hidden: true } : {}) }, [
-      el("div", { class: "ui-code-pre ls-code" }, [
+      el("pre", { class: "ui-code-pre ls-code" }, [
         el("code", { class: "ui-code-body" }, [
           el("span", { class: "ls-lines-part", ...(live ? { "data-ls": "before" } : {}) }, lines === null ? [] : linesTree(lines.before)),
           blank,
@@ -170,7 +174,7 @@ const bodyTree = (script: LessonScript, content: BodyContent, live: boolean, vie
           "div",
           { class: "ls-picks ui-actions", id: ids.picks, role: "group", "aria-label": script.pick, "data-ls": "picks", hidden: true },
           script.candidates.map((candidate, index) =>
-            el("button", { class: "ui-btn ui-btn--line", type: "button", "data-ls": "choose", "data-index": String(index), disabled: true }, [el("code", {}, [candidate.text])]),
+            el("button", { class: "ui-btn ui-btn--text", type: "button", "data-ls": "choose", "data-index": String(index) }, [el("code", {}, [candidate.text])]),
           ),
         )
       : null,
@@ -213,12 +217,12 @@ const sizers = (script: LessonScript, sale: Run): ReadonlyArray<BodyContent> => 
     ...script.candidates.flatMap((candidate) => (candidate.breaks === undefined ? [] : [candidate.breaks(sale)])),
     "Both buyers can still end up with a ticket, and there is only one.",
   ];
-  const finalSay = `${longest(["Alice", "Bob"])} buys first. ${longest(["Alice", "Bob"])} can't buy at -1.`;
+  const finalSay = `${longest(["Alice", "Bob"])} buys first. ${longest(["Alice", "Bob"])} can't buy at \u22121.`;
   const empty: BodyContent = { say: null, ask: null, lines: null, task: null, note: null, claims: [], limits: null, detail: null };
   const tagsRun = [{ text: LESSON_COPY.claim.example, tone: "default" as const }];
   return [
     // A change of a run: position, "Broken", the longest caption, one line.
-    { ...empty, say: { tags: [{ text: LESSON_COPY.position(sale.steps.length - 1, sale.steps.length - 1), tone: "default" }, { text: LESSON_COPY.broken, tone: "violated" }], text: longest([...captions, ...steps]) }, lines: { before: [{ text: longest(script.canonical.map((entry) => entry.line)), mark: "mine" }], blank: null, after: [] } },
+    { ...empty, say: { tags: [{ text: LESSON_COPY.broken, tone: "violated" }], text: longest([...captions, ...steps]) }, lines: { before: [{ text: longest(script.canonical.map((entry) => entry.line)), mark: "mine" }], blank: null, after: [] } },
     // The first run's result and the task with Bob's lines.
     { ...empty, say: { tags: [{ text: LESSON_COPY.claim.run, tone: "default" }], text: saleBeat.after.say({ run: sale, results: [] }) }, ask: saleBeat.after.ask ?? null, lines: saleBeat.after.lines === undefined ? null : { before: saleBeat.after.lines.before, blank: null, after: saleBeat.after.lines.after }, task: saleBeat.after.task ?? null, note: saleBeat.after.note ?? null },
     // The blank, with the longest outcome.
@@ -234,7 +238,8 @@ const sizers = (script: LessonScript, sale: Run): ReadonlyArray<BodyContent> => 
       say: { tags: [], text: script.outcomeSay({ kind: "unreadable", message: "" }, "") },
       lines: { before: writeBeat.after.lines?.before ?? [], blank: { prefix: "", value: "", editable: true }, after: writeBeat.after.lines?.after ?? [] },
       task: writeBeat.after.task ?? null,
-      detail: "Could not parse the TLA+ module: ExpectedExpression at line 17, column 3. (two lines)",
+      // The longest message this lesson's blank gets from the real checker (ch02.gen.ts), shown whole.
+      detail: WORKED.longMessage,
     },
     // The pass.
     {
@@ -248,7 +253,7 @@ const sizers = (script: LessonScript, sale: Run): ReadonlyArray<BodyContent> => 
       limits: script.final.limits({ ...sale, steps: sale.steps.slice(0, -1) }),
     },
     // The checker could not run.
-    { ...empty, say: { tags: [], text: LESSON_COPY.failed }, detail: "tiger-tla worker error: failed to load /worker.js (two lines)" },
+    { ...empty, say: { tags: [], text: LESSON_COPY.failed }, detail: WORKED.longMessage },
   ];
 };
 
@@ -287,26 +292,64 @@ const workedTree = (script: LessonScript): UiElement => {
   ]);
 };
 
+/** The figures' chevrons (src/figures/runtime/chrome.ts ICONS, not exported): 16px, 1px, currentColor. */
+const CHEVRON: Readonly<Record<"back" | "forward", string>> = { back: "M10 3.5 5.5 8l4.5 4.5", forward: "M6 3.5l4.5 4.5L6 12.5" };
+const chevron = (which: "back" | "forward"): UiElement =>
+  el("svg", { class: "ui-icon", viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1", "stroke-linecap": "square", "stroke-linejoin": "miter", "aria-hidden": "true", focusable: "false" }, [
+    el("path", { d: CHEVRON[which], "vector-effect": "non-scaling-stroke" }),
+  ]);
+
+/**
+ * Under the drawing: [previous] counter [next] and the values line. The buttons step through the run on the
+ * drawing (touch and keyboard); they keep their box before a run exists (`data-off`), so nothing moves.
+ */
+export const stepButton = (which: "back" | "forward", on: boolean, enabled: boolean): UiElement =>
+  el(
+    "button",
+    {
+      class: "ui-btn ui-btn--line ls-step ls-js",
+      type: "button",
+      "data-ls": which,
+      "aria-label": which === "back" ? LESSON_COPY.back : LESSON_COPY.forward,
+      "aria-disabled": enabled ? "false" : "true",
+      ...(on ? {} : { "data-off": "" }),
+    },
+    [chevron(which)],
+  );
+
+const stepsTree = (script: LessonScript, view: PanelView): UiElement =>
+  el("div", { class: "ls-steps", inert: true }, [
+    stepButton("back", view.steps.on, view.steps.back),
+    el("span", { class: "ls-counter ui-label ls-js", "data-ls": "counter" }, [view.steps.counter]),
+    stepButton("forward", view.steps.on, view.steps.forward),
+    // The values line over an invisible copy of the widest one, so the row is one height on every beat.
+    el("div", { class: "ls-values-cell" }, [
+      el("p", { class: "ls-values ui-small", "data-ls": "values" }, valuesTree(view.values)),
+      el("p", { class: "ls-values ls-values-size ui-small ls-js", "aria-hidden": "true" }, valuesTree(script.values(script.widestValues))),
+    ]),
+  ]);
+
 /** The whole lesson, as it looks before the first tap. */
 export const lessonTree = (script: LessonScript): UiElement => {
   const ids = idsOf(script.slug);
   const start = startRun();
   const view = panelView(script, initialState(script, start));
   const sale = counterexampleOf({ status: "invariant", exit_code: 12, trace_text: WORKED.saleTrace, violated_name: WORKED.saleViolated, elapsed_ms: 0 });
-  const panel = el("div", { class: "ls-panel", "data-layer": view.layer }, [
+  const panel = el("div", { class: "ls-panel", "data-layer": view.layer, "data-beat": view.beat, ...(isTall(view) ? { "data-tall": "" } : {}) }, [
     el("h2", { class: "ui-h3 ls-title", id: ids.title }, [view.title]),
-    // The values line sits on the drawing's bottom edge, like a plate's corner label (and alone without it).
+    // The drawing, then the row under it: the counter between two step buttons, and the values line.
     el("div", { class: "ls-stage" }, [
       el("div", { class: "ls-figure ls-js", "data-ls": "figure", "data-figure": "reserved" }, [
         el("p", { class: "ls-figure-note ui-small", "data-ls": "figure-note", hidden: true }, [LESSON_COPY.noDrawing]),
       ]),
-      el("p", { class: "ls-values", "data-ls": "values" }, valuesTree(view.values)),
+      stepsTree(script, view),
     ]),
     // One grid cell: the live layer (words, then its buttons, then Full spec) over invisible sizers.
-    el("div", { class: "ls-body ls-js" }, [bodyTree(script, contentOf(view), true, view), ...sizers(script, sale).map((content) => bodyTree(script, content, false))]),
+    // Inert until the lesson mounts: the served page is the first frame, every control in its place.
+    el("div", { class: "ls-body ls-js", inert: true }, [bodyTree(script, contentOf(view), true, view), ...sizers(script, sale).map((content) => bodyTree(script, content, false))]),
     // Without JavaScript: the start's rule line and the spec (the live layer shows them with JavaScript).
     el("div", { class: "ls-nojs" }, [
-      el("div", { class: "ui-code ls-lines" }, [el("div", { class: "ui-code-pre ls-code" }, [el("code", { class: "ui-code-body" }, linesTree(view.lines?.before ?? []))])]),
+      el("div", { class: "ui-code ls-lines" }, [el("pre", { class: "ui-code-pre ls-code" }, [el("code", { class: "ui-code-body" }, linesTree(view.lines?.before ?? []))])]),
       view.task === null ? null : el("p", {}, [view.task]),
       details({ summary: LESSON_COPY.full, class: "ls-full" }, [el("div", { class: "ui-flow" }, fullBodyTree(view.full, script.spec.file))]),
     ]),

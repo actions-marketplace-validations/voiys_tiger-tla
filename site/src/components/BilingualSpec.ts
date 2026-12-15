@@ -45,6 +45,11 @@ export interface BilingualSpecOptions {
   readonly staleNotice?: string | null;
   /** Hide the built-in language tabs (when a host renders its own toggle). */
   readonly hideToggle?: boolean;
+  /**
+   * Prefix for the element ids. Pass the one the page's served markup used (the Learn chapters do),
+   * so the widget mounts over identical markup and nothing moves. Default: a fresh prefix.
+   */
+  readonly idBase?: string;
   readonly onModeChange?: (mode: SpecMode) => void;
   /** Pointer or focus enters / leaves a row that belongs to a step (`null` on leave). */
   readonly onHoverAction?: (actionTag: string | null) => void;
@@ -96,7 +101,7 @@ export const mountBilingualSpec = (host: HTMLElement, options: BilingualSpecOpti
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
   let lastFlash: BilingualSpecOptions["flashAction"] = null;
   instanceCounter += 1;
-  const idBase = `bspec-live-${instanceCounter}`;
+  const idBase = options.idBase ?? `bspec-live-${instanceCounter}`;
 
   // The frame (bar, tabs, panel) is rendered once; the rows are re-rendered when the spec changes.
   // toHtml escapes every text run and attribute, so innerHTML only ever receives escaped markup.
@@ -225,16 +230,10 @@ export const mountBilingualSpec = (host: HTMLElement, options: BilingualSpecOpti
     selectAction(action);
   };
 
+  // The language tabs are the kit's (ui-tablist): its delegated keys (src/ui/behaviors.ts) move
+  // focus and click the next tab, and the click above switches the mode. Only the step rows here.
   const onKeyDown = (event: KeyboardEvent): void => {
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest(".bspec-tab") !== null && target !== null) {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") return;
-      event.preventDefault();
-      const next: SpecMode = event.key === "Home" ? "en" : event.key === "End" ? "tla" : mode === "tla" ? "en" : "tla";
-      setMode(next);
-      tabs.find((tab) => tab.dataset.mode === next)?.focus();
-      return;
-    }
     const button = target?.closest<HTMLButtonElement>("button.bspec-act") ?? null;
     if (button === null) return;
     const index = buttons.indexOf(button);

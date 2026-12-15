@@ -197,17 +197,17 @@ export const CHAPTER_05: LearnChapterDef = {
       heading: "Reading the table",
       paragraphs: [
         "A probe here is a tool an engineer plugs into a circuit board. All that matters is that there are three of them and each engineer needs two at once.",
-        "Seats == 0..2 numbers the engineers 0, 1 and 2, and the probes get the same numbers. Engineer s sits between probe s and probe (s + 1) % 3. % is the remainder after dividing, so for engineer 2 that is 3 % 3 = 0: the table is round. Line 2, EXTENDS Naturals, brings in these numbers and their arithmetic.",
-        "Free == 3 is a made-up value that means nobody holds this probe. probe records who holds each probe. state records what each engineer is doing: \"coding\", then \"one_probe\", then \"debugging\", then \"coding\" again.",
-        "TakeFirst and TakeSecond each need the probe to be Free, like the condition you added to Grant in chapter 4. ReleaseBoth changes two entries in one step: [probe EXCEPT ![First(s)] = Free, ![Second(s)] = Free].",
+        "`Seats == 0..2` numbers the engineers 0, 1 and 2, and the probes get the same numbers. Engineer `s` sits between probe `s` and probe `(s + 1) % 3`. `%` is the remainder after dividing, so for engineer 2 that is `3 % 3 = 0`: the table is round. Line 2, `EXTENDS Naturals`, brings in these numbers and their arithmetic.",
+        "`Free == 3` is a made-up value that means nobody holds this probe. `probe` records who holds each probe. `state` records what each engineer is doing: `\"coding\"`, then `\"one_probe\"`, then `\"debugging\"`, then `\"coding\"` again.",
+        "`TakeFirst` and `TakeSecond` each need the probe to be `Free`, like the condition you added to `Grant` in chapter 4. `ReleaseBoth` changes two entries in one step: `[probe EXCEPT ![First(s)] = Free, ![Second(s)] = Free]`.",
       ],
     },
     {
       heading: "How the circle closes",
       paragraphs: [
-        "Lines 6 and 7 say which probe an engineer takes first and which second. First(s) == s means everyone starts with the probe that has their own number.",
+        "Lines 6 and 7 say which probe an engineer takes first and which second. `First(s) == s` means everyone starts with the probe that has their own number.",
         "Nothing says who moves when, so all three can take a first probe before anyone takes a second. Now engineer 0 holds probe 0, engineer 1 holds probe 1 and engineer 2 holds probe 2. Each one needs a probe that a neighbour is holding.",
-        "Nobody can take a second probe. Nobody can let go either, because ReleaseBoth needs an engineer who has both. Three steps from the start, everything has stopped.",
+        "Nobody can take a second probe. Nobody can let go either, because `ReleaseBoth` needs an engineer who has both. Three steps from the start, everything has stopped.",
       ],
       callout: { kind: "tip", text: "Have all three engineers take their first probe in the example, then look at who is waiting for whom." },
     },
@@ -225,11 +225,11 @@ export const CHAPTER_05: LearnChapterDef = {
     {
       heading: "When stopping is fine",
       paragraphs: [
-        "Some things are meant to stop. A job that has finished is not stuck. For a spec like that you switch the test off, with CHECK_DEADLOCK FALSE in the config file or -deadlock on the command line. Leave it on for anything that should keep running. Leave it on in this chapter too: switching it off would hide the bug.",
+        "Some things are meant to stop. A job that has finished is not stuck. For a spec like that you switch the test off, with `CHECK_DEADLOCK FALSE` in the config file or `-deadlock` on the command line. Leave it on for anything that should keep running. Leave it on in this chapter too: switching it off would hide the bug.",
       ],
       callout: {
         kind: "note",
-        text: "-deadlock switches the test off, although it reads as if it asked for one. On the command line ttla ends with the number 11 for a deadlock and 12 for a broken rule (its exit code), so a script can tell the two apart.",
+        text: "`-deadlock` switches the test off, although it reads as if it asked for one. On the command line ttla ends with the number 11 for a deadlock and 12 for a broken rule (its exit code), so a script can tell the two apart.",
       },
     },
   ],
@@ -241,21 +241,21 @@ export const CHAPTER_05: LearnChapterDef = {
         label: "3. Each engineer takes a second probe.",
         correct: false,
         explanation:
-          "Each engineer's second probe is in a neighbour's hand: engineer 0 needs probe 1, engineer 1 needs probe 2 and engineer 2 needs probe 0. TakeSecond needs that probe to be Free, so it cannot happen for anyone.",
+          "Each engineer's second probe is in a neighbour's hand: engineer 0 needs probe 1, engineer 1 needs probe 2 and engineer 2 needs probe 0. `TakeSecond` needs that probe to be `Free`, so it cannot happen for anyone.",
       },
       {
         id: "b",
         label: "0. Nobody can move.",
         correct: true,
         explanation:
-          "TakeFirst needs an engineer who is coding, TakeSecond needs a free second probe and ReleaseBoth needs an engineer who is debugging. None of those is true for anyone, so no step can happen. This is the deadlock the checker reports.",
+          "`TakeFirst` needs an engineer who is coding, `TakeSecond` needs a free second probe and `ReleaseBoth` needs an engineer who is debugging. None of those is true for anyone, so no step can happen. This is the deadlock the checker reports.",
       },
       {
         id: "c",
         label: "1. One engineer puts a probe back.",
         correct: false,
         explanation:
-          "The spec has no step for putting one probe back. ReleaseBoth is the only step that frees a probe, and it needs an engineer who already has both.",
+          "The spec has no step for putting one probe back. `ReleaseBoth` is the only step that frees a probe, and it needs an engineer who already has both.",
       },
     ],
   },
@@ -263,7 +263,7 @@ export const CHAPTER_05: LearnChapterDef = {
   fixedSpec: DINING_FIXED_SPEC,
   challenge: {
     goal: "Make it impossible for all three engineers to end up holding one probe each. Leave the deadlock test switched on.",
-    hint: "Lines 6 and 7 decide which probe an engineer takes first and second. For engineer 2 the two probes are 2 and 0. IF, THEN and ELSE from chapter 1 can choose between them, and < means less than.",
+    hint: "Lines 6 and 7 decide which probe an engineer takes first and second. For engineer 2 the two probes are 2 and 0. `IF`, `THEN` and `ELSE` from chapter 1 can choose between them, and `<` means less than.",
     solutionTla: specSource(DINING_FIXED_SPEC),
     solutionCfg: CFG,
     // Judge the goal, not one answer: no stuck state, each engineer only ever holds the two probes

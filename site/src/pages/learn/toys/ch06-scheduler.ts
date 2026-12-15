@@ -79,7 +79,7 @@ const STATION_X: Readonly<Record<Status, number>> = { idle: 40, waiting: 140, ru
 const CPU_X = 250;
 
 const NAME: Readonly<Record<Worker, string>> = { alice: "Alice", bob: "Bob" };
-const BUTTON_WORD: Readonly<Record<Kind, string>> = { Want: "Ask for the CPU", Enter: "Start running", Leave: "Finish" };
+const BUTTON_WORD: Readonly<Record<Kind, string>> = { Want: "Ask for CPU", Enter: "Start", Leave: "Finish" };
 
 /** One plain sentence for a state of the scheduler spec (studio values). */
 export const describeScheduler = (values: Readonly<Record<string, string>>): string => {
@@ -109,10 +109,10 @@ export const mountFairSchedulerToy = (host: HTMLElement, initialCtx: ToyMountCon
 
   const chrome = createToyChrome(host, { onHover: (action) => ctx.onHoverAction(action === null ? null : action.replace(/\(.*$/, "")) });
   const stage = svg("svg", {
-    viewBox: "0 0 380 248",
+    viewBox: "17 7 334 222",
     role: "img",
     "aria-label": "Two lanes, one for Alice and one for Bob, from idle to waiting to running. Both lanes end at one CPU socket that only one worker can sit in.",
-    preserveAspectRatio: "xMidYMid meet",
+    preserveAspectRatio: "xMinYMid meet",
   });
   chrome.stage.append(stage);
 

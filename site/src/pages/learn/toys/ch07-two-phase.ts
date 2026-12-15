@@ -174,9 +174,9 @@ export const SPLIT_BRAIN_SCRIPT: ReadonlyArray<{ readonly rm?: Rm; readonly kind
 
 const BUTTON_WORD: Readonly<Record<RmKind, string>> = {
   Prepare: "Prepare",
-  CrashAbort: "Crash and abort",
-  ReceivePrepared: "Coordinator reads its ok",
-  ReceiveDecision: "Read the decision",
+  CrashAbort: "Crash",
+  ReceivePrepared: "Deliver ok",
+  ReceiveDecision: "Get decision",
 };
 
 /** One plain sentence for a state of the two-phase commit spec (studio values). */
@@ -212,10 +212,10 @@ export const mountTwoPhaseCommitToy = (host: HTMLElement, initialCtx: ToyMountCo
 
   const chrome = createToyChrome(host, { onHover: (action) => ctx.onHoverAction(action === null ? null : action.replace(/\(.*$/, "")) });
   const stage = svg("svg", {
-    viewBox: "0 0 380 272",
+    viewBox: "13 13 354 243",
     role: "img",
     "aria-label": "A coordinator above three resource managers, rm1, rm2 and rm3, with a bag between them that keeps every message sent.",
-    preserveAspectRatio: "xMidYMid meet",
+    preserveAspectRatio: "xMinYMid meet",
   });
   chrome.stage.append(stage);
 

@@ -1,22 +1,24 @@
 /**
- * The state graph: every situation the checker found, laid out by distance
+ * The state graph: every state the checker found, laid out by distance
  * from the start (one row per step), with the path the studio is showing.
  * Client only; module scope is DOM-free.
  *
- * Reading it without colour: the situation showing now is filled ink; the
- * situations on the path have a 2px outline and the edges between them are
- * 2px ink; the situation that breaks the rule is filled red AND carries a
- * drawn cross. A text summary above ("12 situations, 1 breaks the rule") and a
+ * Reading it without colour: the state showing now is filled ink; the
+ * states on the path have a 2px outline and the edges between them are
+ * 2px ink; the state that breaks the rule is filled red AND carries a
+ * drawn cross. A text summary above ("12 states, 1 breaks the rule") and a
  * visually hidden list say the same in words.
  *
  * Keyboard: the drawing is a listbox and ONE tab stop. Arrow Left/Right move
- * along a row, Up/Down to the nearest situation one step closer to or further
+ * along a row, Up/Down to the nearest state one step closer to or further
  * from the start, Home/End to the first/last; Enter or Space shows the focused
- * situation (the toy and the spec follow). The focused node gets the standard
+ * state (the toy and the spec follow). The focused node gets the standard
  * 2px ring. The drawing is 1:1 in CSS pixels and scrolls inside its own
  * labelled region, so nothing is shrunk below a usable size or clipped.
  */
 import type { WasmCheckResult } from "../../../contracts.ts";
+import { toHtml } from "../../../ui/tree.ts";
+import { graphSkeleton } from "../studioTrees.ts";
 import { html, r2, svg } from "./motion.ts";
 import { actionMatches, parseStateText } from "./spec.ts";
 import type { WalkStep } from "./trace.ts";
@@ -28,12 +30,14 @@ export interface StateGraphOptions {
   readonly highlightedAction: string | null;
   /** Graph state that breaks the rule (last counterexample state), if any. */
   readonly violatedState: number | null;
-  /** One plain sentence for a situation (from the chapter's toy). */
+  /** One plain sentence for a state (from the chapter's toy). */
   readonly describe: (values: Readonly<Record<string, string>>) => string;
   /** A short label drawn on the node. */
   readonly label: (values: Readonly<Record<string, string>>) => string;
   readonly onSelectState: (state: number) => void;
   readonly onHoverAction: (action: string | null) => void;
+  /** Prefix for the element ids: the one the page's served markup used. Default: a fresh prefix. */
+  readonly idBase?: string;
 }
 
 export interface StateGraphHandle {
@@ -49,6 +53,8 @@ const COL_GAP = 16;
 const NODE_H = 32;
 const PAD = 24;
 const CHAR_W = 7.8;
+/** Room right of the widest row for the arcs of steps back toward the start. */
+const BACK_ROOM = 40;
 
 let instanceCounter = 0;
 
@@ -110,7 +116,7 @@ const layoutGraph = (result: WasmCheckResult, keep: ReadonlySet<number>, label: 
     rows.push(placed);
   });
   const height = PAD * 2 + Math.max(0, levels.length - 1) * ROW_GAP + NODE_H;
-  return { nodes, byId: new Map(nodes.map((node) => [node.id, node])), rows, width, height };
+  return { nodes, byId: new Map(nodes.map((node) => [node.id, node])), rows, width: width + BACK_ROOM, height };
 };
 
 const edgePath = (a: Placed, b: Placed): string => {
@@ -122,13 +128,22 @@ const edgePath = (a: Placed, b: Placed): string => {
   const ax = a.x + a.w / 2;
   const bx = b.x + b.w / 2;
   if (b.row === a.row + 1) return `M ${r2(ax)} ${r2(a.y + NODE_H)} L ${r2(bx)} ${r2(b.y - 4)}`;
-  // Back edges and same-row edges bow out to the side so they do not run through nodes.
-  const down = b.row > a.row;
-  const sy = down ? a.y + NODE_H : a.y;
-  const ey = down ? b.y - 4 : b.y + NODE_H + 4;
-  const bow = 40 + Math.abs(b.row - a.row) * 10;
+  if (b.row < a.row) {
+    // A step back toward the start leaves and enters on the right side, as one arc, so it never
+    // runs through a node (BACK_ROOM keeps the arc inside the drawing).
+    const sx = a.x + a.w;
+    const ex = b.x + b.w + 4;
+    const reach = Math.max(sx, ex) + Math.min(BACK_ROOM - 4, 16 + (a.row - b.row) * 8);
+    return `M ${r2(sx)} ${r2(a.y + NODE_H / 2)} C ${r2(reach)} ${r2(a.y + NODE_H / 2)}, ${r2(reach)} ${r2(b.y + NODE_H / 2)}, ${r2(ex)} ${r2(b.y + NODE_H / 2)}`;
+  }
+  if (b.row === a.row) {
+    // Along a row: an arc over the top.
+    return `M ${r2(ax)} ${r2(a.y)} C ${r2(ax)} ${r2(a.y - 26)}, ${r2(bx)} ${r2(b.y - 26)}, ${r2(bx)} ${r2(b.y - 4)}`;
+  }
+  // Down more than one row: bow out to the side so it does not run through the rows between.
+  const bow = 40 + (b.row - a.row) * 10;
   const side = bx >= ax ? 1 : -1;
-  return `M ${r2(ax)} ${r2(sy)} C ${r2(ax + side * bow)} ${r2(sy + (down ? 30 : -30))}, ${r2(bx + side * bow)} ${r2(ey + (down ? -30 : 30))}, ${r2(bx)} ${r2(ey)}`;
+  return `M ${r2(ax)} ${r2(a.y + NODE_H)} C ${r2(ax + side * bow)} ${r2(a.y + NODE_H + 30)}, ${r2(bx + side * bow)} ${r2(b.y - 34)}, ${r2(bx)} ${r2(b.y - 4)}`;
 };
 
 /** The summary line under the graph heading: "12 states, 1 breaks the rule." */
@@ -150,7 +165,7 @@ export const graphSummary = (result: WasmCheckResult | null, shown: number): str
 
 export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): StateGraphHandle => {
   instanceCounter += 1;
-  const uid = `learn-graph-${instanceCounter}`;
+  const uid = options.idBase ?? `learn-graph-${instanceCounter}`;
   let current = options;
   let renderedResult: WasmCheckResult | null | undefined;
   let renderedKeep = "";
@@ -162,13 +177,18 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
   let rovingId = -1;
   let destroyed = false;
 
-  const summary = html("p", { class: "lg-summary" });
-  const hint = html("p", { class: "sr-only", id: `${uid}-hint` }, "Arrow keys move between states. Enter shows the focused one in the example and the spec.");
-  const root = svg("svg", { class: "lg-svg", role: "listbox", "aria-label": "Every state the checker found", "aria-describedby": `${uid}-hint`, focusable: "false" });
-  const scroll = html("div", { class: "lg-scroll", role: "region", "aria-label": "State graph, scrolls sideways" }, root);
-  const empty = html("p", { class: "lg-empty" });
-  const list = html("ol", { class: "sr-only", "aria-label": "Every state, as a list" });
-  host.replaceChildren(summary, scroll, empty, hint, list);
+  // The skeleton is the page's served markup (studioTrees.ts): adopt it when it is there, else write it.
+  if (host.querySelector(".lg-svg") === null) host.innerHTML = toHtml(graphSkeleton(uid));
+  const part = <T extends Element>(selector: string): T => {
+    const node = host.querySelector<T>(selector);
+    if (node === null) throw new Error(`[tiger-tla learn] the state graph's markup has no ${selector}`);
+    return node;
+  };
+  const summary = part<HTMLElement>(".lg-summary");
+  const root = part<SVGSVGElement>(".lg-svg");
+  const scroll = part<HTMLElement>(".lg-scroll");
+  const empty = part<HTMLElement>(".lg-empty");
+  const list = part<HTMLOListElement>(".lg-list");
 
   const valuesOf = (id: number): Readonly<Record<string, string>> => parseStateText(current.result?.states_text?.[id] ?? "");
 
@@ -285,7 +305,7 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
     for (const [id, item] of listItems) {
       item.el.textContent = `${item.base}${id === current.violatedState ? " This one breaks the rule." : ""}${id === currentState ? " Showing now." : ""}`;
     }
-    // One tab stop: the situation showing now, else the start.
+    // One tab stop: the state showing now, else the start.
     const focusable = nodeEls.has(rovingId) ? rovingId : nodeEls.has(currentState) ? currentState : (layout.nodes[0]?.id ?? -1);
     setRoving(focusable, false);
     summary.textContent = graphSummary(current.result, layout.nodes.length);

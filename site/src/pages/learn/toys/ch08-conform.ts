@@ -293,10 +293,10 @@ export const mountTraceConformanceToy = (host: HTMLElement, initialCtx: ToyMount
 
   // ---- Panel 1b: the shared balance -----------------------------------------
   const meter = svg("svg", {
-    viewBox: "0 0 380 132",
+    viewBox: "39 7 302 124",
     role: "img",
     "aria-label": "A balance meter from -10 to 10 with a needle at the account's balance, and the step each ATM is at.",
-    preserveAspectRatio: "xMidYMid meet",
+    preserveAspectRatio: "xMinYMid meet",
   });
   meter.append(svg("line", { class: "k-line", x1: METER.x, y1: METER.y + 20, x2: METER.x + METER.w, y2: METER.y + 20 }));
   for (let b = -10; b <= 10; b += 5) {
@@ -397,7 +397,7 @@ export const mountTraceConformanceToy = (host: HTMLElement, initialCtx: ToyMount
       : "ttla pcal turns this into two steps per ATM, check and deduct: the other ATM can run in between.";
   };
 
-  const STEP_WORD: Readonly<Record<Step, string>> = { check: "Check the balance", deduct: "Take the money", withdraw: "Withdraw" };
+  const STEP_WORD: Readonly<Record<Step, string>> = { check: "Check balance", deduct: "Take money", withdraw: "Withdraw" };
 
   const buildAtmButtons = (): void => {
     for (const b of atmButtons) b.node.remove();

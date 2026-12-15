@@ -56,7 +56,7 @@ const keyShape = (): ReadonlyArray<SVGElement> => [
 export const mountLockServiceToy = (host: HTMLElement, initial: ToyMountContext): ToyController => {
   let ctx = initial;
   const frame = createToyFrame(host, ctx, {
-    viewBox: "0 0 380 272",
+    viewBox: "29 -2 322 256",
     stageLabel: "A lock server with one key hook, wired to three client terminals, c1, c2 and c3. A client that holds the lock has a key beside it.",
     readoutVars: ["holder", "status"],
     initialValues: LOCK_INITIAL,

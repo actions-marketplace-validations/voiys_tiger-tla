@@ -138,7 +138,7 @@ export const labelDining = (values: Readonly<Record<string, string>>): string =>
   return st === null ? "?" : SEATS.map((s) => String(HELD[st.state[s] ?? "coding"])).join(" ");
 };
 
-const BUTTON_WORD: Readonly<Record<Kind, string>> = { TakeFirst: "Take first", TakeSecond: "Take second", ReleaseBoth: "Put both back" };
+const BUTTON_WORD: Readonly<Record<Kind, string>> = { TakeFirst: "First", TakeSecond: "Second", ReleaseBoth: "Put back" };
 
 export const mountDiningEngineersToy = (host: HTMLElement, initialCtx: ToyMountContext): ToyController => {
   let ctx = initialCtx;
@@ -150,10 +150,10 @@ export const mountDiningEngineersToy = (host: HTMLElement, initialCtx: ToyMountC
 
   const chrome = createToyChrome(host, { onHover: (action) => ctx.onHoverAction(action === null ? null : action.replace(/\(.*$/, "")) });
   const stage = svg("svg", {
-    viewBox: "0 0 380 272",
+    viewBox: "79 -9 223 243",
     role: "img",
     "aria-label": "Three engineers on chairs around a round table, with three probes. Each probe lies between two chairs or is in an engineer's hand.",
-    preserveAspectRatio: "xMidYMid meet",
+    preserveAspectRatio: "xMinYMid meet",
   });
   chrome.stage.append(stage);
 
@@ -205,7 +205,7 @@ export const mountDiningEngineersToy = (host: HTMLElement, initialCtx: ToyMountC
     const options = buttons.filter((b) => enabled(sim, b.kind, b.seat, ord));
     const pick = options[Math.floor(Math.random() * options.length)];
     if (pick !== undefined) fire(pick.kind, pick.seat);
-  });
+  }, { place: "after-actors" });
   chrome.button("Reset", () => {
     gate.cancel();
     resetSim(true);

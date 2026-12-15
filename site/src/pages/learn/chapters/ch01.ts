@@ -72,26 +72,26 @@ export const CHAPTER_01: LearnChapterDef = {
     {
       heading: "A state is one snapshot",
       paragraphs: [
-        "Line 3, VARIABLES light, names the things that can change. Here there is one: light.",
+        "Line 3, `VARIABLES light`, names the things that can change. Here there is one: `light`.",
         "A snapshot of every value at one moment is called a state. With one value, a state is the colour of the light: green, yellow or red.",
-        "Init says how things start. Lines 5 and 6 say the light starts green.",
+        "`Init` says how things start. Lines 5 and 6 say the light starts green.",
       ],
     },
     {
       heading: "Next describes one step",
       paragraphs: [
-        "Next says what one step may do: given the colour now, what the colour is after the step. Plain light is the colour now. light' with a mark after it (say \"light prime\") is the colour after the step.",
-        "So line 9 reads: if the light is green now, it is red after the step. IF, THEN and ELSE pick between cases, the way if and else do in code you have written.",
+        "`Next` says what one step may do: given the colour now, what the colour is after the step. Plain `light` is the colour now. `light'` with a mark after it (say \"light prime\") is the colour after the step.",
+        "So line 9 reads: if the light is green now, it is red after the step. `IF`, `THEN` and `ELSE` pick between cases, the way `if` and `else` do in code you have written.",
       ],
       callout: {
         kind: "pitfall",
-        text: "light' = \"red\" does not store a value the way = does in Python or JavaScript. It states a fact about the next state: after this step, light equals \"red\". In TLA+, = always means equals.",
+        text: "`light' = \"red\"` does not store a value the way `=` does in Python or JavaScript. It states a fact about the next state: after this step, `light` equals `\"red\"`. In TLA+, `=` always means equals.",
       },
     },
     {
       heading: "Check it and count the states",
       paragraphs: [
-        "Press Check. The checker starts from Init and follows Next until no new state turns up. It reports no error, and 2 states.",
+        "Press Check. The checker starts from `Init` and follows `Next` until no new state turns up. It reports no error, and 2 states.",
         "A light with three lamps should have 3. The checker never reached yellow, because line 9 sends green straight to red. Line 10, the only line about a yellow light, never gets used.",
         "No error does not mean the light is right. You have not given the checker a rule to test yet, so all it can do is report what it reached. Rules start in chapter 2.",
       ],

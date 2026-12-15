@@ -21,8 +21,11 @@
 import { mountBilingualSpec, type BilingualSpecHandle } from "../../../components/BilingualSpec.ts";
 import type { BilingualSpec, LearnChapterDef, SpecMode, ToyController, ToyMountContext, WasmCheckResult, WasmClient } from "../../../contracts.ts";
 import { TOYS, type ToyDef } from "../toys/registry.ts";
+import { CHALLENGE_IDLE_SENTENCE, GRAPH_HEADING_ID, GRAPH_IDLE_SENTENCE, challengePartHtml, editorRows, graphIdBase, graphPartHtml, specIdBase } from "../studioTrees.ts";
+import { inlineHtml } from "../inline.ts";
+import { CHECK_EVENT } from "../toys/chrome.ts";
 import { mountStateGraph, type StateGraphHandle } from "./graph.ts";
-import { STEP_PACE_MS, html } from "./motion.ts";
+import { STEP_PACE_MS, html, prefersReducedMotion } from "./motion.ts";
 import { outgoingEdges, parseStateText, specTla } from "./spec.ts";
 import { changedVariables, findEdge, initialWalk, pathToState, type WalkStep } from "./trace.ts";
 
@@ -102,6 +105,7 @@ export class LearnStudio {
   private graphView: GraphView | null = null;
   private challengeView: ChallengeView | null = null;
   private readonly intentHosts = new Map<HTMLElement, () => void>();
+  private offToyCheck: (() => void) | null = null;
   private destroyed = false;
 
   constructor(chapter: LearnChapterDef, wasm: WasmClient, callbacks: StudioCallbacks) {
@@ -124,6 +128,9 @@ export class LearnStudio {
     this.watchIntent(host);
     switch (part) {
       case "toy": {
+        const onCheck = (): void => this.checkFromExample();
+        host.addEventListener(CHECK_EVENT, onCheck);
+        this.offToyCheck = () => host.removeEventListener(CHECK_EVENT, onCheck);
         try {
           this.toy = { host, controller: this.toyDef.mount(host, this.toyContext()) };
         } catch (error) {
@@ -148,6 +155,8 @@ export class LearnStudio {
   detach(part: StudioPart): void {
     switch (part) {
       case "toy": {
+        this.offToyCheck?.();
+        this.offToyCheck = null;
         const toy = this.toy;
         this.toy = null;
         if (toy === null) return;
@@ -294,6 +303,19 @@ export class LearnStudio {
   check(): void {
     this.begin();
     void this.runCheck("user");
+  }
+
+  /**
+   * The example's Check: runs the check and takes the reader to the verdict, focus on the graph
+   * cell's heading (the verdict line is right under it and announces the result when it is in).
+   */
+  checkFromExample(): void {
+    this.check();
+    const heading = typeof document === "undefined" ? null : document.getElementById(GRAPH_HEADING_ID);
+    if (heading === null) throw new Error(`[tiger-tla learn] ${this.chapter.slug}: no #${GRAPH_HEADING_ID} to take the reader to`);
+    if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
   }
 
   hover(action: string | null): void {
@@ -570,17 +592,9 @@ export const checkerVerdict = (state: Pick<StudioState, "phase" | "result" | "ch
   }
 };
 
-const tagNode = (verdict: Verdict | null): HTMLElement => {
-  const node = html("span", { class: `ui-tag${verdict?.tone === "violated" ? " ui-tag--violated" : verdict?.tone === "pass" ? " ui-tag--pass" : ""}` }, verdict?.tag ?? "");
-  node.hidden = verdict === null;
-  return node;
-};
-
-const button = (label: string, variant: "solid" | "line" | "text", onClick: () => void, listeners: Array<() => void>): HTMLButtonElement => {
-  const node = html("button", { type: "button", class: variant === "text" ? "learn-text-btn" : `ui-btn ui-btn--${variant}` }, label);
-  node.addEventListener("click", onClick);
-  listeners.push(() => node.removeEventListener("click", onClick));
-  return node;
+const on = (node: EventTarget, type: string, handler: (event: Event) => void, listeners: Array<() => void>): void => {
+  node.addEventListener(type, handler);
+  listeners.push(() => node.removeEventListener(type, handler));
 };
 
 // ============================================================================
@@ -598,6 +612,7 @@ class SpecView {
     this.handle = mountBilingualSpec(host, {
       spec: state.synced ?? state.lastSynced,
       mode: state.mode,
+      idBase: specIdBase(studio.chapter.slug),
       onModeChange: (mode) => studio.setMode(mode),
       onHoverAction: (action) => studio.hover(action),
       onSelectAction: (action) => studio.fire(action),
@@ -628,8 +643,25 @@ class SpecView {
 }
 
 // ============================================================================
-// Graph part: verdict, the graph, the step controls, the situation in words
+// Graph part: verdict, the graph, the step controls, the state in words
 // ============================================================================
+
+/** The served markup of a part when the host holds it (it has `marker`), else the same markup written now. */
+const adoptPart = (host: HTMLElement, marker: string, markup: () => string): void => {
+  if (host.querySelector(marker) === null) host.innerHTML = markup();
+};
+
+const partOf = <T extends HTMLElement>(host: HTMLElement, name: string): T => {
+  const node = host.querySelector<T>(`[data-part="${name}"]`);
+  if (node === null) throw new Error(`[tiger-tla learn] a studio part's markup has no data-part="${name}"`);
+  return node;
+};
+
+const setTag = (node: HTMLElement, verdict: Verdict | null): void => {
+  node.hidden = verdict === null;
+  node.className = `ui-tag${verdict?.tone === "violated" ? " ui-tag--violated" : verdict?.tone === "pass" ? " ui-tag--pass" : ""}`;
+  node.textContent = verdict?.tag ?? "";
+};
 
 class GraphView {
   readonly host: HTMLElement;
@@ -637,7 +669,7 @@ class GraphView {
   private readonly listeners: Array<() => void> = [];
   private readonly verdictTag: HTMLElement;
   private readonly verdictText: HTMLElement;
-  private readonly runBtn: HTMLButtonElement;
+  private readonly runRow: HTMLElement;
   private readonly graph: StateGraphHandle;
   private readonly controls: HTMLElement;
   private readonly prevBtn: HTMLButtonElement;
@@ -649,20 +681,23 @@ class GraphView {
   constructor(host: HTMLElement, studio: LearnStudio) {
     this.host = host;
     this.studio = studio;
-    this.verdictTag = tagNode(null);
-    this.verdictText = html("span", { class: "learn-verdict-text" });
-    const verdict = html("p", { class: "learn-verdict", role: "status", "aria-live": "polite" }, this.verdictTag, this.verdictText);
-    this.runBtn = button("Find every state", "line", () => studio.ensureChecked(), this.listeners);
-    const graphHost = html("div", { class: "learn-graph" });
-    this.prevBtn = button("Previous step", "line", () => studio.stepBy(-1), this.listeners);
-    this.playBtn = button("Play", "line", () => studio.togglePlay(), this.listeners);
-    this.nextBtn = button("Next step", "line", () => studio.stepBy(1), this.listeners);
-    this.position = html("span", { class: "learn-position" });
-    this.controls = html("div", { class: "learn-trace-controls ui-actions", role: "group", "aria-label": "Step through the path" }, this.prevBtn, this.playBtn, this.nextBtn, this.position);
-    this.now = html("p", { class: "learn-now" });
-    host.replaceChildren(verdict, html("div", { class: "ui-actions learn-run" }, this.runBtn), graphHost, this.controls, this.now);
+    const idBase = graphIdBase(studio.chapter.slug);
+    adoptPart(host, '[data-part="run"]', () => graphPartHtml(idBase));
+    this.verdictTag = partOf(host, "tag");
+    this.verdictText = partOf(host, "sentence");
+    this.runRow = partOf(host, "run-row");
+    this.controls = partOf(host, "controls");
+    this.prevBtn = partOf(host, "prev");
+    this.playBtn = partOf(host, "play");
+    this.nextBtn = partOf(host, "next");
+    this.position = partOf(host, "position");
+    this.now = partOf(host, "now");
+    on(partOf(host, "run"), "click", () => studio.ensureChecked(), this.listeners);
+    on(this.prevBtn, "click", () => studio.stepBy(-1), this.listeners);
+    on(this.playBtn, "click", () => studio.togglePlay(), this.listeners);
+    on(this.nextBtn, "click", () => studio.stepBy(1), this.listeners);
     const state = studio.state;
-    this.graph = mountStateGraph(graphHost, {
+    this.graph = mountStateGraph(partOf(host, "graph"), {
       result: state.result,
       walk: state.walk,
       cursor: state.cursor,
@@ -672,16 +707,15 @@ class GraphView {
       label: studio.toyDef.label,
       onSelectState: (index) => studio.selectState(index),
       onHoverAction: (action) => studio.hover(action),
+      idBase,
     });
   }
 
   render(state: StudioState): void {
     const verdict = checkerVerdict(state);
-    this.verdictTag.hidden = verdict === null;
-    this.verdictTag.className = `ui-tag${verdict?.tone === "violated" ? " ui-tag--violated" : verdict?.tone === "pass" ? " ui-tag--pass" : ""}`;
-    this.verdictTag.textContent = verdict?.tag ?? "";
-    this.verdictText.textContent = verdict?.sentence ?? "The checker has not run yet. It runs in this page the first time you press a step.";
-    (this.runBtn.parentElement as HTMLElement).hidden = state.phase !== "idle";
+    setTag(this.verdictTag, verdict);
+    this.verdictText.textContent = verdict?.sentence ?? GRAPH_IDLE_SENTENCE;
+    this.runRow.hidden = state.phase !== "idle";
     this.graph.update({
       result: state.result,
       walk: state.walk,
@@ -720,51 +754,39 @@ class ChallengeView {
   private readonly fixBtn: HTMLButtonElement;
   private readonly tag: HTMLElement;
   private readonly feedback: HTMLElement;
+  private shownSentence = CHALLENGE_IDLE_SENTENCE;
 
   constructor(host: HTMLElement, studio: LearnStudio) {
     this.host = host;
     this.studio = studio;
-    const chapter = studio.chapter;
-    const id = `learn-editor-${chapter.slug}`;
-    this.editor = html("textarea", {
-      class: "learn-editor",
-      id,
-      spellcheck: "false",
-      autocapitalize: "off",
-      autocomplete: "off",
-      wrap: "off",
-      rows: String(chapter.starterSpec.lines.length),
-    });
-    const frame = html(
-      "div",
-      { class: "learn-editor-frame" },
-      html("div", { class: "learn-editor-bar" }, html("label", { class: "learn-editor-title", for: id }, `${chapter.starterSpec.moduleName}.tla, your copy`)),
+    adoptPart(host, '[data-part="editor"]', () => challengePartHtml(studio.chapter));
+    this.editor = partOf(host, "editor");
+    this.checkBtn = partOf(host, "check");
+    this.fixBtn = partOf(host, "fix");
+    this.tag = partOf(host, "tag");
+    this.feedback = partOf(host, "sentence");
+    on(this.checkBtn, "click", () => studio.check(), this.listeners);
+    on(this.fixBtn, "click", () => studio.applyFix(), this.listeners);
+    on(partOf(host, "reset"), "click", () => studio.reset(), this.listeners);
+    // Whatever the reader typed before the page took over stays theirs.
+    if (this.editor.value !== studio.state.buffer) studio.editBuffer(this.editor.value);
+    on(this.editor, "input", () => studio.editBuffer(this.editor.value), this.listeners);
+    on(
       this.editor,
+      "keydown",
+      (event) => {
+        if (event instanceof KeyboardEvent && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault();
+          studio.check();
+        }
+      },
+      this.listeners,
     );
-    this.checkBtn = button("Check", "solid", () => studio.check(), this.listeners);
-    this.tag = tagNode(null);
-    this.feedback = html("span", { class: "learn-verdict-text" });
-    const verdict = html("p", { class: "learn-verdict", role: "status", "aria-live": "polite" }, this.tag, this.feedback);
-    const hint = html("details", { class: "ui-details learn-hint" }, html("summary", { class: "ui-details-summary" }, html("span", {}, "Hint"), html("span", { class: "ui-details-mark", "aria-hidden": "true" })), html("div", { class: "ui-details-body ui-flow" }, html("p", {}, chapter.challenge.hint)));
-    this.fixBtn = button("Apply fix", "text", () => studio.applyFix(), this.listeners);
-    const resetBtn = button("Back to the starting spec", "text", () => studio.reset(), this.listeners);
-    host.replaceChildren(frame, html("div", { class: "ui-actions" }, this.checkBtn), verdict, hint, html("p", { class: "learn-after-hint" }, this.fixBtn, resetBtn));
-
-    const onInput = (): void => studio.editBuffer(this.editor.value);
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        studio.check();
-      }
-    };
-    this.editor.addEventListener("input", onInput);
-    this.editor.addEventListener("keydown", onKey);
-    this.listeners.push(() => this.editor.removeEventListener("input", onInput), () => this.editor.removeEventListener("keydown", onKey));
   }
 
   render(state: StudioState): void {
     if (this.editor.value !== state.buffer) this.editor.value = state.buffer;
-    this.editor.rows = Math.max(8, state.buffer.split("\n").length);
+    this.editor.rows = editorRows(state.buffer);
     // Never disabled: the press that starts the checker loading must still land as a click
     // (pointerdown loads it, click checks). Pressing it again while busy starts a newer check.
     const busy = state.phase === "loading" || state.phase === "checking";
@@ -781,10 +803,13 @@ class ChallengeView {
         : verdict.passed
           ? { tag: "Passed", tone: "pass", sentence: verdict.feedback }
           : { tag: violated ? "Violated" : "Not yet", tone: violated ? "violated" : "default", sentence: verdict.feedback };
-    this.tag.hidden = shown === null;
-    this.tag.className = `ui-tag${shown?.tone === "violated" ? " ui-tag--violated" : shown?.tone === "pass" ? " ui-tag--pass" : ""}`;
-    this.tag.textContent = shown?.tag ?? "";
-    this.feedback.textContent = shown?.sentence ?? "Change the spec above, then press Check.";
+    setTag(this.tag, shown);
+    // The verify feedback is chapter text: code in it is marked with backticks.
+    const sentence = shown?.sentence ?? CHALLENGE_IDLE_SENTENCE;
+    if (sentence !== this.shownSentence) {
+      this.shownSentence = sentence;
+      this.feedback.innerHTML = inlineHtml(sentence);
+    }
   }
 
   destroy(): void {

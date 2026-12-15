@@ -24,23 +24,22 @@
   .learn-chapters td:nth-child(4) { width: 7rem; }
   .learn-chapters td:nth-child(5) { width: 8rem; }
 }
-/* Below 640 each row is a compact block: number beside the title and the system, then minutes and progress. */
+/* Below 640 each row is a compact block: the number beside the chapter's name (the row's title),
+   the system under it, then the minutes with the progress at the end of the same line, so progress
+   appearing (the client knows it, the Worker does not) never makes a row taller. */
 @media (max-width: 639px) {
   .learn-chapters.ui-table[data-mobile="stack"] tbody tr {
     display: grid;
-    grid-template-columns: 3ch minmax(0, 1fr);
+    grid-template-columns: 3ch minmax(0, 1fr) auto;
     column-gap: 12px;
     row-gap: var(--s1);
   }
   .learn-chapters.ui-table[data-mobile="stack"] tbody td { margin-top: 0; min-height: 0; }
-  .learn-chapters.ui-table[data-mobile="stack"] tbody td:nth-child(1) { grid-row: 1 / span 4; }
-  .learn-chapters.ui-table[data-mobile="stack"] tbody td:is(:nth-child(1), :nth-child(2), :nth-child(3))::before { content: none; }
-  .learn-chapters.ui-table[data-mobile="stack"] tbody td:is(:nth-child(4), :nth-child(5)) {
-    display: flex;
-    align-items: baseline;
-    gap: var(--s2);
-  }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td:nth-child(1) { grid-column: 1; grid-row: 1 / span 3; }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td:is(:nth-child(2), :nth-child(3)) { grid-column: 2 / 4; }
   .learn-chapters.ui-table[data-mobile="stack"] tbody td:nth-child(3) { color: var(--muted); }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td:nth-child(4) { grid-column: 2; grid-row: 3; display: flex; align-items: baseline; gap: var(--s2); }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td:nth-child(5) { grid-column: 3; grid-row: 3; text-align: right; }
 }
 
 /* ============================================================================================ */
@@ -70,33 +69,53 @@
   .learn-crumbs-list a { display: inline-block; padding-block: 14px; margin-block: -14px; }
 }
 
-.learn-crumbs-row, .learn-title-row {
+/* The progress tag is the client's (the Worker cannot know it): the row is a tag tall either way,
+   so the tag appearing moves nothing. */
+.learn-crumbs-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--s2) var(--s3);
+  min-height: 24px;
 }
-.learn-title-row { align-items: baseline; justify-content: flex-start; }
+/* A lesson's title row: the tag sits at the right end of the title's first line at any width, so it
+   never costs a line of the first screen. Its room is kept whether or not it is there (the Worker
+   cannot know the reader's progress), so the title wraps the same before and after the app mounts. */
+.learn-title-row { position: relative; padding-right: 5rem; }
+.learn-title-row > .ui-tag { position: absolute; top: 12px; right: 0; }
+@media (max-width: 1023px) {
+  .learn-title-row > .ui-tag { top: 8px; }
+}
+
+/* What a reader without scripting gets instead of a client-only part: never shown with scripting on. */
+.learn-nojs { display: none; }
+@media (scripting: none) {
+  .learn-nojs { display: block; }
+}
+
+/* The head: breadcrumb, title and lead sit closer than the cell's 32 (they are one block). */
+.learn-head { row-gap: var(--s3); }
+/* Below 1024 the prediction stacks under the lead: it continues the head (no second rule, no second
+   inset), so the example and its Check come up as early as they can. */
+@media (max-width: 1023px) {
+  .learn-top.cell-row { row-gap: 0; }
+  .learn-top > .learn-predict-cell { padding-top: 0; }
+}
 
 /* A lesson: the host runs edge to edge between the frame rules (no inset of ours), right under the lead. */
 .learn-head--lesson { padding-bottom: var(--s4); }
 .learn-lesson-cell { display: block; }
 .learn-lesson-host { min-width: 0; }
 
-/* Studio cells: heading then the part, 16px apart (not the cell's 32). */
-.learn-toy-cell, .learn-spec-cell, .learn-graph-cell { row-gap: var(--s3); }
+/* Studio cells: heading then the part, 16px apart (not the cell's 32). The spec panel is sized in
+   whole lines (BilingualSpec.css), never stretched to the example's height. */
+.learn-predict-cell, .learn-toy-cell, .learn-spec-cell, .learn-graph-cell { row-gap: var(--s3); align-content: start; }
 .learn-host { min-width: 0; }
-
-@media (min-width: 1024px) {
-  /* The spec never makes the row taller than the example: it fills the cell beside it and scrolls. */
-  .learn-spec-cell { display: flex; flex-direction: column; gap: var(--s3); }
-  .learn-host--spec { position: relative; flex: 1 1 auto; min-height: 320px; }
-  .learn-host--spec > .bspec { position: absolute; inset: 0; }
-}
-@media (max-width: 1023px) {
-  .learn-host--spec > .bspec { --bspec-max-height: min(70vh, 560px); }
-}
+/* Check takes the reader to the graph cell's heading: keep it clear of the sticky header. */
+#learn-graph-title { scroll-margin-top: calc(var(--header-h) + var(--s3)); }
+#learn-graph-title:focus { outline: none; }
+#learn-graph-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 
 /* Verdict: a tag, then one ink sentence. */
 .learn-verdict {
@@ -158,14 +177,19 @@
 .learn-static-note { color: var(--muted); }
 
 /* Prose steps, the checkpoint, the challenge: plain ruled blocks at the measure. */
-.learn-step + .learn-step { margin-top: var(--s6); padding-top: var(--s6); border-top: 1px solid var(--rule-soft); }
+/* Every cell of a chapter has the same inset (tight), so no two neighbours differ. The rule between
+   two steps runs exactly as wide as their text (the prose's measure). */
+.learn-step + .learn-step { margin-top: var(--s6); }
+.learn-step + .learn-step > .ui-prose { padding-top: var(--s6); border-top: 1px solid var(--rule-soft); }
 .learn-callout { padding-left: var(--s3); border-left: 2px solid var(--rule); color: var(--muted); }
 
+.learn-predict-cell > p { max-width: var(--measure); }
 .learn-options { display: grid; gap: var(--s2); max-width: var(--measure); }
 .learn-option { justify-content: flex-start; text-align: left; }
 .learn-option[aria-pressed="true"] { border-style: solid; border-color: var(--ink); color: var(--ink); box-shadow: inset 4px 0 0 var(--ink); cursor: default; }
-.learn-options-static { padding-left: 1.25em; }
+.learn-options-static { padding-left: 1.25em; list-style: disc; }
 .learn-predict-result { display: grid; gap: var(--s3); }
+.learn-predict-result:not(:empty) { margin-top: var(--s3); }
 
 .learn-host--challenge { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
 .learn-editor-frame { min-width: 0; border: 1px solid var(--rule); background: var(--panel); }

@@ -80,27 +80,33 @@ describe("the static lesson", () => {
     expect(items).toHaveLength(steps.length + 3);
     steps.forEach((entry, index) => {
       expect(items[index]?.startsWith(`${entry.action}.`), `item ${index + 1} names ${entry.action}`).toBe(true);
-      expect(items[index]).toContain(`tickets ${entry.vars.tickets}`);
+      expect(items[index]).toContain(`tickets ${(entry.vars.tickets ?? "").replace(/^-/, "\u2212")}`);
     });
-    expect(items[steps.length]).toBe(`ttla found this run. It breaks the rule at step ${steps.length}: the count is ${steps.at(-1)?.vars.tickets}.`);
+    expect(items[steps.length]).toBe(`ttla found this run. It breaks the rule at step ${steps.length}: the count is ${(steps.at(-1)?.vars.tickets ?? "").replace(/^-/, "\u2212")}.`);
     expect(items[steps.length + 1]).toContain("/\\ tickets > 0");
     const fixed = realCheck(requestFor(SCRIPT, ["bob"], SCRIPT.demo.line));
     expect(fixed.status).toBe("ok");
     expect(items[steps.length + 2]).toBe(`ttla tried every order: the rule holds in all ${fixed.distinct} states.`);
   });
 
-  test("no dead buttons: every button needs scripts, sits in an ls-js block and is disabled until mounted", () => {
+  test("no dead buttons: every lesson button needs scripts, sits in an ls-js block and an inert one until mounted", () => {
     const tree = lessonTree(SCRIPT.slug);
-    const jsBlocks = elements(tree).filter((node) => hasClass(node, "ls-js"));
-    const inJs = new Set<UiElement>();
-    for (const block of jsBlocks) for (const node of elements(block)) inJs.add(node);
+    const inside = (predicate: (node: UiElement) => boolean): ReadonlySet<UiElement> => {
+      const out = new Set<UiElement>();
+      for (const block of elements(tree).filter(predicate)) for (const node of elements(block)) out.add(node);
+      return out;
+    };
+    const inJs = inside((node) => hasClass(node, "ls-js"));
+    const inInert = inside((node) => node.attrs.inert === true);
     const buttons = elements(tree).filter((node) => node.tag === "button");
     expect(buttons.length).toBeGreaterThan(0);
     for (const button of buttons) {
       // The Full spec's copy buttons work without the lesson (behaviors.ts); every lesson button is in an ls-js block.
       if (button.attrs["data-action"] !== undefined || button.attrs.on?.click?.[0] === "copy") continue;
       expect(inJs.has(button), `${textOf(button)} sits in an ls-js block`).toBe(true);
-      expect(button.attrs.disabled, `${textOf(button)} is disabled until mounted`).toBe(true);
+      // The first frame shows every control in its place, inert (not disabled: a disabled control looks off).
+      expect(inInert.has(button), `${textOf(button)} is inert until mounted`).toBe(true);
+      expect(button.attrs.disabled, `${textOf(button)} is not drawn as off`).toBeUndefined();
     }
     const input = elements(tree).find((node) => node.tag === "input");
     expect(input !== undefined && inJs.has(input)).toBe(true);
@@ -136,3 +142,31 @@ describe("the static lesson", () => {
     expect(hasLesson("01-states")).toBe(false);
   });
 });
+
+describe("the Worker's side", () => {
+  test("static.ts reaches no client module: no mount.ts, stage.ts, lesson.css or src/wasm/", () => {
+    const { dirname, resolve } = require("node:path") as typeof import("node:path");
+    const { existsSync } = require("node:fs") as typeof import("node:fs");
+    const seen = new Set<string>();
+    const walk = (file: string): void => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      if (!file.endsWith(".ts")) return;
+      const source = readFileSync(file, "utf8");
+      // Value imports and re-exports only: `import type` and `export type` vanish from every bundle.
+      for (const match of source.matchAll(/^(?:import|export)\s+(?!type\b)[^"';]*?from\s+"([^"]+)"|^import\s+"([^"]+)"/gm)) {
+        const spec = match[1] ?? match[2] ?? "";
+        if (!spec.startsWith(".")) continue;
+        const target = resolve(dirname(file), spec);
+        if (!existsSync(target)) throw new Error(`${file} imports ${spec}, which does not exist`);
+        walk(target);
+      }
+    };
+    walk(resolve(import.meta.dir, "static.ts"));
+    const lesson = (name: string): string => resolve(import.meta.dir, name);
+    const client = [...seen].filter((file) => file === lesson("mount.ts") || file === lesson("stage.ts") || file.endsWith(".css") || file.includes("/src/wasm/"));
+    expect(client).toEqual([]);
+    expect(seen.has(lesson("tree.ts"))).toBe(true);
+  });
+});
+
