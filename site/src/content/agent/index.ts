@@ -17,7 +17,7 @@ import {
   downloadsMarkdown,
   downloadsSummary,
   findChapter,
-  homeMarkdown,
+  homePage,
 } from "./pages.ts";
 import { DOWNLOADS } from "../../pages/downloads/copy.ts";
 import { SKILL_MD } from "./skill.ts";
@@ -118,7 +118,7 @@ export const buildLlmsFullTxt: BuildAgentText = (origin) => {
     "",
     // Drop the skill's frontmatter and its own `# tiger-tla` H1: part() supplies the heading.
     part(origin, "/skill.md", "Agent skill (skill.md)", SKILL_MD.replace(/^---\n[\s\S]*?\n---\n+/, "").replace(/^# tiger-tla\n+/, "")),
-    part(origin, "/", "tiger-tla", homeMarkdown(origin)),
+    ((home) => part(origin, "/", home.title, home.body))(homePage(origin)),
     part(origin, "/downloads", DOWNLOADS.h1.replace(/\.$/, ""), downloadsMarkdown(origin)),
     ...LEARN_CHAPTER_SLUGS.map((slug) => part(origin, `/learn/${slug}`, `Learn TLA+: ${chapterTitle(slug)}`, chapterMarkdown(origin, slug))),
     ...docs.map((doc) => part(origin, doc.path, `${doc.title} (${QUADRANT_TITLES[doc.quadrant]})`, docMarkdown(origin, doc))),

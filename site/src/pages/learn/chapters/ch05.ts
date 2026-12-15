@@ -4,7 +4,6 @@
  * Module scope is DOM-free (the Edge Worker imports it via chapters/index.ts).
  */
 import type { LearnChapterDef } from "../../../contracts.ts";
-import { mountDiningEngineersToy } from "../toys/ch05-dining.ts";
 import {
   BLANK,
   checkerProblem,
@@ -14,7 +13,7 @@ import {
   squash,
   stripTlaComments,
   type SpecRow,
-} from "../toys/ch05to08-kit.ts";
+} from "../engine/source.ts";
 import { outgoingEdges, parseFunctionValue, unquote } from "../engine/spec.ts";
 import { allStates, reachableStates } from "../engine/verify.ts";
 
@@ -341,5 +340,4 @@ export const CHAPTER_05: LearnChapterDef = {
   },
   relatedPresetIds: ["philosophers", "blocking-handshake"],
   cliBridgeCommand: "ttla --diff-trace DiningEngineers.tla",
-  mountToy: (host, ctx) => mountDiningEngineersToy(host, ctx),
 };

@@ -1,10 +1,24 @@
 /**
  * Client entry. Installs the ui behaviours (copy buttons, tabs, scroll
- * regions; src/ui/behaviors.ts) by delegation on the document, starts fetching
- * the current page's chunk, and boots the root Foldkit application from
- * src/router.ts. The boot replaces <div id="root"> (and the Edge's no-JS
- * markup inside it) with the shell.
+ * regions; src/ui/behaviors.ts) by delegation on the document, fetches the
+ * current page's chunk, then boots the root Foldkit application from
+ * src/router.ts. The boot replaces <div id="root"> (the Worker's markup for
+ * the same page) with the shell and the page.
  */
+// Every page's layout CSS, here in the entry's graph so Vite folds it into the one stylesheet that
+// index.html links. The Worker serves each route's own markup (server/seo.ts), so the first response
+// must already carry the page's layout: without it the no-JS page and the first paint have no
+// layout, and the page jumps when its chunk arrives. Pages still import their own CSS too; Vite keeps
+// one copy, in this stylesheet. The third-party editor and state-graph styles stay with the
+// playground (its chunk imports visualizer-overrides.css; router.ts loads /visualizer.css with it).
+import "./pages/landing/landing.css";
+import "./pages/docs/docs.css";
+import "./components/BilingualSpec.css";
+import "./pages/learn/toys/toys.css";
+import "./pages/learn/learn.css";
+import "./pages/playground/playground.css";
+import "./pages/downloads/downloads.css";
+
 import * as Effect from "effect/Effect";
 import { Runtime } from "foldkit";
 
@@ -17,6 +31,10 @@ if (container === null) {
 }
 
 installBehaviors();
-preloadPageFor(window.location.pathname, window.location.search);
 
-Runtime.run(makeSiteApplication(container), { flags: Effect.sync(readBootFlags) });
+// The Worker served this route's own page (server/seo.ts), so it is on screen already. Boot once the
+// page's chunk is in: the app's first render then holds the page, instead of an empty main#page-host
+// between the served markup and the page's mount.
+void preloadPageFor(window.location.pathname, window.location.search).then(() => {
+  Runtime.run(makeSiteApplication(container), { flags: Effect.sync(readBootFlags) });
+});

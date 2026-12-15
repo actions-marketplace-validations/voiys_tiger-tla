@@ -45,15 +45,19 @@ import {
   chapterMarkdown,
   chapterTitle,
   docMarkdown,
-  docsIndexMarkdown,
+  docsIndexPage,
   downloadsMarkdown,
   findChapter,
-  homeMarkdown,
+  homePage,
   learnIndexMarkdown,
   playgroundMarkdown,
 } from "../content/agent/pages.ts";
 import { loadPresetCatalog } from "../content/agent/presets.ts";
+import { DOCS_COPY } from "../pages/docs/copy.ts";
 import { DOWNLOADS } from "../pages/downloads/copy.ts";
+import { LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
+import { START_EXAMPLES } from "../pages/playground/examples.ts";
+import { plainText } from "./seo.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 
 // ----------------------------------------------------------------------------
@@ -225,19 +229,21 @@ const findDoc = (quadrant: DocQuadrant, slug: string) => DOCS_CATALOG.find((doc)
 export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
   const { origin } = edge;
   switch (route._tag) {
-    case "Home":
+    case "Home": {
+      const page = homePage(origin);
       return markdownResponse(
         200,
-        markdownDocument(origin, route, { title: SITE_TITLES.home, heading: "tiger-tla", description: SITE_DESCRIPTION, body: homeMarkdown(origin) }),
+        markdownDocument(origin, route, { title: SITE_TITLES.home, heading: page.title, description: SITE_DESCRIPTION, body: page.body }),
         origin,
       );
+    }
     case "LearnIndex":
       return markdownResponse(
         200,
         markdownDocument(origin, route, {
           title: SITE_TITLES.learnIndex,
-          heading: "Learn TLA+ interactively",
-          description: `Learn TLA+ in ${LEARN_CHAPTER_SLUGS.length} interactive chapters, checked live in your browser by the tiger-tla model checker.`,
+          heading: LEARN_INDEX_COPY.h1,
+          description: LEARN_INDEX_COPY.lead,
           body: learnIndexMarkdown(origin),
         }),
         origin,
@@ -255,17 +261,14 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
         origin,
       );
     }
-    case "DocsIndex":
+    case "DocsIndex": {
+      const page = docsIndexPage(origin);
       return markdownResponse(
         200,
-        markdownDocument(origin, route, {
-          title: SITE_TITLES.docsIndex,
-          heading: "tiger-tla documentation",
-          description: "Tutorials, how-to guides, reference and explanation for tiger-tla.",
-          body: docsIndexMarkdown(origin),
-        }),
+        markdownDocument(origin, route, { title: SITE_TITLES.docsIndex, heading: page.title, description: DOCS_COPY.index.lead, body: page.body }),
         origin,
       );
+    }
     case "DocsArticle": {
       const doc = findDoc(route.quadrant, route.slug);
       if (doc === undefined) return notFound(origin, markdownPathFor(route) ?? sitePathFor(route));
@@ -274,7 +277,7 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
         markdownDocument(origin, route, {
           title: SITE_TITLES.doc(doc.title),
           heading: doc.title,
-          description: `${QUADRANT_TITLES[doc.quadrant]}: ${doc.description}`,
+          description: `${QUADRANT_TITLES[doc.quadrant]}: ${plainText(doc.description)}`,
           body: docMarkdown(origin, doc),
         }),
         origin,
@@ -288,8 +291,8 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
         200,
         markdownDocument(origin, page, {
           title: SITE_TITLES.playground,
-          heading: "TLA+ playground",
-          description: `Model-check TLA+ in your browser with the real tiger-tla checker as WebAssembly. ${catalog.presets.length} presets.`,
+          heading: "Playground",
+          description: START_EXAMPLES[0]?.description ?? "",
           body: playgroundMarkdown(origin, catalog),
         }),
         origin,

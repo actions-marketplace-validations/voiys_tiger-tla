@@ -16,7 +16,6 @@ import {
   reachableStates,
   verdict,
 } from "../engine/verify.ts";
-import { mountBankVaultToy } from "../toys/ch03-bank-vault.ts";
 
 /** checking, savings and inFlight of one state (inFlight may be dropped by an atomic fix: counts as 0). */
 const money = (state: Readonly<Record<string, string>> | undefined): { readonly c: number; readonly s: number; readonly f: number } => ({
@@ -228,5 +227,4 @@ export const CHAPTER_03: LearnChapterDef = {
   },
   relatedPresetIds: ["bank-transfer", "atm-withdraw", "two-key-vault"],
   cliBridgeCommand: "ttla -workers auto --diff-trace BankVault.tla",
-  mountToy: mountBankVaultToy,
 };

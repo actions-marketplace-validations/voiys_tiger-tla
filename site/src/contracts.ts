@@ -14,6 +14,8 @@
 import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
 import * as Schema from "effect/Schema";
 
+import { startExampleById } from "./pages/playground/examples.ts";
+
 // ============================================================================
 // 1. Bilingual [ TLA+ <-> Plain English ] Line-Locked Spec Contract
 // ============================================================================
@@ -150,8 +152,8 @@ export interface LearnChapterDef {
   readonly challenge: LearnChallengeSpec;
   readonly relatedPresetIds: ReadonlyArray<string>;
   readonly cliBridgeCommand: string;
-  /** Mounts the chapter's interactive physical toy with spring physics */
-  readonly mountToy: (host: HTMLElement, ctx: ToyMountContext) => ToyController;
+  // No `mountToy`: chapter data is plain data the Worker renders; the studio takes each chapter's toy
+  // from src/pages/learn/toys/registry.ts, so no toy module is in the Worker bundle.
 }
 
 // ============================================================================
@@ -269,7 +271,10 @@ export interface RouteMeta {
   readonly jsonLd: Readonly<Record<string, unknown>>;
   /** Optional BreadcrumbList JSON-LD emitted alongside the primary entity */
   readonly breadcrumbJsonLd?: Readonly<Record<string, unknown>>;
-  /** Clean semantic HTML rendered inside <div id="root"> before JS boots (AR-READ-01) */
+  /**
+   * What `<div id="root">` holds before (or without) JavaScript: the route's own page tree inside the
+   * static shell, `toHtml(edgeShellTree(route, [tree]))` (server/seo.ts `edgePageHtml`).
+   */
   readonly semanticFallbackHtml: string;
   /** Optional embedded initial ShareRecord for /p/:id */
   readonly initialShare?: ShareRecord;
@@ -691,8 +696,12 @@ export const fallbackTitleForRoute = (route: SiteRoute): string => {
       return SITE_TITLES.docsIndex;
     case "DocsArticle":
       return SITE_TITLES.doc(`${humanizeSlug(route.slug)} (${DOC_QUADRANT_LABEL[route.quadrant]})`);
-    case "Playground":
-      return route.presetId === undefined ? SITE_TITLES.playground : SITE_TITLES.preset(route.presetId);
+    case "Playground": {
+      if (route.presetId === undefined) return SITE_TITLES.playground;
+      // A Start here example has its own title; any other id is a synced preset (the page sets its name) or unknown.
+      const start = startExampleById(route.presetId);
+      return start === undefined ? SITE_TITLES.preset(route.presetId) : SITE_TITLES.preset(start.title);
+    }
     case "SharedPlayground":
       return SITE_TITLES.share(`Shared spec ${route.id}`);
     case "Downloads":

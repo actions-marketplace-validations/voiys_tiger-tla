@@ -13,6 +13,21 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { CLAIMS, FACTS, fmt } from "../src/facts.ts";
+// The pages' own trees, rendered here the way the Worker renders them (server/seo.ts), for the parity checks.
+import "../src/figures/static.ts";
+import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, type SiteRoute } from "../src/contracts.ts";
+import { parsePresetCatalog } from "../src/content/agent/presets.ts";
+import { DOCS_CATALOG } from "../src/content/docs/index.ts";
+import { edgeShellTree, notFoundTree } from "../src/layout.ts";
+import { docsArticleTree, docsIndexTree } from "../src/pages/docs/tree.ts";
+import { downloadsTree } from "../src/pages/downloads/tree.ts";
+import { landingTree } from "../src/pages/landing/tree.ts";
+import { LEARN_CHAPTERS } from "../src/pages/learn/chapters/index.ts";
+import { learnChapterTree, learnIndexTree } from "../src/pages/learn/tree.ts";
+import { START_EXAMPLES } from "../src/pages/playground/examples.ts";
+import { INITIAL_SHARE_ELEMENT_ID } from "../src/pages/playground/source.ts";
+import { nameFromTitle, playgroundTree } from "../src/pages/playground/tree.ts";
+import { textOf, toHtml, walk, type UiElement, type UiNode } from "../src/ui/tree.ts";
 
 const BASE = process.env.V01_BASE_URL ?? "";
 const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
@@ -308,7 +323,12 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       for (const [path, init, summary] of pages) {
         const res = await get(path, init);
         expect({ path, status: res.status }).toEqual({ path, status: 200 });
-        const text = decodeEntities(await res.text());
+        const raw = decodeEntities(await res.text());
+        // An HTML page is its own tree now: what a reader sees counts, not drawings (SVG coordinates) or the
+        // bar table's visually hidden values (COPY.md "The benchmark": no numeral drawn).
+        const text = (res.headers.get("content-type") ?? "").startsWith("text/html")
+          ? raw.replace(/<svg\b[\s\S]*?<\/svg>/g, "").replace(/<span class="sr-only">[^<]*<\/span>/g, "")
+          : raw;
         expect({ path, version: text.includes(FACTS.version) }).toEqual({ path, version: true });
         const never = NEVER_SERVED.filter((needle) => text.toLowerCase().includes(needle.toLowerCase()));
         expect({ path, never }).toEqual({ path, never: [] });
@@ -392,6 +412,215 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       const sheets = [...html.matchAll(/<link rel="stylesheet"[^>]*href="([^"]+)"/g)].map((m) => m[1] ?? "");
       const css = (await Promise.all(sheets.map(async (href) => (await get(href)).text()))).join("\n");
       expect(css).toContain(".dl-install");
+    });
+  });
+
+  describe("every route serves its page's own tree (one renderer)", () => {
+    /** The `<div id="root">` content of a served page. */
+    const rootOf = (html: string): string => {
+      const start = html.indexOf('<div id="root">');
+      const end = html.lastIndexOf("</div>", html.indexOf("</body>"));
+      if (start === -1 || end === -1) throw new Error("served HTML has no <div id=\"root\">");
+      return html.slice(start + '<div id="root">'.length, end);
+    };
+    const h1Of = (tree: UiNode): string => {
+      let found = "";
+      walk(tree, (node) => {
+        if (found === "" && node.kind === "el" && node.tag === "h1") found = textOf(node);
+      });
+      if (found === "") throw new Error("the page's tree has no h1");
+      return found;
+    };
+    const encode = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+    interface Case {
+      readonly path: string;
+      readonly route: SiteRoute;
+      readonly status: 200 | 404;
+      readonly tree: () => UiElement;
+    }
+    const pages = (): ReadonlyArray<Case> => [
+      { path: "/", route: { _tag: "Home" }, status: 200, tree: () => landingTree({ target: "client" }) },
+      { path: "/docs", route: { _tag: "DocsIndex" }, status: 200, tree: () => docsIndexTree() },
+      ...DOCS_CATALOG.map((doc): Case => ({ path: doc.path, route: { _tag: "DocsArticle", quadrant: doc.quadrant, slug: doc.slug }, status: 200, tree: () => docsArticleTree(doc) })),
+      { path: "/learn", route: { _tag: "LearnIndex" }, status: 200, tree: () => learnIndexTree(LEARN_CHAPTERS) },
+      ...LEARN_CHAPTERS.map((chapter): Case => ({
+        path: `/learn/${chapter.slug}`,
+        route: { _tag: "LearnChapter", slug: chapter.slug },
+        status: 200,
+        tree: () => learnChapterTree(chapter, { chapters: LEARN_CHAPTERS, interactive: false }),
+      })),
+      { path: "/playground", route: { _tag: "Playground" }, status: 200, tree: () => playgroundTree(START_EXAMPLES[0]!) },
+      ...START_EXAMPLES.map((example): Case => ({
+        path: `/playground?preset=${example.id}`,
+        route: { _tag: "Playground", presetId: example.id },
+        status: 200,
+        tree: () => playgroundTree(example),
+      })),
+      // An unknown preset is the default example, with a 200 (as the client does).
+      { path: "/playground?preset=no-such-example", route: { _tag: "Playground", presetId: "no-such-example" }, status: 200, tree: () => playgroundTree(START_EXAMPLES[0]!) },
+      { path: "/downloads", route: { _tag: "Downloads" }, status: 200, tree: () => downloadsTree({ target: "edge" }) },
+      // Real 404s: an unknown path, docs slug, chapter and share all serve the shell's own 404 page.
+      ...["/nonexistent-page", "/docs/reference/missing", "/learn/99-nope", "/p/nonexistent1"].map(
+        (path): Case => ({ path, route: { _tag: "NotFound", path }, status: 404, tree: () => notFoundTree(path) }),
+      ),
+    ];
+
+    test("served HTML = toHtml(edgeShellTree(route, [the page's tree])), with the page's h1 and the right status", async () => {
+      const cases = pages();
+      expect(cases.length).toBeGreaterThan(30);
+      for (const page of cases) {
+        const res = await get(page.path);
+        const html = await res.text();
+        const tree = page.tree();
+        expect({ path: page.path, status: res.status }).toEqual({ path: page.path, status: page.status });
+        expect({ path: page.path, h1: html.includes(encode(h1Of(tree))) }).toEqual({ path: page.path, h1: true });
+        // Bun 1.4.4 returns `String.raw` text with non-ASCII written as `\u00D7` (Node and workerd keep "×"), and
+        // the docs' `md` tag (src/content/docs/support.ts) reads raw strings: so a tree rendered here under Bun
+        // spells those characters as escapes. Read both sides with the escapes decoded.
+        const decodeRaw = (text: string): string => text.replace(/\\u([0-9A-F]{4})/g, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+        const expected = decodeRaw(toHtml(edgeShellTree(page.route, [tree])));
+        const served = decodeRaw(rootOf(html));
+        expect({ path: page.path, parity: served === expected }).toEqual({ path: page.path, parity: true });
+      }
+    });
+
+    test("a synced preset is served as its own example (title, note, files)", async () => {
+      const catalog = parsePresetCatalog(await (await get("/presets.js")).text());
+      const preset = catalog.presets[0];
+      if (preset === undefined) throw new Error("/presets.js has no preset");
+      const html = await (await get(`/playground?preset=${preset.id}`)).text();
+      expect(titleOf(html)).toBe(`${preset.name} · Playground · tiger-tla`);
+      expect(canonicalOf(html)).toEndWith(`/playground?preset=${preset.id}`);
+      expect(rootOf(html)).toContain(encode(preset.name));
+      // The playground names a synced preset from this <title> before /presets.js is in: its own parser must read it back.
+      expect(nameFromTitle(titleOf(html) ?? "", preset.id)).toBe(preset.name);
+    });
+
+    test("a share is served in the playground's static page; its spec and config are code blocks", async () => {
+      const html = await (await get(new URL(share.url).pathname)).text();
+      const root = rootOf(html);
+      expect(root).toContain('<div class="pg pg--static">');
+      expect(root).toContain(encode("V-01 live share"));
+      expect(root).toContain("V01Share.tla");
+      expect(root).toContain("V01Share.cfg");
+      // The playground reads the record the Worker embeds (src/pages/playground/source.ts readEmbeddedShare):
+      // same element id, and the JSON is the stored record exactly.
+      const embedded = new RegExp(`<script type="application/json" id="${INITIAL_SHARE_ELEMENT_ID}">([\\s\\S]*?)</script>`).exec(html)?.[1];
+      expect(embedded).toBeDefined();
+      const stored = (await (await get(`/api/share/${share.id}`)).json()) as unknown;
+      expect(JSON.parse(embedded ?? "") as unknown).toEqual(stored);
+    });
+
+    test("the stylesheet the no-JS page links carries every page's layout CSS; none is requested later", async () => {
+      const html = await (await get("/")).text();
+      const sheets = [...html.matchAll(/<link rel="stylesheet"[^>]*href="([^"]+)"/g)].map((m) => m[1] ?? "");
+      expect(sheets.length).toBe(1);
+      const css = (await Promise.all(sheets.map(async (href) => (await get(href)).text()))).join("\n");
+      // One known class from each page's own stylesheet.
+      for (const [file, rule] of [
+        ["landing.css", ".home-figure"],
+        ["docs.css", ".docs-index"],
+        ["learn.css", ".learn-chapters"],
+        ["lesson.css", ".ls-root"],
+        ["toys.css", ".toy-stage"],
+        ["BilingualSpec.css", ".bspec"],
+        ["playground.css", ".pg-head"],
+        ["downloads.css", ".dl-install"],
+      ] as const) {
+        expect({ file, rule, present: css.includes(rule) }).toEqual({ file, rule, present: true });
+      }
+      // The third-party state graph's styles load with the playground, not on every page.
+      expect(sheets.some((href) => href.includes("visualizer"))).toBe(false);
+    });
+
+    test("every page's head: title, description, canonical, Open Graph and Twitter, no benchmark numeral or rank", async () => {
+      for (const page of pages().filter((entry) => entry.status === 200)) {
+        const html = await (await get(page.path)).text();
+        const fields = [
+          titleOf(html),
+          metaContent(html, "name", "description"),
+          metaContent(html, "property", "og:title"),
+          metaContent(html, "property", "og:description"),
+          metaContent(html, "name", "twitter:title"),
+          metaContent(html, "name", "twitter:description"),
+        ];
+        for (const field of fields) expect({ path: page.path, present: (field ?? "").length > 0 }).toEqual({ path: page.path, present: true });
+        const text = fields.join(" \n ");
+        const numerals = ARENA_NUMERALS.filter((needle) => text.includes(needle));
+        const never = NEVER_SERVED.filter((needle) => text.toLowerCase().includes(needle.toLowerCase()));
+        expect({ path: page.path, numerals, never, rank: /#1\b|\branked\b/i.test(text) }).toEqual({ path: page.path, numerals: [], never: [], rank: false });
+        if (!page.path.includes("?preset=no-such")) expect(canonicalOf(html)).not.toBeNull();
+      }
+    });
+
+    test("every .md mirror answers, and Accept: text/markdown works on every page that has one", async () => {
+      const mirrors = [
+        "/index.md",
+        "/learn.md",
+        ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}.md`),
+        "/docs.md",
+        ...DOCS_CATALOG.map((doc) => `${doc.path}.md`),
+        "/playground.md",
+        "/downloads.md",
+      ];
+      for (const mirror of mirrors) {
+        const res = await get(mirror);
+        expect({ mirror, status: res.status, type: res.headers.get("content-type") }).toEqual({ mirror, status: 200, type: "text/markdown; charset=utf-8" });
+        const body = await res.text();
+        expect({ mirror, frontmatter: body.startsWith("---\n") }).toEqual({ mirror, frontmatter: true });
+        const page = mirror === "/index.md" ? "/" : mirror.slice(0, -".md".length);
+        const negotiated = await get(page, { headers: { accept: "text/markdown" } });
+        expect({ page, status: negotiated.status, type: negotiated.headers.get("content-type") }).toEqual({ page, status: 200, type: "text/markdown; charset=utf-8" });
+        expect(await negotiated.text()).toBe(body);
+      }
+    });
+
+    test("a docs article with a figure says so in its Markdown: label, caption and step sentences", async () => {
+      const { MANIFEST } = await import("../src/figures/manifest.gen.ts");
+      const { figuresOf } = await import("../src/pages/docs/articleFigures.ts");
+      for (const doc of DOCS_CATALOG) {
+        const figures = figuresOf(doc);
+        if (figures.length === 0) continue;
+        const md = await (await get(`${doc.path}.md`)).text();
+        for (const figure of figures) {
+          const entry = MANIFEST[figure.figure];
+          if (entry === undefined) throw new Error(`no manifest entry for ${figure.figure}`);
+          expect({ doc: doc.path, label: md.includes(`${figure.fig}: `) }).toEqual({ doc: doc.path, label: true });
+          for (const step of entry.steps.default) expect({ doc: doc.path, step: md.includes(step.spoken) }).toEqual({ doc: doc.path, step: true });
+        }
+      }
+    });
+
+    test("sitemap.xml and llms.txt list every page exactly once", async () => {
+      const sitemap = await (await get("/sitemap.xml")).text();
+      const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => new URL(m[1] ?? "").pathname + new URL(m[1] ?? "").search);
+      expect(new Set(locs).size).toBe(locs.length);
+      const expected = [
+        "/",
+        "/learn",
+        ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}`),
+        "/docs",
+        ...DOC_QUADRANTS.flatMap((quadrant) => DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).map((doc) => doc.path)),
+        "/playground",
+        ...START_EXAMPLES.map((example) => `/playground?preset=${example.id}`),
+        "/downloads",
+        "/skill.md",
+        "/llms.txt",
+        "/llms-full.txt",
+      ];
+      expect([...locs].sort()).toEqual([...expected].sort());
+      const llms = await (await get("/llms.txt")).text();
+      // The index's list items (the opening sentence also points at the benchmarks article: prose, not the list).
+      const links = llms
+        .split("\n")
+        .filter((line) => line.startsWith("- ["))
+        .flatMap((line) => [...line.matchAll(/\]\((https?:\/\/[^)\s]+)\)/g)].map((m) => new URL(m[1] ?? "").pathname))
+        .filter((path) => path.endsWith(".md"));
+      expect(new Set(links).size).toBe(links.length);
+      for (const path of ["/index.md", "/learn.md", ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}.md`), "/docs.md", ...DOCS_CATALOG.map((doc) => `${doc.path}.md`), "/playground.md", "/downloads.md"]) {
+        expect({ path, listed: links.includes(path) }).toEqual({ path, listed: true });
+      }
     });
   });
 

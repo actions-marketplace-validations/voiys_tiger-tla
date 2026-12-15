@@ -18,6 +18,9 @@ export interface PresetSummary {
   readonly deadlock: boolean;
   readonly symbolic: boolean;
   readonly symmetry: boolean;
+  /** The spec and its config (the playground's static page shows a synced preset with them). */
+  readonly tla: string;
+  readonly cfg: string;
 }
 
 export interface PresetGroup {
@@ -70,6 +73,8 @@ export const parsePresetCatalog = (source: string): PresetCatalog => {
       deadlock: entry["deadlock"] === true,
       symbolic: entry["symbolic"] === true,
       symmetry: entry["symmetry"] === true,
+      tla: str(entry, "tla", where),
+      cfg: str(entry, "cfg", where),
     };
   });
   return { groups, presets };

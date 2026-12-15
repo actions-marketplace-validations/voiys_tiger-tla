@@ -84,9 +84,6 @@ import { STATUS_REGION_ID, liveRegion, skipLink } from "./ui/components.ts";
 import { toFoldkit, toFoldkitElement } from "./ui/foldkit.ts";
 import { toHtml } from "./ui/tree.ts";
 import { leaseWasmClient } from "./wasm/client.ts";
-// Page layout CSS the Worker's no-JS HTML needs (the install tabs on / and /downloads): imported here,
-// in the entry's graph, so Vite links it from index.html instead of only from the page chunk.
-import "./pages/downloads/downloads.css";
 
 // ============================================================================
 // Route
@@ -241,11 +238,39 @@ const requestSearch = (): void => dispatchSiteEvent(SITE_EVENTS.OPEN_SEARCH, nul
 
 type PageId = PageView["id"];
 
+/**
+ * The third-party state graph's stylesheet (synced into public/ from docs/): only the playground draws
+ * that graph, so it loads with the playground's chunk instead of on every page. Resolves once the
+ * sheet has loaded (the page mounts after, styled); rejects when it cannot load, which fails the
+ * chunk load like any other missing piece of the page.
+ */
+const VISUALIZER_CSS = "/visualizer.css";
+
+const loadStylesheet = (href: string): Promise<void> => {
+  const existing = document.querySelector<HTMLLinkElement>(`link[rel="stylesheet"][href="${href}"]`);
+  if (existing !== null && existing.sheet !== null) return Promise.resolve();
+  const link = existing ?? document.head.appendChild(Object.assign(document.createElement("link"), { rel: "stylesheet", href }));
+  return new Promise((resolve, reject) => {
+    link.addEventListener("load", () => resolve(), { once: true });
+    link.addEventListener(
+      "error",
+      () => {
+        link.remove();
+        reject(new Error(`[tiger-tla] could not load the stylesheet ${href}`));
+      },
+      { once: true },
+    );
+  });
+};
+
 const PAGE_LOADERS: { readonly [Id in PageId]: () => Promise<PageView> } = {
   landing: async () => (await import("./pages/landing/index.ts")).landingPage,
   learn: async () => (await import("./pages/learn/index.ts")).learnPage,
   docs: async () => (await import("./pages/docs/index.ts")).docsPage,
-  playground: async () => (await import("./pages/playground/index.ts")).playgroundPage,
+  playground: async () => {
+    const [page] = await Promise.all([import("./pages/playground/index.ts"), loadStylesheet(VISUALIZER_CSS)]);
+    return page.playgroundPage;
+  },
   downloads: async () => (await import("./pages/downloads/index.ts")).downloadsPage,
 };
 
@@ -285,12 +310,19 @@ const loadPage = (id: PageId): Promise<PageView> => {
 };
 
 /** Starts fetching the chunk for a path (entry.ts calls this before booting). */
-export const preloadPageFor = (pathname: string, search: string): void => {
+/**
+ * Starts fetching the chunk for a path (entry.ts calls this before booting). Settles once the chunk is
+ * in, or once its failure is logged: the page host then shows its own error panel when it mounts.
+ */
+export const preloadPageFor = (pathname: string, search: string): Promise<void> => {
   const id = pageIdForRoute(parseSitePath(pathname, search));
-  if (id === null || loadedPages.has(id)) return;
-  loadPage(id).catch((error: unknown) => {
-    console.error(`[tiger-tla] could not preload the ${id} page module:`, error);
-  });
+  if (id === null || loadedPages.has(id)) return Promise.resolve();
+  return loadPage(id).then(
+    () => undefined,
+    (error: unknown) => {
+      console.error(`[tiger-tla] could not preload the ${id} page module:`, error);
+    },
+  );
 };
 
 // ============================================================================
@@ -467,6 +499,13 @@ const announceRouteTitle = (): void => {
   announceTimer = setTimeout(() => announce(document.title), ANNOUNCE_DELAY_MS);
 };
 
+/**
+ * True while a modal dialog is open (the drawer, the search palette, a page's own dialog such as
+ * the playground's share dialog). Focus belongs inside it: moving it to `main` would pull it out
+ * from under the reader, so a navigation that lands while one is open leaves focus alone.
+ */
+const modalDialogOpen = (): boolean => document.querySelector("dialog[open]:modal") !== null;
+
 /** Scroll + focus + announcement after a client navigation, once the DOM shows its route. */
 const settleNavigation = (): void => {
   if (pendingNavigation === null) return;
@@ -487,11 +526,11 @@ const settleNavigation = (): void => {
   const hashTarget = hashId === "" ? null : document.getElementById(hashId);
   if (hashTarget !== null) {
     hashTarget.scrollIntoView();
-    if (hashTarget === host) host.focus({ preventScroll: true });
+    if (hashTarget === host && !modalDialogOpen()) host.focus({ preventScroll: true });
     return;
   }
   window.scrollTo(0, 0);
-  host?.focus({ preventScroll: true });
+  if (!modalDialogOpen()) host?.focus({ preventScroll: true });
 };
 
 const attachActivePage = (element: Element, route: SiteRoute): PageSession | null => {

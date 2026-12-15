@@ -16,14 +16,10 @@ import {
 } from "../../server/markdown.ts";
 import {
   injectEdgeMeta,
-  renderInline,
-  renderMarkdownHtml,
   renderRobotsTxt,
   renderSitemapXml,
   resolveRouteMeta,
-  safeHref,
   safeJsonForScript,
-  tableCells,
 } from "../../server/seo.ts";
 import { AGENT_SKILLS_SCHEMA, SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./index.ts";
 import { CLAIMS, FACTS, fmt } from "../../facts.ts";
@@ -181,7 +177,7 @@ describe("Edge meta", () => {
     createdAt: "2026-12-08T00:00:00.000Z",
   };
 
-  const PRESETS_JS = 'export const PRESET_GROUPS = [\r\n  {"id": "g", "label": "G"}\r\n];\r\nexport const PRESETS = [\r\n  {"id": "p", "group": "g", "name": "P", "note": "n"}\r\n];\r\n';
+  const PRESETS_JS = 'export const PRESET_GROUPS = [\r\n  {"id": "g", "label": "G"}\r\n];\r\nexport const PRESETS = [\r\n  {"id": "p", "group": "g", "name": "P", "note": "n", "tla": "---- MODULE P ----\\nVARIABLE x\\n====", "cfg": "INIT Init"}\r\n];\r\n';
 
   const edgeWithPresets = (path: string): EdgeContext => {
     const env = {
@@ -213,7 +209,7 @@ describe("Edge meta", () => {
     expect(html).toContain(`<meta property="og:image" content="${ORIGIN}/og/p/abcDEF1234.png" />`);
     expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
     expect(html).not.toContain(SHELL_MARKERS.ROOT_FALLBACK);
-    expect(html).toMatch(/<div id="root"><div class="edge-fallback">.*<main><article>/s);
+    expect(html).toMatch(/<div id="root"><div class="edge-fallback">.*<main class="site-main" id="page-host" tabindex="-1"><div class="pg pg--static">/s);
     const initial = /<script type="application\/json" id="tiger-initial-share">(.*?)<\/script>/s.exec(html)?.[1] ?? "";
     expect(JSON.parse(initial)).toEqual(share);
   });
@@ -233,13 +229,22 @@ describe("Edge meta", () => {
     expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}/index.md" />`);
     expect(meta.jsonLd["@type"]).toBe("SoftwareApplication");
     // The headline claim and a link to the receipts; the numbers stay on the benchmarks article.
-    expect(meta.semanticFallbackHtml).toContain(`<h1>${CLAIMS.headline} <span>${CLAIMS.subhead}</span></h1>`);
+    // The home page's own tree: its h1 is the headline with the subhead as its muted second line.
+    expect(meta.semanticFallbackHtml).toContain(`id="home-title">${CLAIMS.headline} <span class="ui-heading-second">${CLAIMS.subhead}</span></h1>`);
     expect(meta.semanticFallbackHtml).toContain('href="/docs/explanation/benchmarks"');
-    expect(meta.semanticFallbackHtml).not.toContain(fmt.arenaDate());
-    expect(meta.semanticFallbackHtml).not.toContain(fmt.arenaCpu("ttla"));
-    expect(meta.semanticFallbackHtml).not.toContain(FACTS.arena.runDate);
-    expect(meta.semanticFallbackHtml).not.toContain("27.5");
-    expect(meta.semanticFallbackHtml).not.toMatch(/#1\b|ranked|telemetry|zero network/i);
+    // The head carries no benchmark numeral; the page carries the bar values only as visually hidden
+    // text inside its bar table (COPY.md "The benchmark"), which a reader never sees.
+    const head = `${meta.title} ${meta.description}`;
+    // Drawings are SVG coordinates, not claims: only the text a reader can see counts.
+    const visible = meta.semanticFallbackHtml.replace(/<svg\b[\s\S]*?<\/svg>/g, "").replace(/<span class="sr-only">[^<]*<\/span>/g, "");
+    for (const text of [head, visible]) {
+      expect(text).not.toContain(fmt.arenaDate());
+      expect(text).not.toContain(fmt.arenaCpu("ttla"));
+      expect(text).not.toContain(FACTS.arena.runDate);
+      expect(text).not.toContain("27.5");
+      expect(text).not.toMatch(/#1\b|ranked|telemetry|zero network/i);
+    }
+    expect(meta.semanticFallbackHtml).toContain(`<span class="sr-only">${fmt.arenaCpu("ttla")}</span>`);
   });
 
   test("downloads meta: canonical, markdown alternate, WebPage + breadcrumb, and the page's own tree as the no-JS HTML", async () => {
@@ -277,6 +282,13 @@ describe("Edge meta", () => {
     }
   });
 
+  test("a share's static page opens with the playground's own sentence for a share (until the page exports it)", async () => {
+    const { SHARE_DESCRIPTION } = await import("../../server/seo.ts");
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(new URL("../../pages/playground/index.ts", import.meta.url), "utf8");
+    expect(source).toContain(`"${SHARE_DESCRIPTION}"`);
+  });
+
   test("safeJsonForScript escapes <, >, & and line separators", () => {
     expect(safeJsonForScript({ a: "</script>&\u2028\u2029" })).toBe('{"a":"\\u003c/script\\u003e\\u0026\\u2028\\u2029"}');
   });
@@ -291,61 +303,6 @@ describe("Edge meta", () => {
     expect(known.canonicalPath).toBe("/playground?preset=p");
   });
 
-  test("safeHref rejects C0 controls and DEL", () => {
-    expect(safeHref("java\tscript:alert(1)")).toBeNull();
-    expect(safeHref("java\nscript:alert(1)")).toBeNull();
-    expect(safeHref("/docs\u0000")).toBeNull();
-    expect(safeHref("/docs\u007f")).toBeNull();
-    expect(safeHref("/docs")).toBe("/docs");
-    expect(renderInline("[x](java\u0001script:alert(1))")).not.toContain("href");
-  });
-
-  test("bold and links may contain code spans", () => {
-    expect(renderInline("**bold with `code` inside**")).toBe("<strong>bold with <code>code</code> inside</strong>");
-    expect(renderInline("[`-json` output](/docs)")).toBe('<a href="/docs"><code>-json</code> output</a>');
-    expect(renderInline("`**not bold**`")).toBe("<code>**not bold**</code>");
-  });
-
-  test("tables split only on unescaped pipes", () => {
-    expect(tableCells("| `-workers N\\|auto` | Threads |")).toEqual(["`-workers N|auto`", "Threads"]);
-    expect(tableCells("| `[a \\|-> 1]` | Record | `[a \\|-> 1].a = 1` |")).toEqual(["`[a |-> 1]`", "Record", "`[a |-> 1].a = 1`"]);
-    expect(tableCells("| a | | c |")).toEqual(["a", "", "c"]);
-    const html = renderMarkdownHtml("| Flag | Meaning |\n|---|---|\n| `--tier auto\\|general` | Tier |", 2);
-    expect(html).toContain("<td><code>--tier auto|general</code></td><td>Tier</td>");
-    // Every table row in the real docs renders with its header's column count and no broken code spans.
-    let escapedRows = 0;
-    for (const doc of DOCS_CATALOG) {
-      for (const part of doc.sections) {
-        let columns = 0;
-        for (const line of part.bodyMarkdown.split("\n")) {
-          if (!line.startsWith("|")) {
-            columns = 0;
-            continue;
-          }
-          if (columns === 0) columns = tableCells(line).length;
-          if (/^\|?\s*:?-{3,}/.test(line)) continue;
-          if (line.includes("\\|")) escapedRows += 1;
-          expect({ doc: doc.path, line, cells: tableCells(line).length }).toEqual({ doc: doc.path, line, cells: columns });
-        }
-        const rendered = renderMarkdownHtml(part.bodyMarkdown, 2);
-        expect(rendered).not.toMatch(/\\<\/(td|code)>/);
-        expect(rendered).not.toMatch(/<td>[^<]*`/);
-      }
-    }
-    expect(escapedRows).toBeGreaterThanOrEqual(13);
-  });
-
-  test("markdown renderer escapes HTML and drops javascript: links", () => {
-    const unsafe = renderInline("[x](javascript:alert(1)) <b>");
-    expect(unsafe).not.toContain("href");
-    expect(unsafe).not.toContain("<b>");
-    expect(renderInline("`a<b` **c** [d](/docs)")).toBe('<code>a&lt;b</code> <strong>c</strong> <a href="/docs">d</a>');
-    const html = renderMarkdownHtml("## H\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```tla\nx' = x\n```\n- one\n- two", 1);
-    expect(html).toContain("<h3>H</h3>");
-    expect(html).toContain("<td>1</td>");
-    expect(html).toContain("<pre><code class=\"language-tla\">x&#39; = x</code></pre>");
-    expect(html).toContain("<ul><li>one</li><li>two</li></ul>");
-  });
 });
 
 describe("robots + sitemap", () => {
@@ -365,7 +322,7 @@ describe("robots + sitemap", () => {
 
 describe("preset catalog parser", () => {
   test("parses the JSON array literals and rejects a broken file", () => {
-    const source = 'export const PRESET_GROUPS = [\n  {"id": "g", "label": "G"}\n];\nexport const PRESETS = [\n  {"id": "p", "group": "g", "name": "P", "note": "n", "deadlock": true}\n];\n';
+    const source = 'export const PRESET_GROUPS = [\n  {"id": "g", "label": "G"}\n];\nexport const PRESETS = [\n  {"id": "p", "group": "g", "name": "P", "note": "n", "deadlock": true, "tla": "---- MODULE P ----", "cfg": ""}\n];\n';
     const catalog = parsePresetCatalog(source);
     expect(catalog.groups).toEqual([{ id: "g", label: "G" }]);
     expect(catalog.presets[0]?.deadlock).toBe(true);
@@ -385,7 +342,7 @@ describe("preset catalog parser", () => {
           },
         },
       }) as unknown as WorkerEnv;
-    const good = 'export const PRESET_GROUPS = [\n  {"id": "g", "label": "G"}\n];\nexport const PRESETS = [\n  {"id": "p", "group": "g", "name": "P", "note": "n"}\n];\n';
+    const good = 'export const PRESET_GROUPS = [\n  {"id": "g", "label": "G"}\n];\nexport const PRESETS = [\n  {"id": "p", "group": "g", "name": "P", "note": "n", "tla": "---- MODULE P ----\\nVARIABLE x\\n====", "cfg": "INIT Init"}\n];\n';
     // The module cache may already hold a catalog from an earlier test; either way the result is plain data.
     const first = await loadPresetCatalog(env(good), ORIGIN);
     const before = fetches;
@@ -408,18 +365,25 @@ describe("pages.ts mirrors", () => {
     expect(markdownUrlFor(ORIGIN, "/p/abcDEF1234")).toBe(`${ORIGIN}/p/abcDEF1234`);
   });
 
-  test("docMarkdown strips leading YAML frontmatter and the H1", () => {
-    const base = DOCS_CATALOG[0];
-    if (base === undefined) throw new Error("DOCS_CATALOG is empty");
-    const doc = { ...base, markdown: "---\ntitle: x\n---\n# Title\n\nBody text.", relatedPaths: ["/docs", "/playground#presets"] };
-    const text = docMarkdown(ORIGIN, doc);
-    expect(text).not.toContain("title: x");
-    expect(text).not.toContain("# Title");
-    expect(text).toContain("Body text.");
-    expect(text).toContain(`- ${ORIGIN}/docs.md`);
-    expect(text).toContain(`- ${ORIGIN}/playground.md#presets`);
-    // A TLA+ module separator is not frontmatter.
-    expect(docMarkdown(ORIGIN, { ...base, markdown: "---- MODULE X ----\n====" })).toContain("---- MODULE X ----");
+  test("docMarkdown is the page's sections, with each figure as its label, caption and step sentences", async () => {
+    const { MANIFEST } = await import("../../figures/manifest.gen.ts");
+    const { figuresOf } = await import("../../pages/docs/articleFigures.ts");
+    let figures = 0;
+    for (const doc of DOCS_CATALOG) {
+      const text = docMarkdown(ORIGIN, doc);
+      expect(text.startsWith(`**${doc.directAnswer}**`)).toBe(true);
+      for (const section of doc.sections) expect({ doc: doc.path, heading: text.includes(section.heading) }).toEqual({ doc: doc.path, heading: true });
+      for (const figure of figuresOf(doc)) {
+        figures += 1;
+        const entry = MANIFEST[figure.figure];
+        if (entry === undefined) throw new Error(`no manifest entry for ${figure.figure}`);
+        expect(text).toContain(`${figure.fig}: `);
+        expect(text).toContain(entry.card.caption);
+        for (const step of entry.steps.default) expect({ doc: doc.path, step: text.includes(step.spoken) }).toEqual({ doc: doc.path, step: true });
+      }
+      for (const path of (doc.relatedPaths ?? []).filter((related) => related.startsWith("/"))) expect(text).toContain(`- ${markdownUrlFor(ORIGIN, path)}`);
+    }
+    console.log(`docMarkdown: ${figures} figure(s) written as text`);
   });
 });
 
@@ -435,9 +399,13 @@ describe("OG text hygiene", () => {
     expect(toCardText("de\u00adcom\u00adpose", 20)).toBe("decompose");
   });
 
-  test("OG cards emit zero badges/slop, embed real mark artwork, and use honest copy", async () => {
-    const { BRAND_MARK_URI, buildOgElement, pageCardFor, shareCardFor, snippetLines } = await og();
-    const { STATE_SPACE_ICON_URI, STATE_SPACE_MARK_URI } = await import("../../assets/og/index.ts");
+  test("OG cards: the site's sheet, the pages' own words, Plex type, no red, no badge, no benchmark numeral", async () => {
+    const { buildOgElement, pageCardFor, shareCardFor, snippetLines } = await og();
+    const { OG_FONT_FAMILY } = await import("../../assets/fonts/index.ts");
+    const { DOCS_COPY } = await import("../../pages/docs/copy.ts");
+    const { DOWNLOADS } = await import("../../pages/downloads/copy.ts");
+    const { LEARN_INDEX_COPY } = await import("../../pages/learn/copy.ts");
+    const { START_EXAMPLES } = await import("../../pages/playground/examples.ts");
 
     /** Every string child in a Satori element tree, in document order. */
     const textsOf = (node: unknown): ReadonlyArray<string> => {
@@ -448,55 +416,52 @@ describe("OG text hygiene", () => {
       if (typeof props !== "object" || props === null) return [];
       return textsOf(Reflect.get(props, "children"));
     };
+    /** DESIGN.md light tokens: paper, panel, ink, muted, and the three syntax colours. Never the signal red. */
+    const PALETTE = new Set(["#fcfbf8", "#f4f2ed", "#171612", "#504d45", "#1d4f9c", "#1a6b3f", "#8a4b12"]);
+    const colorsOf = (json: string): ReadonlyArray<string> => [...new Set([...json.matchAll(/"(?:color|backgroundColor)":"(#[0-9a-f]{6})"/g)].map((match) => match[1] ?? ""))];
+    const fontsOf = (json: string): ReadonlyArray<string> => [...new Set([...json.matchAll(/"fontFamily":"([^"]+)"/g)].map((match) => match[1] ?? ""))];
 
     for (const slug of ["home", "learn", "docs", "playground", "downloads", "learn-01-states", "docs-reference-cli"]) {
       const page = pageCardFor(slug);
-      expect(page).not.toBeNull();
-      expect(page?.card.eyebrow).toBe("");
-      expect(page?.card.badge).toBeUndefined();
-      expect(page?.card.stats).toBeUndefined();
+      if (page === null) throw new Error(`expected a ${slug} card`);
+      expect(page.card.eyebrow.length).toBeGreaterThan(0);
+      expect(page.card.badge).toBeUndefined();
+      expect(page.card.stats).toBeUndefined();
       // "Fastest" is the headline claim (COPY.md v4); a rank or a benchmark number is not.
-      const copy = `${page?.card.title} ${page?.card.subtitle}`;
+      const copy = `${page.card.title} ${page.card.subtitle}`;
       expect(copy).not.toMatch(/#1\b|\branked\b|least resource/i);
       expect(copy).not.toMatch(/27\.3|4\.49|227|\bMB\b|×/);
+      const json = JSON.stringify(buildOgElement(page.card));
+      for (const color of colorsOf(json)) expect({ slug, color, inPalette: PALETTE.has(color) }).toEqual({ slug, color, inPalette: true });
+      for (const font of fontsOf(json)) expect<ReadonlyArray<string>>([OG_FONT_FAMILY.sans, OG_FONT_FAMILY.mono]).toContain(font);
+      expect(json).not.toMatch(/gradient|boxShadow|borderRadius|"img"/i);
+      // The sheet: two ink frame rules and the ruled top bar.
+      expect(json).toContain('"borderLeft":"1px solid #171612"');
+      expect(json).toContain('"borderBottom":"1px solid #171612"');
     }
 
-    // Home: the poster. Every string in the card spec is drawn, nothing else is.
+    // Home: the wordmark, the hero's label, the headline and its muted second line. Nothing else.
     const home = pageCardFor("home");
     if (home === null) throw new Error("expected home card");
-    expect(home.card.title).toBe(CLAIMS.headline);
-    expect(home.card.subtitle).toBe(CLAIMS.subhead);
-    const homeElement = buildOgElement(home.card);
-    const homeJson = JSON.stringify(homeElement);
-    const homeTexts = textsOf(homeElement);
-    expect(homeTexts).toEqual(["tiger-tla", CLAIMS.headline, CLAIMS.subhead]);
-    expect(homeJson).toContain(BRAND_MARK_URI);
-    expect(homeJson).toContain(STATE_SPACE_MARK_URI);
-    expect(homeJson).not.toContain(STATE_SPACE_ICON_URI);
-    // One poster frame: obsidian matte, flat paper panel, no stripes or borders.
-    expect(homeJson).toContain('"padding":"14px"');
-    expect(homeJson).toContain('"backgroundColor":"#f4ebda"');
-    expect(homeJson).not.toMatch(/border|gradient|boxShadow/i);
+    expect(textsOf(buildOgElement(home.card))).toEqual(["tiger-tla", "TLA+ MODEL CHECKER", CLAIMS.headline, CLAIMS.subhead]);
 
-    // Artwork subpages: uniform top-left logo, title, clamped subtitle, 1:1 full-bleed mark.
-    const docsRef = pageCardFor("docs-reference-cli");
-    if (docsRef === null) throw new Error("expected docs-reference-cli card");
-    const docsElement = buildOgElement(docsRef.card);
-    const docsJson = JSON.stringify(docsElement);
-    const docsTexts = textsOf(docsElement);
-    expect(docsJson).toContain(BRAND_MARK_URI);
-    expect(docsJson).toContain(STATE_SPACE_MARK_URI);
-    expect(docsJson).not.toContain(STATE_SPACE_ICON_URI);
-    expect(docsJson).not.toMatch(/border|gradient|boxShadow/i);
-    expect(docsTexts[0]).toBe("CLI reference");
-    expect(docsTexts).toHaveLength(2);
-    expect((docsTexts[1] ?? "").length).toBeLessThanOrEqual(110);
-    for (const slug of ["learn", "docs", "playground"]) {
+    // Section cards: the page's own H1 and lead (clamped).
+    const words = (slug: string): ReadonlyArray<string> => {
       const page = pageCardFor(slug);
-      if (page === null) throw new Error(`expected ${slug} card`);
-      expect(page.card.subtitle.length).toBeLessThanOrEqual(110);
-      expect(textsOf(buildOgElement(page.card))).toEqual([page.card.title, page.card.subtitle]);
-    }
+      if (page === null) throw new Error(`expected a ${slug} card`);
+      return textsOf(buildOgElement(page.card));
+    };
+    expect(words("learn").slice(0, 3)).toEqual(["tiger-tla", "LEARN", LEARN_INDEX_COPY.h1]);
+    expect(words("docs").slice(0, 3)).toEqual(["tiger-tla", "DOCS", DOCS_COPY.index.h1]);
+    expect(words("downloads").slice(0, 3)).toEqual(["tiger-tla", "DOWNLOADS", DOWNLOADS.h1]);
+    expect(words("playground").slice(0, 3)).toEqual(["tiger-tla", "PLAYGROUND", START_EXAMPLES[0]?.title ?? ""]);
+    for (const slug of ["learn", "docs", "playground", "downloads"]) expect((words(slug)[3] ?? "").length).toBeLessThanOrEqual(110);
+
+    // A docs article: "Docs · <quadrant>", its title, its description as plain text.
+    const docsRef = words("docs-reference-cli");
+    expect(docsRef.slice(0, 3)).toEqual(["tiger-tla", "DOCS · REFERENCE", "CLI reference"]);
+    expect(docsRef).toHaveLength(4);
+    expect(docsRef[3] ?? "").not.toContain("`");
 
     const share = shareCardFor({
       id: "abcDEF1234",
@@ -506,30 +471,24 @@ describe("OG text hygiene", () => {
       flags: { deadlock: false, symbolic: true, symmetry: true },
       createdAt: "2026-12-08T00:00:00.000Z",
     });
-    expect(share.card.eyebrow).toBe("");
+    expect(share.card.eyebrow).toBe("Playground");
     expect(share.card.badge).toBeUndefined();
     expect(share.card.stats).toBeUndefined();
     expect(share.card.subtitle).toBe("A TLA+ spec shared from the tiger-tla playground.");
     expect(share.card.codePreviewLines?.length).toBe(11);
-    for (const line of share.card.codePreviewLines ?? []) expect(line.length).toBeLessThanOrEqual(48);
+    for (const line of share.card.codePreviewLines ?? []) expect(line.length).toBeLessThanOrEqual(44);
     const shareJson = JSON.stringify(buildOgElement(share.card));
-    expect(shareJson).toContain(BRAND_MARK_URI);
-    expect(shareJson).not.toContain(STATE_SPACE_ICON_URI);
+    for (const color of colorsOf(shareJson)) expect(PALETTE.has(color)).toBe(true);
 
     const ch01 = pageCardFor("learn-01-states");
     if (ch01 === null) throw new Error("expected learn-01-states card");
     const ch01Element = buildOgElement(ch01.card);
     const rendered = JSON.stringify(ch01Element);
-    expect(rendered).toContain(BRAND_MARK_URI);
-    expect(rendered).not.toContain(STATE_SPACE_ICON_URI);
-    // Code sits directly on obsidian: no slate box, header bar, filename or line numbers.
-    expect(rendered).not.toMatch(/border|gradient|boxShadow/i);
+    // Code on the panel ground: no title bar, filename or line numbers.
+    expect(rendered).toContain('"backgroundColor":"#f4f2ed"');
     expect(rendered).not.toContain(".tla");
-    expect(textsOf(ch01Element).slice(0, 2)).toEqual([ch01.card.title, ch01.card.subtitle]);
+    expect(textsOf(ch01Element).slice(0, 4)).toEqual(["tiger-tla", "LEARN · CHAPTER 1", ch01.card.title, ch01.card.subtitle]);
     expect(textsOf(ch01Element).some((text) => /^\d+$/.test(text.trim()))).toBe(false);
-    // Three tones only: paper, chalk keywords, vermilion operators / primed variables.
-    const colors = new Set([...rendered.matchAll(/"color":"(#[0-9a-f]{6})"/g)].map((match) => match[1]));
-    expect([...colors].sort()).toEqual(["#121211", "#4a453e", "#f4ebda", "#fbf6eb", "#ff4d24"]);
 
     // Snippets: comments dropped, blank runs collapsed, never a dangling `Name ==`.
     expect(snippetLines('---- MODULE M ----\n\\* note\nVARIABLE x \\* why\n\n\nInit == x = "a \\* b"\n\nNext ==\n====')).toEqual([
@@ -546,23 +505,7 @@ describe("OG text hygiene", () => {
       expect(lines[lines.length - 1]).not.toMatch(/==\s*$/);
     }
 
-    for (const forbidden of [
-      "localhost",
-      "tiger-tla.dev",
-      "Shared spec",
-      "Docs ·",
-      "Learn TLA+ ·",
-      "v0.9.0",
-      "v0.10.0",
-      "v0.10.1",
-      "MIT",
-      "27.3",
-      "27.5",
-      "24.3",
-      "MINUTES",
-      "CONCEPTS",
-      "DEADLOCK",
-    ]) {
+    for (const forbidden of ["localhost", "tiger-tla.dev", "v0.9.0", "v0.10.0", "v0.10.1", "27.3", "27.5", "24.3", "MINUTES", "CONCEPTS", "DEADLOCK"]) {
       expect(rendered).not.toContain(forbidden);
       expect(shareJson).not.toContain(forbidden);
     }

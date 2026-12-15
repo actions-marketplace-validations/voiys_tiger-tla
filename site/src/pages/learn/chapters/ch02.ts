@@ -5,7 +5,6 @@
 import type { LearnChapterDef } from "../../../contracts.ts";
 import { defineSpec, specTla, unquote, type SpecHead, type SpecRow } from "../engine/spec.ts";
 import { allStates, cfgChecksInvariant, checkerSummary, hasCompleteGraph, intOf, reachableStates, verdict } from "../engine/verify.ts";
-import { mountLastTicketToy } from "../toys/ch02-last-ticket.ts";
 
 const r = String.raw;
 const CFG = "INIT Init\nNEXT Next\nINVARIANT NeverOversold\n";
@@ -175,5 +174,4 @@ export const CHAPTER_02: LearnChapterDef = {
   },
   relatedPresetIds: ["last-ticket", "double-charge", "race"],
   cliBridgeCommand: "ttla --diff-trace -deadlock LastTicket.tla",
-  mountToy: mountLastTicketToy,
 };

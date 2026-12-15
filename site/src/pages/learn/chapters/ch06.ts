@@ -4,7 +4,6 @@
  * Module scope is DOM-free (the Edge Worker imports it via chapters/index.ts).
  */
 import type { LearnChapterDef } from "../../../contracts.ts";
-import { mountFairSchedulerToy } from "../toys/ch06-scheduler.ts";
 import {
   BLANK,
   cfgHas,
@@ -14,7 +13,7 @@ import {
   specSource,
   stripTlaComments,
   type SpecRow,
-} from "../toys/ch05to08-kit.ts";
+} from "../engine/source.ts";
 
 const CFG = "SPECIFICATION Spec\nPROPERTY NoStarvation\n";
 
@@ -260,5 +259,4 @@ export const CHAPTER_06: LearnChapterDef = {
   },
   relatedPresetIds: ["starvation", "starvation-fixed", "starved-elevator"],
   cliBridgeCommand: "ttla -workers auto --diff-trace FairScheduler.tla",
-  mountToy: (host, ctx) => mountFairSchedulerToy(host, ctx),
 };

@@ -1,6 +1,6 @@
 /**
  * Edge OG PNG cards, 1200x630, rendered in workerd by `@cf-wasm/og/workerd`
- * (Satori 0.32 + resvg wasm, both imported statically). Owned by P-06.
+ * (Satori + resvg wasm, both imported statically).
  *
  *   /og/page/<slug>.png   home | learn | docs | playground | downloads
  *                         learn-<chapter>          (closed LEARN_CHAPTER_SLUGS set)
@@ -9,18 +9,20 @@
  *
  * Anything else under /og/ is a plain-text 404.
  *
- * No network, ever: fonts and the State-Space Mark artwork are bundled inside
- * the Worker (`src/assets/fonts`, `src/assets/og`), and `loadAdditionalAsset`
- * is pinned to a no-op so Satori never fetches Google Fonts or Twemoji. Every
- * string is folded to the bundled glyph subset via `toCardText`.
+ * The look is the site's (DESIGN.md): an instrument drawing sheet on paper, ink rules, the wordmark
+ * and the favicon's mark in the top bar, the section as a mono label, the page's own title in IBM
+ * Plex Sans and code in IBM Plex Mono on the panel ground. Red means violated, so no card has any.
+ * Every word comes from the page's copy module or its data; no benchmark numeral on any card.
+ *
+ * No network, ever: the Plex fonts are bundled inside the Worker (`src/assets/fonts`), and
+ * `loadAdditionalAsset` is pinned to a no-op so Satori never fetches fonts or emoji. Every string is
+ * folded to the glyphs every font draws via `toCardText`.
  */
 import { ImageResponse } from "@cf-wasm/og/workerd";
 
 import { OG_FONT_FAMILY, OG_FONTS } from "../assets/fonts/index.ts";
-import { STATE_SPACE_MARK_URI } from "../assets/og/index.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 import { CLAIMS } from "../facts.ts";
-import { DOWNLOADS, DOWNLOADS_PATH, plain } from "../pages/downloads/copy.ts";
 import {
   DOC_QUADRANTS,
   LEARN_CHAPTER_SLUGS,
@@ -32,7 +34,14 @@ import {
   type OgCardSpec,
   type ShareRecord,
 } from "../contracts.ts";
+import { QUADRANT_META } from "../pages/docs/catalog.ts";
+import { DOCS_COPY } from "../pages/docs/copy.ts";
+import { DOWNLOADS, DOWNLOADS_PATH, plain } from "../pages/downloads/copy.ts";
 import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
+import { LEARN_CHAPTER_COPY, LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
+import { START_EXAMPLES } from "../pages/playground/examples.ts";
+import { PRIMARY_NAV } from "../layout.ts";
+import { plainText } from "./seo.ts";
 import { getShareRecord } from "./share.ts";
 
 // ----------------------------------------------------------------------------
@@ -54,51 +63,32 @@ const div = (style: Style, children?: OgChild | ReadonlyArray<OgChild>): OgNode 
   props: children === undefined ? { style } : { style, children },
 });
 
-const img = (src: string, width: number, height: number, style: Style): OgNode => ({
-  type: "img",
-  props: { src, width, height, style },
-});
-
 // ----------------------------------------------------------------------------
-// Palette + geometry: one poster frame for every card. Obsidian matte, a flat
-// Warm Paper panel on the left, a 4px obsidian gutter, artwork or code on the
-// right. Vermilion is reserved for the torn rip and
-// TLA+ operators / primed variables.
+// Palette + geometry (DESIGN.md section 2, light theme): one paper, one ink, one panel, the muted
+// tone for elaboration, the syntax colours for code. The sheet: two ink rules down the frame edges,
+// a ruled top bar, the title, and a code panel on the right for cards that show a spec.
 // ----------------------------------------------------------------------------
 
-const OBSIDIAN = "#121211";
-const PAPER = "#f4ebda";
-const CHALK = "#fbf6eb";
-const INK = "#121211";
-const INK_SECONDARY = "#4a453e";
-/** Vermilion on paper (matches the tear in the State-Space Mark). */
-/** Vermilion on obsidian (code panel). */
-const VERMILION_ON_OBSIDIAN = "#ff4d24";
+const PAPER = "#fcfbf8";
+const PANEL = "#f4f2ed";
+const INK = "#171612";
+const MUTED = "#504d45";
+const SYN_KEYWORD = "#1d4f9c";
+const SYN_STRING = "#1a6b3f";
+const SYN_NUMBER = "#8a4b12";
 
 const WIDTH = 1200;
 const HEIGHT = 630;
-const MATTE = 14;
-const GUTTER = 4;
-const INNER_W = WIDTH - MATTE * 2;
-const INNER_H = HEIGHT - MATTE * 2;
-/** Unified 2-layout grid: 566 paper + 4 gutter + 602x602 square right panel (1:1 uncropped mark or code). */
-const RIGHT_W = INNER_H;
-const LEFT_W = INNER_W - GUTTER - RIGHT_W;
-const PANEL_PAD = 48;
-const CODE_PAD_X = 38;
+/** The frame's two ink rules sit this far in from the card's edges. */
+const FRAME_INSET = 40;
+const FRAME_W = WIDTH - FRAME_INSET * 2;
+const BAR_H = 88;
+const BODY_H = HEIGHT - BAR_H;
+const CELL_PAD = 48;
+const CODE_W = 520;
+const CODE_PAD_X = 32;
 const CODE_PAD_Y = 40;
-const MARK_SIZE = 48;
-
-const BRAND_MARK_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="48" height="48">' +
-  '<rect width="24" height="24" fill="#f4ebda"/>' +
-  '<rect x="3.25" y="3.25" width="17.5" height="17.5" fill="none" stroke="#121211" stroke-width="2.5"/>' +
-  '<path d="M0 18.5 24 5v5L0 23.5Z" fill="#e8320a"/>' +
-  '<rect x="13.4" y="9.9" width="3.2" height="3.2" fill="#121211"/>' +
-  "</svg>";
-
-/** Top-left brand emblem (matches the navbar geometric SVG mark in layout.ts). */
-export const BRAND_MARK_URI = `data:image/svg+xml;base64,${btoa(BRAND_MARK_SVG)}`;
+const MARK = 28;
 
 // ----------------------------------------------------------------------------
 // Text folding (DESIGN_SPEC §1.4 rule 4 + font coverage in assets/fonts/README)
@@ -134,7 +124,7 @@ const ASCII_FOLDS: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 /**
- * Everything the subset fonts cover in both families: printable ASCII,
+ * Everything both Plex families draw that the cards need: printable ASCII,
  * Latin-1 and a few punctuation marks (– — … • ×). Kept narrow on purpose so
  * no glyph ever falls through to @cf-wasm/og's network font loader.
  */
@@ -186,17 +176,18 @@ interface CodeTier {
   /** Most code (non-blank) lines this size can hold. */
   readonly maxLines: number;
   readonly fontSize: number;
-  /** Most characters per line at this size (JetBrains Mono advance = 0.6em, 580px wide). */
+  /** Most characters per line at this size (Plex Mono advance = 0.6em, 456px wide). */
   readonly chars: number;
 }
 
+/** Plex Mono advances 0.6em; the panel's text column is CODE_W - 2 * CODE_PAD_X = 456px wide. */
 const CODE_TIERS: ReadonlyArray<CodeTier> = [
-  { maxLines: 5, fontSize: 28, chars: 31 },
-  { maxLines: 8, fontSize: 24, chars: 36 },
-  { maxLines: 11, fontSize: 20, chars: 43 },
+  { maxLines: 7, fontSize: 24, chars: 31 },
+  { maxLines: 9, fontSize: 21, chars: 36 },
+  { maxLines: 11, fontSize: 19, chars: 40 },
 ];
 /** Only reached when a line is too long for its tier: shrink rather than cut code. */
-const CODE_OVERFLOW_TIER: CodeTier = { maxLines: 11, fontSize: 18, chars: 48 };
+const CODE_OVERFLOW_TIER: CodeTier = { maxLines: 11, fontSize: 17, chars: 44 };
 const SNIPPET_MAX_LINES = CODE_OVERFLOW_TIER.maxLines;
 /** A truncated preview backs up to the last blank line if at least this much code stays. */
 const SNIPPET_MIN_PARAGRAPH_LINES = 4;
@@ -287,14 +278,12 @@ export const snippetLines = (source: string): ReadonlyArray<string> => {
 };
 
 // ----------------------------------------------------------------------------
-// TLA+ tokens: three tones only (paper text, bold chalk keywords, vermilion
-// operators and primed variables)
+// TLA+ tokens: the site's code colours, muted (keywords, strings, numbers; everything else ink)
 // ----------------------------------------------------------------------------
 
 interface CodeToken {
   readonly text: string;
   readonly color: string;
-  readonly weight: 400 | 700;
 }
 
 const TLA_KEYWORDS = new Set([
@@ -317,98 +306,139 @@ const TLA_KEYWORDS = new Set([
   "INVARIANT",
   "INIT",
   "NEXT",
+  "EXCEPT",
 ]);
 
 const TLA_TOKEN_RE =
   /\\\*.*|"(?:[^"\\]|\\.)*"?|-{4,}|==|\/\\|\\\/|<=>|=>|<=|>=|\|->|->|<-|[A-Za-z_][A-Za-z0-9_]*'?|\d+|\s+|[^\s"A-Za-z0-9_\\/-]+|./g;
 
-const TLA_OPERATOR_RE = /^(==|\/\\|\\\/|<=>|=>|<=|>=|\|->|->|<-)$/;
-
 const tokenizeTlaLine = (line: string): ReadonlyArray<CodeToken> => {
   const tokens: Array<CodeToken> = [];
-  const push = (text: string, color: string, weight: 400 | 700): void => {
+  const push = (text: string, color: string): void => {
     const previous = tokens[tokens.length - 1];
-    // Merge runs of the same tone (whitespace joins whatever precedes it).
-    if (previous !== undefined && ((previous.color === color && previous.weight === weight) || text.trim() === "")) {
+    // Merge runs of the same colour (whitespace joins whatever precedes it).
+    if (previous !== undefined && (previous.color === color || text.trim() === "")) {
       tokens[tokens.length - 1] = { ...previous, text: previous.text + text };
     } else {
-      tokens.push({ text, color, weight });
+      tokens.push({ text, color });
     }
   };
   for (const match of line.matchAll(TLA_TOKEN_RE)) {
     const text = match[0];
-    if (text.startsWith("\\*") || text.startsWith('"')) {
-      push(text, PAPER, 400);
-    } else if (/^[A-Za-z_]/.test(text) && text.endsWith("'")) {
-      push(text, VERMILION_ON_OBSIDIAN, 400);
-    } else if (TLA_OPERATOR_RE.test(text)) {
-      push(text, VERMILION_ON_OBSIDIAN, 400);
-    } else if (TLA_KEYWORDS.has(text)) {
-      push(text, CHALK, 700);
-    } else {
-      push(text, PAPER, 400);
-    }
+    if (text.startsWith('"')) push(text, SYN_STRING);
+    else if (/^\d+$/.test(text)) push(text, SYN_NUMBER);
+    else if (TLA_KEYWORDS.has(text)) push(text, SYN_KEYWORD);
+    else push(text, INK);
   }
   return tokens;
 };
 
 // ----------------------------------------------------------------------------
-// Poster frame
+// The sheet
 // ----------------------------------------------------------------------------
 
-/** Obsidian canvas with a 14px matte; `left` and `right` are separated by a 4px gutter. */
-const posterFrame = (left: OgNode, right: OgNode): OgNode =>
+/** The favicon's mark: an ink square with a paper bar across its middle (src/assets/brand/favicon.svg). */
+const brandMark = (): OgNode =>
+  div({ display: "flex", alignItems: "center", width: `${MARK}px`, height: `${MARK}px`, backgroundColor: INK, flexShrink: 0 }, [
+    div({ display: "flex", width: "100%", height: `${Math.round(MARK / 8)}px`, marginLeft: `${MARK / 4}px`, marginRight: `${MARK / 4}px`, backgroundColor: PAPER }),
+  ]);
+
+/** The top bar: the mark and the wordmark left, the section as a mono label right, an ink rule under it. */
+const topBar = (eyebrow: string): OgNode =>
   div(
     {
       display: "flex",
       flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      width: "100%",
+      height: `${BAR_H}px`,
+      padding: `0 ${CELL_PAD}px`,
+      borderBottom: `1px solid ${INK}`,
+      flexShrink: 0,
+    },
+    [
+      div({ display: "flex", flexDirection: "row", alignItems: "center" }, [
+        brandMark(),
+        div({ display: "flex", marginLeft: "16px", fontFamily: OG_FONT_FAMILY.mono, fontWeight: 500, fontSize: "30px", color: INK }, WORDMARK),
+      ]),
+      eyebrow === ""
+        ? div({ display: "flex" })
+        : div({ display: "flex", fontFamily: OG_FONT_FAMILY.mono, fontWeight: 500, fontSize: "18px", letterSpacing: "0.06em", color: MUTED }, eyebrow),
+    ],
+  );
+
+/** Paper with the two frame rules running the full height. */
+const sheet = (children: ReadonlyArray<OgNode>): OgNode =>
+  div(
+    {
+      display: "flex",
+      flexDirection: "row",
+      justifyContent: "center",
       width: `${WIDTH}px`,
       height: `${HEIGHT}px`,
-      padding: `${MATTE}px`,
-      backgroundColor: OBSIDIAN,
+      backgroundColor: PAPER,
       fontFamily: OG_FONT_FAMILY.sans,
       color: INK,
     },
-    [left, right],
+    [
+      div(
+        {
+          display: "flex",
+          flexDirection: "column",
+          width: `${FRAME_W}px`,
+          height: `${HEIGHT}px`,
+          borderLeft: `1px solid ${INK}`,
+          borderRight: `1px solid ${INK}`,
+          flexShrink: 0,
+        },
+        children,
+      ),
+    ],
   );
 
-const paperPanel = (width: number, style: Style, children: ReadonlyArray<OgNode>): OgNode =>
+/** Title (sans 400, tight) and its muted lines, set from the top of the body cell. */
+const textCell = (lines: ReadonlyArray<{ readonly text: string; readonly tone: "ink" | "muted"; readonly size: number }>, subtitle: string, width: number): OgNode =>
   div(
     {
       display: "flex",
       flexDirection: "column",
+      justifyContent: "flex-end",
       width: `${width}px`,
-      height: `${INNER_H}px`,
-      backgroundColor: PAPER,
-      flexShrink: 0,
-      overflow: "hidden",
-      ...style,
-    },
-    children,
-  );
-
-const brandMarkStamp = (): OgNode =>
-  img(BRAND_MARK_URI, MARK_SIZE, MARK_SIZE, {
-    width: `${MARK_SIZE}px`,
-    height: `${MARK_SIZE}px`,
-    flexShrink: 0,
-  });
-
-/** Full-bleed State-Space Mark (exact 602x602 1:1 square, uncropped). */
-const artworkPanel = (): OgNode =>
-  div(
-    {
-      display: "flex",
-      width: `${RIGHT_W}px`,
-      height: `${INNER_H}px`,
-      marginLeft: `${GUTTER}px`,
+      height: `${BODY_H}px`,
+      padding: `${CELL_PAD}px`,
       flexShrink: 0,
       overflow: "hidden",
     },
-    [img(STATE_SPACE_MARK_URI, RIGHT_W, INNER_H, { width: `${RIGHT_W}px`, height: `${INNER_H}px`, objectFit: "cover" })],
+    [
+      ...lines.map((line) =>
+        div(
+          {
+            display: "block",
+            width: "100%",
+            lineClamp: 3,
+            overflow: "hidden",
+            fontWeight: 400,
+            fontSize: `${line.size}px`,
+            lineHeight: 1.08,
+            letterSpacing: "-0.02em",
+            color: line.tone === "ink" ? INK : MUTED,
+          },
+          line.text,
+        ),
+      ),
+      ...(subtitle === ""
+        ? []
+        : [
+            div(
+              { display: "block", width: "100%", lineClamp: 3, overflow: "hidden", marginTop: "28px", fontWeight: 400, fontSize: "27px", lineHeight: 1.36, color: MUTED },
+              subtitle,
+            ),
+          ]),
+    ],
   );
 
-/** TLA+ set directly on obsidian: no box, no header, no line numbers. */
+/** TLA+ on the panel ground, a 1px ink rule on its left: no title bar, no line numbers. */
 const codePanel = (lines: ReadonlyArray<string>): OgNode => {
   const tier = codeTierFor(lines);
   return div(
@@ -416,16 +446,16 @@ const codePanel = (lines: ReadonlyArray<string>): OgNode => {
       display: "flex",
       flexDirection: "column",
       justifyContent: "center",
-      width: `${RIGHT_W}px`,
-      height: `${INNER_H}px`,
-      marginLeft: `${GUTTER}px`,
+      width: `${CODE_W}px`,
+      height: `${BODY_H}px`,
       padding: `${CODE_PAD_Y}px ${CODE_PAD_X}px`,
-      backgroundColor: OBSIDIAN,
+      backgroundColor: PANEL,
+      borderLeft: `1px solid ${INK}`,
       fontFamily: OG_FONT_FAMILY.mono,
       fontWeight: 400,
       fontSize: `${tier.fontSize}px`,
       lineHeight: 1.5,
-      color: PAPER,
+      color: INK,
       flexShrink: 0,
       overflow: "hidden",
     },
@@ -434,112 +464,54 @@ const codePanel = (lines: ReadonlyArray<string>): OgNode => {
         ? div({ display: "flex", width: "100%", height: "12px", flexShrink: 0 })
         : div(
             { display: "flex", flexDirection: "row", flexWrap: "nowrap", width: "100%", flexShrink: 0, overflow: "hidden" },
-            tokenizeTlaLine(line).map((token) =>
-              div({ display: "flex", flexShrink: 0, whiteSpace: "pre", color: token.color, fontWeight: token.weight }, token.text),
-            ),
+            tokenizeTlaLine(line).map((token) => div({ display: "flex", flexShrink: 0, whiteSpace: "pre", color: token.color }, token.text)),
           ),
     ),
   );
 };
-
-const titleBlock = (title: string, fontSize: number): OgNode =>
-  div(
-    {
-      display: "block",
-      width: "100%",
-      lineClamp: 3,
-      overflow: "hidden",
-      wordBreak: "break-word",
-      fontWeight: 700,
-      fontSize: `${fontSize}px`,
-      lineHeight: 1.04,
-      letterSpacing: "-0.04em",
-      color: INK,
-    },
-    title,
-  );
-
-const subtitleBlock = (subtitle: string, fontSize: number, marginTop: number): OgNode =>
-  div(
-    {
-      display: "block",
-      width: "100%",
-      lineClamp: 3,
-      overflow: "hidden",
-      wordBreak: "break-word",
-      marginTop: `${marginTop}px`,
-      fontWeight: 400,
-      fontSize: `${fontSize}px`,
-      lineHeight: 1.4,
-      color: INK_SECONDARY,
-    },
-    subtitle,
-  );
-
-/** Title + optional subtitle, anchored to the bottom of a paper panel. */
-const copyBlock = (title: string, titleSize: number, subtitle: string, subtitleSize: number): OgNode =>
-  div({ display: "flex", flexDirection: "column", width: "100%", flexShrink: 0 }, [
-    titleBlock(title, titleSize),
-    ...(subtitle === "" ? [] : [subtitleBlock(subtitle, subtitleSize, 20)]),
-  ]);
 
 // ----------------------------------------------------------------------------
 // Cards
 // ----------------------------------------------------------------------------
 
 const WORDMARK = "tiger-tla";
-/** COPY.md v4: the headline and its muted second line; no benchmark numerals on any card. */
-const HOME_STATEMENT = CLAIMS.headline;
-const HOME_SUBHEAD = CLAIMS.subhead;
+/** The playground's share card (the page's own sentence is about editing, not about what was shared). */
 const SHARE_SUBTITLE = "A TLA+ spec shared from the tiger-tla playground.";
 
-/** Home: uniform poster grid. Brand mark top-left; wordmark + statement bottom-left; 1:1 mark right. */
-const landingCard = (): OgNode =>
-  posterFrame(
-    paperPanel(LEFT_W, { justifyContent: "space-between", padding: `${PANEL_PAD}px` }, [
-      brandMarkStamp(),
-      div({ display: "flex", flexDirection: "column", width: "100%", flexShrink: 0 }, [
-        div(
-          { display: "flex", fontWeight: 700, fontSize: "92px", lineHeight: 1, letterSpacing: "-0.05em", color: INK },
-          WORDMARK,
-        ),
-        div(
-          {
-            display: "flex",
-            flexDirection: "column",
-            marginTop: "20px",
-            fontWeight: 700,
-            fontSize: "28px",
-            lineHeight: 1.2,
-            letterSpacing: "-0.02em",
-          },
-          [div({ display: "flex", color: INK }, HOME_STATEMENT), div({ display: "flex", color: INK_SECONDARY }, HOME_SUBHEAD)],
-        ),
-      ]),
-    ]),
-    artworkPanel(),
-  );
-
-/** 470px of paper to set the title in across every non-home card. */
-const pageTitleSize = (title: string): number => {
-  if (title.length <= 14) return 66;
-  if (title.length <= 28) return 54;
-  if (title.length <= 48) return 44;
-  return 38;
+/** Title size by length, for the space the card leaves it (with or without a code panel). */
+const titleSize = (title: string, withCode: boolean): number => {
+  const n = title.length;
+  if (withCode) return n <= 18 ? 60 : n <= 36 ? 50 : 42;
+  return n <= 24 ? 72 : n <= 44 ? 62 : 52;
 };
 
 const cardElement = (card: OgCardSpec): OgNode => {
-  if (card.kind === "landing") return landingCard();
-
+  const eyebrow = toCardText(card.eyebrow.toUpperCase(), 40);
+  if (card.kind === "landing") {
+    // The headline and its muted second line, as the home page's H1 sets them.
+    return sheet([
+      topBar(eyebrow),
+      textCell(
+        [
+          { text: toCardText(card.title, TITLE_MAX), tone: "ink", size: 80 },
+          { text: toCardText(card.subtitle, TITLE_MAX), tone: "muted", size: 80 },
+        ],
+        "",
+        FRAME_W - 2,
+      ),
+    ]);
+  }
   const title = toCardText(card.title, TITLE_MAX) || "Untitled";
   const subtitle = toCardSubtitle(card.subtitle);
   const code = card.codePreviewLines !== undefined && card.codePreviewLines.length > 0 ? card.codePreviewLines : null;
-  const left = paperPanel(LEFT_W, { justifyContent: "space-between", padding: `${PANEL_PAD}px` }, [
-    brandMarkStamp(),
-    copyBlock(title, pageTitleSize(title), subtitle, 21),
+  const textWidth = code === null ? FRAME_W - 2 : FRAME_W - 2 - CODE_W;
+  return sheet([
+    topBar(eyebrow),
+    div({ display: "flex", flexDirection: "row", width: "100%", height: `${BODY_H}px` }, [
+      textCell([{ text: title, tone: "ink", size: titleSize(title, code !== null) }], subtitle, textWidth),
+      ...(code === null ? [] : [codePanel(code)]),
+    ]),
   ]);
-
-  return posterFrame(left, code === null ? artworkPanel() : codePanel(code));
 };
 
 /** Exposed for tests: the Satori element tree for a card. */
@@ -563,7 +535,7 @@ const renderCard = (card: OgCardSpec, cacheControl: string): Promise<Response> =
   });
 
 // ----------------------------------------------------------------------------
-// Card catalog
+// Card catalog: every word from the page's own copy module or its data
 // ----------------------------------------------------------------------------
 
 const humanizeSlug = (slug: string): string => {
@@ -591,58 +563,40 @@ interface PageCard {
   readonly path: string;
 }
 
+/** The section label in the card's top bar: the main navigation's own word for the section. */
+const navLabel = (href: string): string => {
+  const item = PRIMARY_NAV.find((entry) => entry.href === href);
+  if (item === undefined) throw new Error(`[og] no main navigation item for ${href}`);
+  return item.label;
+};
+
+const DEFAULT_EXAMPLE = START_EXAMPLES[0];
+
 export const pageCardFor = (slug: string): PageCard | null => {
   switch (slug) {
     case "home":
-      return {
-        path: "/",
-        card: {
-          kind: "landing",
-          eyebrow: "",
-          title: HOME_STATEMENT,
-          subtitle: HOME_SUBHEAD,
-        },
-      };
+      // The hero's label (src/pages/landing/copy.ts HERO.label starts with it); no version on a cached card.
+      return { path: "/", card: { kind: "landing", eyebrow: "TLA+ model checker", title: CLAIMS.headline, subtitle: CLAIMS.subhead } };
     case "learn":
-      return {
-        path: "/learn",
-        card: {
-          kind: "learn",
-          eyebrow: "",
-          title: "Learn TLA+ by breaking things.",
-          subtitle: "Interactive chapters from states to liveness. Every spec is checked live in your browser.",
-        },
-      };
+      return { path: "/learn", card: { kind: "learn", eyebrow: navLabel("/learn"), title: LEARN_INDEX_COPY.h1, subtitle: LEARN_INDEX_COPY.lead } };
     case "docs":
-      return {
-        path: "/docs",
-        card: {
-          kind: "docs",
-          eyebrow: "",
-          title: "Documentation",
-          subtitle: "Tutorials, how-to guides, reference and explanation for the tiger-tla model checker.",
-        },
-      };
-    case "playground":
+      return { path: "/docs", card: { kind: "docs", eyebrow: navLabel("/docs"), title: DOCS_COPY.index.h1, subtitle: DOCS_COPY.index.lead } };
+    case "playground": {
+      if (DEFAULT_EXAMPLE === undefined) throw new Error("[og] the playground has no Start here example");
+      const lines = snippetLines(DEFAULT_EXAMPLE.buggy.tla);
       return {
         path: "/playground",
         card: {
           kind: "playground",
-          eyebrow: "",
-          title: "Model-check TLA+ in your browser.",
-          subtitle: "Write a spec, run the checker as WebAssembly, and step through the counterexample trace.",
+          eyebrow: navLabel("/playground"),
+          title: DEFAULT_EXAMPLE.title,
+          subtitle: DEFAULT_EXAMPLE.description,
+          ...(lines.length > 0 ? { codePreviewLines: lines } : {}),
         },
       };
+    }
     case "downloads":
-      return {
-        path: DOWNLOADS_PATH,
-        card: {
-          kind: "downloads",
-          eyebrow: "",
-          title: DOWNLOADS.h1,
-          subtitle: plain(DOWNLOADS.lead),
-        },
-      };
+      return { path: DOWNLOADS_PATH, card: { kind: "downloads", eyebrow: navLabel(DOWNLOADS_PATH), title: DOWNLOADS.h1, subtitle: plain(DOWNLOADS.lead) } };
   }
 
   if (slug.startsWith("learn-")) {
@@ -656,9 +610,9 @@ export const pageCardFor = (slug: string): PageCard | null => {
       path: `/learn/${known}`,
       card: {
         kind: "chapter",
-        eyebrow: "",
+        eyebrow: `${navLabel("/learn")} · ${chapter === undefined ? humanizeSlug(known) : LEARN_CHAPTER_COPY.crumbChapter(chapter.index)}`,
         title: chapter?.title ?? humanizeSlug(known),
-        subtitle: chapter?.subtitle ?? "Interactive TLA+ chapter, checked live in your browser.",
+        subtitle: chapter === undefined ? "" : plainText(chapter.subtitle),
         ...(lines.length > 0 ? { codePreviewLines: lines } : {}),
       },
     };
@@ -669,12 +623,7 @@ export const pageCardFor = (slug: string): PageCard | null => {
     if (doc === undefined) return null;
     return {
       path: doc.path,
-      card: {
-        kind: "docs",
-        eyebrow: "",
-        title: doc.title,
-        subtitle: doc.description,
-      },
+      card: { kind: "docs", eyebrow: `${navLabel("/docs")} · ${QUADRANT_META[doc.quadrant].label}`, title: doc.title, subtitle: plainText(doc.description) },
     };
   }
 
@@ -691,7 +640,7 @@ export const shareCardFor = (record: ShareRecord): PageCard => {
     path: `/p/${record.id}`,
     card: {
       kind: "share",
-      eyebrow: "",
+      eyebrow: navLabel("/playground"),
       title: record.title,
       subtitle: SHARE_SUBTITLE,
       ...(lines.length > 0 ? { codePreviewLines: lines } : {}),

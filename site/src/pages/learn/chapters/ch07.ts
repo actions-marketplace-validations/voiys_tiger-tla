@@ -4,7 +4,6 @@
  * Module scope is DOM-free (the Edge Worker imports it via chapters/index.ts).
  */
 import type { LearnChapterDef } from "../../../contracts.ts";
-import { mountTwoPhaseCommitToy } from "../toys/ch07-two-phase.ts";
 import {
   BLANK,
   cfgHas,
@@ -15,7 +14,7 @@ import {
   squash,
   stripTlaComments,
   type SpecRow,
-} from "../toys/ch05to08-kit.ts";
+} from "../engine/source.ts";
 import { outgoingEdges, parseFunctionValue, unquote } from "../engine/spec.ts";
 import { allStates, reachableStates } from "../engine/verify.ts";
 
@@ -409,5 +408,4 @@ export const CHAPTER_07: LearnChapterDef = {
   },
   relatedPresetIds: ["two-phase-commit", "tpc-buggy", "paxos-voting"],
   cliBridgeCommand: "ttla -workers auto --diff-trace TwoPhaseCommit.tla",
-  mountToy: (host, ctx) => mountTwoPhaseCommitToy(host, ctx),
 };

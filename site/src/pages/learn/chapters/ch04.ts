@@ -8,7 +8,6 @@ import { allStates, cfgChecksInvariant, cfgDisablesDeadlock, checkerSummary, has
 
 const CLIENT_IDS = ["c1", "c2", "c3"] as const;
 const CLIENT_STATUS = new Set(["idle", "waiting", "holding"]);
-import { mountLockServiceToy } from "../toys/ch04-lock-service.ts";
 
 const r = String.raw;
 const CFG = 'CONSTANT Clients = {"c1", "c2", "c3"}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT MutualExclusion\n';
@@ -178,5 +177,4 @@ export const CHAPTER_04: LearnChapterDef = {
   },
   relatedPresetIds: ["lease-lock", "ticket-lock", "auto-symmetry-locks"],
   cliBridgeCommand: "ttla -workers auto --auto-symmetry LockService.tla",
-  mountToy: mountLockServiceToy,
 };

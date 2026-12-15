@@ -5,26 +5,25 @@
  * catalog and the verified fact ledger, so nothing here can drift from the
  * site. Plain data in, strings out: Worker-safe, no DOM.
  */
-import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, markdownPathFor, parseSitePath, type DocEntry, type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
-import { DOCS_CATALOG } from "../docs/index.ts";
+import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, markdownPathFor, parseSitePath, type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
+import { DOCS_CATALOG, type DocArticle } from "../docs/index.ts";
 import { LEARN_CHAPTERS } from "../../pages/learn/chapters/index.ts";
-import { CLAIMS, FACTS, fmt, type Channel } from "../../facts.ts";
-import { DOWNLOADS, DOWNLOADS_PATH, INSTALL_TABS, plain, type Rich } from "../../pages/downloads/copy.ts";
-import { BENCHMARK_POINTER, BENCHMARKS_PATH, CLI_SUBCOMMANDS, EXIT_STATUS, INSTALLERS, RELEASE } from "./facts.ts";
+import { LEARN_INDEX_COPY } from "../../pages/learn/copy.ts";
+import { FACTS, fmt, type Channel } from "../../facts.ts";
+import { articleBodyMarkdown } from "../../pages/docs/articleFigures.ts";
+import { docsIndexTree } from "../../pages/docs/tree.ts";
+import { DOWNLOADS, plain, type Rich } from "../../pages/downloads/copy.ts";
+import { landingTree } from "../../pages/landing/tree.ts";
+import { START_EXAMPLES } from "../../pages/playground/examples.ts";
+import { playgroundTree } from "../../pages/playground/tree.ts";
 import type { PresetCatalog } from "./presets.ts";
+import { figureMarkdown, treeMarkdown } from "./treeMarkdown.ts";
 
 export const QUADRANT_TITLES: Readonly<Record<DocQuadrant, string>> = {
   tutorials: "Tutorials",
   guides: "How-to guides",
   reference: "Reference",
   explanation: "Explanation",
-};
-
-const QUADRANT_BLURBS: Readonly<Record<DocQuadrant, string>> = {
-  tutorials: "Learning by doing: one guided path from install to your first counterexample.",
-  guides: "Task recipes for people who know what they want: CI, traces, big state spaces, editors.",
-  reference: "Exact facts: every CLI flag, exit code, .cfg directive and JSON field.",
-  explanation: "Why it works: state spaces, stuttering, fairness, symmetry and the JIT.",
 };
 
 const humanizeSlug = (slug: string): string => {
@@ -49,7 +48,7 @@ export const chapterTitle = (slug: string): string => {
   return chapter === undefined ? `Chapter ${Number.parseInt(slug, 10)}: ${humanizeSlug(slug)}` : `Chapter ${chapter.index}: ${chapter.title}`;
 };
 
-export const docsInOrder = (quadrant: DocQuadrant): ReadonlyArray<DocEntry> =>
+export const docsInOrder = (quadrant: DocQuadrant): ReadonlyArray<DocArticle> =>
   DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).slice().sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
 
 export const AGENT_CALLOUT =
@@ -66,94 +65,23 @@ const chapterList = (origin: string): string =>
     return `${index + 1}. [${chapterTitle(slug)}](${origin}/learn/${slug}.md)${detail}`;
   }).join("\n");
 
-const docsByQuadrant = (origin: string, headingLevel: "##" | "###"): string =>
-  DOC_QUADRANTS.map((quadrant) => {
-    const docs = docsInOrder(quadrant);
-    if (docs.length === 0) return "";
-    return [
-      `${headingLevel} ${QUADRANT_TITLES[quadrant]}`,
-      "",
-      QUADRANT_BLURBS[quadrant],
-      "",
-      ...docs.map((doc) => `- [${doc.title}](${origin}${doc.path}.md): ${doc.description}`),
-      "",
-    ].join("\n");
-  })
-    .filter((block) => block !== "")
-    .join("\n");
+/** A site link in a mirror: its `.md` twin (fragment kept); in-page anchors point into the same mirror. */
+const linkFor = (origin: string, page: string) => (href: string): string =>
+  href.startsWith("#") ? markdownUrlFor(origin, `${page}${href}`) : href.startsWith("/") ? markdownUrlFor(origin, href) : href;
 
-/** One install path as Markdown: inline code, or a fenced block for multi-line snippets (the Action); the channel's note after a dot. */
-const installerMarkdown = (installer: (typeof INSTALLERS)[number]): string => {
-  const note = installer.note === undefined ? "" : ` · ${installer.note}`;
-  if (!installer.command.includes("\n")) return `- ${installer.label}: \`${installer.command}\`${note}`;
-  const block = fence(installer.command, "yaml")
-    .split("\n")
-    .map((line) => `  ${line}`)
-    .join("\n");
-  return `- ${installer.label}:${note}\n\n${block}`;
+/** The home page's own words (its tree, src/pages/landing/tree.ts): its H1 as `title`, the rest as `body`. */
+export const homePage = (origin: string): { readonly title: string; readonly body: string } => {
+  // The tree the Worker serves (server/seo.ts); its figures become their words (treeMarkdown).
+  const { title, body } = treeMarkdown(landingTree({ target: "client" }), { link: linkFor(origin, "/") });
+  if (title === null) throw new Error("[markdown] the home page's tree has no h1");
+  return { title, body };
 };
 
-/**
- * The headline claim with its receipts one link away (DESIGN.md §6 v3): no
- * benchmark numerals in a summary; every number lives on the benchmarks article.
- */
-export const headlineMarkdown = (origin: string): string =>
-  [
-    `**${CLAIMS.headline}** ${CLAIMS.subhead}`,
-    "",
-    CLAIMS.lead,
-    "",
-    `${BENCHMARK_POINTER.before} [${BENCHMARK_POINTER.linkText}](${origin}${BENCHMARKS_PATH}.md). Results on the [TLA+ Arena](${FACTS.arena.url}).`,
-  ].join("\n");
+export const homeMarkdown = (origin: string): string => homePage(origin).body;
 
-export const homeMarkdown = (origin: string): string =>
-  [
-    headlineMarkdown(origin),
-    "",
-    "## Install",
-    "",
-    ...INSTALLERS.map(installerMarkdown),
-    "",
-    `${INSTALL_TABS.allDownloads.label}: ${origin}${DOWNLOADS_PATH}.md`,
-    "",
-    "## Commands",
-    "",
-    "| Command | What it does |",
-    "|---|---|",
-    ...CLI_SUBCOMMANDS.map((command) => `| \`${cell(command.usage)}\` | ${cell(command.summary)} |`),
-    "",
-    "## Exit codes",
-    "",
-    "| Exit | `-json` status | Meaning |",
-    "|---:|---|---|",
-    ...EXIT_STATUS.map((entry) => `| ${entry.code} | ${cell(entry.status)} | ${cell(entry.meaning)} |`),
-    "",
-    "## Learn TLA+",
-    "",
-    chapterList(origin),
-    "",
-    "## Documentation",
-    "",
-    docsByQuadrant(origin, "###") || `See ${origin}/docs.md`,
-    "",
-    "## Playground",
-    "",
-    `Write TLA+ and model-check it in the browser: ${origin}/playground (guide and preset list: ${origin}/playground.md).`,
-    "",
-    "## Project",
-    "",
-    `- Release ${RELEASE.version}, ${RELEASE.license} license, built with Zig ${RELEASE.zig}`,
-    `- Source: ${RELEASE.repo}`,
-  ].join("\n");
-
+/** /learn's lead (src/pages/learn/copy.ts) and its chapters, each linked to its Markdown mirror. */
 export const learnIndexMarkdown = (origin: string): string =>
-  [
-    "Eight short chapters take you from states and transitions to liveness and real protocols. Each chapter has an interactive toy, a prediction checkpoint and a spec you break and then fix, checked live in the browser by the real tiger-tla model checker. The chapters below are the same lessons as Markdown.",
-    "",
-    "## Chapters",
-    "",
-    chapterList(origin),
-  ].join("\n");
+  [LEARN_INDEX_COPY.lead, "", `## ${LEARN_INDEX_COPY.caption}`, "", chapterList(origin)].join("\n");
 
 export const chapterMarkdown = (origin: string, slug: string): string => {
   const chapter = findChapter(slug);
@@ -220,15 +148,14 @@ export const chapterMarkdown = (origin: string, slug: string): string => {
   ].join("\n");
 };
 
-export const docsIndexMarkdown = (origin: string): string =>
-  [
-    "Four kinds of docs (Diátaxis): tutorials to learn, how-to guides for tasks, reference for exact facts, explanation for the why. Every link below is the Markdown version.",
-    "",
-    docsByQuadrant(origin, "##") || "No docs published yet.",
-  ].join("\n");
+/** /docs as its page shows it (src/pages/docs/tree.ts): the lead and the catalog table, links to the mirrors. */
+export const docsIndexPage = (origin: string): { readonly title: string; readonly body: string } => {
+  const { title, body } = treeMarkdown(docsIndexTree(), { link: linkFor(origin, "/docs") });
+  if (title === null) throw new Error("[markdown] the docs index tree has no h1");
+  return { title, body };
+};
 
-/** Optional leading YAML frontmatter (markdown.ts writes its own). */
-const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+export const docsIndexMarkdown = (origin: string): string => docsIndexPage(origin).body;
 
 /**
  * The Markdown mirror URL for a site-relative link (`/docs`, `/playground?preset=x`,
@@ -245,9 +172,12 @@ export const markdownUrlFor = (origin: string, path: string): string => {
   return mirror === null ? `${origin}${path}` : `${origin}${mirror}${fragment}`;
 };
 
-/** A doc's own Markdown, minus frontmatter and a leading H1 that repeats the title (markdown.ts adds both). */
-export const docMarkdown = (origin: string, doc: DocEntry): string => {
-  const body = doc.markdown.replace(FRONTMATTER, "").replace(/^\s*#\s+[^\n]*\n+/, "");
+/**
+ * A doc as its page reads (title and direct answer, then every section with its figure blocks in
+ * place); a figure is its label, title, caption and step sentences, from the figures manifest.
+ */
+export const docMarkdown = (origin: string, doc: DocArticle): string => {
+  const body = articleBodyMarkdown(doc, (figure) => figureMarkdown(figure.figure, null).replace(/^\*\*([^*]+)\*\* /, "$1 "));
   const related = (doc.relatedPaths ?? []).filter((path) => path.startsWith("/") && !path.startsWith("//"));
   return [
     `**${doc.directAnswer}**`,
@@ -257,18 +187,14 @@ export const docMarkdown = (origin: string, doc: DocEntry): string => {
   ].join("\n");
 };
 
+/** The playground as its page opens (the first Start here example and its files), then every example it can open. */
 export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): string =>
   [
-    `The playground runs the real tiger-tla checker, compiled to WebAssembly, in your browser: write a spec and its \`.cfg\`, run the check, and step through the counterexample on the state graph. Nothing leaves the browser until you share a link (\`${origin}/p/<id>\`).`,
+    treeMarkdown(playgroundTree(START_EXAMPLES[0] ?? (() => { throw new Error("[markdown] the playground has no Start here example"); })()), { link: linkFor(origin, "/playground") }).body,
     "",
-    "## How to use it",
+    "## Start here",
     "",
-    "1. Open a preset (`?preset=<id>`, table below) or paste your own spec and `.cfg`.",
-    "2. Run the check: you get the verdict, state counts and any violated invariant or property.",
-    "3. Step through the counterexample on the state graph and the timeline.",
-    "4. Share: the link stores the spec, the config and the flags.",
-    "",
-    "The same spec runs locally with `ttla -workers auto Spec.tla` (see /skill.md).",
+    ...START_EXAMPLES.map((example) => `- [${cell(example.title)}](${origin}/playground?preset=${example.id}): ${example.description}`),
     "",
     `## All ${catalog.presets.length} presets`,
     "",

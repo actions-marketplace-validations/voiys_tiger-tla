@@ -5,7 +5,7 @@
  * 1. No drift in the source: every FACTS leaf, every fmt output, every CLAIMS
  *    sentence and a fixed STALE list become needles; any line under src/,
  *    index.html or scripts/ that contains one fails, unless the line ends
- *    with `// facts-allow: <reason>`. Files on PENDING are reported, not failed.
+ *    with `// facts-allow: <reason>`. PENDING is empty, and a test keeps it empty.
  * 2. No drift from the product: FACTS is cross-checked against the repo's own
  *    sources (../src/main.zig, ../build.zig.zon, ../mise.toml, ../README.md,
  *    ../BENCHMARKS.md, ../src/mcp.zig, ../src/dap.zig, ../LICENSE).
@@ -242,14 +242,11 @@ const skipped = (path: string): boolean =>
   /^src\/figures\/(.*\/)?spec\//.test(path);
 
 /**
- * Files owned by other engineers that still type facts. They are reported
- * with their counts below and do not fail the build. Remove an entry when its
- * owner has migrated the file to src/facts.ts.
+ * Files allowed to type facts while their owners migrate them to src/facts.ts. Empty: every file
+ * has been migrated, and the test below keeps it that way. Do not add to it; end a true exception's
+ * line with `// facts-allow: <reason>` instead.
  */
-const PENDING: ReadonlyArray<string> = [
-  // Found by this guard outside the facts task's ownership (2026-12-15):
-  "src/wasm/client.ts",
-];
+const PENDING: ReadonlyArray<string> = [];
 
 const pendingGlobs = PENDING.map((pattern) => new Bun.Glob(pattern));
 const isPending = (path: string): boolean => pendingGlobs.some((glob) => glob.match(path));
@@ -333,29 +330,10 @@ describe("facts guard: no fact typed outside src/facts.ts", () => {
     expect(failing.map((v) => `${v.file}:${v.line} ${v.needle}`)).toEqual([]);
   });
 
-  test("PENDING report: files other owners still have to migrate", () => {
-    const counts = new Map<string, number>();
-    for (const v of violations) if (isPending(v.file)) counts.set(v.file, (counts.get(v.file) ?? 0) + 1);
-    const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
-    const rows = [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([file, n]) => {
-        const hits = violations.filter((v) => v.file === file).map((v) => `${v.line} "${v.needle}"`);
-        return `  ${String(n).padStart(4)}  ${file}  (${hits.join(", ")})`;
-      });
-    const idle = PENDING.filter((pattern) => ![...counts.keys()].some((file) => new Bun.Glob(pattern).match(file)));
-    console.log(
-      `facts guard PENDING: ${total} fact literal(s) in ${counts.size} file(s)\n${rows.join("\n")}${
-        idle.length === 0 ? "" : `\n  clean, remove from PENDING: ${idle.join(", ")}`
-      }`,
-    );
-    expect(total).toBeGreaterThanOrEqual(0);
+  test("PENDING is empty: a fact can be typed nowhere but src/facts.ts", () => {
+    expect(PENDING).toEqual([]);
+    expect(violations.filter((v) => isPending(v.file))).toEqual([]);
   });
-
-  // Lead: before the release, replace this todo with a real test that asserts
-  // PENDING is empty (and delete the PENDING report above), so a fact can no
-  // longer be typed anywhere but src/facts.ts.
-  test.todo("PENDING is empty");
 });
 
 // ============================================================================
@@ -690,8 +668,17 @@ describe("served outputs carry the current facts and nothing stale", () => {
     }
   });
 
+  /**
+   * What a reader of a served HTML page sees: the home page is its own tree now, whose drawings are
+   * SVG coordinates (not claims) and whose bar table carries each checker's CPU time as visually
+   * hidden text (COPY.md "The benchmark": no numeral drawn). Both are dropped before the check.
+   */
+  const readerVisible = (name: string, text: string): string =>
+    name.endsWith("(Worker HTML)") ? text.replace(/<svg\b[\s\S]*?<\/svg>/g, "").replace(/<span class="sr-only">[^<]*<\/span>/g, "") : text;
+
   test("summaries state the headline and link to the benchmarks, with no Arena numeral and nothing about networking", async () => {
-    for (const [name, text] of await summaries()) {
+    for (const [name, raw] of await summaries()) {
+      const text = readerVisible(name, raw);
       expect({ name, headline: text.includes(CLAIMS.headline) }).toEqual({ name, headline: true });
       expect({ name, benchmarksLink: text.includes("/docs/explanation/benchmarks") }).toEqual({ name, benchmarksLink: true });
       expect({ name, numerals: arenaNumeralsIn(text) }).toEqual({ name, numerals: [] });

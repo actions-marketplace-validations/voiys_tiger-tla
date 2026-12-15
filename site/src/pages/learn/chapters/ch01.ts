@@ -5,7 +5,6 @@
 import type { LearnChapterDef } from "../../../contracts.ts";
 import { defineSpec, specTla, unquote, type SpecHead, type SpecRow } from "../engine/spec.ts";
 import { allStates, allTransitions, checkerSummary, hasCompleteGraph, reachableStates, verdict } from "../engine/verify.ts";
-import { mountTrafficLightToy } from "../toys/ch01-traffic-light.ts";
 
 const r = String.raw;
 const CFG = "INIT Init\nNEXT Next\n";
@@ -137,5 +136,4 @@ export const CHAPTER_01: LearnChapterDef = {
   },
   relatedPresetIds: ["traffic-light", "light-switch", "turnstile"],
   cliBridgeCommand: "ttla -workers auto TrafficLight.tla",
-  mountToy: mountTrafficLightToy,
 };

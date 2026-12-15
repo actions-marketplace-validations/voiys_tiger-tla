@@ -5,7 +5,6 @@
  */
 import type { LearnChapterDef } from "../../../contracts.ts";
 import { FACTS } from "../../../facts.ts";
-import { mountTraceConformanceToy } from "../toys/ch08-conform.ts";
 import {
   BLANK,
   cfgHas,
@@ -15,10 +14,9 @@ import {
   specSource,
   parseTuple,
   splitPlusCal,
-  unquote,
   type SpecRow,
-} from "../toys/ch05to08-kit.ts";
-import { outgoingEdges } from "../engine/spec.ts";
+} from "../engine/source.ts";
+import { outgoingEdges, unquote } from "../engine/spec.ts";
 import { allStates, intOf, reachableStates } from "../engine/verify.ts";
 
 const CFG = "SPECIFICATION Spec\nINVARIANT NoOverdraft\nCHECK_DEADLOCK FALSE\n";
@@ -253,5 +251,4 @@ export const CHAPTER_08: LearnChapterDef = {
   relatedPresetIds: ["pluscal-bank", "atm-withdraw", "pluscal-naive-lock"],
   cliBridgeCommand:
     "ttla pcal BankATM.tla && ttla conform BankATM.tla trace.ndjson && ttla --prove --por BankATM.tla",
-  mountToy: (host, ctx) => mountTraceConformanceToy(host, ctx),
 };

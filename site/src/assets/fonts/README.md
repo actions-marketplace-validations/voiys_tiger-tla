@@ -2,9 +2,8 @@
 
 Two sets live here: the **web fonts** the site serves (woff2, declared in
 `src/tokens.css`) and the **OG card fonts** the Edge PNG renderer bundles
-(`*.ttf.bin`, exported from `./index.ts`). Both families are IBM Plex
-(DESIGN.md v2); the Inter and JetBrains Mono `.ttf.bin` files stay only until
-`src/server/og.ts` switches to `OG_PLEX_FONTS`.
+(`*.ttf.bin`, exported from `./index.ts` as `OG_FONTS`). Both families are IBM Plex
+(DESIGN.md v2), so the cards and the site are set in the same type.
 
 ## Web fonts (woff2, latin subset)
 
@@ -41,8 +40,6 @@ English letter widths):
 | `ibm-plex-sans-500.ttf.bin` | IBM Plex Sans | 500 | `@ibm/plex-sans@2.0.0` `fonts/complete/woff/IBMPlexSans-Medium.woff` |
 | `ibm-plex-mono-400.ttf.bin` | IBM Plex Mono | 400 | `@ibm/plex-mono@2.5.0` `fonts/complete/woff/IBMPlexMono-Regular.woff` |
 | `ibm-plex-mono-500.ttf.bin` | IBM Plex Mono | 500 | `@ibm/plex-mono@2.5.0` `fonts/complete/woff/IBMPlexMono-Medium.woff` |
-| `inter-latin-{400,700}.ttf.bin` | Inter | 400, 700 | `@expo-google-fonts/inter@0.4.2`, subset (legacy, delete after the OG switch) |
-| `jetbrains-mono-latin-{400,700}.ttf.bin` | JetBrains Mono | 400, 700 | `@expo-google-fonts/jetbrains-mono@0.4.1`, subset (legacy) |
 
 The `@ibm` packages ship no TTF, only WOFF/WOFF2. The Plex `.ttf.bin` files are
 the WOFF containers unwrapped to plain sfnt with fonttools (`TTFont(woff,
@@ -57,5 +54,5 @@ rules (`*.bin` -> `ArrayBuffer`), and Satori cannot read WOFF2.
 ## Licences
 
 SIL Open Font License 1.1. `OFL-IBMPlex.txt` (from `@ibm/plex-sans@2.0.0`,
-identical in `@ibm/plex-mono@2.5.0`; it names the reserved font name "Plex"),
-`OFL-Inter.txt`, `OFL-JetBrainsMono.txt`. They ship alongside the fonts.
+identical in `@ibm/plex-mono@2.5.0`; it names the reserved font name "Plex"). It ships
+alongside the fonts.
