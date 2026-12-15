@@ -8,7 +8,7 @@ export const migrateFromTlc = defineDoc({
   description:
     "Replace java -cp tla2tools.jar tlc2.TLC with ttla: swap the command or keep scripts unchanged through the java shim, and fix the few options that differ.",
   directAnswer:
-    "To move from Java TLC to tiger-tla, replace `java -cp tla2tools.jar tlc2.TLC` with `ttla` and keep every `.tla` file, `.cfg` file, flag and exit code as it is. Scripts you cannot edit keep working through the shim: put `ttla` in front of the old command, or install it under the name `java`.",
+    "To move from Java TLC to tiger-tla, replace `java -cp tla2tools.jar tlc2.TLC` with `ttla` and keep your `.tla` files, `.cfg` files and exit-code checks; most flags stay too. Scripts you cannot edit keep working through the shim: put `ttla` in front of the old command, or install it under the name `java`.",
   keywords: ["migrate", "java", "tlc", "tla2tools.jar", "tlc2.TLC", "shim", "drop-in", "classpath", "difftrace", "toolbox"],
   order: 1,
   relatedPaths: ["/docs/reference/cli", "/docs/tutorials/ci-verification", "/docs/guides/pluscal", "/docs/explanation/benchmarks"],
@@ -74,10 +74,8 @@ Most TLC options are accepted as they are. An option tiger-tla does not know sto
 ${table(
   ["TLC option", "What to do"],
   [
-    ["`-difftrace`", "Rename to `--diff-trace`."],
     ["`-modelcheck`", "Delete it. Exhaustive checking is the default."],
     ["`-generateSpecTE`, `-noTE`, `-teSpecOutDir DIR`", "Delete them. No trace-explorer spec is generated. `-noGenerateSpecTE` is accepted."],
-    ["`-dumpTrace FORMAT FILE`", "Delete it. For machine-readable results use `-json`; for the full graph use `-dump dot FILE`."],
     ["`-postCondition Op`", "Move it into the `.cfg` as `POSTCONDITION Op`."],
     ["`-userFile FILE`, `-debug`, `-debugger`", "Delete them."],
   ],
@@ -85,7 +83,9 @@ ${table(
 
 Accepted with no effect, so they can stay: \`-cleanup\`, \`-noGenerateSpecTE\`, \`-gzip\`, \`-view\`, \`-maxSetSize N\`, \`-fp N\`, \`-fpbits N\`, \`-coverage N\`, \`-lncheck S\`.
 
-Accepted with their TLC meaning: \`-config\`, \`-workers\`, \`-deadlock\`, \`-simulate\`, \`-depth\`, \`-seed\`, \`-aril\`, \`-dfid\`, \`-dump\`, \`-tool\`, \`-terse\`, \`-nowarning\`, \`-continue\`, \`-metadir\`, \`-checkpoint\`, \`-recover\`, \`-fpmem\`.
+Accepted with their TLC meaning: \`-config\`, \`-workers\`, \`-deadlock\`, \`-simulate\`, \`-depth\`, \`-seed\`, \`-aril\`, \`-dfid\`, \`-dump\`, \`-dumpTrace\`, \`-difftrace\` (same as \`--diff-trace\`), \`-tool\`, \`-terse\`, \`-nowarning\`, \`-continue\`, \`-metadir\`, \`-checkpoint\`, \`-recover\`, \`-fpmem\`.
+
+\`-dumpTrace FORMAT FILE\` writes the counterexample in the format you name: \`json\` (TLC's JSON shape), \`tla\`, \`cbor\`, \`dot\`, \`tlcaction\` or \`tlc\`. The \`-json\` result object carries no trace, so keep \`-dumpTrace json FILE\` when a script reads the counterexample.
 `,
     },
     {

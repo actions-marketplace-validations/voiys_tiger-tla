@@ -14,19 +14,19 @@
  * exit_gate_failed (src/mutate.zig).
  * JSON fields named here are the CLI `-json` keys, never the WASM ones.
  */
-import { SITE_VERSION } from "../../contracts.ts";
+import { CLAIMS, FACTS } from "../../facts.ts";
 
 export const SKILL_MD = `---
 name: tiger-tla
 description: Use ttla to find subtle edge cases, races, and broken state transitions in real code (async flows, optimistic UI, auth/session lifecycles, retries, webhooks, cancellations, caches, queues, locks, partial failures, distributed protocols) or to write, check, debug, mutate, and validate TLA+ / PlusCal specs and execution traces without Java.
-version: ${SITE_VERSION}
+version: ${FACTS.version}
 ---
 
 # tiger-tla
 
-Fast single-binary TLA+ model checker for finding real-code edge cases before they ship. Model any stateful flow with interleavings, retries, timeouts, stale callbacks, or partial failures, search its state space without Java, and read minimal counterexample traces. Also ships a PlusCal translator, MCP server, DAP time-travel debugger, Snowcat typechecker, mutation/vacuity checks, trace validation (NDJSON + ITF), symbolic k-induction / BTOR2 IC3 bridge, Apple Silicon Metal GPU BFS, and an LSP 3.17 server.
+Single-binary TLA+ model checker for finding real-code edge cases before they ship. Model any stateful flow with interleavings, retries, timeouts, stale callbacks, or partial failures, search its state space without Java, and read minimal counterexample traces. Also ships a PlusCal translator, MCP server, DAP time-travel debugger, Snowcat typechecker, mutation/vacuity checks, trace validation (NDJSON + ITF), symbolic k-induction / BTOR2 IC3 bridge, Apple Silicon Metal GPU BFS, and an LSP ${FACTS.lspVersion} server.
 
-## 1. Fast edge-case workflow
+## 1. Edge-case workflow
 
 1. **Write a tiny throwaway spec in \`/tmp\`.** Model one concrete promise from the code with 2-3 actors, keys, or queue slots (\`/tmp/Flow.tla\`). Keep specs ephemeral in \`/tmp\` by default so they do not drift from the codebase.
 2. **Repair and typecheck.** Run \`ttla fix --auto-cfg --write /tmp/Flow.tla\` to normalize Unicode/syntax and generate \`/tmp/Flow.cfg\`, then \`ttla typecheck /tmp/Flow.tla\` to catch structural or \`@type:\` issues before searching.
@@ -49,15 +49,15 @@ Fast single-binary TLA+ model checker for finding real-code edge cases before th
 ## 3. Install (cold start)
 
 \`\`\`sh
-command -v ttla || curl -fsSL https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh | sh
+command -v ttla || ${FACTS.install.unix}
 ttla -version
 \`\`\`
 
-- Windows (PowerShell): \`irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex\`
-- npx (no install): \`npx tiger-tla -workers auto Spec.tla\` · JS/WASM SDK: \`npm i @tiger-tla/core\`
-- Nix, no install: \`nix run github:voiys/tiger-tla -- -workers auto Spec.tla\`
-- mise: \`mise use github:voiys/tiger-tla\`
-- GitHub Actions: \`uses: voiys/tiger-tla@v${SITE_VERSION}\`
+- Windows (PowerShell): \`${FACTS.install.windows}\`
+- npx (no install): \`${FACTS.install.npx}\` · JS/WASM SDK: \`${FACTS.install.npmSdk}\`
+- Nix, no install: \`${FACTS.install.nix}\`
+- mise: \`${FACTS.install.mise}\`
+- GitHub Actions: \`uses: ${FACTS.install.actionUses}\` with \`version: ${FACTS.install.actionVersionInput}\` set (the action's default installs an older release)
 
 ## 4. Commands
 
@@ -71,9 +71,9 @@ ttla conform [options] SPEC[.tla] TRACE                    trace conformance
 ttla suite [options] SUITE.(json|toml|cfg)                 multi-spec test manifest
 ttla explain <CODE|EXIT|--list> [-json]                    explain RFC #15 / exit code
 ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]  translate PlusCal
-ttla debug [--stdio | --port 4712] [SPEC[.tla]]            time-travel DAP debugger
-ttla mcp                                                   MCP server on stdio (7 tools)
-ttla lsp                                                   LSP 3.17 on stdio
+ttla debug [--stdio | --port ${FACTS.debugger.port}] [SPEC[.tla]]            time-travel DAP debugger
+ttla mcp                                                   MCP server on stdio (${FACTS.mcp.tools} tools)
+ttla lsp                                                   LSP ${FACTS.lspVersion} on stdio
 ttla skill [--json]                                        emit built-in agent skill
 ttla java [jvm options] tlc2.TLC [options] SPEC[.tla]      Java TLC command line, unchanged
 \`\`\`
@@ -163,4 +163,6 @@ CHECK_DEADLOCK FALSE
 - \`/llms.txt\`: index of every page as Markdown; \`/llms-full.txt\`: all of it in one file
 - \`/docs/reference/cli.md\`: every flag, exit code and JSON field
 - \`/learn/01-states.md\`: the interactive course, chapter 1 of 8
+- Evidence: ${CLAIMS.arenaShort} ${CLAIMS.fuzztla}
+- Privacy: ${CLAIMS.privacy}
 `;

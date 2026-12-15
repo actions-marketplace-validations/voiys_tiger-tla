@@ -1,12 +1,17 @@
 /**
- * The CLI dataset: every flag in the usage text of `src/main.zig` and
- * the 14 exit codes it lists. The interactive command builder (P-04b), the
- * `/docs/reference/cli` article and the agent skill all read from here.
+ * The CLI dataset: every flag in the usage text of `src/main.zig` and every
+ * exit code the binary can return: the 14 the usage text lists plus 14, 75,
+ * 76 and 77, which it omits (`CheckStatus.exit_code` and
+ * `CheckResult.exit_code` in `src/types.zig`). The interactive command
+ * builder (P-04b), the `/docs/reference/cli` article and the agent skill all
+ * read from here.
  *
- * Checked against `ttla 0.12.1 (tiger-tla)`: each `example` parses, and every exit
- * code below was produced by a real run.
+ * Checked against the release named by FACTS.version: each `example` parses,
+ * and every exit code below was produced by a real run or is asserted by a
+ * unit test in `src/types.zig`.
  */
 import type { CliFlagDef, ExitCodeEntry } from "../../contracts.ts";
+import { FACTS } from "../../facts.ts";
 
 export type CliFlagCategory = CliFlagDef["category"];
 
@@ -153,7 +158,7 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "-version",
     category: "core",
-    summary: "Print `ttla 0.12.1 (tiger-tla)` and exit 0. Alias: `--version`.",
+    summary: `Print \`ttla ${FACTS.version} (tiger-tla)\` and exit 0. Alias: \`--version\`.`,
     example: "ttla -version",
   },
 
@@ -247,7 +252,7 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "--perf-report",
     category: "output",
-    summary: "Print a local-only sanitized performance summary and pre-filled GitHub issue URL (zero network calls, zero spec source).",
+    summary: "Print a local, sanitized performance summary and a pre-filled GitHub issue URL. Nothing is sent over the network and no spec source is included.",
     example: "ttla --perf-report Spec.tla",
   },
 
@@ -509,6 +514,11 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
     meaning: "A temporal `PROPERTY` is violated, with a lasso counterexample. Action properties such as `[][A]_v` also exit 13.",
   },
   {
+    code: 14,
+    name: "assertion",
+    meaning: "An `Assert(...)` in the spec failed. Not listed in the usage text; `CheckStatus.exit_code` in `src/types.zig`.",
+  },
+  {
     code: 20,
     name: "conform/trace divergence",
     meaning: "`conform` or `--trace`: the recorded execution is not a behaviour of the spec.",
@@ -535,6 +545,22 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
     meaning: "`mutate`, `quality`, `suite`, `--vacuity`, or `--observation`: a spec quality or manifest gate failed.",
   },
   {
+    code: 75,
+    name: "evaluation error",
+    meaning:
+      "Evaluating the spec, `Init`, `Next`, a property or a constraint failed, or an error was raised inside a nested call (TLC error code 2100). Not listed in the usage text.",
+  },
+  {
+    code: 76,
+    name: "invariant evaluation error",
+    meaning: "Evaluating an invariant directly failed, for example a type error inside `INVARIANT` (TLC error code 2111). Not listed in the usage text.",
+  },
+  {
+    code: 77,
+    name: "tautology",
+    meaning: "A temporal `PROPERTY` is a tautology, so it can never fail. Not listed in the usage text.",
+  },
+  {
     code: 150,
     name: "parse error",
     meaning: "The TLA+ module or a PlusCal algorithm failed to parse or resolve, or the module file was not found.",
@@ -547,7 +573,7 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
   {
     code: 255,
     name: "runtime error",
-    meaning: "Evaluation failed while checking (for example a type error in an expression), or a checkpoint could not be recovered.",
+    meaning: "Any other runtime error: an inconclusive `--prove`, a `conform` run whose module fails to load, or a checkpoint that could not be recovered. Evaluation errors in a check exit 75 or 76.",
   },
 ];
 

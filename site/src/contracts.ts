@@ -405,8 +405,8 @@ export interface WorkerEnv {
 // 9. Shared Route Grammar (Edge Worker + Foldkit client router)
 // ============================================================================
 
-export const SITE_VERSION = "0.12.1" as const;
-export const GITHUB_REPO_URL = "https://github.com/voiys/tiger-tla" as const;
+/** Re-exported from the canonical facts module (src/facts.ts). */
+export { GITHUB_REPO_URL, SITE_VERSION } from "./facts.ts";
 export const THEME_STORAGE_KEY = "tiger-tla-theme" as const;
 
 export const LEARN_CHAPTER_SLUGS: ReadonlyArray<LearnChapterSlug> = [
@@ -641,15 +641,15 @@ export interface SiteEventMap {
  * preset, share); `fallbackTitleForRoute` covers the no-data case.
  */
 export const SITE_TITLES = {
-  home: "tiger-tla — a fast TLA+ model checker",
-  learnIndex: "Learn TLA+ interactively — tiger-tla",
-  chapter: (chapterTitle: string): string => `${chapterTitle} — Learn TLA+ — tiger-tla`,
-  docsIndex: "Documentation — tiger-tla",
-  doc: (docTitle: string): string => `${docTitle} — tiger-tla docs`,
-  playground: "Playground — tiger-tla",
-  preset: (presetTitle: string): string => `${presetTitle} — Playground — tiger-tla`,
-  share: (shareTitle: string): string => `${shareTitle} — tiger-tla playground`,
-  notFound: "Page not found — tiger-tla",
+  home: "tiger-tla: a TLA+ model checker in one binary, no JVM",
+  learnIndex: "Learn TLA+ in eight chapters · tiger-tla",
+  chapter: (chapterTitle: string): string => `${chapterTitle} · Learn TLA+ · tiger-tla`,
+  docsIndex: "Documentation · tiger-tla",
+  doc: (docTitle: string): string => `${docTitle} · tiger-tla docs`,
+  playground: "Playground · tiger-tla",
+  preset: (presetTitle: string): string => `${presetTitle} · Playground · tiger-tla`,
+  share: (shareTitle: string): string => `${shareTitle} · tiger-tla playground`,
+  notFound: "Page not found · tiger-tla",
 } as const;
 
 const DOC_QUADRANT_LABEL: Readonly<Record<DocQuadrant, string>> = {

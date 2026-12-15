@@ -1,5 +1,5 @@
 import { CLI_FLAGS, CLI_FLAG_CATEGORIES, EXIT_CODES, flagSignature } from "../cli.ts";
-import { FACTS } from "../facts.ts";
+import { FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md, table } from "../support.ts";
 
 /** One options table per category, generated from `CLI_FLAGS` so the two cannot drift. */
@@ -22,7 +22,7 @@ export const cliReference = defineDoc({
   slug: "cli",
   title: "CLI reference",
   description:
-    "Every tiger-tla subcommand and option, the 14 exit codes, environment variables, and the JSON printed by -json for checks, --prove, --trace and conform.",
+    `Every tiger-tla subcommand and option, the ${EXIT_CODES.length} exit codes, environment variables, and the JSON printed by -json for checks, --prove, --trace and conform.`,
   directAnswer:
     `tiger-tla ${FACTS.version} has fourteen command forms: check, \`mcp\`, \`skill\`, \`explain\`, \`fix\`, \`pcal\`, \`conform\`, \`mutate\`, \`quality\`, \`suite\`, \`typecheck\`, \`lsp\`, \`debug\` and the \`java\` shim. It takes ${CLI_FLAGS.length} documented options and reports the verdict through ${EXIT_CODES.length} exit codes, where 0 is success and 12 is a violated invariant. \`-json\` prints one JSON object.`,
   keywords: ["cli", "flags", "options", "exit codes", "json", "subcommands", "mcp", "debug", "mutate", "typecheck", "pcal", "conform", "lsp", "usage", "environment variables"],
@@ -45,7 +45,7 @@ ttla quality [options] SPEC[.tla]
 ttla suite [options] SUITE.(json|toml|cfg)
 ttla typecheck [-json] [-DTLA-Library=DIRS] SPEC[.tla]
 ttla lsp
-ttla debug [--stdio | --port 4712] [-config FILE] [--explore] [SPEC[.tla]]
+ttla debug [--stdio | --port ${FACTS.debugger.port}] [-config FILE] [--explore] [SPEC[.tla]]
 ttla java [jvm options] tlc2.TLC [options] SPEC[.tla]
 \`\`\`
 
@@ -53,7 +53,7 @@ ${table(
   ["Form", "Purpose"],
   [
     ["`ttla SPEC`", "Model-check a TLA+ module against its configuration file."],
-    ["`ttla mcp`", "Run the built-in MCP server (JSON-RPC 2.0 on stdio, 7 tools + `ttla://skill`)."],
+    ["`ttla mcp`", `Run the built-in MCP server (JSON-RPC 2.0 on stdio, ${FACTS.mcp.tools} tools + \`ttla://skill\`).`],
     ["`ttla skill`", "Emit the built-in agent skill prompt in Markdown or JSON (`--json`)."],
     ["`ttla explain CODE`", "Explain any RFC #15 error code (`E1001`–`E5005`) or exit code."],
     ["`ttla fix SPEC`", "Preview or apply (`--write`) safe mechanical fixes and optional `--auto-cfg`."],
@@ -63,8 +63,8 @@ ${table(
     ["`ttla quality SPEC`", "Run vacuity, dead-action, and observation reachability checks (use `ttla mutate` or `ttla suite` for mutation testing)."],
     ["`ttla suite FILE`", "Execute a multi-spec verification manifest (`.json`, `.toml`, `.cfg`)."],
     ["`ttla typecheck SPEC`", "Run the Snowcat Type System 1.2 static typechecker for `@type:` annotations."],
-    ["`ttla lsp`", "Run the Language Server Protocol 3.17 server on stdio."],
-    ["`ttla debug [SPEC]`", "Start the time-travel DAP debugger (`stepBack`, conditional breakpoints, live `evaluate`)."],
+    ["`ttla lsp`", `Run the Language Server Protocol ${FACTS.lspVersion} server on stdio.`],
+    ["`ttla debug [SPEC]`", `Start the time-travel DAP debugger (\`stepBack\`, conditional breakpoints, live \`evaluate\`). It listens on ${fmt.debuggerAddress()} unless you pass \`--stdio\`.`],
     ["`ttla java ... tlc2.TLC ...`", "Accept a Java TLC command line and run it as a check."],
   ],
 )}

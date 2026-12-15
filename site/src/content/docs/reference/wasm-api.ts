@@ -1,3 +1,4 @@
+import { FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md, table } from "../support.ts";
 
 export const wasmApi = defineDoc({
@@ -6,8 +7,7 @@ export const wasmApi = defineDoc({
   title: "WASM API reference",
   description:
     "The exports of tiger-tla.wasm: the buffer ABI, wasm_check flags and result JSON, wasm_pcal_translate, wasm_lsp_handle, and how results differ from CLI -json.",
-  directAnswer:
-    "`tiger-tla.wasm` is the checker compiled for `wasm32-freestanding`. It has zero imports and eight exports: `memory`, `wasm_alloc`, `wasm_free`, `wasm_result_len`, `wasm_check`, `wasm_pcal_translate`, `wasm_lsp_handle` and `wasm_lsp_reset`. Inputs and results are UTF-8 byte buffers in linear memory, and `wasm_check` returns a JSON object that is not the CLI `-json` object.",
+  directAnswer: `\`tiger-tla.wasm\` is the checker compiled for \`wasm32-freestanding\`. It has ${FACTS.wasm.imports} imports and ${FACTS.wasm.playgroundExports} exports: \`memory\`, the \`__stack_pointer\` global, and \`wasm_alloc\`, \`wasm_free\`, \`wasm_result_len\`, \`wasm_check\`, \`wasm_pcal_translate\`, \`wasm_lsp_handle\` and \`wasm_lsp_reset\`. Inputs and results are UTF-8 byte buffers in linear memory; \`wasm_check\` returns its own JSON object.`,
   keywords: ["wasm", "webassembly", "wasm_check", "wasm_alloc", "browser", "worker", "playground", "json", "graph", "zero imports"],
   order: 4,
   relatedPaths: ["/docs/reference/cli", "/docs/reference/lsp", "/docs/explanation/architecture", "/playground"],
@@ -41,6 +41,7 @@ ${table(
   ["Export", "Signature", "Returns"],
   [
     ["`memory`", "`WebAssembly.Memory`", "The linear memory all pointers refer to."],
+    ["`__stack_pointer`", "`WebAssembly.Global` (i32, mutable)", "The linker's stack pointer. Exported by the toolchain; do not call or change it."],
     ["`wasm_alloc`", "`(len: u32) -> ptr`", "A buffer of `len` bytes. 0 when `len` is 0, above 16 MiB, or allocation fails."],
     ["`wasm_free`", "`(ptr, len: u32) -> void`", "Frees a buffer. `len` must be the length it was allocated or returned with."],
     ["`wasm_result_len`", "`() -> u32`", "Byte length of the most recent result. 0 means the call produced no result."],
@@ -198,7 +199,7 @@ ${table(
     ["Safety, deadlock and liveness checking", "yes", "yes"],
     ["Workers", "1 to 1024", "1"],
     ["Tiers", "`auto`, `general`, `bitpack`, `compare`", "`auto`, `general`, `compare`"],
-    ["Native JIT", "x86_64 Linux, ARM64 macOS and Linux", "no"],
+    ["JIT (bytecode compiled to machine code)", fmt.jitPlatforms(), "no"],
     ["`--symbolic`, `--auto-symmetry`", "yes", "yes (flags 8 and 16)"],
     ["`--por`, `--prove`, `-simulate`", "yes", "no"],
     ["`--trace`, `conform`", "yes", "no"],

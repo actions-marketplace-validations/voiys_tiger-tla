@@ -1,4 +1,4 @@
-import { FACTS } from "../facts.ts";
+import { CLAIMS, FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md, table } from "../support.ts";
 
 export const architecture = defineDoc({
@@ -6,9 +6,9 @@ export const architecture = defineDoc({
   slug: "architecture",
   title: "How tiger-tla is built, and why",
   description:
-    "Why tiger-tla has two state-storage tiers, a bytecode VM with native x86_64 and ARM64 JITs, TigerStyle coding rules, and a zero-import WebAssembly build.",
+    "Why tiger-tla has two state-storage tiers, a bytecode VM that becomes machine code on x86_64 Linux and ARM64, TigerStyle rules, and a zero-import WASM build.",
   directAnswer:
-    "tiger-tla is one Zig program with no external dependencies. It checks a spec on one of two tiers: `bitpack` packs finite-domain states into fixed-width bit rows, and `general` runs a bytecode VM, compiled to native code on x86_64 and ARM64, for everything else. The same source compiles to a WebAssembly module with zero imports.",
+    `tiger-tla is one Zig program with no third-party build dependencies. It checks a spec on one of two tiers: \`bitpack\` packs finite-domain states into fixed-width bit rows, and \`general\` runs a bytecode VM for everything else, compiled to machine code on ${fmt.jitPlatforms()}. The same source compiles to a WebAssembly module with zero imports.`,
   keywords: ["architecture", "tigerstyle", "bitpack", "general tier", "jit", "x86_64", "arm64", "wasm", "zig", "design", "fingerprint"],
   order: 1,
   relatedPaths: ["/docs/explanation/benchmarks", "/docs/explanation/por-and-symbolic", "/docs/reference/wasm-api", "/docs/reference/cli"],
@@ -36,7 +36,7 @@ ${table(
     ["State representation", "A fixed-width row of bits", "A row of interned value identifiers"],
     ["Applies to", "Models whose variables range over finite domains known up front", "Any model TLC can check"],
     ["Execution", "Operations on packed words", "Bytecode VM, native code where a JIT exists"],
-    ["Workers", "up to 8", "up to 16"],
+    ["Workers", `up to ${FACTS.limits.bitpackWorkersMax}`, `up to ${FACTS.limits.generalWorkersMax}`],
     ["Reports", "Successful checks only", "Everything, including counterexamples"],
   ],
 )}
@@ -46,6 +46,10 @@ The split exists because the two kinds of model want opposite things. A mutual-e
 With \`--tier auto\`, the default, the bitpack tier looks at the model first. If it cannot represent some part of it, it declines and the general tier runs. It also declines when it finds a violation: the general tier then reruns the model and produces the counterexample. That keeps exactly one code path responsible for traces and error text, which is the part that has to match TLC character for character.
 
 \`--tier compare\` runs both tiers and fails if they disagree. It exists because two independent implementations of the same semantics are a cheap and strong test of each other.
+
+There is a third automatic path on x86_64 Linux. When the bitpack tier declines, \`--tier auto\` next tries to compile the model's bit-packed form straight to machine code (\`aot.try_run_jit\`, emitted by \`gpu_jit_x64\`). It skips models with temporal properties, and it falls back to the general tier when it declines or finds a violation, so traces still come from one place.
+
+Two more engines exist but only run when you ask for them. \`--aot\` writes C for the model, compiles it with the system C compiler (\`cc -O3\`), caches the result, and falls back to the default engine when it declines; it needs a C compiler on the machine. \`--gpu\` runs the safety search on an Apple Silicon GPU through Metal and falls back to the CPU for anything it cannot run.
 `,
     },
     {
@@ -62,9 +66,9 @@ On two processor families the bytecode is compiled again, to machine code, insid
 ${table(
   ["Target", "General-tier execution"],
   [
-    ["x86_64 Linux", "native JIT"],
-    ["ARM64 macOS and Linux", "native JIT"],
-    ["Other native targets, such as Windows", "bytecode VM"],
+    ["x86_64 Linux", "machine code (JIT)"],
+    ["ARM64 macOS and Linux", "machine code (JIT)"],
+    ["Other native targets: Windows, Intel macOS", "bytecode VM"],
     ["WebAssembly", "bytecode VM"],
   ],
 )}
@@ -79,7 +83,7 @@ Values in the general tier live in two append-only arenas. One holds everything 
 
 After the initial states are computed, the checker infers a fixed shape for each variable where one exists (a scalar, a function over a fixed domain, a record, a tuple) and flattens the state into a compact row of 32-bit identifiers. Fingerprints are computed directly over that row. If a later state breaks the inferred shape, the checker falls back to the unflattened representation rather than guess.
 
-The visited set stores fingerprints, not states, which is what bounds memory. That makes a collision theoretically possible, so every successful run prints the same collision-probability estimate TLC prints, and \`--exact-keys\` trades memory for a full state comparison on every fingerprint hit.
+The visited set stores fingerprints, not states, which is what bounds memory. That makes a collision theoretically possible, so every successful run prints the same collision-probability estimate TLC prints, and \`--exact-keys\` trades memory for a full state comparison on every fingerprint hit. The fingerprints are 128 bits wide, but the printed estimate uses TLC's formula for 64-bit fingerprints, so it overstates the risk.
 
 When even fingerprints and the frontier do not fit, \`-store\` moves the frontier to disk in checksummed chunks. The checksums are there because a long run on a large disk is exactly where silent corruption would otherwise turn into a wrong verdict.
 `,
@@ -135,10 +139,10 @@ The language server and the PlusCal translator are compiled into the same module
     {
       heading: "How correctness is argued",
       body: md`
-A fast checker that is occasionally wrong is worse than no checker, so the project leans on several independent lines of evidence instead of one:
+A checker that is occasionally wrong is worse than no checker, so the project leans on several independent lines of evidence instead of one:
 
 - The TLA+ Foundation validation suites and Java TLC's own test suite, run against tiger-tla.
-- Differential fuzzing: generated specs are checked by both tiger-tla and Java TLC, and any difference in verdict or state count is a bug.
+- Differential fuzzing: generated specs are checked by both tiger-tla and Java TLC, and any difference in verdict or state count is a bug. ${CLAIMS.fuzztla}
 - The two tiers cross-checking each other through \`--tier compare\`.
 - Every counterexample found by a reduction or by the symbolic backend is replayed through the plain evaluator before it is reported.
 - Benchmarks count only when the distinct-state count and verdict match Java TLC, as described in [Benchmarks and methodology](/docs/explanation/benchmarks).

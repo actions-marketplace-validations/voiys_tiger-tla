@@ -8,7 +8,8 @@
 import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, markdownPathFor, parseSitePath, type DocEntry, type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
 import { DOCS_CATALOG } from "../docs/index.ts";
 import { LEARN_CHAPTERS } from "../../pages/learn/chapters/index.ts";
-import { BENCHMARK, CLI_SUBCOMMANDS, EXIT_STATUS, INSTALLERS, RELEASE, TAGLINE } from "./facts.ts";
+import { CLAIMS, FACTS, fmt } from "../../facts.ts";
+import { CLI_SUBCOMMANDS, EXIT_STATUS, INSTALLERS, RELEASE, TAGLINE } from "./facts.ts";
 import type { PresetCatalog } from "./presets.ts";
 
 export const QUADRANT_TITLES: Readonly<Record<DocQuadrant, string>> = {
@@ -80,13 +81,50 @@ const docsByQuadrant = (origin: string, headingLevel: "##" | "###"): string =>
     .filter((block) => block !== "")
     .join("\n");
 
+/** One install path as Markdown: inline code, or a fenced block for multi-line snippets (the Action). */
+const installerMarkdown = (installer: (typeof INSTALLERS)[number]): string => {
+  const note = installer.note === undefined ? "" : ` (${installer.note.replace(/\.$/, "")})`;
+  if (!installer.command.includes("\n")) return `- ${installer.label}: \`${installer.command}\`${note}`;
+  const block = fence(installer.command, "yaml")
+    .split("\n")
+    .map((line) => `  ${line}`)
+    .join("\n");
+  return `- ${installer.label}:${note}\n\n${block}`;
+};
+
+/** Independent evidence, stated exactly as the fact ledger allows (src/facts.ts CLAIMS). */
+export const evidenceMarkdown = (): string =>
+  [
+    "## Independent benchmark (TLA+ Arena)",
+    "",
+    `${CLAIMS.arena} ${CLAIMS.arenaConditions}`,
+    "",
+    `${CLAIMS.arenaResults} ${CLAIMS.arenaPerModel} ${CLAIMS.arenaRatio}`,
+    "",
+    "| Checker | Total CPU, shared models | Examples solved | Median peak memory |",
+    "|---|---:|---:|---:|",
+    ...FACTS.arena.checkers.map(
+      (checker) => `| ${checker.name} | ${fmt.seconds(checker.cpuSeconds)} | ${fmt.arenaSolved(checker.id)} | ${fmt.megabytes(checker.medianPeakMemoryMb)} |`,
+    ),
+    "",
+    `Source: ${FACTS.arena.performanceUrl} (method: ${FACTS.arena.methodologyUrl}).`,
+    "",
+    "## Differential testing (FuzzTLA)",
+    "",
+    `${CLAIMS.fuzztla} Findings: ${FACTS.fuzztla.findingsUrl}`,
+    "",
+    "## Privacy",
+    "",
+    CLAIMS.privacyDetail,
+  ].join("\n");
+
 export const homeMarkdown = (origin: string): string =>
   [
-    `${TAGLINE} It checks the same \`.tla\` and \`.cfg\` files as Java TLC, needs no JVM, and also runs in the browser as WebAssembly.`,
+    `${TAGLINE} ${CLAIMS.binary}`,
     "",
     "## Install",
     "",
-    ...INSTALLERS.map((installer) => `- ${installer.label}: \`${installer.command}\``),
+    ...INSTALLERS.map(installerMarkdown),
     "",
     "## Commands",
     "",
@@ -100,13 +138,7 @@ export const homeMarkdown = (origin: string): string =>
     "|---:|---|---|",
     ...EXIT_STATUS.map((entry) => `| ${entry.code} | ${cell(entry.status)} | ${cell(entry.meaning)} |`),
     "",
-    "## Benchmarks",
-    "",
-    `Geomean speedup vs Java TLC: **${BENCHMARK.geomeanVsTlc}**. Quick suite: ${BENCHMARK.quickSuite}. Host: ${BENCHMARK.host}.`,
-    "",
-    "| Checker | tlaplus/Examples, 12 models | Peak RAM |",
-    "|---|---|---|",
-    ...BENCHMARK.suite2Rows.map((row) => `| ${row.tool} | ${row.time} | ${row.ram} |`),
+    evidenceMarkdown(),
     "",
     "## Learn TLA+",
     "",

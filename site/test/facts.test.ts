@@ -1,0 +1,605 @@
+/**
+ * Guard for src/facts.ts, the one place a product fact may be typed
+ * (DESIGN.md §6). Three jobs:
+ *
+ * 1. No drift in the source: every FACTS leaf, every fmt output, every CLAIMS
+ *    sentence and a fixed STALE list become needles; any line under src/,
+ *    index.html or scripts/ that contains one fails, unless the line ends
+ *    with `// facts-allow: <reason>`. Files on PENDING are reported, not failed.
+ * 2. No drift from the product: FACTS is cross-checked against the repo's own
+ *    sources (../src/main.zig, ../build.zig.zon, ../mise.toml, ../README.md,
+ *    ../BENCHMARKS.md, ../src/mcp.zig, ../src/dap.zig, ../LICENSE).
+ * 3. Nothing stale is served: the Worker's home HTML, /index.md, /llms.txt,
+ *    /llms-full.txt, /skill.md and every OG card are rendered through the real
+ *    modules and checked.
+ */
+import { describe, expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { CLAIMS, FACTS, fmt, GITHUB_REPO_URL, SITE_VERSION } from "../src/facts.ts";
+import * as contracts from "../src/contracts.ts";
+import { LEARN_CHAPTER_SLUGS, SHELL_MARKERS, type EdgeContext, type WorkerEnv } from "../src/contracts.ts";
+import { SKILL_MD, buildLlmsFullTxt, buildLlmsTxt } from "../src/content/agent/index.ts";
+import { DOCS_CATALOG } from "../src/content/docs/index.ts";
+import { handleMarkdownRoute } from "../src/server/markdown.ts";
+import { injectEdgeMeta, resolveRouteMeta } from "../src/server/seo.ts";
+
+const SITE = join(import.meta.dir, "..");
+const REPO = join(SITE, "..");
+const repoFile = (path: string): string => readFileSync(join(REPO, path), "utf8");
+
+// ============================================================================
+// Needles
+// ============================================================================
+
+interface Needle {
+  readonly text: string;
+  readonly from: string;
+  readonly pattern: RegExp;
+}
+
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * A needle that starts or ends with a digit must not touch another digit, so
+ * `83.7` does not match `183.7` and `0.12.1` does not match `10.12.1` or `0.12.10`.
+ */
+const needle = (text: string, from: string, flags = ""): Needle => {
+  const head = /^\d/.test(text) ? "(?<![\\d.,])" : "";
+  const tail = /\d$/.test(text) ? "(?!\\d|[.,]\\d)" : "";
+  return { text, from, pattern: new RegExp(`${head}${escapeRe(text)}${tail}`, flags) };
+};
+
+/**
+ * Old or false claims that must never be typed again (fact ledger Part 6).
+ * `v0.10.1` and the self-run numbers live only in FACTS.history.
+ */
+const STALE: ReadonlyArray<string> = [
+  "27.5",
+  "51.2 ms",
+  "3.46 s",
+  "3,463.7",
+  "v0.10.1",
+  "tlaplus-leaderboard",
+  "7 open",
+  "#1 in CPU",
+  "Ranks #1",
+  "ranked #1",
+  "zero network symbols",
+  "nm -u",
+  "fonts.googleapis.com",
+  "fonts.gstatic.com",
+];
+/** The STALE needles that describe history; only FACTS.history may produce them. */
+const HISTORY_STALE: ReadonlySet<string> = new Set(["27.5", "51.2 ms", "3.46 s", "3,463.7", "v0.10.1"]);
+
+/**
+ * FACTS leaves that are names or labels, not facts: typing "Zig", "TLC",
+ * "tiger-tla" or "C11" elsewhere is fine. Every other leaf is a needle.
+ */
+const NOT_A_NEEDLE: ReadonlyArray<RegExp> = [
+  /^binary$/,
+  /^license$/,
+  /^sdk\.cliNpmPackage$/,
+  /^sdk\.languages\.\d+$/,
+  /^sdk\.ffiRecipes\.\d+$/,
+  /^arena\.checkers\.\d+\.(id|name)$/,
+  /^mcp\.toolNames\.\d+$/,
+  /^platforms\.jit\.\d+$/,
+  /^platforms\.releases\.\d+\.label$/,
+  // Generic on their own; matched in context instead (see CONTEXT_NEEDLES).
+  /^debugger\.host$/,
+  /^lspVersion$/,
+];
+
+/** Leaves that are only distinctive with their context. */
+const CONTEXT_NEEDLES: ReadonlyArray<readonly [string, string]> = [
+  [`LSP ${FACTS.lspVersion}`, "FACTS.lspVersion"],
+  [fmt.debuggerAddress(), "FACTS.debugger"],
+];
+
+const leaves = (value: unknown, path: string, out: Array<readonly [string, string | number]>): void => {
+  if (typeof value === "string" || typeof value === "number") {
+    out.push([path, value]);
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => leaves(item, `${path}.${index}`, out));
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const [key, item] of Object.entries(value)) leaves(item, path === "" ? key : `${path}.${key}`, out);
+  }
+};
+
+const FACT_LEAVES: ReadonlyArray<readonly [string, string | number]> = (() => {
+  const out: Array<readonly [string, string | number]> = [];
+  leaves(FACTS, "", out);
+  return out;
+})();
+
+/**
+ * Numbers: decimals, and integers >= 1000 that are not round thousands, in raw
+ * and en-US forms. Small integers (7, 10, 154) and round counts (10,000) are
+ * too common to be needles.
+ */
+const numberForms = (n: number): ReadonlyArray<string> => {
+  if (Number.isInteger(n) && (Math.abs(n) < 1000 || n % 1000 === 0)) return [];
+  return [...new Set([String(n), n.toLocaleString("en-US", { maximumFractionDigits: 6 })])];
+};
+
+/** Strings shorter than 5 characters ("MIT", "3.17" aside) are too generic to match. */
+const stringNeedle = (text: string): boolean => text.length >= 5 || /^\d+\.\d+$/.test(text);
+
+/** Multi-line outputs (the Action snippet) contribute their distinctive lines. */
+const outputLines = (text: string): ReadonlyArray<string> =>
+  text.includes("\n") ? text.split("\n").map((line) => line.trim()).filter((line) => line.length >= 16) : [text];
+
+const buildNeedles = (): ReadonlyArray<Needle> => {
+  const out = new Map<string, Needle>();
+  const add = (text: string, from: string, flags = ""): void => {
+    if (!out.has(text)) out.set(text, needle(text, from, flags));
+  };
+  for (const [path, value] of FACT_LEAVES) {
+    if (NOT_A_NEEDLE.some((re) => re.test(path))) continue;
+    // Percentages match with their sign, so 99.5 % does not flag a 99.5 ms timing.
+    if (typeof value === "number" && /Percent$/.test(path)) {
+      if (!Number.isInteger(value)) add(`${value}%`, `FACTS.${path}`);
+    }
+    else if (typeof value === "number") for (const form of numberForms(value)) add(form, `FACTS.${path}`);
+    else if (stringNeedle(value)) add(value, `FACTS.${path}`);
+  }
+  const fmtOutputs: Array<readonly [string, string]> = [
+    ["fmt.version()", fmt.version()],
+    ["fmt.arenaMeasuredVersion()", fmt.arenaMeasuredVersion()],
+    ["fmt.arenaDate()", fmt.arenaDate()],
+    ["fmt.arenaTimesLessCpuThanTlc()", fmt.arenaTimesLessCpuThanTlc()],
+    ["fmt.arenaAgreement()", fmt.arenaAgreement()],
+    ["fmt.traceSessionPush()", fmt.traceSessionPush()],
+    ["fmt.sdkLanguages()", fmt.sdkLanguages()],
+    ["fmt.jitPlatforms()", fmt.jitPlatforms()],
+    ["fmt.debuggerAddress()", fmt.debuggerAddress()],
+    ["fmt.actionSnippet()", fmt.actionSnippet()],
+    ["fmt.fuzztlaLine()", fmt.fuzztlaLine()],
+    ...FACTS.arena.checkers.flatMap((checker) => [
+      [`fmt.arenaCpu(${checker.id})`, fmt.arenaCpu(checker.id)] as const,
+      [`fmt.arenaSolved(${checker.id})`, fmt.arenaSolved(checker.id)] as const,
+    ]),
+    ...fmt.installers().map((installer) => [`fmt.installers().${installer.id}`, installer.command] as const),
+    ...Object.entries(CLAIMS).map(([key, sentence]) => [`CLAIMS.${key}`, sentence] as const),
+  ];
+  for (const [from, text] of fmtOutputs) for (const line of outputLines(text)) if (stringNeedle(line)) add(line, from);
+  for (const [text, from] of CONTEXT_NEEDLES) add(text, from);
+  for (const text of STALE) add(text, "STALE", /[a-z]/i.test(text) ? "i" : "");
+  return [...out.values()];
+};
+
+const NEEDLES = buildNeedles();
+
+// ============================================================================
+// Source walk
+// ============================================================================
+
+/** Paths are relative to site/. */
+const SCAN_GLOBS = ["src/**/*.ts", "src/**/*.css", "index.html", "scripts/*.ts"] as const;
+
+const skipped = (path: string): boolean =>
+  path === "src/facts.ts" ||
+  path.endsWith(".test.ts") ||
+  path.startsWith("test/") ||
+  path.endsWith(".gen.ts") ||
+  path.endsWith(".art.ts") ||
+  /^src\/figures\/(.*\/)?spec\//.test(path);
+
+/**
+ * Files owned by other engineers that still type facts. They are reported
+ * with their counts below and do not fail the build. Remove an entry when its
+ * owner has migrated the file to src/facts.ts.
+ */
+const PENDING: ReadonlyArray<string> = [
+  "src/pages/landing/**",
+  "src/layout.ts",
+  "index.html",
+  "src/pages/docs/index.ts",
+  // Found by this guard outside the facts task's ownership (2026-12-15):
+  "src/pages/docs/cliBuilder.ts",
+  "src/pages/learn/chapters/ch08.ts",
+  "src/pages/learn/toys/ch08-conform.ts",
+  "src/content/docs/reference/lsp.ts",
+  "src/content/docs/support.ts",
+  "src/content/docs/tutorials/ci-verification.ts",
+  "src/wasm/client.ts",
+];
+
+const pendingGlobs = PENDING.map((pattern) => new Bun.Glob(pattern));
+const isPending = (path: string): boolean => pendingGlobs.some((glob) => glob.match(path));
+
+/** `// facts-allow: <reason>` (or the CSS/HTML comment forms) at the end of a line, with a non-empty reason. */
+const ALLOW = /(?:\/\/|\/\*|<!--)\s*facts-allow:\s*\S.*$/;
+
+interface Violation {
+  readonly file: string;
+  readonly line: number;
+  readonly needle: string;
+  readonly from: string;
+}
+
+const scanFiles = (): ReadonlyArray<string> => {
+  const files = new Set<string>();
+  for (const pattern of SCAN_GLOBS) {
+    for (const file of new Bun.Glob(pattern).scanSync({ cwd: SITE, dot: false })) {
+      const path = file.split("\\").join("/");
+      if (!skipped(path)) files.add(path);
+    }
+  }
+  return [...files].sort();
+};
+
+/** Numbers in stylesheets are design values; only strings and STALE text are matched there. */
+const needlesFor = (path: string): ReadonlyArray<Needle> =>
+  path.endsWith(".css") ? NEEDLES.filter((n) => !/^\d[\d.,]*$/.test(n.text)) : NEEDLES;
+
+const scan = (): ReadonlyArray<Violation> => {
+  const out: Violation[] = [];
+  for (const file of scanFiles()) {
+    const lines = readFileSync(join(SITE, file), "utf8").split("\n");
+    const candidates = needlesFor(file);
+    lines.forEach((text, index) => {
+      if (ALLOW.test(text)) return;
+      const hit = candidates.find((n) => n.pattern.test(text));
+      if (hit !== undefined) out.push({ file, line: index + 1, needle: hit.text, from: hit.from });
+    });
+  }
+  return out;
+};
+
+describe("facts guard: no fact typed outside src/facts.ts", () => {
+  const violations = scan();
+
+  test("needles are precise: no bare small integers, every STALE entry present", () => {
+    expect(NEEDLES.length).toBeGreaterThan(50);
+    for (const n of NEEDLES) expect({ needle: n.text, ok: !/^\d{1,3}$/.test(n.text) }).toEqual({ needle: n.text, ok: true });
+    for (const text of STALE) expect(NEEDLES.some((n) => n.text === text)).toBe(true);
+    const find = (text: string): Needle | undefined => NEEDLES.find((n) => n.text === text);
+    // Boundaries: 83.7 is not 183.7; 0.12.1 is not 10.12.1 or 0.12.10.
+    expect(find("83.7")?.pattern.test("183.7 s")).toBe(false);
+    expect(find("83.7")?.pattern.test("used 83.7 s")).toBe(true);
+    expect(find("0.12.1")?.pattern.test("v10.12.1")).toBe(false);
+    expect(find("0.12.1")?.pattern.test("0.12.10")).toBe(false);
+    expect(find("0.12.1")?.pattern.test("ttla v0.12.1")).toBe(true);
+    expect(find("2,379.1")?.pattern.test("2,379.1 s")).toBe(true);
+    expect(find("2379.1")?.pattern.test("cpu 2379.1")).toBe(true);
+    expect(find("158/158")).toBeDefined();
+  });
+
+  test("v0.10.1 and the self-run numbers live only under FACTS.history", () => {
+    for (const [path, value] of FACT_LEAVES) {
+      const text = String(value);
+      if (text.includes("0.10.1") || ["27.5", "51.2", "3.46", "3463.7"].includes(text)) {
+        expect({ path, underHistory: path.startsWith("history.") }).toEqual({ path, underHistory: true });
+      }
+    }
+  });
+
+  test("no file outside PENDING types a fact (end the line with `// facts-allow: <reason>` for a true exception)", () => {
+    const failing = violations.filter((v) => !isPending(v.file));
+    if (failing.length > 0) {
+      console.error(
+        `facts guard: ${failing.length} fact literal(s) outside src/facts.ts:\n${failing
+          .map((v) => `  ${v.file}:${v.line}  "${v.needle}"  (${v.from})`)
+          .join("\n")}`,
+      );
+    }
+    expect(failing.map((v) => `${v.file}:${v.line} ${v.needle}`)).toEqual([]);
+  });
+
+  test("PENDING report: files other owners still have to migrate", () => {
+    const counts = new Map<string, number>();
+    for (const v of violations) if (isPending(v.file)) counts.set(v.file, (counts.get(v.file) ?? 0) + 1);
+    const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+    const rows = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([file, n]) => {
+        const hits = violations.filter((v) => v.file === file).map((v) => `${v.line} "${v.needle}"`);
+        return `  ${String(n).padStart(4)}  ${file}  (${hits.join(", ")})`;
+      });
+    const idle = PENDING.filter((pattern) => ![...counts.keys()].some((file) => new Bun.Glob(pattern).match(file)));
+    console.log(
+      `facts guard PENDING: ${total} fact literal(s) in ${counts.size} file(s)\n${rows.join("\n")}${
+        idle.length === 0 ? "" : `\n  clean, remove from PENDING: ${idle.join(", ")}`
+      }`,
+    );
+    expect(total).toBeGreaterThanOrEqual(0);
+  });
+
+  // Lead: before the release, replace this todo with a real test that asserts
+  // PENDING is empty (and delete the PENDING report above), so a fact can no
+  // longer be typed anywhere but src/facts.ts.
+  test.todo("PENDING is empty");
+});
+
+// ============================================================================
+// Cross-checks against the repo's own sources
+// ============================================================================
+
+describe("facts match the product's own sources", () => {
+  test("version: ../src/main.zig, ../build.zig.zon, contracts.ts", () => {
+    expect(repoFile("src/main.zig")).toContain(`pub const version = "${FACTS.version}";`);
+    expect(repoFile("build.zig.zon")).toContain(`.version = "${FACTS.version}",`);
+    expect(SITE_VERSION).toBe(FACTS.version);
+    expect(contracts.SITE_VERSION).toBe(FACTS.version);
+    expect(contracts.GITHUB_REPO_URL).toBe(FACTS.repo.url);
+    expect(GITHUB_REPO_URL).toBe(`https://github.com/${FACTS.repo.slug}`);
+  });
+
+  test("zig: ../mise.toml and ../build.zig.zon", () => {
+    expect(repoFile("mise.toml")).toMatch(new RegExp(`^zig = "${escapeRe(FACTS.zig)}"$`, "m"));
+    expect(repoFile("build.zig.zon")).toContain(`.minimum_zig_version = "${FACTS.zig}",`);
+    expect(repoFile("README.md")).toContain(`Requires Zig ${FACTS.zig}`);
+  });
+
+  test("license: ../LICENSE", () => {
+    expect(repoFile("LICENSE").startsWith(`${FACTS.license} License`)).toBe(true);
+  });
+
+  test("every install command appears in ../README.md", () => {
+    const readme = repoFile("README.md");
+    const commands: ReadonlyArray<readonly [string, string]> = [
+      ["unix", FACTS.install.unix],
+      ["windows", FACTS.install.windows],
+      ["npx", FACTS.install.npx],
+      ["npmSdk", FACTS.install.npmSdk],
+      ["brew", FACTS.install.brew],
+      ["nix", FACTS.install.nix],
+      ["mise", FACTS.install.mise],
+      ["agentSkill", FACTS.install.agentSkill],
+      ["source", FACTS.install.source],
+    ];
+    // The README writes `a && b` chains as one command per line.
+    for (const [id, command] of commands) {
+      for (const part of command.split(" && ")) expect({ id, part, inReadme: readme.includes(part) }).toEqual({ id, part, inReadme: true });
+    }
+    expect(readme).toContain(`- uses: ${FACTS.install.actionUses}`);
+  });
+
+  test("the Action snippet pins the same version as FACTS.version", () => {
+    const snippet = fmt.actionSnippet();
+    expect(FACTS.install.actionUses).toBe(`${FACTS.repo.slug}@v${FACTS.version}`);
+    expect(FACTS.install.actionVersionInput).toBe(`v${FACTS.version}`);
+    expect(snippet).toContain(`uses: ${FACTS.repo.slug}@v${FACTS.version}`);
+    expect(snippet).toMatch(new RegExp(`^ {4}version: v${escapeRe(FACTS.version)}$`, "m"));
+    const action = fmt.installers().find((installer) => installer.id === "action");
+    expect(action?.command).toBe(snippet);
+  });
+
+  test("Arena numbers that ../BENCHMARKS.md also carries match it", () => {
+    // The runner, noise threshold, timeout and per-model counts are only on the
+    // Arena site (URLs and the 2026-12-15 check date are in src/facts.ts).
+    const bench = repoFile("BENCHMARKS.md");
+    const arena = bench.slice(bench.indexOf("## Independent TLA⁺ Arena"), bench.indexOf("## Embedded"));
+    expect(arena.length).toBeGreaterThan(200);
+    expect(arena).toContain(`(run \`${FACTS.arena.runDate}\``);
+    expect(arena).toContain(`\`v${FACTS.arena.measuredVersion}\` \`${FACTS.arena.measuredRevision}\``);
+    expect(arena).toContain(`${FACTS.arena.sharedModels} shared models`);
+    expect(arena).toContain(FACTS.arena.sourceRepoUrl);
+    expect(arena).toContain(`\`${fmt.arenaAgreement()}\` agree`);
+    for (const checker of FACTS.arena.checkers) {
+      const row = arena
+        .split("\n")
+        .find((line) => line.startsWith("| ") && line.toLowerCase().includes(`\`${checker.name.toLowerCase()}\``));
+      expect({ checker: checker.id, row: row !== undefined }).toEqual({ checker: checker.id, row: true });
+      expect(row).toContain(`\`${fmt.seconds(checker.cpuSeconds)}\``);
+      expect(row).toContain(`\`${fmt.megabytes(checker.medianPeakMemoryMb)}\``);
+      expect(row).toContain(`${checker.solved} / ${FACTS.arena.examplesTotal}`);
+    }
+  });
+
+  test("FuzzTLA, TraceSession and history numbers match ../BENCHMARKS.md", () => {
+    const bench = repoFile("BENCHMARKS.md");
+    expect(bench).toContain(`All ${FACTS.fuzztla.filed} filed findings`);
+    expect(bench).toContain(`as of \`v${FACTS.fuzztla.closedAsOfVersion}\``);
+    expect(bench).toContain(FACTS.fuzztla.harnessConfigUrl);
+    const t = FACTS.traceSession;
+    expect(bench).toContain(`**${t.wallMs} ms**`);
+    expect(bench).toContain(`**${t.microsecondsPerPush} µs/push**`);
+    expect(bench).toContain(`**${fmt.count(t.pushesPerSecond)} pushes/s**`);
+    expect(bench).toContain(`\`${fmt.count(t.pushes)}\` online \`push()\` calls`);
+    expect(bench).toContain(`\`${t.rssDeltaKiB} KiB\``);
+    const c = FACTS.history.corpus105;
+    for (const text of [fmt.count(c.modules), fmt.count(c.bothPass), fmt.count(c.bothCounterexample), `${c.ttlaWorkerMinutes} min`, `${fmt.count(c.tlcWorkerMinutes)} min`]) {
+      expect(bench).toContain(text);
+    }
+    const h = FACTS.history.selfBenchRun17;
+    expect(bench).toContain(`(\`${h.runId}\`, ${h.date})`);
+    expect(bench).toContain(`**\`tiger-tla ${h.versionLabel}\`** | **${h.suite2Seconds} s** | **${h.geomeanVsTlc}×** | **${h.suite2RamMb} MB** | **${h.quickSuiteMs} ms** *(${h.quickSuiteRamMb} MB)*`);
+    expect(bench).toContain(`${fmt.count(h.quickSuiteTlcMs)} ms *(${h.quickSuiteTlcRamGb} GB)*`);
+  });
+
+  test("MCP tool count and names: ../src/mcp.zig tools_list_json", () => {
+    const mcp = repoFile("src/mcp.zig");
+    const start = mcp.indexOf("const tools_list_json =");
+    expect(start).toBeGreaterThan(0);
+    const block = mcp.slice(start, mcp.indexOf(";", start));
+    const names = [...block.matchAll(/\\"name\\":\\"([a-z_]+)\\"/g)].map((match) => match[1]);
+    expect(names.length).toBe(FACTS.mcp.tools);
+    expect(names).toEqual([...FACTS.mcp.toolNames]);
+  });
+
+  test("debugger address and LSP version: ../src/main.zig, ../src/dap.zig, ../src/lsp.zig", () => {
+    expect(repoFile("src/main.zig")).toContain(`ttla debug [--stdio | --port ${FACTS.debugger.port}]`);
+    const dap = repoFile("src/dap.zig");
+    expect(dap).toContain(`\`${FACTS.debugger.host}:<opts.port>\` (default ${FACTS.debugger.port})`);
+    expect(dap).toContain(`parseIp4("${FACTS.debugger.host}"`);
+    expect(repoFile("src/lsp.zig")).toContain(`LSP ${FACTS.lspVersion}`);
+  });
+
+  test("playground WebAssembly exports and imports: public/tiger-tla.wasm (run `bun run build` first)", async () => {
+    const path = join(SITE, "public", "tiger-tla.wasm");
+    const file = Bun.file(path);
+    if (!(await file.exists())) throw new Error(`${path} is missing: run \`bun run build\` before \`bun test\``);
+    const module = new WebAssembly.Module(await file.arrayBuffer());
+    const exports = WebAssembly.Module.exports(module);
+    expect(exports.length).toBe(FACTS.wasm.playgroundExports);
+    expect(exports.map((e) => e.name)).toContain("__stack_pointer");
+    expect(WebAssembly.Module.imports(module).length).toBe(FACTS.wasm.imports);
+  });
+
+  test("liveness product cap: ../src/liveness.zig", () => {
+    expect(FACTS.limits.livenessProductNodes).toBe(2 ** 31);
+    expect(repoFile("src/liveness.zig")).toContain("const product_max: u64 = 1 << 31;");
+  });
+
+  test("derived values are computed, not typed", () => {
+    const ttla = FACTS.arena.checkers.find((c) => c.id === "ttla");
+    const tlc = FACTS.arena.checkers.find((c) => c.id === "tlc");
+    if (ttla === undefined || tlc === undefined) throw new Error("Arena rows for ttla and TLC are required");
+    expect(fmt.arenaTimesLessCpuThanTlc()).toBe(`${Math.floor(tlc.cpuSeconds / ttla.cpuSeconds)}×`);
+    // ttla has the lowest total CPU of the timed checkers (the only ordering claim the site makes).
+    expect(Math.min(...FACTS.arena.checkers.map((c) => c.cpuSeconds))).toBe(ttla.cpuSeconds);
+    expect(FACTS.arena.checkers.length).toBe(6);
+    expect(FACTS.fuzztla.closed).toBe(FACTS.fuzztla.filed);
+    expect(FACTS.fuzztla.earlyFixes + FACTS.fuzztla.lateFixes).toBe(FACTS.fuzztla.closed);
+    expect(FACTS.arena.measuredVersion).not.toBe(FACTS.version);
+    // The long date round-trips to the ISO run date.
+    const parsed = new Date(`${fmt.arenaDate()} UTC`);
+    expect(parsed.toISOString().slice(0, 10)).toBe(FACTS.arena.runDate);
+    expect(CLAIMS.description.startsWith(CLAIMS.metaDescription)).toBe(true);
+    expect(CLAIMS.metaDescription.length).toBeLessThanOrEqual(160);
+    // No rank anywhere in the module.
+    expect(JSON.stringify({ FACTS, CLAIMS })).not.toMatch(/#1\b|\brank|fastest|leaderboard/i);
+  });
+});
+
+// ============================================================================
+// Served outputs
+// ============================================================================
+
+const ORIGIN = "https://tiger-tla.test";
+
+const edgeFor = (path: string): EdgeContext => {
+  const env = {
+    ASSETS: { fetch: async () => new Response("not used", { status: 500 }) },
+    SHARES_KV: { get: async () => null },
+  } as unknown as WorkerEnv;
+  const url = new URL(`${ORIGIN}${path}`);
+  return { request: new Request(url), url, env, ctx: {} as EdgeContext["ctx"], origin: ORIGIN };
+};
+
+/** The Worker's own markers around a bare document; index.html's static head is checked by the source walk. */
+const SHELL = `<!doctype html><html><head>${SHELL_MARKERS.HEAD_START}<title>x</title>${SHELL_MARKERS.HEAD_END}</head><body><div id="root">${SHELL_MARKERS.ROOT_FALLBACK}</div></body></html>`;
+
+/** Claims the ledger (Part 2) forbids in anything a crawler or an agent reads. */
+const FORBIDDEN_CLAIMS: ReadonlyArray<RegExp> = [/#1\b/, /\bfastest\b/i, /zero network/i, /\botool\b/, /static binary/i, /native JIT/i, /\bleaderboard\b/i];
+
+const staleNeedles = NEEDLES.filter((n) => n.from === "STALE");
+
+/**
+ * STALE text found in a served document. History numbers are allowed only in
+ * a section whose heading states their provenance ("Self-run …" or the old
+ * campaign's version), which only the benchmarks article has.
+ */
+const staleIn = (text: string): ReadonlyArray<string> => {
+  const found: string[] = [];
+  const provenance = (heading: string): boolean =>
+    /self-run/i.test(heading) || heading.includes(`v${FACTS.history.corpus105.version}`);
+  let h2 = "";
+  let h3 = "";
+  let inFence = false;
+  for (const line of text.split("\n")) {
+    if (/^(```|~~~)/.test(line)) inFence = !inFence;
+    if (!inFence) {
+      const heading = /^(#{1,6}) (.*)$/.exec(line);
+      if (heading !== null) {
+        const level = heading[1]?.length ?? 0;
+        if (level <= 2) {
+          h2 = heading[2] ?? "";
+          h3 = "";
+        } else h3 = heading[2] ?? "";
+      }
+    }
+    for (const n of staleNeedles) {
+      if (!n.pattern.test(line)) continue;
+      if (HISTORY_STALE.has(n.text) && (provenance(h2) || provenance(h3))) continue;
+      found.push(`${n.text} :: ${line.slice(0, 160)}`);
+    }
+  }
+  return found;
+};
+
+const forbiddenIn = (text: string): ReadonlyArray<string> =>
+  FORBIDDEN_CLAIMS.flatMap((re) => {
+    const match = re.exec(text);
+    return match === null ? [] : [`${re} :: ${text.slice(Math.max(0, match.index - 60), match.index + 60)}`];
+  });
+
+describe("served outputs carry the current facts and nothing stale", () => {
+  const served = async (): Promise<ReadonlyArray<readonly [string, string]>> => {
+    const meta = await resolveRouteMeta(edgeFor("/"), { _tag: "Home" });
+    const homeHtml = injectEdgeMeta(SHELL, meta, ORIGIN);
+    const indexMd = await (await handleMarkdownRoute(edgeFor("/index.md"), { _tag: "Home" })).text();
+    return [
+      ["/ (Worker HTML)", homeHtml],
+      ["/index.md", indexMd],
+      ["/llms.txt", buildLlmsTxt(ORIGIN)],
+      ["/llms-full.txt", buildLlmsFullTxt(ORIGIN)],
+      ["/skill.md", SKILL_MD],
+    ];
+  };
+
+  test("each names the current version and the Arena run date", async () => {
+    for (const [name, text] of await served()) {
+      expect({ name, version: text.includes(FACTS.version) }).toEqual({ name, version: true });
+      expect({ name, arenaDate: text.includes(fmt.arenaDate()) }).toEqual({ name, arenaDate: true });
+    }
+  });
+
+  test("each states the Arena result with its measured version and never as a rank", async () => {
+    for (const [name, text] of await served()) {
+      expect({ name, measured: text.includes(`ttla ${FACTS.arena.measuredVersion}`) }).toEqual({ name, measured: true });
+      expect({ name, cpu: text.includes(fmt.arenaCpu("ttla")) }).toEqual({ name, cpu: true });
+    }
+  });
+
+  test("none contains a STALE needle or a forbidden claim", async () => {
+    for (const [name, text] of await served()) {
+      expect({ name, stale: staleIn(text) }).toEqual({ name, stale: [] });
+      expect({ name, forbidden: forbiddenIn(text) }).toEqual({ name, forbidden: [] });
+    }
+  });
+
+  test("Accept: text/markdown on / serves the same Markdown as /index.md", async () => {
+    const viaMirror = await (await handleMarkdownRoute(edgeFor("/index.md"), { _tag: "Home" })).text();
+    const viaAccept = await (await handleMarkdownRoute(edgeFor("/"), { _tag: "Home" })).text();
+    expect(viaAccept).toBe(viaMirror);
+    expect(staleIn(viaAccept)).toEqual([]);
+  });
+
+  test("every docs Markdown mirror is free of STALE needles outside a provenance section", async () => {
+    for (const doc of DOCS_CATALOG) {
+      const route = { _tag: "DocsArticle", quadrant: doc.quadrant, slug: doc.slug } as const;
+      const text = await (await handleMarkdownRoute(edgeFor(`${doc.path}.md`), route)).text();
+      expect({ path: doc.path, stale: staleIn(text), forbidden: forbiddenIn(text) }).toEqual({ path: doc.path, stale: [], forbidden: [] });
+    }
+  });
+
+  test("OG card text has no STALE needle or forbidden claim", async () => {
+    // og.ts statically imports the workerd build, which cannot initialise under bun.
+    mock.module("@cf-wasm/og/workerd", () => ({ ImageResponse: { async: async () => new Response(null) } }));
+    const { pageCardFor } = await import("../src/server/og.ts");
+    const slugs = [
+      "home",
+      "learn",
+      "docs",
+      "playground",
+      ...LEARN_CHAPTER_SLUGS.map((slug) => `learn-${slug}`),
+      ...DOCS_CATALOG.map((doc) => `docs-${doc.quadrant}-${doc.slug}`),
+    ];
+    for (const slug of slugs) {
+      const page = pageCardFor(slug);
+      expect({ slug, found: page !== null }).toEqual({ slug, found: true });
+      const text = `${page?.card.title ?? ""}\n${page?.card.subtitle ?? ""}`;
+      expect({ slug, stale: staleIn(text), forbidden: forbiddenIn(text) }).toEqual({ slug, stale: [], forbidden: [] });
+    }
+  });
+});

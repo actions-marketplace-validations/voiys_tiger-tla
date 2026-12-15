@@ -1,14 +1,15 @@
-import { FACTS } from "../facts.ts";
+import { CLAIMS, FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md, table } from "../support.ts";
+
+const T = FACTS.traceSession;
+const SDK = FACTS.sdk.npmPackage;
 
 export const embedSdk = defineDoc({
   quadrant: "guides",
   slug: "embed-sdk",
   title: "Embed libtiger_tla as an online DST oracle",
-  description:
-    "Embed libtiger_tla in Zig, C11, C++17, Rust, Go, or zero-import WebAssembly to validate deterministic simulation traces online with TraceSession.",
-  directAnswer:
-    "Embed libtiger_tla in Zig, C11, C++17, Rust, Go, or zero-import WebAssembly to prepare a multi-module TLA+ spec once and validate execution traces in-process. Push live simulator states step-by-step through TraceSession with zero retained RSS growth, or batch-validate NDJSON traces under explicit state limits, byte caps, and cross-thread cancellation without spawning a subprocess.",
+  description: `Embed libtiger_tla from ${fmt.sdkLanguages()} to validate deterministic simulation traces online with TraceSession.`,
+  directAnswer: `Embed libtiger_tla from ${fmt.sdkLanguages()}; Rust and Go work through the C ABI. Prepare a multi-module TLA+ spec once, then validate execution traces in the same process. Push simulator states one at a time through TraceSession, or check whole NDJSON traces in batches, with state limits, byte caps and cross-thread cancellation.`,
   keywords: [
     "libtiger_tla",
     "embedding",
@@ -19,7 +20,7 @@ export const embedSdk = defineDoc({
     "c++17",
     "zig",
     "wasm",
-    "@tiger-tla/core",
+    SDK,
   ],
   order: 6,
   relatedPaths: [
@@ -43,7 +44,7 @@ To build every SDK artifact from source (Zig ${FACTS.zig}):
 \`\`\`sh
 zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, tiger_tla.{h,hpp}, tiger_tla.pc
 zig build wasm-core        # minimal zero-import tiger-tla-core.wasm + tiger-tla-core.{mjs,d.ts}
-zig build dst-demo         # live 1,000-seed online TraceSession simulator + fault-injection demo
+zig build dst-demo         # online TraceSession simulator (1,000 seeds by default) + fault-injection demo
 zig build test-embed       # Zig, C11 static/shared, C++17, POSIX host-safety, and DST smoke tests
 \`\`\`
 
@@ -51,9 +52,10 @@ ${table(
   ["Host language", "Entry point", "Transport"],
   [
     ["Zig", "`@import(\"tiger_tla\")`", "Native Zig package (`build.zig.zon`)"],
-    ["C11 / Rust / Go", "`include/tiger_tla.h` + `libtiger_tla.{a,so,dylib}`", "Versioned C ABI v1 (`pkg-config tiger_tla`)"],
-    ["C++17", "`include/tiger_tla.hpp`", "Header-only RAII wrapper over C ABI v1"],
-    ["Node / Bun / Deno / Browser", "`@tiger-tla/core` (`sdk/js/tiger-tla-core.mjs`)", "Zero-import `wasm32-freestanding` module"],
+    ["C11", "`include/tiger_tla.h` + `libtiger_tla.{a,so,dylib}`", `Versioned C ABI v${FACTS.sdk.cAbiVersion} (\`pkg-config tiger_tla\`)`],
+    ["C++17", "`include/tiger_tla.hpp`", `Header-only RAII wrapper over C ABI v${FACTS.sdk.cAbiVersion}`],
+    ["JavaScript (WebAssembly)", `\`${SDK}\` (\`sdk/js/tiger-tla-core.mjs\`)`, "Zero-import `wasm32-freestanding` module"],
+    ["Rust, Go", "`include/tiger_tla.h` through `bindgen` or `cgo`", "FFI recipes in the repository docs, not shipped bindings"],
   ],
 )}
 `,
@@ -66,7 +68,7 @@ Deterministic simulation tests (DST) execute thousands of seeds per second. Spaw
 With \`libtiger_tla\`, you call \`prepare\` once to parse and lower your multi-module spec into an immutable \`PreparedModel\`, then open a \`TraceSession\` per simulation seed. Every simulator tick pushes a state directly into the session, checking invariants and transition legality online and failing on the exact divergent tick:
 
 - **Prepare once, reuse everywhere:** a single \`PreparedModel\` can validate thousands of concurrent or sequential seeds without reparsing.
-- **Zero retained memory growth:** reusing or closing sessions returns all scratch memory; the bundled 1,000-seed \`dst-demo\` (11,000 pushes) runs in \`100.44 ms\` (\`9.13 µs/push\`, \`109,518 pushes/s\`, median of 3) with \`0 KiB\` retained RSS delta on an 8-vCPU Linux VM.
+- **No retained memory growth in the demo:** reusing or closing sessions returns their scratch memory. The bundled \`dst-demo\` pushes ${fmt.count(T.pushes)} states in ${T.wallMs} ms (${fmt.traceSessionPush()}, ${fmt.count(T.pushesPerSecond)} pushes/s, median of 3) with ${T.rssDeltaKiB} KiB RSS growth. Conditions: ${T.conditions}; a self-reported run of the native Zig API. The WebAssembly SDK costs more per push.
 - **Early divergence detection:** the moment an injected bug or schedule violates \`Next\` or an \`INVARIANT\`, \`push\` returns the divergent step, candidate actions, and variable diffs immediately so the simulator can halt and print the seed.
 
 For batch replay of recorded NDJSON logs from production or integration tests, see [Check a real execution against a spec](/docs/guides/trace-conformance).
@@ -105,10 +107,10 @@ Every C ABI struct carries an explicit \`struct_size\` and \`abi_version\`, so h
     {
       heading: "Zero-import WebAssembly and JavaScript SDK",
       body: md`
-\`@tiger-tla/core\` bundles the minimal \`tiger-tla-core.wasm\` engine (zero WASI or host imports) with typed ESM bindings for Node, Bun, Deno, Cloudflare Workers, and browsers:
+\`${SDK}\` bundles the minimal \`tiger-tla-core.wasm\` engine (zero WASI or host imports) with typed ESM bindings for Node, Bun, Deno, Cloudflare Workers, and browsers:
 
 \`\`\`js
-import { loadTigerTla } from "@tiger-tla/core";
+import { loadTigerTla } from "${SDK}";
 
 const ttla = await loadTigerTla();
 const model = ttla.prepare({
@@ -138,14 +140,16 @@ You can also pass explicit \`Uint8Array\`, \`ArrayBuffer\`, \`URL\`, or \`Respon
 `,
     },
     {
-      heading: "In-process safety and zero telemetry",
+      heading: "In-process safety and privacy",
       body: md`
-Embedding a model checker inside a long-lived server, test runner, or simulator requires strict host isolation. \`libtiger_tla\` enforces four guarantees:
+Embedding a model checker inside a long-lived server, test runner, or simulator needs host isolation. \`libtiger_tla\` gives three guarantees and has one limit:
 
 1. **No ambient I/O or process side effects:** the core library never reads the filesystem, opens sockets, installs signal handlers, writes to \`stdout\`/\`stderr\`, or calls \`exit()\`. Multi-module specs are passed in memory as named source buffers.
 2. **Hard resource budgets:** every check and trace call accepts \`max_states\` and \`max_bytes\` caps, returning a typed limit error instead of exhausting host memory.
 3. **Cross-thread cancellation:** pass a shared \`Control\` handle to abort a running check cleanly from a watchdog thread or timeout handler.
-4. **Zero network code and zero telemetry:** neither \`ttla\` nor \`libtiger_tla\` links any networking or telemetry code, and CI verifies zero unresolved socket symbols via \`nm -u\`. To share a slow run, use the local-only \`--perf-report\` flag documented in the [CLI reference](/docs/reference/cli).
+4. **Limit: engine bugs abort the host.** An internal engine bug can still abort the process. Isolate untrusted specs in a subprocess or a dedicated WebAssembly Worker.
+
+${CLAIMS.privacyDetail} To share a slow run, use the local-only \`--perf-report\` flag documented in the [CLI reference](/docs/reference/cli).
 `,
     },
   ],

@@ -12,6 +12,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { FACTS, fmt } from "../src/facts.ts";
+
 const BASE = process.env.V01_BASE_URL ?? "";
 const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
 const live = BASE !== "";
@@ -31,7 +33,12 @@ const NOT_FOUND_NON_HTML = ["/api/share/nonexistent1", "/og/p/nonexistent1.png"]
 const BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const TWITTERBOT = "Twitterbot/1.0";
 const SUBCOMMANDS = ["ttla", "mcp", "skill", "explain", "fix", "pcal", "conform", "mutate", "suite", "typecheck", "lsp", "debug", "java"] as const;
-const EXIT_CODES = ["0", "1", "10", "11", "12", "13", "20", "21", "22", "23", "24", "150", "151", "255"] as const;
+/** Every exit status the binary returns, including 14, 75, 76 and 77, which the usage text omits. */
+const EXIT_CODES = ["0", "1", "10", "11", "12", "13", "14", "20", "21", "22", "23", "24", "75", "76", "77", "150", "151", "255"] as const;
+/** Old or false claims (fact ledger Part 6) that no served page may carry; the full list is in test/facts.test.ts. */
+const NEVER_SERVED = ["tlaplus-leaderboard", "7 open", "#1 in CPU", "Ranks #1", "ranked #1", "zero network symbols", "nm -u"] as const;
+/** The old self-run numbers: allowed only in the benchmarks article's provenance sections. */
+const OLD_SELF_RUN = ["27.5×", "51.2 ms", "3.46 s", "3,463.7", "v0.10.1"] as const;
 
 const url = (path: string): string => new URL(path, BASE).href;
 /** Same path on the live server, whatever origin the page printed. */
@@ -264,7 +271,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       });
     }
 
-    test("/skill.md <= 3500 tokens (3 estimators), all subcommands and 14 exit codes", async () => {
+    test("/skill.md <= 3500 tokens (3 estimators), all subcommands and 18 exit codes", async () => {
       const text = await (await get("/skill.md")).text();
       const byChars = Math.ceil(text.length / 4);
       const words = text.split(/\s+/).filter(Boolean).length;
@@ -277,6 +284,35 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       expect(byPretok).toBeLessThanOrEqual(3500);
       for (const sub of SUBCOMMANDS) expect({ sub, present: new RegExp(`\\b${sub}\\b`).test(text) }).toEqual({ sub, present: true });
       for (const code of EXIT_CODES) expect({ code, present: new RegExp(`(^|[^0-9])${code}([^0-9]|$)`, "m").test(text) }).toEqual({ code, present: true });
+    });
+
+    test("served text carries the current version and the dated Arena result, and nothing stale", async () => {
+      const md = { headers: { Accept: "text/markdown" } };
+      const pages: ReadonlyArray<readonly [string, RequestInit, boolean]> = [
+        ["/", { headers: { Accept: BROWSER_ACCEPT } }, true],
+        ["/", md, true],
+        ["/index.md", {}, true],
+        ["/llms.txt", {}, true],
+        ["/llms-full.txt", {}, false],
+        ["/skill.md", {}, true],
+        ["/docs/explanation/benchmarks.md", {}, false],
+      ];
+      for (const [path, init, strict] of pages) {
+        const res = await get(path, init);
+        expect({ path, status: res.status }).toEqual({ path, status: 200 });
+        const text = decodeEntities(await res.text());
+        expect({ path, version: text.includes(FACTS.version) }).toEqual({ path, version: true });
+        expect({ path, arenaDate: text.includes(fmt.arenaDate()) }).toEqual({ path, arenaDate: true });
+        expect({ path, measured: text.includes(`ttla ${FACTS.arena.measuredVersion}`) }).toEqual({ path, measured: true });
+        // index.html's own font links are on the facts guard's PENDING list (test/facts.test.ts).
+        const never = NEVER_SERVED.filter((needle) => text.toLowerCase().includes(needle.toLowerCase()));
+        expect({ path, never }).toEqual({ path, never: [] });
+        // llms-full.txt and the benchmarks article keep the old self-run tables under provenance headings.
+        if (strict) {
+          const old = OLD_SELF_RUN.filter((needle) => text.includes(needle));
+          expect({ path, old }).toEqual({ path, old: [] });
+        }
+      }
     });
 
     test("robots.txt allows crawl and points at the sitemap", async () => {

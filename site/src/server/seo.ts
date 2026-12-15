@@ -36,7 +36,8 @@ import {
   type ShareRecord,
   type SiteRoute,
 } from "../contracts.ts";
-import { BENCHMARK, CLI_SUBCOMMANDS, INSTALLERS, SITE_DESCRIPTION, TAGLINE } from "../content/agent/facts.ts";
+import { CLI_SUBCOMMANDS, INSTALLERS, SITE_DESCRIPTION, TAGLINE } from "../content/agent/facts.ts";
+import { CLAIMS, FACTS, fmt } from "../facts.ts";
 import { loadPresetCatalog, type PresetCatalog } from "../content/agent/presets.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
@@ -286,7 +287,7 @@ const NAV_HTML = `<header><nav aria-label="Primary"><ul>${[
   .map((item) => `<li>${item}</li>`)
   .join("")}</ul></nav></header>`;
 
-const FOOTER_HTML = `<footer><p>tiger-tla v${escapeHtml(SITE_VERSION)} · MIT · ${link(GITHUB_REPO_URL, "Source on GitHub")} · ${link("/llms.txt", "llms.txt")} · ${link("/llms-full.txt", "llms-full.txt")} · ${link("/sitemap.xml", "Sitemap")}</p></footer>`;
+const FOOTER_HTML = `<footer><p>tiger-tla ${escapeHtml(fmt.version())} · ${escapeHtml(FACTS.license)} · ${link(GITHUB_REPO_URL, "Source on GitHub")} · ${link("/llms.txt", "llms.txt")} · ${link("/llms-full.txt", "llms-full.txt")} · ${link("/sitemap.xml", "Sitemap")}</p></footer>`;
 
 /** The full fallback document: nav, `<main><article>`, footer. `body` is trusted HTML built here. */
 const fallbackPage = (body: string): string =>
@@ -319,11 +320,30 @@ const docsListHtml = (headingTag: "h2" | "h3"): string =>
     )}</section>`;
   }).join("");
 
+/** Independent evidence, stated exactly as the fact ledger allows (src/facts.ts CLAIMS). Never a rank. */
 const benchmarkHtml = (): string =>
-  `<p>Geomean speedup vs Java TLC: <strong>${escapeHtml(BENCHMARK.geomeanVsTlc)}</strong>. Quick suite: ${escapeHtml(BENCHMARK.quickSuite)}. Host: ${escapeHtml(BENCHMARK.host)}.</p>` +
-  `<table><caption>tlaplus/Examples suite, 12 models</caption><thead><tr><th>Checker</th><th>Total time</th><th>Peak RAM</th></tr></thead><tbody>${BENCHMARK.suite2Rows
-    .map((row) => `<tr><td>${escapeHtml(row.tool)}</td><td>${escapeHtml(row.time)}</td><td>${escapeHtml(row.ram)}</td></tr>`)
-    .join("")}</tbody></table>`;
+  `<p>${escapeHtml(CLAIMS.arena)} ${escapeHtml(CLAIMS.arenaConditions)}</p>` +
+  `<p>${escapeHtml(CLAIMS.arenaResults)} ${escapeHtml(CLAIMS.arenaPerModel)} ${escapeHtml(CLAIMS.arenaRatio)}</p>` +
+  `<table><caption>${escapeHtml(`TLA+ Arena, ${fmt.arenaDate()}: ${FACTS.arena.sharedModels} tlaplus/Examples models every timed checker solves`)}</caption><thead><tr><th>Checker</th><th>Total CPU</th><th>Examples solved</th><th>Median peak memory</th></tr></thead><tbody>${FACTS.arena.checkers
+    .map(
+      (checker) =>
+        `<tr><td>${escapeHtml(checker.name)}</td><td>${escapeHtml(fmt.seconds(checker.cpuSeconds))}</td><td>${escapeHtml(fmt.arenaSolved(checker.id))}</td><td>${escapeHtml(fmt.megabytes(checker.medianPeakMemoryMb))}</td></tr>`,
+    )
+    .join("")}</tbody></table>` +
+  `<p>${link(FACTS.arena.performanceUrl, "Arena performance page")} · ${link(FACTS.arena.methodologyUrl, "Arena methodology")}</p>`;
+
+const evidenceSections = (): string =>
+  section("Independent benchmark", benchmarkHtml()) +
+  section("Differential testing", `<p>${escapeHtml(CLAIMS.fuzztla)} ${link(FACTS.fuzztla.findingsUrl, "FuzzTLA findings for ttla")}</p>`) +
+  section("Privacy", `<p>${escapeHtml(CLAIMS.privacyDetail)}</p>`);
+
+/** One install path: inline code, or a block for multi-line snippets (the Action). */
+const installerHtml = (installer: (typeof INSTALLERS)[number]): string => {
+  const note = installer.note === undefined ? "" : ` (${escapeHtml(installer.note.replace(/\.$/, ""))})`;
+  return installer.command.includes("\n")
+    ? `${escapeHtml(installer.label)}:${note}${codeBlock(installer.command, "yaml")}`
+    : `${escapeHtml(installer.label)}: <code>${escapeHtml(installer.command)}</code>${note}`;
+};
 
 const AGENT_SECTION = section(
   "For AI agents",
@@ -337,13 +357,10 @@ const AGENT_SECTION = section(
 
 const homeHtml = (): string =>
   fallbackPage(
-    `<h1>Find the interleaving before production does.</h1><p>${escapeHtml(TAGLINE)} It checks the same specs and .cfg files as Java TLC, needs no JVM, and also runs in your browser as WebAssembly.</p>` +
-      section(
-        "Install",
-        listHtml(INSTALLERS.map((installer) => `${escapeHtml(installer.label)}: <code>${escapeHtml(installer.command)}</code>`)),
-      ) +
+    `<h1>Find the interleaving before production does.</h1><p>${escapeHtml(TAGLINE)} ${escapeHtml(CLAIMS.binary)}</p>` +
+      section("Install", listHtml(INSTALLERS.map(installerHtml))) +
       section("Commands", listHtml(CLI_SUBCOMMANDS.map((command) => `<code>${escapeHtml(command.usage)}</code> — ${escapeHtml(command.summary)}`))) +
-      section("Benchmarks", benchmarkHtml()) +
+      evidenceSections() +
       section("Learn TLA+", `<p>Eight interactive chapters, checked live in the browser.</p>${chapterListHtml()}`) +
       section("Documentation", docsListHtml("h3") || `<p>${link("/docs", "Browse the docs")}</p>`) +
       section("Playground", `<p>${link("/playground", "Open the playground")} to write TLA+, run the checker as WebAssembly and step through counterexamples on the state graph.</p>`) +
@@ -475,14 +492,14 @@ const softwareApplication = (origin: string) => ({
   description: SITE_DESCRIPTION,
   applicationCategory: "DeveloperApplication",
   operatingSystem: "macOS, Linux, Windows",
-  softwareVersion: SITE_VERSION,
-  license: "https://opensource.org/licenses/MIT",
-  downloadUrl: `${GITHUB_REPO_URL}/releases`,
+  softwareVersion: FACTS.version,
+  license: `https://opensource.org/licenses/${FACTS.license}`,
+  downloadUrl: FACTS.repo.releasesUrl,
   installUrl: `${origin}/docs`,
   sameAs: [GITHUB_REPO_URL],
   isAccessibleForFree: true,
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-  featureList: ["TLA+ model checking", "PlusCal translation", "LSP 3.17 language server", "Trace validation", "Symbolic k-induction", "WebAssembly playground"],
+  featureList: ["TLA+ model checking", "PlusCal translation", `LSP ${FACTS.lspVersion} language server`, "Trace validation", "Symbolic k-induction", "WebAssembly playground"],
 });
 
 const course = (origin: string) => ({

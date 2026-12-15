@@ -5,7 +5,8 @@
  * Both indexes are composed per request from SKILL_MD, LEARN_CHAPTERS and
  * DOCS_CATALOG (via ./pages.ts), so they can never drift from the site.
  */
-import { GITHUB_REPO_URL, LEARN_CHAPTER_SLUGS, SITE_VERSION, type BuildAgentText } from "../../contracts.ts";
+import { LEARN_CHAPTER_SLUGS, type BuildAgentText } from "../../contracts.ts";
+import { CLAIMS, FACTS } from "../../facts.ts";
 import { TAGLINE } from "./facts.ts";
 import {
   QUADRANT_TITLES,
@@ -66,14 +67,20 @@ export const buildLlmsTxt: BuildAgentText = (origin) =>
   [
     "# tiger-tla",
     "",
-    `> ${TAGLINE} Version ${SITE_VERSION}, MIT licensed. Every page below is Markdown; every HTML page also answers \`Accept: text/markdown\`.`,
+    `> ${TAGLINE} Version ${FACTS.version}, ${FACTS.license} licensed. Every page below is Markdown; every HTML page also answers \`Accept: text/markdown\`.`,
+    "",
+    "## Facts",
+    "",
+    `- Independent benchmark: ${CLAIMS.arenaShort} Details: ${FACTS.arena.performanceUrl}`,
+    `- Differential testing: ${CLAIMS.fuzztla}`,
+    `- Privacy: ${CLAIMS.privacy}`,
     "",
     "## Start here",
     "",
     `- [skill.md](${origin}/skill.md): cold-start skill for coding agents (install, commands, flags, -json contract, exit codes, check loop, pitfalls)`,
     `- [Agent Skills index](${origin}/.well-known/agent-skills/index.json): RFC 8615 discovery catalog with SHA-256 digest`,
     `- [llms-full.txt](${origin}/llms-full.txt): this whole site in one file`,
-    `- [Home](${origin}/index.md): what tiger-tla is, install, commands, exit codes, benchmarks`,
+    `- [Home](${origin}/index.md): what tiger-tla is, install, commands, exit codes, independent benchmark`,
     "",
     "## Learn TLA+ (interactive course)",
     "",
@@ -93,7 +100,7 @@ export const buildLlmsTxt: BuildAgentText = (origin) =>
     "## Optional",
     "",
     `- [Playground guide and all presets](${origin}/playground.md)`,
-    `- [Source code](${GITHUB_REPO_URL})`,
+    `- [Source code](${FACTS.repo.url})`,
     `- [Sitemap](${origin}/sitemap.xml)`,
     "",
   ].join("\n");
@@ -105,7 +112,7 @@ const part = (origin: string, path: string, title: string, body: string): string
 export const buildLlmsFullTxt: BuildAgentText = (origin) => {
   const docs = DOC_ORDER.flatMap((quadrant) => docsInOrder(quadrant));
   return [
-    `# tiger-tla: complete documentation (v${SITE_VERSION})`,
+    `# tiger-tla: complete documentation (v${FACTS.version})`,
     "",
     `> Generated from the live site at ${origin}. Sections are separated by \`<!-- source: URL -->\` comments. Index: ${origin}/llms.txt`,
     "",

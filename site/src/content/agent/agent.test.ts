@@ -26,6 +26,7 @@ import {
   tableCells,
 } from "../../server/seo.ts";
 import { AGENT_SKILLS_SCHEMA, SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./index.ts";
+import { CLAIMS, FACTS, fmt } from "../../facts.ts";
 import { CLI_JSON_FIELDS, EXIT_STATUS } from "./facts.ts";
 import { docMarkdown, markdownUrlFor } from "./pages.ts";
 import { loadPresetCatalog, parsePresetCatalog } from "./presets.ts";
@@ -105,6 +106,8 @@ describe("facts", () => {
       "por_active?", "por_components?", "por_invisible?", "por_ample_commits?", "por_fallback?",
       "symbolic_active?", "symbolic_proved?", "symbolic_k?",
       "auto_sym_active?", "auto_sym_blocks?", "auto_sym_elems?", "auto_sym_fallback?",
+      // write_check_json_fields (src/error_codes.zig), emitted after write_json's keys on failures.
+      "error_code?", "hints?",
     ]) {
       expect(CLI_JSON_FIELDS).toContain(field);
     }
@@ -123,9 +126,9 @@ describe("llms.txt / llms-full.txt", () => {
 
   test("full corpus contains the skill, every chapter and every doc", () => {
     const text = buildLlmsFullTxt(ORIGIN);
-    expect(text).toContain("## 1. Fast edge-case workflow");
+    expect(text).toContain("## 1. Edge-case workflow");
     // No back-to-back H1s: the skill's own `# tiger-tla` is dropped under the part heading.
-    expect(text).toContain("# Agent skill (skill.md)\n\nFast single-binary TLA+ model checker");
+    expect(text).toContain("# Agent skill (skill.md)\n\nSingle-binary TLA+ model checker");
     expect(text).not.toMatch(/^# [^\n]*\n+# /m);
     for (const slug of LEARN_CHAPTER_SLUGS) expect(text).toContain(`<!-- source: ${ORIGIN}/learn/${slug} -->`);
     for (const doc of DOCS_CATALOG) expect(text).toContain(`<!-- source: ${ORIGIN}${doc.path} -->`);
@@ -226,14 +229,20 @@ describe("Edge meta", () => {
     expect(html).toContain(`<link rel="canonical" href="${ORIGIN}/" />`);
     expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}/index.md" />`);
     expect(meta.jsonLd["@type"]).toBe("SoftwareApplication");
-    expect(meta.semanticFallbackHtml).toContain("27.5×");
+    // The independent Arena result with its date and measured version, never the old self-run.
+    expect(meta.semanticFallbackHtml).toContain(fmt.arenaDate());
+    expect(meta.semanticFallbackHtml).toContain(`ttla ${FACTS.arena.measuredVersion}, not the current ${FACTS.version}`);
+    expect(meta.semanticFallbackHtml).toContain(fmt.arenaCpu("ttla"));
+    expect(meta.semanticFallbackHtml).toContain(CLAIMS.privacy.split(". ")[0] ?? "");
+    expect(meta.semanticFallbackHtml).not.toContain("27.5");
+    expect(meta.semanticFallbackHtml).not.toMatch(/#1\b|fastest|zero network/i);
   });
 
   test("chapter meta uses chapter data when present, 200 for every closed slug", async () => {
     for (const slug of LEARN_CHAPTER_SLUGS) {
       const meta = await resolveRouteMeta(edgeFor(`/learn/${slug}`, null), { _tag: "LearnChapter", slug });
       expect(meta.status).toBe(200);
-      expect(meta.title.endsWith(" — Learn TLA+ — tiger-tla")).toBe(true);
+      expect(meta.title.endsWith(" · Learn TLA+ · tiger-tla")).toBe(true);
       expect(meta.ogImagePath).toBe(`/og/page/learn-${slug}.png`);
     }
   });
@@ -244,11 +253,11 @@ describe("Edge meta", () => {
 
   test("unknown ?preset= is never reflected: plain playground title + canonical", async () => {
     const meta = await resolveRouteMeta(edgeWithPresets("/playground?preset=evil-preset"), { _tag: "Playground", presetId: "evil-preset" });
-    expect(meta.title).toBe("Playground — tiger-tla");
+    expect(meta.title).toBe("Playground · tiger-tla");
     expect(meta.canonicalPath).toBe("/playground");
     expect(meta.semanticFallbackHtml).not.toContain("evil-preset");
     const known = await resolveRouteMeta(edgeWithPresets("/playground?preset=p"), { _tag: "Playground", presetId: "p" });
-    expect(known.title).toBe("P — Playground — tiger-tla");
+    expect(known.title).toBe("P · Playground · tiger-tla");
     expect(known.canonicalPath).toBe("/playground?preset=p");
   });
 

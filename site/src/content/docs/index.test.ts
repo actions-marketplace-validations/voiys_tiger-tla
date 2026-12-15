@@ -34,17 +34,30 @@ const EXPECTED_FLAGS = [
   "-DTLA-Library=", "--auto-symmetry", "--exact-keys", "--diff-trace", "--unicode", "--auto-cfg", "--perf-report", "--help", "-version",
 ];
 
+/** Exit codes the binary returns that the usage text of src/main.zig does not list (src/types.zig). */
+const UNLISTED_EXIT_CODES = [14, 75, 76, 77] as const;
+
 describe("EXIT_CODES", () => {
-  test("is exactly the 14 codes of the usage text, ascending", () => {
-    expect(EXIT_CODES.map((entry) => entry.code)).toEqual([0, 1, 10, 11, 12, 13, 20, 21, 22, 23, 24, 150, 151, 255]);
+  test("is exactly the 18 codes the binary returns, ascending", () => {
+    expect(EXIT_CODES.map((entry) => entry.code)).toEqual([0, 1, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 75, 76, 77, 150, 151, 255]);
   });
 
-  test("every code and its name appear in the usage text of src/main.zig", () => {
+  test("every listed code and its name appear in the usage text of src/main.zig", () => {
     const exitText = usage.slice(usage.indexOf("Exit status:")).replace(/\\\\/g, " ").replace(/\s+/g, " ");
     for (const entry of EXIT_CODES) {
-      expect(exitText).toContain(`${entry.code} ${entry.name}`);
       expect(entry.meaning.length).toBeGreaterThan(20);
+      if ((UNLISTED_EXIT_CODES as ReadonlyArray<number>).includes(entry.code)) continue;
+      expect(exitText).toContain(`${entry.code} ${entry.name}`);
     }
+  });
+
+  test("the codes the usage text omits come from src/types.zig", () => {
+    const types = readFileSync(join(REPO, "src", "types.zig"), "utf8");
+    expect(types).toContain(".assertion => 14,");
+    expect(types).toContain(".tautology => 77,");
+    expect(types).toContain("TLC exits 75 for an evaluation error");
+    expect(types).toContain("76 for a direct invariant eval error");
+    for (const code of UNLISTED_EXIT_CODES) expect(EXIT_CODES.find((entry) => entry.code === code)?.meaning).toContain("Not listed in the usage text");
   });
 });
 
