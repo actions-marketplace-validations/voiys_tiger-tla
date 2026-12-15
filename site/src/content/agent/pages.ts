@@ -5,19 +5,26 @@
  * catalog and the verified fact ledger, so nothing here can drift from the
  * site. Plain data in, strings out: Worker-safe, no DOM.
  */
-import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, markdownPathFor, parseSitePath, type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
+import { LEARN_CHAPTER_SLUGS, type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
 import { DOCS_CATALOG, type DocArticle } from "../docs/index.ts";
 import { LEARN_CHAPTERS } from "../../pages/learn/chapters/index.ts";
-import { LEARN_INDEX_COPY } from "../../pages/learn/copy.ts";
+import { LEARN_CHAPTER_COPY } from "../../pages/learn/copy.ts";
+import { hasLesson } from "../../pages/learn/lesson/lessons.ts";
+import { lessonTwin } from "../../pages/learn/lesson/markdown.ts";
+import { chapterPagerMarkdown, exerciseChapterMarkdown, learnIndexMarkdown as learnIndexPageMarkdown, readThroughMarkdown } from "../../pages/learn/markdown.ts";
 import { FACTS, fmt, type Channel } from "../../facts.ts";
-import { articleBodyMarkdown } from "../../pages/docs/articleFigures.ts";
 import { docsIndexMarkdown as docsIndexPageMarkdown } from "../../pages/docs/indexMarkdown.ts";
 import { DOWNLOADS, plain, type Rich } from "../../pages/downloads/copy.ts";
 import { homeMarkdown as homePageMarkdown } from "../../pages/landing/markdown.ts";
 import { START_EXAMPLES } from "../../pages/playground/examples.ts";
 import { playgroundIntroMarkdown } from "../../pages/playground/markdown.ts";
 import type { PresetCatalog } from "./presets.ts";
-import { figureMarkdown, treeMarkdown } from "./treeMarkdown.ts";
+import { AGENT_CALLOUT, markdownUrlFor } from "../../markdown/document.ts";
+import { docMarkdown } from "../../pages/docs/twin.ts";
+
+// Moved: the twin's front matter and links (src/markdown/document.ts) and a doc's body (src/pages/docs/twin.ts),
+// so the docs page's "Copy page as Markdown" builds the same string the Worker serves.
+export { AGENT_CALLOUT, docMarkdown, markdownUrlFor };
 
 export const QUADRANT_TITLES: Readonly<Record<DocQuadrant, string>> = {
   tutorials: "Tutorials",
@@ -51,19 +58,10 @@ export const chapterTitle = (slug: string): string => {
 export const docsInOrder = (quadrant: DocQuadrant): ReadonlyArray<DocArticle> =>
   DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).slice().sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
 
-export const AGENT_CALLOUT =
-  "> For agents: every page is Markdown at its URL + `.md` (or send `Accept: text/markdown`). Index: /llms.txt · everything in one file: /llms-full.txt · cold-start skill: /skill.md";
 
 // ----------------------------------------------------------------------------
 // Page bodies (no H1 and no frontmatter: markdown.ts adds both)
 // ----------------------------------------------------------------------------
-
-const chapterList = (origin: string): string =>
-  LEARN_CHAPTER_SLUGS.map((slug, index) => {
-    const chapter = findChapter(slug);
-    const detail = chapter === undefined ? "" : `: ${chapter.subtitle} (about ${chapter.estimatedMinutes} min)`;
-    return `${index + 1}. [${chapterTitle(slug)}](${origin}/learn/${slug}.md)${detail}`;
-  }).join("\n");
 
 /** A site link in a mirror: its `.md` twin (fragment kept); in-page anchors point into the same mirror. */
 const linkFor = (origin: string, page: string) => (href: string): string =>
@@ -74,73 +72,37 @@ export const homePage = (origin: string): { readonly title: string; readonly bod
 
 export const homeMarkdown = (origin: string): string => homePage(origin).body;
 
-/** /learn's lead (src/pages/learn/copy.ts) and its chapters, each linked to its Markdown mirror. */
-export const learnIndexMarkdown = (origin: string): string =>
-  [LEARN_INDEX_COPY.lead, "", `## ${LEARN_INDEX_COPY.caption}`, "", chapterList(origin)].join("\n");
+/** /learn as its page shows it (src/pages/learn/markdown.ts): the lead and the chapter table. */
+export const learnIndexMarkdown = (origin: string): string => learnIndexPageMarkdown(linkFor(origin, "/learn"));
 
+/**
+ * A chapter as its page shows it: an exercise chapter from src/pages/learn/markdown.ts, a lesson chapter
+ * from the lesson's own walk (src/pages/learn/lesson/markdown.ts) in the same frame (subtitle, read-through,
+ * pager).
+ */
 export const chapterMarkdown = (origin: string, slug: string): string => {
   const chapter = findChapter(slug);
-  const position = LEARN_CHAPTER_SLUGS.indexOf(slug as (typeof LEARN_CHAPTER_SLUGS)[number]);
-  const previous = position > 0 ? LEARN_CHAPTER_SLUGS[position - 1] : undefined;
-  const next = position >= 0 && position < LEARN_CHAPTER_SLUGS.length - 1 ? LEARN_CHAPTER_SLUGS[position + 1] : undefined;
-  const pager = [
-    ...(previous === undefined ? [] : [`- Previous: [${chapterTitle(previous)}](${origin}/learn/${previous}.md)`]),
-    ...(next === undefined ? [] : [`- Next: [${chapterTitle(next)}](${origin}/learn/${next}.md)`]),
-    `- All chapters: ${origin}/learn.md`,
-  ].join("\n");
-  if (chapter === undefined) {
-    return [`Chapter ${position + 1} of ${LEARN_CHAPTER_SLUGS.length}. The interactive version lives at ${origin}/learn/${slug}.`, "", pager].join("\n");
-  }
-  const tla = chapter.starterSpec.lines.map((line) => line.tla).join("\n");
-  const fixed = chapter.fixedSpec.lines.map((line) => line.tla).join("\n");
-  const english = chapter.starterSpec.lines.filter((line) => line.en.trim() !== "").map((line) => `| ${line.line} | \`${cell(line.tla.trim() || " ")}\` | ${cell(line.en)} |`);
-  return [
-    `*Chapter ${chapter.index} of ${LEARN_CHAPTER_SLUGS.length} · about ${chapter.estimatedMinutes} min · ${chapter.subtitle}*`,
-    "",
-    chapter.directAnswerLead,
-    "",
-    ...(chapter.conceptsIntroduced.length === 0 ? [] : [`Concepts: ${chapter.conceptsIntroduced.join(", ")}.`, ""]),
-    ...(chapter.prerequisites.length === 0 ? [] : [`Before this: ${chapter.prerequisites.map((prerequisite) => `[${chapterTitle(prerequisite)}](${origin}/learn/${prerequisite}.md)`).join(", ")}.`, ""]),
-    ...chapter.narrativeSections.flatMap((part) => [
-      `## ${part.heading}`,
+  // The route grammar only accepts the eight slugs; a slug without chapter data is a build bug.
+  if (chapter === undefined) throw new Error(`[markdown] no chapter data for ${slug}`);
+  const link = linkFor(origin, `/learn/${slug}`);
+  if (hasLesson(slug)) {
+    // A lesson chapter as its page shows it: the lesson (from the lesson's own walk), the read-through under it,
+    // and the answer last, under "Solution" (src/pages/learn/lesson/markdown.ts).
+    const twin = lessonTwin(slug);
+    return [
+      chapter.subtitle,
       "",
-      ...part.paragraphs.flatMap((paragraph) => [paragraph, ""]),
-      ...(part.callout === undefined ? [] : [`> **${part.callout.kind}:** ${part.callout.text}`, ""]),
-    ]),
-    "## Predict",
-    "",
-    chapter.prediction.prompt,
-    "",
-    ...chapter.prediction.options.map((option) => `- ${option.label}${option.correct ? " (correct)" : ""}: ${option.explanation}`),
-    "",
-    `## The spec: ${chapter.starterSpec.title}`,
-    "",
-    chapter.starterSpec.summary,
-    "",
-    fence(tla, "tla"),
-    "",
-    fence(chapter.starterSpec.cfg, "text"),
-    "",
-    ...(english.length === 0 ? [] : ["### Line by line in plain English", "", "| Line | TLA+ | Plain English |", "|---:|---|---|", ...english, ""]),
-    "## Your challenge",
-    "",
-    chapter.challenge.goal,
-    "",
-    `Hint: ${chapter.challenge.hint}`,
-    "",
-    `### The fix: ${chapter.fixedSpec.title}`,
-    "",
-    fence(fixed, "tla"),
-    "",
-    "## Run it locally",
-    "",
-    fence(chapter.cliBridgeCommand, "sh"),
-    "",
-    ...(chapter.relatedPresetIds.length === 0
-      ? []
-      : ["## Try next in the playground", "", ...chapter.relatedPresetIds.map((id) => `- ${origin}/playground?preset=${encodeURIComponent(id)}`), ""]),
-    pager,
-  ].join("\n");
+      twin.lesson,
+      "",
+      `## ${LEARN_CHAPTER_COPY.readThrough}`,
+      "",
+      ...readThroughMarkdown(chapter, 3),
+      twin.solution,
+      "",
+      chapterPagerMarkdown(slug, link),
+    ].join("\n");
+  }
+  return exerciseChapterMarkdown(chapter, link);
 };
 
 /** /docs as its page shows it (src/pages/docs/indexMarkdown.ts): the lead and the catalog table, links to the mirrors. */
@@ -148,35 +110,7 @@ export const docsIndexPage = (origin: string): { readonly title: string; readonl
 
 export const docsIndexMarkdown = (origin: string): string => docsIndexPage(origin).body;
 
-/**
- * The Markdown mirror URL for a site-relative link (`/docs`, `/playground?preset=x`,
- * `/learn/01-states#toy`), keeping the fragment; links without a mirror stay as they are.
- */
-export const markdownUrlFor = (origin: string, path: string): string => {
-  const hashAt = path.indexOf("#");
-  const fragment = hashAt === -1 ? "" : path.slice(hashAt);
-  const beforeHash = hashAt === -1 ? path : path.slice(0, hashAt);
-  const queryAt = beforeHash.indexOf("?");
-  const pathname = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt);
-  const search = queryAt === -1 ? "" : beforeHash.slice(queryAt);
-  const mirror = markdownPathFor(parseSitePath(pathname, search));
-  return mirror === null ? `${origin}${path}` : `${origin}${mirror}${fragment}`;
-};
 
-/**
- * A doc as its page reads (title and direct answer, then every section with its figure blocks in
- * place); a figure is its label, title, caption and step sentences, from the figures manifest.
- */
-export const docMarkdown = (origin: string, doc: DocArticle): string => {
-  const body = articleBodyMarkdown(doc, (figure) => figureMarkdown(figure.figure, null, "state").replace(/^\*\*([^*]+)\*\* /, "$1 "));
-  const related = (doc.relatedPaths ?? []).filter((path) => path.startsWith("/") && !path.startsWith("//"));
-  return [
-    `**${doc.directAnswer}**`,
-    "",
-    body.trimEnd(),
-    ...(related.length === 0 ? [] : ["", "## Related", "", ...related.map((path) => `- ${markdownUrlFor(origin, path)}`)]),
-  ].join("\n");
-};
 
 /** The playground as its page opens (the first Start here example and its files), then every example it can open. */
 export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): string =>
@@ -187,7 +121,8 @@ export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): stri
     "",
     ...START_EXAMPLES.map((example) => `- [${cell(example.title)}](${origin}/playground?preset=${example.id}): ${example.description}`),
     "",
-    `## All ${catalog.presets.length} examples`,
+    // The Start here examples are listed above: this heading counts the list under it (QA: "All 54" over 59).
+    `## ${catalog.presets.length} more examples`,
     "",
     ...catalog.groups.flatMap((group) => {
       const presets = catalog.presets.filter((preset) => preset.group === group.id);

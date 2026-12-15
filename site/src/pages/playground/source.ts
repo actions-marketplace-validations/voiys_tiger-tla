@@ -2,7 +2,7 @@
  * Where the playground's spec comes from, plus the browser side of the Share
  * API. DOM-light and side-effect free apart from `fetch`, so it is unit tested.
  *
- * - Legacy hash links from the docs/ workbench: `#preset=<id>` and
+ * - Hash links from the docs/ workbench: `#preset=<id>` and
  *   `#spec=<base64url JSON { tla, cfg, d, s, y }>` (docs/shell.js
  *   encodeShareState/decodeShareState) still decode.
  * - Reading a share is `ShareSource`'s (src/data); creating one is here.
@@ -16,7 +16,7 @@ export interface SpecSource {
 }
 
 // ---------------------------------------------------------------------------
-// Legacy hash links
+// Hash links
 // ---------------------------------------------------------------------------
 
 export type HashSource =
@@ -34,7 +34,7 @@ const fromBase64Url = (encoded: string): Uint8Array => {
 };
 
 /** Mirrors docs/shell.js `decodeShareState` (d !== 0 means deadlock on). */
-export const decodeLegacySpec = (encoded: string): SpecSource => {
+export const decodeHashSpec = (encoded: string): SpecSource => {
   const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(encoded)));
   if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error("not a spec object");
   const fields = data as Record<string, unknown>;
@@ -47,7 +47,7 @@ export const decodeLegacySpec = (encoded: string): SpecSource => {
 };
 
 /** Same encoding docs/shell.js produced, so old and new links round-trip. */
-export const encodeLegacySpec = (spec: SpecSource): string => {
+export const encodeHashSpec = (spec: SpecSource): string => {
   const payload = JSON.stringify({
     tla: spec.tla,
     cfg: spec.cfg,
@@ -67,7 +67,7 @@ export const readHashSource = (hash: string): HashSource => {
   const spec = params.get("spec");
   if (spec === null) return { _tag: "None" };
   try {
-    return { _tag: "Spec", spec: decodeLegacySpec(spec) };
+    return { _tag: "Spec", spec: decodeHashSpec(spec) };
   } catch (error) {
     return { _tag: "BadSpec", reason: error instanceof Error ? error.message : String(error) };
   }
@@ -103,21 +103,31 @@ export const shareOverLimit = (sizes: ShareSizes): string | null => {
 // Share API client
 // ---------------------------------------------------------------------------
 
-const errorMessageOf = async (response: Response): Promise<string> => {
+/** The API's own words and code, for the console (never the reader's: `createShare` gives them plain words). */
+const failureDetail = async (response: Response): Promise<{ readonly code: string | null; readonly detail: string }> => {
   try {
     const body: unknown = await response.json();
-    if (typeof body === "object" && body !== null && typeof (body as { error?: unknown }).error === "string") {
-      return `${(body as { error: string }).error} (HTTP ${response.status})`;
+    if (typeof body === "object" && body !== null) {
+      const fields = body as { readonly error?: unknown; readonly code?: unknown };
+      const code = typeof fields.code === "string" ? fields.code : null;
+      if (typeof fields.error === "string") return { code, detail: `${fields.error} (HTTP ${response.status})` };
     }
   } catch {
-    // Not JSON: fall through to the status line.
+    // Not JSON: the status line says it.
   }
-  return `HTTP ${response.status} ${response.statusText}`.trim();
+  return { code: null, detail: `HTTP ${response.status} ${response.statusText}`.trim() };
 };
+
+/** What the reader is told when a link could not be made (the reason a developer needs is `detail`). */
+export const SHARE_FAILURE = {
+  tooBig: "The spec is too big to share.",
+  empty: "The spec is empty.",
+  unavailable: "The link could not be made right now. Try again in a moment.",
+} as const;
 
 export type ShareCreate =
   | { readonly _tag: "Created"; readonly response: ShareCreateResponse }
-  | { readonly _tag: "Failed"; readonly message: string };
+  | { readonly _tag: "Failed"; readonly message: string; readonly detail: string };
 
 const isCreateResponse = (value: unknown): value is ShareCreateResponse => {
   if (typeof value !== "object" || value === null) return false;
@@ -131,6 +141,7 @@ const isCreateResponse = (value: unknown): value is ShareCreateResponse => {
   );
 };
 
+/** POST /api/share: the link, or plain words for the reader with the API's own reason beside them for the console. */
 export const createShare = async (input: ShareCreateInput, fetchImpl: typeof fetch = fetch): Promise<ShareCreate> => {
   let response: Response;
   try {
@@ -140,15 +151,19 @@ export const createShare = async (input: ShareCreateInput, fetchImpl: typeof fet
       body: JSON.stringify(input),
     });
   } catch (error) {
-    return { _tag: "Failed", message: `Network error: ${error instanceof Error ? error.message : String(error)}` };
+    return { _tag: "Failed", message: SHARE_FAILURE.unavailable, detail: `network error: ${error instanceof Error ? error.message : String(error)}` };
   }
-  if (response.status !== 201) return { _tag: "Failed", message: await errorMessageOf(response) };
+  if (response.status !== 201) {
+    const { code, detail } = await failureDetail(response);
+    const message = response.status === 413 || code === "PAYLOAD_TOO_LARGE" ? SHARE_FAILURE.tooBig : code === "EMPTY_SPEC" ? SHARE_FAILURE.empty : SHARE_FAILURE.unavailable;
+    return { _tag: "Failed", message, detail };
+  }
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return { _tag: "Failed", message: "The share API answered with invalid JSON." };
+    return { _tag: "Failed", message: SHARE_FAILURE.unavailable, detail: "the share API answered with invalid JSON" };
   }
-  if (!isCreateResponse(body)) return { _tag: "Failed", message: "The share API answered without { id, url, ogUrl, createdAt }." };
+  if (!isCreateResponse(body)) return { _tag: "Failed", message: SHARE_FAILURE.unavailable, detail: "the share API answered without { id, url, ogUrl, createdAt }" };
   return { _tag: "Created", response: body };
 };

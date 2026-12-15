@@ -97,6 +97,7 @@ export const CHAPTER_08: LearnChapterDef = {
   slug: "08-closing-the-loop",
   title: "Back to your code",
   subtitle: "Write the steps so they look like code, then check a log from the real program against them.",
+  description: "Write two cash machines in PlusCal, find the overdraft, then check a log recorded from the real program against the spec.",
   estimatedMinutes: 22,
   toyName: "Two cash machines, one account",
   prerequisites: [

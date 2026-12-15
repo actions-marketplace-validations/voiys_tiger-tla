@@ -2,7 +2,7 @@
  * A figure's whole card on the LAST step of a variant, two ways, DOM-free:
  *   posedCardHtml     from its parts (art, CardMeta, models): the drawing is in the card
  *   reservedCardHtml  from its manifest entry (manifest.gen.ts): every word, and an empty stage that
- *                     reserves the drawing's exact box; the drawing loads later (host.ts)
+ *                     reserves the drawing's exact box; the drawing loads later (attach.ts)
  * The two are the same markup but for the stage's SVG, so swapping one for the other moves nothing.
  * `manifestEntryOf` is what scripts/build-figures.ts writes into manifest.gen.ts for each ready figure.
  */

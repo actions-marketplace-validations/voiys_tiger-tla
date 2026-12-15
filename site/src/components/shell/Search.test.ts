@@ -1,9 +1,11 @@
 /** The ⌘K search's update: a pick, a pick into a new tab (⌘/Ctrl+Enter, ⌘/Ctrl+click), a close. */
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { Query } from "effect/ui";
 import { Story } from "effect/ui/testing";
 
-import { OpenInNewTab, SearchEvents, SearchMessage, SearchNoDeps } from "./Search.ts";
+import { PresetLoadError, PresetSource } from "../../data/PresetSource.ts";
+import { OpenInNewTab, PresetSearchItems, SearchEvents, SearchMessage, SearchNoDeps } from "./Search.ts";
 
 const run = <A>(effect: Effect.Effect<A, never, import("effect").Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
 const CLI = "doc:reference/cli";
@@ -51,4 +53,17 @@ describe("Search", () => {
         story.send(SearchMessage.RequestedClose()).emitted(SearchEvents.Closed());
       }),
     ));
+
+  test("the examples come from the root's PresetSource (the playground's catalog), not an import of its own", async () => {
+    const catalog = {
+      groups: [{ id: "start", label: "Start here" }],
+      presets: [{ id: "lease-lock", group: "start", name: "Late save", note: "Two servers take turns.", deadlock: false, symbolic: false, symmetry: false, tla: "", cfg: "" }],
+    };
+    const items = await Effect.runPromise(PresetSearchItems.get({}).pipe(Effect.provide(Layer.merge(PresetSearchItems.layer.pipe(Layer.provide(PresetSource.memory(catalog))), Query.layer()))));
+    expect(items.map((item) => [item.key, item.title, item.tag, item.href])).toEqual([["preset:lease-lock", "Late save", "Start here", "/playground?preset=lease-lock"]]);
+    // The source's failure is the query's error, by its message.
+    const broken = PresetSource.fromCatalog(Effect.fail(new PresetLoadError({})));
+    const failed = await Effect.runPromise(Effect.flip(PresetSearchItems.get({})).pipe(Effect.provide(Layer.merge(PresetSearchItems.layer.pipe(Layer.provide(broken)), Query.layer()))));
+    expect(failed).toBe("The examples could not be loaded");
+  });
 });

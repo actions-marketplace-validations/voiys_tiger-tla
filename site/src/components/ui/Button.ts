@@ -1,6 +1,6 @@
 /**
- * Button: the kit's `Button` (effect/ui/kit) drawn as the site's `.ui-btn`, the same markup as the tree
- * kit's `button()`. A press sends `onPress` to the caller's `update`.
+ * Button: the kit's `Button` (effect/ui/kit) drawn as the site's `.ui-btn`, the markup of the site kit's
+ * `button()`. A press sends `onPress` to the caller's `update`.
  *
  *   Button(h, { variant: "solid", label: "Check", onPress: Message.PressedCheck(), keyshortcuts: "Control+Enter Meta+Enter" })
  *   Button(h, { variant: "line", label: "Next", onPress: Message.Stepped({ by: 1 }), disabled: model.atEnd, describedBy: "trace-end" })
@@ -9,12 +9,12 @@
  * - `variant`: `solid` (ink fill), `line` (1px ink border), `text` (a quiet action: ink text with the link
  *   underline, still a 44px target), `bare` (only your `class`).
  * - `disabled` keeps the button in the tab order, so the reason it is off can be read (`describedBy`):
- *   `aria-disabled="true"`, and the kit cancels the press (`focusableWhenDisabled`). It is the tree
- *   kit's off button, plus the kit's `data-disabled`.
+ *   `aria-disabled="true"`, and the kit cancels the press (`focusableWhenDisabled`). It is the site kit's
+ *   off button, plus the kit's `data-disabled`.
  * - `pressed` writes `aria-pressed` (a toggle), `busy` writes `aria-busy` (announce progress in a status
  *   region too: screen readers do not reliably read `aria-busy` on a focused button).
  * - `ref` reaches the button from a Command (`HtmlCommand.focus(ref, …)`), e.g. to give focus back.
- * - A text `label` sets "TLA+" with the raised plus, as the tree kit does.
+ * - A text `label` sets "TLA+" with the raised plus, as the site kit's `button()` does.
  *
  * A link styled as a button is not this: draw `k.button({ href, label, variant })`, which BrowserRouter follows.
  */
@@ -22,7 +22,7 @@ import type { Renderer } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { Button as KitButton } from "effect/ui/kit";
 
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import { kitFor, type Child } from "./kit.ts";
 
 export interface ButtonOptions<M> {

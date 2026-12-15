@@ -1,64 +1,93 @@
 /**
- * Inline Markdown on Effect UI's parser (`effect/ui/html` MarkdownParser), for code that is not a page:
- * the Worker's meta descriptions, OG cards and Markdown mirrors (`server/seo.ts`, `og.ts`,
- * `server/markdown.ts`) and the docs page alike. One parser for the site (MIGRATION.md section 4).
+ * The words of one line of inline Markdown, with no parser: what a meta description, an OG card, a Markdown
+ * mirror and a search row carry (`server/seo.ts`, `og.ts`, `server/markdown.ts`, the pages' heads, the ⌘K index).
  *
  *   plainText("Check it with `ttla --trace`.")   // "Check it with ttla --trace."
- *   inlineOf("Run `ttla`")                        // [Text "Run ", InlineCode "ttla"]
+ *   inlineRuns("Run `ttla`")                      // [{ text: "Run ", code: false }, { text: "ttla", code: true }]
  *
- * Inline Markdown is one line of prose (a description, a lead, a heading). MarkdownParser parses
- * documents, and on its own such a line can read as a block: "1. Install" is an ordered list,
- * "- x" a bullet. So the line is parsed as the content of a level-1 heading, where it can only be
- * inline. A line break would end that heading, so one throws.
+ * Effect UI's parser (./parse.ts) is 24 kB gzip; a page that only needs a description's words must not load it.
+ * The site's one-line Markdown (every title, description, lead and subtitle) uses code spans and nothing else, so
+ * this reads code spans the way CommonMark does and throws on any other Markdown, naming it: a description that
+ * starts using emphasis or a link fails here, in the tests that render every head, not as wrong text.
+ * plainText.test.ts checks every line the site has against the parser.
  */
-import { Markdown, MarkdownParser } from "effect/ui/html";
 
-/** Parses Markdown the site writes: anything outside Effect UI's vocabulary throws, with its line. */
-export const parseStrict = (source: string): Markdown.Document => {
-  // The lenient form keeps working when `parseMarkdown` starts returning a Result (MIGRATION.md section 9).
-  const { document, problems } = MarkdownParser.parseMarkdownLenient(source, { islands: {} });
-  const first = problems[0];
-  if (first !== undefined) {
-    throw new Error(`[markdown] ${first.message}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ""}`);
+/** A run of a line: plain words, or the content of a code span. */
+export interface InlineRun {
+  readonly text: string;
+  readonly code: boolean;
+}
+
+/** Outside a code span these start Markdown other than a code span (emphasis, escapes, entities, HTML, links…). */
+const OTHER_MARKDOWN = /[*\\&<[\]~#]/;
+
+/** `_` opens or closes emphasis only at a word's edge; inside a word (`snake_case`) it is a letter. */
+const edgeUnderscore = (text: string, before: string, after: string): boolean => {
+  const word = /[\p{L}\p{N}]/u;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "_") continue;
+    const left = i === 0 ? before : text[i - 1];
+    const right = i === text.length - 1 ? after : text[i + 1];
+    if (!word.test(left ?? "") || !word.test(right ?? "")) return true;
   }
-  return document;
+  return false;
 };
 
-/** The inline nodes of one line of Markdown. */
-export const inlineOf = (source: string): ReadonlyArray<Markdown.Inline> => {
+/** Text and code spans of one line of inline Markdown, as CommonMark reads them; anything else throws. */
+export const inlineRuns = (source: string): ReadonlyArray<InlineRun> => {
   if (/[\r\n]/.test(source)) throw new Error(`[markdown] inline Markdown is one line; got ${JSON.stringify(source.slice(0, 80))}`);
-  if (source.trim() === "") return [];
-  const [block, ...rest] = parseStrict(`# ${source}`).blocks;
-  if (block === undefined || block._tag !== "Heading" || rest.length > 0) {
-    throw new Error(`[markdown] ${JSON.stringify(source.slice(0, 80))} is not one line of inline Markdown`);
+  // As a heading's content: the spaces around the line are not part of it.
+  const line = source.trim();
+  const runs: InlineRun[] = [];
+  const text = (from: number, to: number): void => {
+    const words = line.slice(from, to);
+    if (words === "") return;
+    const other = OTHER_MARKDOWN.exec(words);
+    if (other !== null || edgeUnderscore(words, line[from - 1] ?? "", line[to] ?? "")) {
+      throw new Error(
+        `[markdown] ${JSON.stringify(line.slice(0, 80))}: plainText reads code spans only, and this has other Markdown (${other === null ? "_" : JSON.stringify(other[0])}). Take its words from ./parse.ts inlineOf + inlineText, or write it without.`,
+      );
+    }
+    const last = runs[runs.length - 1];
+    if (last !== undefined && !last.code) runs[runs.length - 1] = { text: last.text + words, code: false };
+    else runs.push({ text: words, code: false });
+  };
+  const ticksAt = (at: number): number => {
+    let n = 0;
+    while (line[at + n] === "`") n++;
+    return n;
+  };
+  let from = 0;
+  let at = 0;
+  while (at < line.length) {
+    if (line[at] !== "`") {
+      at++;
+      continue;
+    }
+    const open = ticksAt(at);
+    // A code span closes on the next run of exactly as many backticks; with none, the run is literal text.
+    let close = at + open;
+    while (close < line.length && !(line[close] === "`" && ticksAt(close) === open)) close += line[close] === "`" ? ticksAt(close) : 1;
+    if (close >= line.length) {
+      at += open;
+      continue;
+    }
+    text(from, at);
+    const inside = line.slice(at + open, close);
+    const code = inside.length >= 2 && inside.startsWith(" ") && inside.endsWith(" ") && inside.trim() !== "" ? inside.slice(1, -1) : inside;
+    if (code !== "") runs.push({ text: code, code: true });
+    at = close + open;
+    from = at;
   }
-  return block.content;
+  text(from, line.length);
+  return runs;
 };
 
-/** The words of inline nodes: text and code as written, a hard break as a space, an image as its alt text. */
-export const inlineText = (nodes: ReadonlyArray<Markdown.Inline>): string =>
-  nodes
-    .map((node): string => {
-      switch (node._tag) {
-        case "Text":
-        case "InlineCode":
-          return node.value;
-        case "HardBreak":
-          return " ";
-        case "Image":
-          return node.alt;
-        case "Emphasis":
-        case "Strong":
-        case "Strikethrough":
-        case "Link":
-        case "InlineIsland":
-          return inlineText(node.content);
-      }
-    })
+/** Plain text of one line of inline Markdown: its words, its code as written. */
+export const plainText = (markdown: string): string =>
+  inlineRuns(markdown)
+    .map((run) => run.text)
     .join("");
-
-/** Plain text of inline Markdown (`code`, **strong**, [links](…)): what a description or a card can carry. */
-export const plainText = (markdown: string): string => inlineText(inlineOf(markdown));
 
 /** Markdown without a leading `---` frontmatter block. */
 export const stripFrontmatter = (source: string): string => {

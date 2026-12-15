@@ -71,11 +71,12 @@ const PAIRS: ReadonlyArray<Pair> = [
   ["--block-btn-text", "--on-block", 7, "a solid button on the ink block"],
   ["--block-btn-text", "--block-btn-hover", 4.5, "a solid button on the ink block, hovered"],
   ["--on-block", "--block-line-hover", 4.5, "a line button on the ink block, hovered"],
-  // Syntax: >= 4.5 on panel (DESIGN 2) and on panel-2 (marked lines).
+  // Syntax, comments included: AAA (>= 7) on panel and on panel-2 (marked lines); code is content.
+  // Line numbers (--faint) are not content and stay at AA, above.
   ...(["--syn-keyword", "--syn-string", "--syn-number", "--syn-comment", "--syn-operator", "--syn-name"] as const).flatMap(
     (syn): ReadonlyArray<Pair> => [
-      [syn, "--panel", 4.5, "syntax on a code block"],
-      [syn, "--panel-2", 4.5, "syntax on a marked line"],
+      [syn, "--panel", 7, "syntax on a code block"],
+      [syn, "--panel-2", 7, "syntax on a marked line"],
     ],
   ),
   // Meaningful non-text: frame rules, control borders, focus rings, lamps.

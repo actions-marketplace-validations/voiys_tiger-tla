@@ -1,7 +1,6 @@
 /**
  * The docs pages' views on the site's kit (`kitFor(h)`): `/docs`, an article, the docs list (the
- * sidebar and the "All docs" drawer), "On this page", the pager. The same markup and classes the site
- * served before the port (test/pages.test.ts holds them equal to the golden pages); page.ts owns the
+ * sidebar and the "All docs" drawer), "On this page", the pager. The same markup and classes as the golden pages (test/pages.test.ts holds them equal); page.ts owns the
  * state, these draw it.
  */
 import type { Html } from "effect/ui/html";
@@ -11,7 +10,7 @@ import type { DocQuadrant } from "../../contracts.ts";
 import { Button } from "../../components/ui/Button.ts";
 import { Drawer } from "../../components/ui/Drawer.ts";
 import type { Child, Node, SiteKit } from "../../components/ui/kit.ts";
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import type { DocFigure } from "./articleFigures.ts";
 import { QUADRANT_META, docsInQuadrant, markdownHrefOf, neighboursOf, orderDocs } from "./catalog.ts";
 import { DOCS_COPY } from "./copy.ts";

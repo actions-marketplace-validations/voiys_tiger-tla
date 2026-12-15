@@ -1,5 +1,5 @@
 /**
- * Checkbox: the site's `.ui-check` (a native checkbox with its label, the tree kit's `checkbox()` markup)
+ * Checkbox: the site's `.ui-check` (a native checkbox with its label, the markup of the site kit's `checkbox()`)
  * as a controlled Effect UI field. The Model owns `checked`; a change sends `onToggle(next)`.
  *
  *   Checkbox(h, { id: "pg-opt-deadlock", label: "Check for deadlock", checked: model.flags.deadlock,
@@ -11,21 +11,20 @@
  *   `checked` is controlled (Effect UI puts the Model's value back after every event).
  * - `hint` draws `<p class="ui-small …" id>` after the label and names it in `aria-describedby`. Leave it
  *   out to draw your own text (with `describedBy` pointing at it, or not).
- * - `disabled` writes `disabled` and `aria-disabled="true"` and `.ui-check--disabled`, as the tree does.
+ * - `disabled` writes `disabled` and `aria-disabled="true"` and `.ui-check--disabled`, as the site kit's `checkbox()` does.
  */
 import type { Html } from "effect/ui/html";
 
-import type { Kid } from "../../ui/kit.ts";
-import { cx } from "../../ui/tree.ts";
-import { kitFor, type Child } from "./kit.ts";
+import { cx } from "../../ui/cx.ts";
+import { kitFor, type Child, type Node } from "./kit.ts";
 
 export interface CheckboxOptions<M> {
   readonly id: string;
   /** Text, or markup when the label is code. */
-  readonly label: string | ReadonlyArray<Kid<Child<M>>>;
+  readonly label: string | ReadonlyArray<Child<M>>;
   readonly checked: boolean;
   readonly onToggle: (checked: boolean) => M;
-  readonly hint?: { readonly id: string; readonly text: string | ReadonlyArray<Kid<Child<M>>>; readonly class?: string };
+  readonly hint?: { readonly id: string; readonly text: string | ReadonlyArray<Child<M>>; readonly class?: string };
   /** More ids of text that describes the control. */
   readonly describedBy?: string | ReadonlyArray<string>;
   readonly name?: string;
@@ -39,7 +38,7 @@ const idsOf = (value: string | ReadonlyArray<string> | undefined): ReadonlyArray
   return ids;
 };
 
-export const Checkbox = <M>(h: Html.H<M>, o: CheckboxOptions<M>): ReadonlyArray<Child<M>> => {
+export const Checkbox = <M>(h: Html.H<M>, o: CheckboxOptions<M>): ReadonlyArray<Node<M>> => {
   const k = kitFor(h);
   const described = [...(o.hint === undefined ? [] : [o.hint.id]), ...idsOf(o.describedBy)];
   const input = h.input

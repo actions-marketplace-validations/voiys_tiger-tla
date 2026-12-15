@@ -1,5 +1,5 @@
 /**
- * Text fields and selects as controlled Effect UI fields: the tree kit's `input()` / `select()` markup
+ * Text fields and selects as controlled Effect UI fields: the markup of the site kit's `input()` / `select()`
  * (`.ui-field`: the label, the control, its hint and error linked by `aria-describedby`), with the value
  * in the Model and every edit sent as a Message.
  *
@@ -13,13 +13,12 @@
  *   after every event; a field being composed by an input method is left alone until it ends).
  * - `error` marks the control invalid (`aria-invalid`, `.ui-field--invalid`) and says why under it;
  *   `hint` is the muted help under it. Both are named in `aria-describedby`, hint first.
- * - `disabled` writes `disabled` and `aria-disabled="true"`, as the tree does.
+ * - `disabled` writes `disabled` and `aria-disabled="true"`, as the site kit's fields do.
  */
 import type { Html } from "effect/ui/html";
 
-import type { FieldOptions } from "../../ui/kit.ts";
-import { cx } from "../../ui/tree.ts";
-import { kitFor, type Child, type Node } from "./kit.ts";
+import { cx } from "../../ui/cx.ts";
+import { kitFor, type Child, type FieldOptions, type Node } from "./kit.ts";
 
 interface ControlAria {
   readonly ariaLabel?: string;

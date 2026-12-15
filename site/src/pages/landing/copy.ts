@@ -304,8 +304,11 @@ export const WRITE = {
   excerptRegion: `Part of ${specName("oversell", "tla")}`,
   /** The control that opens the whole file in place (POLISH H2). */
   showAll: `Show all ${SPEC_FILES.oversell.tla.split("\n").length - 1} lines`,
+  /** The same control while the whole file is open (QA: the label follows the state). */
+  showFewer: "Show fewer lines",
   fullOutput: OVERSELL_DIFF_TRACE,
-  open: a(LINKS.tryOversell, "Open in the playground"),
+  /** Names the example, as every playground link on the page does (QA: five links, one name). */
+  open: a(LINKS.tryOversell, ["Open ", c(specName("oversell", "tla")), " in the playground"]),
   runNote: `To run it yourself, save both files in one folder and run the command at the top of the page. The command exits with code ${OVERSELL_DIFF_TRACE.exitCode} when a rule is broken, so an automated check fails on it.`,
 } as const;
 
@@ -315,33 +318,39 @@ export interface BugCard {
   readonly body: string;
   readonly rule: string;
   readonly steps: number;
-  readonly open: string;
+  /** The example in the playground, named by its spec file ("Open `Retry.tla` in the playground"). */
+  readonly open: InlineLink;
   readonly more?: Inline;
 }
 
-const bug = (id: string, title: string, body: string, trace: Trace, open: string, more?: Inline): BugCard => ({
+/** The examples this page links to (each a playground preset with a buggy spec). */
+type ExampleId = "oversell" | "retry" | "cache" | "crash" | "lease";
+
+/** The playground link of an example: its preset, labelled with the spec file it opens. */
+const openExample = (presetId: ExampleId): InlineLink => ({ href: preset(presetId), label: ["Open ", c(`${SPECS[presetId].buggy.module}.tla`), " in the playground"] });
+
+const bug = (id: string, title: string, body: string, trace: Trace, presetId: ExampleId, more?: Inline): BugCard => ({
   id,
   title,
   body,
   rule: ruleOf(trace),
   steps: stepsOf(trace),
-  open,
+  open: openExample(presetId),
   ...(more !== undefined ? { more } : {}),
 });
 
 export const BUGS = {
   h2: "More bugs you can try in your browser",
-  open: "Open in the playground",
   cards: [
-    bug("double-charge", "Double charge", "The app didn't get a reply, so it tried again. The payment went through twice.", RETRY.buggy, LINKS.retry),
-    bug("stale-price", "Stale price", "The price is now $20. The shop still shows $10, because a slow request put the old price back.", CACHE.buggy, LINKS.cache),
-    bug("lost-transfer", "Lost transfer", "The app takes 10 from Alice's balance and crashes before adding it to Bob's. When it restarts, the money is missing.", CRASH.buggy, LINKS.crash),
+    bug("double-charge", "Double charge", "The app didn't get a reply, so it tried again. The payment went through twice.", RETRY.buggy, "retry"),
+    bug("stale-price", "Stale price", "The price is now $20. The shop still shows $10, because a slow request put the old price back.", CACHE.buggy, "cache"),
+    bug("lost-transfer", "Lost transfer", "The app takes 10 from Alice's balance and crashes before adding it to Bob's. When it restarts, the money is missing.", CRASH.buggy, "crash"),
     bug(
       "late-save",
       "Late save",
       "Two servers take turns saving. One freezes, its turn runs out, and its old save lands on top of a newer one.",
       LEASE.buggy,
-      LINKS.lease,
+      "lease",
       a(`#${ANCHORS.harder}`, "See it step by step"),
     ),
   ] as ReadonlyArray<BugCard>,
@@ -355,7 +364,7 @@ export const HARDER = {
   h2: "A harder one: can a slow save undo a newer one?",
   lead: "Two servers save to the same place. To take turns, each asks for a numbered ticket that is good for a limited time. It works until one server freezes at the wrong moment.",
   under: [
-    a(LINKS.lease, ["Open ", c(specName("lease", "tla")), " in the playground"]),
+    { link: openExample("lease") },
     ". If you know this bug by name: it is a lock with a timeout, and the fix is a fencing token.",
   ] as Rich,
 } as const;
@@ -416,7 +425,7 @@ const benchRows = (): ReadonlyArray<{ readonly name: string; readonly value: num
 
 export const BENCH = {
   h2: "ttla used the least CPU time.",
-  text: "The TLA⁺ Arena is an independent test. It runs every checker on the same examples and adds up the CPU time. A shorter bar is less time.",
+  text: "The TLA⁺ Arena is an independent test. It runs the checkers on the same examples and adds up the CPU time. A shorter bar is less time.",
   // Not in COPY.md (listed in the report): the bar table's caption and its two hidden column heads.
   caption: "CPU time per checker",
   nameHeader: "Checker",
@@ -445,14 +454,18 @@ export const COMMANDS = {
 
 export const TLC = {
   h2: "Coming from TLC",
+  // One sentence the migrate guide backs word for word: it keeps the .tla, .cfg and exit-code checks, and
+  // most TLC options run as written (an unknown one stops the run, so "the common options", not "all").
   text: [
-    "Keep your specs and your scripts. ttla reads the same ",
+    "Your ",
     c(".tla"),
     " and ",
     c(".cfg"),
-    " files, returns the same exit codes and prints the same state counts. It runs a ",
-    c("java -cp tla2tools.jar tlc2.TLC ..."),
-    " command line as it is, so a CI job changes by one word.",
+    " files, the common TLC options and your exit-code checks work unchanged: swap ",
+    c("java -cp tla2tools.jar tlc2.TLC"),
+    " for ",
+    c("ttla"),
+    ".",
   ] as Rich,
   migrate: { label: "Moving from TLC", href: LINKS.migrate },
   limits: { label: "What ttla does not do", href: LINKS.limits },

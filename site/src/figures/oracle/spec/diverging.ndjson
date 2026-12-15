@@ -4,4 +4,4 @@
 {"action": "Send", "state": {"client": "waiting", "attempts": 2, "charges": 0}}
 {"action": "ServerCharges", "state": {"client": "waiting", "attempts": 2, "charges": 1}}
 {"action": "ServerCharges", "state": {"client": "waiting", "attempts": 2, "charges": 2}}
-{"action": "GetReply", "state": {"client": "paid", "attempts": 2, "charges": 1}}
+{"action": "GetReply", "state": {"client": "paid", "attempts": 2, "charges": 2}}

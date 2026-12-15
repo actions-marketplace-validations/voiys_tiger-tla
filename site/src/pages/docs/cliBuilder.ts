@@ -210,7 +210,7 @@ export const optionApplies = (option: BuilderOption, state: Pick<BuilderState, "
 export const valueOf = (state: BuilderState, option: BuilderOption): string =>
   state.values[option.key] ?? option.defaultValue ?? "";
 
-/** Toggles an option, honouring `excludes` (e.g. `-fair` vs `-noFair`). */
+/** Toggles an option, honoring `excludes` (e.g. `-fair` vs `-noFair`). */
 export const toggleOption = (state: BuilderState, key: string): BuilderState => {
   const option = optionByKey(key);
   if (option === undefined) return state;

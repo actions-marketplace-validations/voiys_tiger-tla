@@ -13,12 +13,13 @@ import { Locator } from "effect/ui/testing";
 import { AttachFigure } from "../../../components/ui/FigureHost.ts";
 import { TrackOverflow } from "../../../components/ui/TrackOverflow.ts";
 import { SCRIPT } from "./ch02.ts";
-import { RunLessonCheck, StartLesson, WaitForChange } from "./commands.ts";
+import { KeepLesson, RunLessonCheck, StartLesson, WaitForChange } from "./commands.ts";
 import { requestFor } from "./engine.ts";
 import { Lesson, focusPrimary, scrollToValues } from "./Lesson.ts";
+import { restingForm } from "./restore.ts";
 import { traceOfRun } from "./runs.ts";
 import { LessonMessage } from "./schema.ts";
-import { Driver, realCheck } from "./testDriver.ts";
+import { Driver } from "./testDriver.ts";
 
 const PROPS = { slug: "02-nondeterminism" } as const;
 const run = <A>(effect: Effect.Effect<A, never, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
@@ -52,8 +53,10 @@ const nameMounts = ({ s, d }: Harness): void => {
 };
 
 /** The spec's scroll regions and the keyboard's band: mounts that start with the first frame and stay for the lesson. */
-const nameFirstMounts = ({ s }: Harness): void => {
+const nameFirstMounts = ({ s, d }: Harness): void => {
   s.expectMount(VirtualKeyboard.TrackKeyboard());
+  // This tab's memory of the lesson: live once the lesson has started, keeping the engine's resting state.
+  s.expectMount(KeepLesson({ slug: SCRIPT.slug, live: true, state: restingForm(d.state) }));
   s.all(Locator.attr("data-scroll-region")).forEach((_, index) => s.mounted(scrollRegion(index), TrackOverflow));
 };
 
@@ -68,7 +71,7 @@ const first = (): Effect.Effect<Harness, never, Scope.Scope> =>
 const started = (): Effect.Effect<Harness, never, Scope.Scope> =>
   Effect.gen(function* () {
     const h = yield* first();
-    h.s.resolve(StartLesson, LessonMessage.StartedLesson());
+    h.s.resolve(StartLesson, LessonMessage.StartedLesson({ saved: null }));
     nameFirstMounts(h);
     nameMounts(h);
     return h;
@@ -136,7 +139,7 @@ describe("Lesson (Scene, real checker)", () => {
           .expect(Locator.className("ls-steps")).toHaveAttribute("inert")
           .expect(PRIMARY).toHaveText("Run the sale");
         const h = { s, d: new Driver(SCRIPT) };
-        s.resolve(StartLesson, LessonMessage.StartedLesson());
+        s.resolve(StartLesson, LessonMessage.StartedLesson({ saved: null }));
         nameFirstMounts(h);
         nameMounts(h);
         s.expect(ROOT).toHaveAttribute("data-mounted")
@@ -166,7 +169,8 @@ describe("Lesson (Scene, real checker)", () => {
         const h = yield* atBlank();
         const { s, d } = h;
         s.expect(ls("blank")).toHaveAttribute("hidden", false);
-        s.expect(PRIMARY).toHaveAttribute("aria-disabled", "true");
+        // Off until there is text, and it says why: the hint is the button's description.
+        s.expect(PRIMARY).toHaveAttribute("aria-disabled", "true").expect(PRIMARY).toHaveAttribute("aria-describedby", `ls-${SCRIPT.slug}-why`);
         s.expect(ls("why")).toHaveText("Type a condition in the blank, or pick one.").expect(ls("why")).toHaveAttribute("hidden", false);
         s.type(BLANK, "tickets > 0").expect(BLANK).toHaveValue("tickets > 0");
         d.send({ kind: "draft", text: "tickets > 0" });

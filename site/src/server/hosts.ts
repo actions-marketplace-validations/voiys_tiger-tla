@@ -1,5 +1,5 @@
 /**
- * The host registry (MIGRATION.md section 5): how the Worker fills each host element the App's views
+ * The host registry: how the Worker fills each host element the App's views
  * leave empty, the one place trusted HTML enters a page. Each filler is a pure function of the host's
  * attributes, owned by the region's code; the line that names it here is the architect's.
  *

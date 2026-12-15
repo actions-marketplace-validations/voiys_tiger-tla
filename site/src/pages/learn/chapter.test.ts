@@ -4,25 +4,20 @@
  * page (test/golden, the baseline Worker's), with the hosts filled as the Worker fills them.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { Effect, Layer, type Scope } from "effect";
+import { Effect, type Scope } from "effect";
 import { Component } from "effect/ui";
 import { HtmlCommand, HtmlServer } from "effect/ui/html";
 import { Story } from "effect/ui/testing";
 
-import { canonicalMarkup, goldenHtml, goldenSource, portedMarkup, regionsOf } from "../../../test/support/golden.ts";
 import type { LearnChapterDef, WasmCheckResult } from "../../contracts.ts";
 import { ExerciseChapter, ExerciseChapterEvents, ExerciseChapterMessage as M, WaitForFlash } from "./chapter.ts";
 import { LEARN_CHAPTERS } from "./chapters/index.ts";
 import { CheckLayer, LoadChecker } from "./check.ts";
 import { specTla } from "./engine/spec.ts";
-import { TOY_FIRST_FRAMES } from "./firstFrames.gen.ts";
-import { hasLesson } from "./lesson/lessons.ts";
 import { argsOf } from "./studio.ts";
-import { graphPartSkeletonHtml } from "./studioTrees.ts";
 import { loadChecker } from "./testing/wasm.ts";
 
 const run = <A>(effect: Effect.Effect<A, never, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
-const EXERCISES = LEARN_CHAPTERS.filter((chapter) => !hasLesson(chapter.slug));
 const ch5 = LEARN_CHAPTERS.find((chapter) => chapter.slug === "05-deadlock") as LearnChapterDef;
 
 let check: Awaited<ReturnType<typeof loadChecker>>;
@@ -122,27 +117,32 @@ describe("ExerciseChapter: the studio's flows", () => {
         story.send(M.ClickedRetryPrediction()).emitted(ExerciseChapterEvents.RetriedPrediction());
       }),
     ));
-});
 
-describe("ExerciseChapter: the first render", () => {
-  // Once the goldens are snapshots of this app (source "app", after learn's parity report), test/pages.test.ts checks the served chapters.
-  test.skipIf(EXERCISES.every((chapter) => goldenSource(`learn-${chapter.slug}`) === "app"))("is the chapter's golden page (the baseline Worker's), for every exercise chapter, hosts filled as the Worker fills them", async () => {
+  test("after a wrong pick the other options still answer; after the right one none does", async () => {
     const Chapter = ExerciseChapter.pipe(Component.provide(CheckLayer));
-    for (const chapter of EXERCISES) {
-      const rendered = await Effect.runPromise(HtmlServer.renderToHtml(Chapter, props(chapter)));
-      expect(rendered.failures, chapter.slug).toEqual([]);
-      const filled = rendered.html
-        .replace(/<tiger-toy([^>]*)><\/tiger-toy>/, (_whole, attrs: string) => `<div${attrs.replace(/ data-toy="[^"]*"/, "")}>${TOY_FIRST_FRAMES[chapter.slug] ?? ""}</div>`)
-        .replace(/<tiger-state-graph([^>]*)><\/tiger-state-graph>/, (_whole, attrs: string) => `<div${attrs.replace(/ data-id-base="[^"]*"/, "")}>${graphPartSkeletonHtml(`learn-graph-${chapter.slug}`)}</div>`);
-      const served = regionsOf(goldenHtml(`learn-${chapter.slug}`)).page;
-      // The one difference by design: a prediction option with code in it keeps its words in one span
-      // (the kit's Button), where the served button split them into flex items around the code.
-      // And the verdict's heading takes focus (tabindex -1): the example's Check moves focus there.
-      const unwrapped = filled
-        .replace(/<span class="ui-btn-label">([\s\S]*?)<\/span><\/button>/g, "$1</button>")
-        .replace(/(<h2 class="ui-h3" id="learn-graph-title") tabindex="-1"/, "$1");
-      expect(portedMarkup(canonicalMarkup(unwrapped)), chapter.slug).toBe(portedMarkup(canonicalMarkup(served)));
-      expect(filled.includes("`"), `${chapter.slug}: a code mark reached the page`).toBe(false);
-    }
+    const options = async (pick: string) => {
+      const { html } = await Effect.runPromise(HtmlServer.renderToHtml(Chapter, { ...props(ch5), pick }));
+      return [...html.matchAll(/<button\b[^>]*class="[^"]*learn-option[^"]*"[^>]*>/g)].map((match) => match[0]);
+    };
+    const wrong = ch5.prediction.options.find((option) => !option.correct);
+    const right = ch5.prediction.options.find((option) => option.correct);
+    if (wrong === undefined || right === undefined) throw new Error("chapter 5 needs a right and a wrong option");
+    const afterWrong = await options(wrong.id);
+    expect(afterWrong.length).toBe(ch5.prediction.options.length);
+    expect(afterWrong.filter((button) => button.includes('aria-disabled="true"')).length).toBe(1);
+    expect(afterWrong.filter((button) => button.includes('aria-pressed="true"')).length).toBe(1);
+    const afterRight = await options(right.id);
+    expect(afterRight.every((button) => button.includes('aria-disabled="true"'))).toBe(true);
   });
+
+  test("Check on an empty editor says the spec is empty and sends nothing", () =>
+    run(
+      Effect.gen(function* () {
+        const story = yield* Story.make(ExerciseChapter, props(ch5));
+        story.send(M.UpdatedEditor({ text: "  \n " })).send(M.ClickedCheck());
+        expect(story.model.studio.checkArgs).toBeNull();
+        expect(story.model.studio.checker).toBe("idle");
+        expect(story.model.studio.verdict).toEqual({ passed: false, feedback: "The spec is empty.", tag: "Empty" });
+      }),
+    ));
 });

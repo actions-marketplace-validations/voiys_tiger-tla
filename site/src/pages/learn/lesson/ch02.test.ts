@@ -319,17 +319,31 @@ describe("the reader's way through, with the real checker", () => {
     expect(picked.reports).toEqual(["solved"]);
   });
 
-  test("a line ttla cannot read: the sentence, the checker's own message verbatim, the blank kept", () => {
+  test("a line ttla cannot read: plain words about the reader's line (no checker message, no line number), the blank kept", () => {
     const d = new Driver(SCRIPT);
     d.press().settle().press().settle().press().settle();
     d.send({ kind: "draft", text: "tickets >" }).press();
     const result = d.deliver();
+    expect(result.status).toBe("parse_error");
     const view = d.view();
     expect(view.say?.text).toBe("ttla could not read that line.");
-    expect(view.detail).toBe(result.message ?? "");
+    expect(view.detail).toBeNull();
+    expect(view.announce).not.toContain("line 16");
     expect(view.lines?.blank?.value).toBe("tickets >");
     expect(view.primary.label).toBe("Check my change");
     expectNumbersFromResults(d);
+  });
+
+  test("an unclosed bracket (QA's `this is (garbage`): ttla could not read it, and the brackets are named", () => {
+    const d = new Driver(SCRIPT);
+    d.press().settle().press().settle().press().settle();
+    d.send({ kind: "draft", text: "this is (garbage" }).press();
+    const result = d.deliver();
+    expect(result.message).toContain("MismatchedDelimiter");
+    const view = d.view();
+    expect(view.say?.text).toBe("ttla could not read that line. Check the brackets.");
+    expect(view.detail).toBeNull();
+    expect(`${view.say?.text} ${view.announce}`).not.toMatch(/MismatchedDelimiter|line \d+|column/);
   });
 });
 

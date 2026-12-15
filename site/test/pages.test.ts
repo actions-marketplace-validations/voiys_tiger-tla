@@ -1,23 +1,13 @@
 /**
- * Every page against its golden (test/golden, captured by scripts/golden/capture.ts; each route's
- * `source` is in test/golden/manifest.json):
- *
- * - `source: "app"`: a snapshot of this app's own render, taken once the route's owner reported parity
- *   with the old site (the differences the lead accepted by design are in it). It is the regression
- *   check of the new app: head, header, footer and page must equal it as HTML (attribute order, `name=""`
- *   against bare `name` and comments aside, support/golden.ts `canonicalMarkup`).
- * - a commit: the old site's capture (10e8972), for a route whose owner has not reported yet. Head,
- *   header and footer equal; the page equal apart from the differences a port makes by design
- *   (support/golden.ts `portedMarkup`), or the placeholder of a page not ported yet.
- *
- * The old site's captures of re-captured routes stay in git history (2ad536f). The check against the old
- * site's pixels is the lead's baseline screenshots (/tmp/site-visual-review/base-10e8972/).
+ * Every page against its golden (test/golden, captured from this app by scripts/golden/capture.ts; the
+ * routes are test/golden/manifest.json): head, header, footer and page as the Worker serves them. A
+ * difference is a change to a page: if it is meant, re-capture that route and say why in the commit.
+ * The site's look is checked against screenshots, not here.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { PLACEHOLDER_LINE } from "../src/components/shell/Placeholder.ts";
 import { forgetPresetCatalog } from "../src/content/agent/presets.ts";
-import { canonicalMarkup, danglingIdrefs, goldenHtml, goldenManifest, isPlaceholder, portedMarkup, regionsOf, serve } from "./support/golden.ts";
+import { danglingIdrefs, goldenHtml, goldenManifest, regionsOf, serve } from "./support/golden.ts";
 
 const manifest = goldenManifest();
 
@@ -37,7 +27,7 @@ describe("pages against their goldens", () => {
   });
 
   for (const route of manifest.routes) {
-    test(`${route.path} (${route.source === "app" ? "snapshot" : `old site ${route.source}`})`, async () => {
+    test(route.path, async () => {
       const served = await serve(route.path);
       expect(served.status).toBe(route.status);
       const golden = regionsOf(goldenHtml(route.name));
@@ -45,14 +35,23 @@ describe("pages against their goldens", () => {
       expect(mine.head).toBe(golden.head);
       expect(mine.header).toBe(golden.header);
       expect(mine.footer).toBe(golden.footer);
-      if (route.source === "app") {
-        expect(mine.page).toBe(golden.page);
-      } else if (isPlaceholder(mine.page)) {
-        expect(mine.page).toContain(PLACEHOLDER_LINE);
-      } else {
-        expect(portedMarkup(mine.page)).toBe(portedMarkup(golden.page));
-      }
-      expect(danglingIdrefs(canonicalMarkup(served.html))).toEqual([]);
+      expect(mine.page).toBe(golden.page);
+      expect(danglingIdrefs(served.html.replace(/<!--[\s\S]*?-->/g, ""))).toEqual([]);
     });
   }
+});
+
+describe("a share nobody saved", () => {
+  test("is the 404 page the Worker decided: the shell's 404, no playground page, its props in the state", async () => {
+    const served = await serve("/p/doesnotexist1");
+    expect(served.status).toBe(404);
+    const page = regionsOf(served.html).page;
+    expect(page).toContain('id="not-found-title"');
+    expect(page).not.toContain("PlaygroundPage");
+    expect(page).not.toContain('class="pg"');
+    expect(served.html).toMatch(/<title data-eui>Page not found · tiger-tla<\/title>/);
+    // The browser hydrates with these props (entry.ts `decodeProps`): the URL alone cannot say the share is missing.
+    const state = /<script type="application\/json" id="app-state">([\s\S]*?)<\/script>/.exec(served.html)?.[1] ?? "";
+    expect(state).toContain('"notFound":true');
+  });
 });

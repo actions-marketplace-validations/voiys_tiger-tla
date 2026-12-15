@@ -5,8 +5,8 @@
  *
  * Numbers in words come only from the run, the graph or the result in hand (ch02.test.ts checks it).
  */
-import { encodeLegacySpec } from "../../playground/source.ts";
-import { blankProblem, beatAt, FINAL, isMoving, isWriting, keyOf, offersFix, offersWrite, specText, type LessonState } from "./engine.ts";
+import { encodeHashSpec } from "../../playground/source.ts";
+import { blankProblem, beatAt, FINAL, isMoving, isWriting, keyOf, offersFix, offersSkip, offersWrite, specText, type LessonState } from "./engine.ts";
 import type { Run } from "./runs.ts";
 import { LESSON_COPY, graphResult, type LessonScript, type ShownLine } from "./script.ts";
 
@@ -44,7 +44,7 @@ export interface PanelView {
   /** The checker's own message, verbatim. */
   readonly detail: string | null;
   readonly primary: { readonly label: string; readonly disabled: boolean; readonly why: string | null };
-  readonly secondary: ReadonlyArray<{ readonly id: "fix" | "pick" | "swap" | "write"; readonly label: string; readonly expanded?: boolean }>;
+  readonly secondary: ReadonlyArray<{ readonly id: "skip" | "fix" | "pick" | "swap" | "write"; readonly label: string; readonly expanded?: boolean }>;
   /**
    * The row under the drawing: the counter ("2 of 4") between two step buttons, which show once a run the
    * checker returned is on the drawing (`on`), each off at its end of the run.
@@ -132,6 +132,7 @@ export const panelView = (script: LessonScript, state: LessonState, figure: Figu
   };
 
   const secondary: Array<PanelView["secondary"][number]> = [];
+  if (offersSkip(state)) secondary.push({ id: "skip", label: LESSON_COPY.skip });
   if (writing) secondary.push({ id: "pick", label: script.pick, expanded: state.picking });
   if (offersFix(script, state)) secondary.push({ id: "fix", label: script.fix });
   if (state.beat === FINAL && state.busy.kind === "idle" && shown?.play === "done") secondary.push({ id: "swap", label: script.final.swap });
@@ -155,7 +156,7 @@ export const panelView = (script: LessonScript, state: LessonState, figure: Figu
     tla,
     cfg: script.spec.cfg,
     options: script.spec.deadlock ? LESSON_COPY.optionsDeadlock : LESSON_COPY.options,
-    playground: `/playground#spec=${encodeLegacySpec({ tla, cfg: script.spec.cfg, flags: { deadlock: script.spec.deadlock, symbolic: false, symmetry: false } })}`,
+    playground: `/playground#spec=${encodeHashSpec({ tla, cfg: script.spec.cfg, flags: { deadlock: script.spec.deadlock, symbolic: false, symmetry: false } })}`,
   };
 
   const base = {
@@ -178,14 +179,15 @@ export const panelView = (script: LessonScript, state: LessonState, figure: Figu
 
   const busy = state.busy;
   if (busy.kind === "failed") {
-    const say = busy.message.startsWith("The lesson expected") ? busy.message : LESSON_COPY.failed;
+    // A failure is plain words (the Command's, or the lesson's own "expected" sentence), never a raw error: no checker box.
+    const say = busy.message.startsWith("The lesson expected") ? busy.message : `${LESSON_COPY.failed} ${busy.message}`;
     return {
       ...base,
       layer: "failed",
       say: { tags: [], text: say },
-      detail: busy.message.startsWith("The lesson expected") ? null : busy.message,
+      detail: null,
       primary: { label: LESSON_COPY.retry, disabled: !busy.retry, why: null },
-      announce: busy.message.startsWith("The lesson expected") ? busy.message : `${LESSON_COPY.failed} ${busy.message}`,
+      announce: say,
     };
   }
 
@@ -246,9 +248,14 @@ export const panelView = (script: LessonScript, state: LessonState, figure: Figu
   if (beat.run.kind === "answer") {
     const outcome = state.outcome;
     if (outcome !== null && inHand !== null) {
-      const text = script.outcomeSay(outcome, state.answer ?? "");
+      const said = script.outcomeSay(outcome, state.answer ?? "");
+      // A line the parser could not read is said in plain words about the reader's line; the checker's message
+      // (a line and column of a spec the lesson does not number) goes to the console (commands.ts). A check that
+      // ran and failed shows ttla's own words.
+      const brackets = outcome.kind === "unreadable" && /: MismatchedDelimiter at line /.test(outcome.message);
+      const text = brackets ? `${said} ${LESSON_COPY.brackets}` : said;
       say = { tags: outcome.kind === "breaks" ? [claimTag("run")] : [], text };
-      if (outcome.kind === "unreadable" || outcome.kind === "error") detail = outcome.message;
+      if (outcome.kind === "error") detail = outcome.message;
     }
   } else if (ctxRun !== null && inHand !== null) {
     const text = beat.after.say({ run: ctxRun, results: inHand });

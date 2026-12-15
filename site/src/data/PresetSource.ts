@@ -13,7 +13,7 @@
  * Schemas a page sees (`SyncedPreset`, `PresetList`: the three flags are one `flags` struct, as a share's).
  *
  * How the two catalogs were reconciled (the Worker's `parsePresetCatalog` in content/agent/presets.ts,
- * the browser's `toPresetCatalog` in pages/playground/legacy.ts), checked against public/presets.js (54
+ * the browser's `toPresetCatalog` in pages/playground/workbench.ts), checked against public/presets.js (54
  * presets, 8 groups, every flag a boolean, every group named, every id unique):
  *
  * - Flags: the Worker read `entry.deadlock === true` (a missing flag is false), the browser demanded a
@@ -50,7 +50,14 @@ export type PresetList = typeof PresetList.Type;
 
 export class PresetNotFound extends Schema.TaggedError<PresetNotFound>()("PresetNotFound", { id: Schema.String }) {}
 
-export class PresetLoadError extends Schema.TaggedError<PresetLoadError>()("PresetLoadError", { message: Schema.String }) {}
+/** What a reader sees when the examples cannot be loaded. It names no file, function or store; what went wrong for a developer rides in the error's `cause`. */
+export const PRESET_LOAD_MESSAGE = "The examples could not be loaded";
+
+/** `message` is the reader's sentence (it defaults to `PRESET_LOAD_MESSAGE`); `cause` is the detail for the console and the logs. */
+export class PresetLoadError extends Schema.TaggedError<PresetLoadError>()("PresetLoadError", {
+  message: Schema.String.pipe(Schema.withConstructorDefault(Effect.succeed(PRESET_LOAD_MESSAGE))),
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
 /** A preset as `/presets.js` holds it (flags flat). */
 const CatalogPreset = Schema.Struct({
@@ -78,13 +85,19 @@ const decodePresetsModule = Schema.decodeUnknownSync(PresetsModule);
 
 const messageOf = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
+/** The `PresetLoadError` for a failed load: the reader's sentence, with the failure as its `cause` (and in the console). */
+const loadError = (cause: unknown): PresetLoadError => {
+  console.error("[tiger-tla] the examples (/presets.js) could not be loaded:", cause);
+  return new PresetLoadError({ cause });
+};
+
 const checked = (catalog: Catalog): Effect.Effect<Catalog, PresetLoadError> =>
   Effect.suspend(() => {
     const groups = new Set(catalog.groups.map((group) => group.id));
     const seen = new Set<string>();
     for (const preset of catalog.presets) {
-      if (!groups.has(preset.group)) return Effect.fail(new PresetLoadError({ message: `preset ${preset.id} names unknown group ${preset.group}` }));
-      if (seen.has(preset.id)) return Effect.fail(new PresetLoadError({ message: `preset id ${preset.id} appears twice` }));
+      if (!groups.has(preset.group)) return Effect.fail(loadError(new Error(`preset ${preset.id} names unknown group ${preset.group}`)));
+      if (seen.has(preset.id)) return Effect.fail(loadError(new Error(`preset id ${preset.id} appears twice`)));
       seen.add(preset.id);
     }
     return Effect.succeed(catalog);
@@ -134,7 +147,7 @@ const browserCatalog = (browser: PresetBrowser): Effect.Effect<Catalog, PresetLo
       });
       return pending;
     },
-    catch: (cause) => new PresetLoadError({ message: `/presets.js: ${messageOf(cause)}` }),
+    catch: loadError,
   });
 };
 

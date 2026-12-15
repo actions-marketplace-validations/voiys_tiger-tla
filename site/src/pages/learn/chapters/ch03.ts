@@ -126,6 +126,7 @@ export const CHAPTER_03: LearnChapterDef = {
   slug: "03-invariants",
   title: "Rules that must always hold",
   subtitle: "A rule is tested in every state, including the ones in the middle of a job.",
+  description: "A bank transfer moves 40 in two steps, and the checker tests the rule in every state, including the one where the money is in neither account.",
   estimatedMinutes: 15,
   toyName: "A bank transfer that loses money halfway",
   prerequisites: ["01-states", "02-nondeterminism"],
@@ -210,7 +211,7 @@ export const CHAPTER_03: LearnChapterDef = {
           cfgDisablesDeadlock(cfg) && "Take CHECK_DEADLOCK FALSE out of the config file. It switches off a test this chapter needs.",
           res.status === "invariant" &&
             `${res.violated_name ?? "A rule"} still breaks. Look at the last state in the trace and ask where the 40 is.`,
-          !hasCompleteGraph(res) && `${checkerSummary(res)} Fix that, then press Check again.`,
+          !hasCompleteGraph(res) && checkerSummary(res),
           rule !== null && /\binFlight\b/.test(rule) &&
             "TotalConserved now counts the money on its way too. That is a different promise: it can be a sensible rule for a bank, but this exercise keeps the one it started with, checking and savings add up to 100 in every state. Change the steps, not the rule.",
           !conservesTotal(rule, false) &&

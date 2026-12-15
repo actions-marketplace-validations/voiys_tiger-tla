@@ -93,10 +93,10 @@
   --block-btn-hover:  var(--panel);
   --block-line-hover: var(--ink-hover);
   /* Syntax (>= 4.5:1 on --panel and on --panel-2). */
-  --syn-keyword:  #1d4f9c;
-  --syn-string:   #1a6b3f;
-  --syn-number:   #8a4b12;
-  --syn-comment:  #64615a;
+  --syn-keyword:  #1b4991;
+  --syn-string:   #155633;
+  --syn-number:   #733e0f;
+  --syn-comment:  #4d4b46;
   --syn-operator: var(--ink);
   --syn-name:     var(--ink);
   color-scheme: light;
@@ -126,7 +126,7 @@
   --syn-keyword:  #8ab4f8;
   --syn-string:   #7fd3a0;
   --syn-number:   #e5b072;
-  --syn-comment:  #9c988c;
+  --syn-comment:  #b2afa5;
   --syn-operator: var(--ink);
   --syn-name:     var(--ink);
   color-scheme: dark;
@@ -157,7 +157,7 @@
     --syn-keyword:  #8ab4f8;
     --syn-string:   #7fd3a0;
     --syn-number:   #e5b072;
-    --syn-comment:  #9c988c;
+    --syn-comment:  #b2afa5;
     --syn-operator: var(--ink);
     --syn-name:     var(--ink);
     color-scheme: dark;
@@ -284,6 +284,8 @@ body {
 }
 
 h1, h2, h3, h4, p, figure, blockquote, dl, dd, pre { margin: 0; }
+/* A heading or an anchor target a link scrolls to stops short of the top edge. */
+h1, h2, h3, h4, h5, h6, :target { scroll-margin-top: var(--s5); }
 p, li, dd, figcaption { text-wrap: pretty; }
 img, svg { display: block; max-width: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
@@ -403,6 +405,9 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
    moves to its own line first and breaks inside only when wider than the line, where the line ends,
    never preferring a hyphen. */
 .ui-inline-code--long { white-space: normal; }
+/* Long code always wraps between its pieces, whatever a page's nowrap rule for short code says
+   (docs keep short flags whole): it never pushes the page sideways (WCAG 1.4.10). */
+.ui-inline-code.ui-inline-code--long { white-space: normal; overflow-wrap: anywhere; }
 .ui-code-piece { white-space: nowrap; }
 .ui-code-piece--long { display: inline-block; max-width: 100%; white-space: normal; word-break: break-all; }
 
@@ -760,12 +765,14 @@ tiger-figure { display: block; }
   overflow-wrap: anywhere;
 }
 .ui-cmd > .ui-copy { align-self: stretch; min-height: 46px; }
-/* Lines break only between arguments; an argument wider than the row breaks inside, and one with
-   a "/" (a URL, a path) only after a "/" (its pieces never break, see codePieces). */
-.ui-cmd-arg { display: inline-block; max-width: 100%; vertical-align: top; word-break: break-all; }
+/* Lines break only between units (kit commandUnits: an argument, or an operator with the word after
+   it, so "| sh" moves as one). A unit is a box that never breaks while it fits the row; one wider than
+   the row breaks inside, a URL or path only after a "/" (its pieces never break), and its scheme and
+   host ("https://" + host) are a box of their own, cut only when that alone is wider than the row. */
+.ui-cmd-arg, .ui-cmd-host { display: inline-block; max-width: 100%; vertical-align: top; word-break: break-all; }
 /* A piece is a box too: it never breaks while it fits the row; one wider than the row (a 26-character
    host at 320px) breaks inside rather than run under the copy button. */
-.ui-cmd-arg > .ui-code-piece { display: inline-block; max-width: 100%; vertical-align: top; white-space: pre-wrap; }
+.ui-cmd-arg .ui-code-piece { display: inline-block; max-width: 100%; vertical-align: top; white-space: pre-wrap; }
 
 /* --- code and terminal blocks --------------------------------------------------------------- */
 .ui-code {
@@ -860,7 +867,7 @@ tiger-figure { display: block; }
   .ui-code-bar > .ui-copy { width: 44px; min-height: 43px; }
 }
 
-/* Overflow affordance. behaviors.ts names the cut edges of a horizontally scrolled region
+/* Overflow affordance. The TrackOverflow mount (src/components/ui/TrackOverflow.ts) names the cut edges of a horizontally scrolled region
    (data-overflow="start", "end" or both); that edge fades into the region's own ground over 24px.
    Only the cut-off strip fades, never readable text, and the fade goes when scrolled to the end.
    Removed while the region has focus, so its ring stays whole. */
@@ -1004,6 +1011,8 @@ tiger-figure { display: block; }
     color: var(--muted);
   }
   .ui-table[data-mobile="stack"] tbody th::before { content: none; }
+  /* Stacked, the table fits its column: its scroll box is an ordinary block. */
+  .ui-table[data-mobile="stack"] .ui-table-scroll { overflow: visible; }
 }
 
 /* --- bar table: a table that draws bars instead of numerals ----------------------------------- */
@@ -1273,6 +1282,12 @@ tiger-figure { display: block; }
 }
 .ui-tablist::-webkit-scrollbar { display: none; }
 .ui-tab { flex: none; white-space: nowrap; }
+/* A phone: the row wraps instead of scrolling, so every tab shows and takes a tap (seven install
+   methods at 320 make two lines); the rule stays under the last line, the selected bar under its tab. */
+@media (max-width: 639px) {
+  .ui-tablist { flex-wrap: wrap; }
+  .ui-tab { padding-inline: 12px; }
+}
 .ui-tab {
   position: relative;
   min-height: 44px;
@@ -1861,4 +1876,55 @@ tiger-figure { display: block; }
   .ui-table-scroll { overflow: visible; }
   a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 0.8em; overflow-wrap: anywhere; }
   a.ui-btn::after { content: none; }
+}
+
+/* ============================================================================================ */
+/* 12. Forced colours (Windows contrast themes)                                                 */
+/* ============================================================================================ */
+
+/* The system paints every background as Canvas and drops every box-shadow, so a state drawn with
+   a fill, a background bar or an inset shadow looks like its neighbours (WCAG 1.4.1, 1.4.11).
+   Each selected, pressed, highlighted and current state is drawn again in system colours. The
+   fills are !important: a component's own state rule (`.ui-palette-filter[aria-pressed]`, a
+   figure's or a page's) is more specific and would put its author colours back. */
+@media (forced-colors: active) {
+  /* The bar under a selected tab is a background: keep it, in Highlight. */
+  .ui-tab[aria-selected="true"]::after {
+    forced-color-adjust: none;
+    height: 3px;
+    background: Highlight;
+  }
+  /* A pressed toggle (palette filters, figure segments, the theme switch, any page's) and the
+     highlighted option take the system selection: Highlight behind HighlightText. Their colours
+     are the author's again, so everything inside follows the fill. */
+  [aria-pressed="true"],
+  .ui-palette-option[data-highlighted],
+  .cm-tooltip-autocomplete > ul > li[aria-selected] {
+    forced-color-adjust: none;
+    border-color: Highlight !important;
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+  :is([aria-pressed="true"], .ui-palette-option[data-highlighted]) * {
+    border-color: currentColor !important;
+    background-color: transparent !important;
+    color: inherit !important;
+    text-decoration-color: currentColor !important;
+  }
+  /* The bar under a pressed figure segment and the theme switch's square: HighlightText on the fill. */
+  .fig-seg[aria-pressed="true"]::after,
+  .site-theme-switch[aria-pressed="true"] .site-theme-box::after { background: HighlightText !important; }
+  [aria-pressed="true"]:focus-visible { outline-color: CanvasText; }
+  /* A current link (the docs sidebar, its "On this page", the menu, the header): a Highlight underline. */
+  a[aria-current]:not([aria-current="false"]) {
+    text-decoration-line: underline;
+    text-decoration-color: Highlight;
+    text-decoration-thickness: 3px;
+    text-underline-offset: 6px;
+  }
+  /* The current example in the picker: a Highlight edge (HighlightText when it is also highlighted). */
+  [role="option"][aria-current="true"] { border-inline-start: 4px solid Highlight !important; }
+  .ui-palette-option[data-highlighted][aria-current="true"] { border-inline-start-color: HighlightText !important; }
+  /* The current step of a figure or a trace: a Highlight ring. */
+  [aria-current="step"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }

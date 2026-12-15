@@ -1,6 +1,5 @@
 /**
- * FigureSteps: the list of a figure's steps beside it (the docs' oracle), as an Effect UI view. The same
- * markup as runtime/chrome.ts `figureStepsHtml`, drawn from the page's Model instead of trusted HTML:
+ * FigureSteps: the list of a figure's steps beside it (the docs' oracle), drawn from the page's Model:
  *
  *   FigureSteps(h, { id: "oracle", step: model.step, variant: model.variant, open: model.stepsOpen,
  *     ready: model.figureReady, onPick: (step) => Message.PickedStep({ step }), onToggle: Message.ToggledSteps() })

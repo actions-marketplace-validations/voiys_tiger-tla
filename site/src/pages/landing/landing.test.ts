@@ -12,7 +12,8 @@
  *    spec file sync-assets publishes;
  *  - the phone order of the hero, the write cell and the late-save pair; a figure that is not ready
  *    keeps its story; the page keeps no copy of a figure's words;
- *  - `/index.md` is byte-equal to the mirror the tree-built page produced (fixtures/index.md, c9c798e).
+ *  - `/index.md` is byte-equal to fixtures/index.md (the mirror as reviewed after QA at fb4ffc1);
+ *  - the QA fixes of fb4ffc1, each pinned below ("QA fb4ffc1").
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -106,7 +107,7 @@ const classes = (node: ElementNode): ReadonlyArray<string> => (node.attrs.class 
 const hasClass = (node: ElementNode, name: string): boolean => classes(node).includes(name);
 
 const HOME_ROUTE = Option.getOrThrow(AppRoute.parse("/"));
-const RENDERED = await Effect.runPromise(HtmlServer.renderToHtml(Page, { route: HOME_ROUTE }));
+const RENDERED = await Effect.runPromise(HtmlServer.renderToHtml(Page, { route: HOME_ROUTE, origin: "https://tiger-tla.test" }));
 if (RENDERED.failures.length > 0) throw new Error(`[test] the home page failed on the server: ${JSON.stringify(RENDERED.failures)}`);
 const HTML = RENDERED.html.replace(/<!--[\s\S]*?-->/g, "");
 const tree = parseMarkup(HTML);
@@ -157,9 +158,11 @@ describe("home structure", () => {
     expect(ids.length).toBe(new Set(ids).size);
   });
 
-  test("the head is the title SITE_TITLES builds (the Worker writes the rest in stage 1)", () => {
+  test("the head is the page's own: the title SITE_TITLES builds first, then its description and canonical", () => {
     expect(SITE_TITLES.home).toBe("tiger-tla: the fastest TLA+ model checker");
-    expect(RENDERED.head).toMatch(new RegExp(`^<title[^>]*>${SITE_TITLES.home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</title>$`));
+    expect(RENDERED.head).toMatch(new RegExp(`^<title[^>]*>${SITE_TITLES.home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</title>`));
+    expect(RENDERED.head).toMatch(/<meta name="description" content="[^"]+"/);
+    expect(RENDERED.head).toMatch(/<link rel="canonical" href="https:\/\/tiger-tla\.test\/"/);
   });
 });
 
@@ -678,13 +681,114 @@ describe("file tabs", () => {
 // The Markdown mirror (/index.md, llms-full.txt)
 // ============================================================================
 
+/** The mirror as content/agent/pages.ts builds it (its `linkFor`): site paths to their `.md` twin. */
+const MIRROR_ORIGIN = "https://tiger-tla.dev";
+const mirrorLink = (href: string): string => (href.startsWith("#") ? markdownUrlFor(MIRROR_ORIGIN, `/${href}`) : href.startsWith("/") ? markdownUrlFor(MIRROR_ORIGIN, href) : href);
+const MIRROR = homeMarkdown(mirrorLink);
+const mirrorLinks = (): ReadonlyArray<{ readonly label: string; readonly url: string }> =>
+  [...MIRROR.body.matchAll(/\[((?:[^\]`]|`[^`]*`)+)\]\(([^)\s]+)\)/g)].map((match) => ({ label: match[1]!, url: match[2]! }));
+
 describe("markdown mirror", () => {
-  test("/index.md is the tree-built page's mirror, byte for byte (captured at c9c798e), full figure captions included", () => {
-    const origin = "https://tiger-tla.dev";
-    const link = (href: string): string => (href.startsWith("#") ? markdownUrlFor(origin, `/${href}`) : href.startsWith("/") ? markdownUrlFor(origin, href) : href);
-    const { title, body } = homeMarkdown(link);
-    expect(`# ${title}\n\n${body}`).toBe(readFileSync(new URL("./fixtures/index.md", import.meta.url), "utf8"));
+  test("/index.md is fixtures/index.md byte for byte (reviewed after QA at fb4ffc1), full figure captions included", () => {
+    expect(`# ${MIRROR.title}\n\n${MIRROR.body}`).toBe(readFileSync(new URL("./fixtures/index.md", import.meta.url), "utf8"));
     // An agent cannot see a drawing: the mirror keeps each card's whole caption where the page shortens it.
-    for (const id of ["lease", "checker", "oracle"] as const) expect(body).toContain(MANIFEST[id]!.card.caption);
+    for (const id of ["lease", "checker", "oracle"] as const) expect(MIRROR.body).toContain(MANIFEST[id]!.card.caption);
+  });
+});
+
+// ============================================================================
+// QA fb4ffc1: each fix, pinned
+// ============================================================================
+
+const BENCH_NAMES = COPY.BENCH.rows.map((row) => row.name);
+
+describe("QA fb4ffc1", () => {
+  test("[P1] the mirror's bar table carries, per checker, the words the page gives a screen reader", () => {
+    const rows = MIRROR.body.split("\n").filter((line) => /^\| /.test(line) && BENCH_NAMES.some((name) => line.startsWith(`| ${name} |`)));
+    expect(rows).toEqual(COPY.BENCH.rows.map((row) => `| ${row.name} | ${row.valueText} |`));
+    expect(rows.filter((row) => /\|\s*\|$/.test(row))).toEqual([]);
+  });
+
+  test("[P1] every example link in the mirror keeps its preset: the HTML URL with its query, as on the page", () => {
+    const pagePresets = ALL.filter((node) => node.tag === "a" && (node.attrs.href ?? "").startsWith("/playground?preset=")).map((node) => `${MIRROR_ORIGIN}${node.attrs.href}`);
+    const mirrorPresets = mirrorLinks().filter((link) => link.url.includes("/playground?preset=")).map((link) => link.url);
+    expect(new Set(mirrorPresets)).toEqual(new Set(pagePresets));
+    expect(mirrorPresets.length).toBe(7);
+    // The page's example links all carry a preset; none of them lands on the bare playground twin.
+    const examples = mirrorLinks().filter((link) => /^Try this bug|^Open `/.test(link.label));
+    expect(examples.filter((link) => !link.url.includes("?preset="))).toEqual([]);
+  });
+
+  test("[P1] Oversell.tla has one copy button, on the whole file: copying and the refused-clipboard selection act on the 37 lines", () => {
+    const buttons = ALL.filter((node) => node.attrs["aria-label"] === `Copy ${WRITE.tabs.tla}`);
+    expect(buttons.length).toBe(1);
+    const code = ALL.find((node) => hasClass(node, "home-code"))!;
+    const excerpt = elements(code).find((node) => hasClass(node, "home-code-excerpt"))!;
+    const whole = elements(code).find((node) => hasClass(node, "home-code-all"))!;
+    expect(elements(excerpt).some((node) => hasClass(node, "ui-copy"))).toBe(false);
+    expect(elements(whole).some((node) => node.attrs["aria-label"] === `Copy ${WRITE.tabs.tla}`)).toBe(true);
+    // The button sits in the block whose body is the whole file (what the kit selects when the clipboard refuses).
+    const body = elements(whole).find((node) => hasClass(node, "ui-code-body"))!;
+    expect(elements(body).filter((node) => hasClass(node, "ui-code-line")).length).toBe(WRITE.files.tla.split("\n").length - 1);
+  });
+
+  test("[P2] \"Show all 37 lines\" sits above the code (it never moves under the pointer) and says \"Show fewer lines\" when open", () =>
+    run(
+      Effect.gen(function* () {
+        const code = ALL.find((node) => hasClass(node, "home-code"))!;
+        const kids = code.children.filter((child): child is ElementNode => child.kind === "el");
+        expect(kids.map((kid) => (hasClass(kid, "home-code-all") ? "toggle" : hasClass(kid, "home-code-excerpt") ? "excerpt" : kid.tag))).toEqual(["toggle", "excerpt"]);
+        const story = yield* Story.make(FileTabs, {});
+        expect(story.model.showAll).toBe(false);
+        story.send(FileTabsMessage.ToggledShowAll({ open: true }));
+        expect(story.model.showAll).toBe(true);
+        const scene = yield* HtmlScene.make(FileTabs, {});
+        scene.expectMount(TrackOverflow({ region: false }));
+        for (const region of [WRITE.excerptRegion, WRITE.tabs.tla, WRITE.tabs.cfg, WRITE.fullOutputRegion]) scene.expectMount(Locator.attr("aria-label", region), TrackOverflow({ region: true }));
+        scene.expect(Locator.tag("summary")).toHaveText(WRITE.showAll);
+        scene.fire(Locator.tag("details"), "toggle", { open: true });
+        scene.expect(Locator.tag("summary")).toHaveText(WRITE.showFewer);
+        scene.fire(Locator.tag("details"), "toggle", { open: false });
+        scene.expect(Locator.tag("summary")).toHaveText(WRITE.showAll);
+      }),
+    ));
+
+  test("[P2] every playground link names its example's spec file; no two links to different places share a name", () => {
+    const links = ALL.filter((node) => node.tag === "a");
+    const examples = links.filter((node) => (node.attrs.href ?? "").startsWith("/playground?preset="));
+    for (const link of examples) {
+      const id = new URL(link.attrs.href!, MIRROR_ORIGIN).searchParams.get("preset")!;
+      const module = (SPECS as Record<string, { readonly buggy?: { readonly module: string } }>)[id]?.buggy?.module;
+      if (link.attrs.href === HERO.primary.href && hasClass(link, "ui-btn")) continue; // "Try this bug in your browser": the hero's call to act
+      expect({ id, text: textOf(link) }).toEqual({ id, text: `Open ${module}.tla in the playground` });
+    }
+    const byText = new Map<string, Set<string>>();
+    for (const link of links) byText.set(textOf(link), (byText.get(textOf(link)) ?? new Set()).add(link.attrs.href ?? ""));
+    expect([...byText].filter(([, hrefs]) => hrefs.size > 1).map(([text]) => text)).toEqual([]);
+  });
+
+  test("[P2] the Arena sentence counts nothing: \"It runs the checkers on the same examples.\"", () => {
+    expect(COPY.BENCH.text).toContain("It runs the checkers on the same examples");
+    expect(COPY.BENCH.text).not.toMatch(/every checker/);
+  });
+
+  test("[P2] the TLC sentence claims no more than the migrate guide: the files, the common options and the exit codes", () => {
+    const sentence = COPY.plain(COPY.TLC.text);
+    expect(sentence).not.toMatch(/as it is|by one word|your scripts/);
+    // What the guide itself says, which the sentence must not go beyond.
+    const guide = readFileSync(new URL("../../content/docs/guides/migrate-from-tlc.ts", import.meta.url), "utf8");
+    for (const claim of ["keep your `.tla` files, `.cfg` files and exit-code checks", "Most TLC options are accepted as written"]) expect(guide).toContain(claim);
+    expect(sentence).toContain("the common TLC options");
+    expect(COPY.TLC.migrate.href).toBe(`/docs/guides/migrate-from-tlc`);
+  });
+
+  test("[P2] no mirror link points at an anchor of a Markdown file: anchors go to the HTML page", () => {
+    expect(mirrorLinks().filter((link) => /\.md#/.test(link.url))).toEqual([]);
+    const anchors = mirrorLinks().filter((link) => link.url.includes("#")).map((link) => link.url);
+    expect(anchors).toEqual([`${MIRROR_ORIGIN}/#benchmarks`, `${MIRROR_ORIGIN}/#a-harder-one`, `${MIRROR_ORIGIN}/downloads#channel-mcp`]);
+  });
+
+  test("[P2] no two mirror links run together: each has its own line", () => {
+    expect(MIRROR.body).not.toMatch(/\)\[/);
   });
 });

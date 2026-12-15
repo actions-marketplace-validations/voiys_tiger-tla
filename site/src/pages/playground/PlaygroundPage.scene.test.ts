@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { Component } from "effect/ui";
+import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Combobox, ComboboxEvents, Tabs as KitTabs, TabsEvents } from "effect/ui/kit";
 import { Locator } from "effect/ui/testing";
@@ -42,12 +43,14 @@ type Scene = HtmlScene.Steps<typeof PlaygroundPageNoDeps>;
 
 /**
  * `init`: the page asks whether the checker is warm and starts loading it; a bare /playground also reads a
- * legacy `#` link. The checker comes in, and the mounts the first frame starts are acknowledged. With
+ * `#` link. The checker comes in, and the mounts the first frame starts are acknowledged. With
  * `editor: "ready"` the editor mount reports `ReadiedEditor`; otherwise it keeps loading.
  */
 const open = (route: AppRoute, editor: "loading" | "ready") =>
   Effect.gen(function* () {
-    const scene = yield* HtmlScene.make(PlaygroundPageNoDeps, { route });
+    const scene = yield* HtmlScene.make(PlaygroundPageNoDeps, { route, origin: "https://tiger-tla.test" });
+    // The page always asks for every example (it serves them as links); a test loads them when it needs them.
+    scene.keepPending("presets");
     scene.resolve(PeekChecker, Msg.PeekedChecker({ warm: false })).resolve(WatchChecker, Msg.LoadedChecker());
     if (route._tag === "Playground" && route.search.preset === undefined) scene.resolve(ReadLink, Msg.ReadLink({ link: { _tag: "None" } }));
     const files = (route._tag === "Playground" && route.search.preset === "lease" ? lease : oversell).buggy;
@@ -99,7 +102,7 @@ const check = (scene: Scene, summary: Summary) => {
     .expectExact(RunCheck)
     .resolve(RunCheck, Msg.CompletedCheck({ seq: 1, summary, figure: null }));
   // A trace draws its table in a scroll region, which tracks its overflow.
-  return summary.trace === null ? scene : scene.expectMount(byClass("pg-table-scroll"), TrackOverflow({ region: true }));
+  return summary.trace === null ? scene : scene.expectMount(byClass("pg-table-scroll"), TrackOverflow({ region: false }));
 };
 
 /**
@@ -503,6 +506,21 @@ describe("PlaygroundPage result", () => {
       }),
     ));
 
+  test("with focus in the trace table, Up, Down, Home and End step, and a click on a row goes to that step", () =>
+    run(
+      Effect.gen(function* () {
+        const scene = yield* open(BARE, "ready");
+        check(scene, violated("SomeOtherRule"));
+        settleAnnouncement(scene);
+        const table = HtmlLocator.role("region", { name: "Trace table" });
+        scene.keydown(table, "ArrowUp").expectExact(GoStep).resolve(GoStep, Component.noop);
+        scene.keydown(table, "Home").expectExact(GoStep).resolve(GoStep, Component.noop);
+        // Left and Right are left to scroll a wide table.
+        scene.keydown(table, "ArrowLeft").expectIgnored();
+        scene.click(Locator.attr("data-step", "1")).expectExact(GoStep).resolve(GoStep, Component.noop);
+      }),
+    ));
+
   test("the arrow keys and End on the stepper ask to move the trace", () =>
     run(
       Effect.gen(function* () {
@@ -684,7 +702,7 @@ describe("PlaygroundPage options", () => {
         const [issued] = scene.pending;
         expect(issued?.command.args).toMatchObject({ flags: { deadlock: true, symbolic: false, symmetry: true } });
         scene.resolve(RunCheck, Msg.CompletedCheck({ seq: 2, summary: violated("SomeOtherRule"), figure: null }));
-        scene.expectMount(byClass("pg-table-scroll"), TrackOverflow({ region: true }));
+        scene.expectMount(byClass("pg-table-scroll"), TrackOverflow({ region: false }));
         settleAnnouncement(scene);
         scene.expect(Locator.text(OPTIONS_STALE)).toBeAbsent().expect(byClass("pg-stale")).toBeAbsent();
       }),
@@ -801,6 +819,8 @@ describe("PlaygroundPage share", () => {
         expectNamedIdsExist(scene);
         scene.click(button(SHARE.copy)).expectExact(CopyShareLink).resolve(CopyShareLink, Msg.CopiedLink({ ok: false }));
         scene.expect(byClass("pg-share-status")).toHaveText(SHARE.created.failed);
+        // The clipboard said no: the link is focused and selected for the reader to copy.
+        scene.resolve(HtmlCommand.Focus, { found: true }).resolve(HtmlCommand.Select, { found: true });
         scene.click(button(SHARE.close)).expect(dialog).toBeAbsent();
       }),
     ));

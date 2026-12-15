@@ -17,6 +17,7 @@ import { Command, Query } from "effect/ui";
 
 import { WasmCheckResult } from "../../wasm/schema.ts";
 import { WasmClient } from "../../wasm/WasmClient.ts";
+import { checkerWords } from "../../wasm/words.ts";
 import { CheckArgs } from "./studio.ts";
 
 /** A checker result: the shared Schema, decoded by `WasmClient`. */
@@ -39,7 +40,15 @@ export class CheckSpec extends Query.Service<CheckSpec>()("learn/CheckSpec", {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const wasm = yield* WasmClient;
-      return (args: CheckArgs) => wasm.check({ ...args, graph: true }).pipe(Effect.mapError(failureOf));
+      return (args: CheckArgs) =>
+        wasm.check({ ...args, graph: true }).pipe(
+          Effect.mapError(failureOf),
+          // The reader gets plain words (src/wasm/words.ts); the checker's own message goes to the console.
+          Effect.tap((result) => {
+            const detail = checkerWords(result).detail;
+            return detail === undefined ? Effect.void : Effect.logWarning(`[tiger-tla learn] the checker said (${result.status}): ${detail}`);
+          }),
+        );
     }),
   );
 }

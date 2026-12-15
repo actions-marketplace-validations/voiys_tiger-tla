@@ -21,7 +21,6 @@ import { DOCS_CATALOG } from "../src/content/docs/index.ts";
 import { NO_SHARES_OR_PRESETS, renderAppHtml } from "../src/server/render.ts";
 import { LEARN_CHAPTERS } from "../src/pages/learn/chapters/index.ts";
 import { START_EXAMPLES } from "../src/pages/playground/examples.ts";
-import { INITIAL_SHARE_ELEMENT_ID } from "../src/data/ShareSource.ts";
 import { nameFromTitle } from "../src/pages/playground/model.ts";
 
 const BASE = process.env.V01_BASE_URL ?? "";
@@ -179,7 +178,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
         for (const block of ld) expect((block as Record<string, unknown>)["@context"]).toBe("https://schema.org");
         const fallback = rootFallback(html);
         expect(fallback).toMatch(/<main\b/);
-        // Every page has its heading (a page not ported yet shows the placeholder's).
+        // Every page has its heading.
         expect(/<main\b[\s\S]*?<h1\b[^>]*>[^<]+/.test(fallback)).toBe(true);
       });
     }
@@ -458,14 +457,13 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       expect(nameFromTitle(titleOf(html) ?? "", preset.id)).toBe(preset.name);
     });
 
-    test("a share embeds its stored record for the playground to read", async () => {
+    test("a share's stored record rides once, in the App's state, with no separate embedded script", async () => {
       const html = await (await get(new URL(share.url).pathname)).text();
-      // The playground reads the record the Worker embeds (src/pages/playground/source.ts readEmbeddedShare):
-      // same element id, and the JSON is the stored record exactly.
-      const embedded = new RegExp(`<script type="application/json" id="${INITIAL_SHARE_ELEMENT_ID}">([\\s\\S]*?)</script>`).exec(html)?.[1];
-      expect(embedded).toBeDefined();
-      const stored = (await (await get(`/api/share/${share.id}`)).json()) as unknown;
-      expect(JSON.parse(embedded ?? "") as unknown).toEqual(stored);
+      expect(html).not.toContain("tiger-initial-share");
+      const states = [...html.matchAll(/<script type="application\/json" id="app-state">([\s\S]*?)<\/script>/g)].map((match) => match[1] ?? "");
+      expect(states).toHaveLength(1);
+      const stored = (await (await get(`/api/share/${share.id}`)).json()) as { spec: string };
+      expect(JSON.stringify(JSON.parse(states[0] ?? "")).split(JSON.stringify(stored.spec)).length - 1).toBe(1);
     });
 
     test("the stylesheet the no-JS page links carries every page's layout CSS; none is requested later", async () => {
@@ -599,10 +597,10 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       expect(titleOf(html) ?? "").toContain("V-01 live share");
       expect(metaContent(html, "property", "og:title") ?? "").toContain("V-01 live share");
       expect(new URL(metaContent(html, "property", "og:image") ?? "").pathname).toBe(`/og/p/${share.id}.png`);
-      const initial = /<script type="application\/json" id="tiger-initial-share">([\s\S]*?)<\/script>/.exec(html)?.[1];
-      expect(initial).toBeDefined();
-      const parsed = JSON.parse(initial ?? "") as { spec: string; cfg: string };
-      expect({ spec: parsed.spec, cfg: parsed.cfg }).toEqual({ spec: VALID_SPEC, cfg: VALID_CFG });
+      expect(html).not.toContain("tiger-initial-share");
+      const state = JSON.stringify(JSON.parse(/<script type="application\/json" id="app-state">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? ""));
+      expect(state).toContain(JSON.stringify(VALID_SPEC));
+      expect(state).toContain(JSON.stringify(VALID_CFG));
     });
 
     test("V-11 size caps -> 413 PAYLOAD_TOO_LARGE", async () => {
@@ -646,12 +644,16 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       const opens = (html.match(/<script\b/gi) ?? []).length;
       const closes = (html.match(/<\/script>/gi) ?? []).length;
       expect(closes).toBe(opens);
-      const initial = /<script type="application\/json" id="tiger-initial-share">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
-      expect(initial).not.toMatch(/<\/script/i);
-      expect(initial).not.toContain("<!--");
-      const parsed = JSON.parse(initial) as { title: string; spec: string; cfg: string };
-      expect(parsed.title).toBe("<script>alert(1)</script>");
-      expect(parsed.spec).toContain("</script><img src=x onerror=alert(1)>");
+      // The record is in the page once, in the App's state, escaped; there is no separate embedded script.
+      expect(html).not.toContain("tiger-initial-share");
+      const states = [...html.matchAll(/<script type="application\/json" id="app-state">([\s\S]*?)<\/script>/g)].map((match) => match[1] ?? "");
+      expect(states).toHaveLength(1);
+      expect(states[0]).not.toMatch(/<\/script/i);
+      expect(states[0]).not.toContain("<!--");
+      expect(states[0]).not.toContain("<img");
+      const state = JSON.stringify(JSON.parse(states[0] ?? ""));
+      expect(state.split(JSON.stringify("<script>alert(1)</script>")).length - 1).toBe(1);
+      expect(state).toContain(JSON.stringify("</script><img src=x onerror=alert(1)>").slice(1, -1));
       expect(titleOf(html)).toContain("<script>alert(1)</script>");
       expect(/<title>[^<]*<\/title>/.test(html)).toBe(true);
     });

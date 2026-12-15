@@ -6,13 +6,13 @@
  *
  *   const { title, body } = homeMarkdown((href) => markdownUrlFor(origin, href));
  *
- * What a reader sees becomes Markdown; what only a script or a screen reader uses does not (tab rows,
- * copy buttons, prompts, line numbers, the bar table's hidden words). Each figure is its label, title,
- * full caption and every step: an agent cannot see a drawing, so the mirror keeps the card's whole
- * caption where the page shortens it. landing.test.ts holds the result byte-equal to the mirror the
- * tree-built page produced (fixtures/index.md, captured at c9c798e).
+ * What a reader sees becomes Markdown; controls do not (tab rows, copy buttons, prompts, line numbers).
+ * Each figure is its label, title, full caption and every step, and the bar chart is each checker with
+ * the words a screen reader gets for its bar: an agent cannot see a drawing. Links keep what makes them
+ * work: an example's `?preset=` and an anchor go to the HTML page. landing.test.ts holds the result
+ * byte-equal to fixtures/index.md (the mirror as reviewed after QA at fb4ffc1).
  */
-import { figureMarkdown } from "../../content/agent/treeMarkdown.ts";
+import { figureMarkdown } from "../../content/agent/figureMarkdown.ts";
 import { fmt } from "../../facts.ts";
 import { INSTALL_TABS, nextStepCommand, type Rich as DownloadsRich } from "../downloads/copy.ts";
 import { BENCH, BUGS, CLOSE, COMMANDS, FIG, HARDER, HERO, INSTALL, RUN_CELL, SEARCH_CELL, TLC, WRITE, type Rich } from "./copy.ts";
@@ -29,7 +29,21 @@ const fence = (code: string, lang: string): string => {
   return `${marks}${lang}\n${code.replace(/\n$/, "")}\n${marks}`;
 };
 
-const anchor = (link: MarkdownLink, href: string, label: string): string => `[${label}](${link(href)})`;
+/**
+ * Where a link points from the mirror. A plain page path goes to its `.md` twin (the caller's `link`). A
+ * path with a query (an example's `?preset=`) or a fragment (an anchor), and an in-page anchor, go to the
+ * HTML page: a Markdown file has no anchors, and a twin drops the query. The mirror's origin is the one
+ * the caller's `link` writes (`link("/")` is the home twin's absolute URL).
+ */
+const target = (link: MarkdownLink, href: string): string => {
+  if (/^[a-z]+:/i.test(href)) return href;
+  const origin = new URL(link("/")).origin;
+  if (href.startsWith("#")) return `${origin}/${href}`;
+  if (/[?#]/.test(href)) return `${origin}${href}`;
+  return link(href);
+};
+
+const anchor = (link: MarkdownLink, href: string, label: string): string => `[${label}](${target(link, href)})`;
 
 /** Rich text from either copy module (home's, or the install tabs' with a mono link label). */
 const rich = (link: MarkdownLink, parts: Rich | DownloadsRich): string =>
@@ -57,9 +71,9 @@ const excerpt = (source: string, ranges: ReadonlyArray<readonly [number, number]
 const points = (link: MarkdownLink, items: ReadonlyArray<{ readonly lead: string; readonly body: Rich | string }>): string =>
   items.map((item) => `- **${item.lead}** ${typeof item.body === "string" ? words(item.body) : rich(link, item.body)}`).join("\n");
 
-/** A row of buttons: links side by side (the page draws them as one row). */
+/** A row of buttons: one link per line (the page draws them side by side). */
 const buttons = (link: MarkdownLink, items: ReadonlyArray<{ readonly label: string; readonly href: string }>): string =>
-  items.map((item) => anchor(link, item.href, words(item.label))).join("");
+  items.map((item) => anchor(link, item.href, words(item.label))).join("\n");
 
 const table = (head: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<string>>): string =>
   [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((row) => `| ${row.join(" | ")} |`)].join("\n");
@@ -102,8 +116,8 @@ const bugs = (link: MarkdownLink): ReadonlyArray<string> => [
     `### ${card.title}`,
     card.body,
     `\`${card.rule}\` · \`${BUGS.stepsText(card)}\``,
-    // The dot between the two links is drawn, not read.
-    anchor(link, card.open, BUGS.open) + (card.more === undefined ? "" : rich(link, [card.more])),
+    // The page draws a dot between the two links; here each has its own line.
+    [rich(link, [{ link: card.open }]), ...(card.more === undefined ? [] : [rich(link, [card.more])])].join("\n"),
   ]),
 ];
 
@@ -126,12 +140,12 @@ const run = (link: MarkdownLink): ReadonlyArray<string> => [
   figureMarkdown("oracle", FIG.oracle),
 ];
 
-/** The bar table: names only; the bars and their hidden words are not text a reader sees. */
+/** The bar table: each checker with the words the page gives a screen reader for its bar (no number). */
 const bench = (link: MarkdownLink): ReadonlyArray<string> => [
   `## ${BENCH.h2}`,
   words(BENCH.text),
   buttons(link, [BENCH.arena, BENCH.how]),
-  table([BENCH.nameHeader, BENCH.valueHeader], BENCH.rows.map((row) => [row.name, ""])),
+  table([BENCH.nameHeader, BENCH.valueHeader], BENCH.rows.map((row) => [row.name, row.valueText])),
 ];
 
 const commands = (link: MarkdownLink): ReadonlyArray<string> => [

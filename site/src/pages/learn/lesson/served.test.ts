@@ -6,14 +6,13 @@
  *  - the start, and the worked example for readers without scripting, pinned to the real checker;
  *  - no dead controls: every lesson control needs scripts (an `ls-js` block) and is inert until the lesson runs;
  *  - one h2, the no-JS h3, ids unique, every reference resolves, the sizers hidden from assistive technology;
- *  - the markup is the golden page's (10e8972) lesson, apart from what the port changes by design.
+ *  - the markup is the golden lesson page's (test/golden/learn-02-nondeterminism.html).
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
 
-import { canonicalMarkup, goldenHtml, goldenSource, portedMarkup } from "../../../../test/support/golden.ts";
 import { SCRIPT } from "./ch02.ts";
 import { requestFor } from "./engine.ts";
 import { GEN_PATH, generate } from "./gen.ts";
@@ -158,26 +157,5 @@ describe("the served lesson", () => {
       expect(nodes.some((node) => node.ancestors.includes(sizer) && (node.attrs.id !== undefined || node.tag === "button" || node.tag === "input"))).toBe(false);
     }
     expect(nodes.filter((node) => node.attrs["aria-live"] !== undefined)).toHaveLength(1);
-  });
-});
-
-describe("the golden page (10e8972)", () => {
-  /** The lesson's `section.ls-root` in a page's markup. */
-  const lessonOf = (html: string): string => {
-    const start = html.search(/<section [^>]*class="ls-root"/);
-    if (start === -1) throw new Error("no section.ls-root");
-    return html.slice(start, html.indexOf("</section>", start) + "</section>".length);
-  };
-
-  // Once the golden is a snapshot of this app (source "app", after learn's parity report), test/pages.test.ts checks the served chapter.
-  test.skipIf(goldenSource("learn-02-nondeterminism") === "app")("the served lesson is the golden's, apart from two changes by design", () => {
-    const golden = portedMarkup(lessonOf(canonicalMarkup(goldenHtml("learn-02-nondeterminism"))));
-    const mine = portedMarkup(lessonOf(canonicalMarkup(served)))
-      // 1. The shared figure host (plate: false) in the box (golden.ts writes it as the `div.fig-host` it replaces): the Worker's
-      //    filler serves it posed at the start, where 10e8972 served an empty box.
-      .replace('<div class="ls-figure ls-js" data-ls="figure"><div class="fig-host"></div>', '<div class="ls-figure ls-js" data-ls="figure">')
-      // 2. Kit Button wraps a markup label (chevron, candidate) in span.ui-btn-label; lesson.css makes it box-less, so nothing moves.
-      .replace(/<span class="ui-btn-label">([\s\S]*?)<\/span><\/button>/g, "$1</button>");
-    expect(mine).toBe(golden);
   });
 });

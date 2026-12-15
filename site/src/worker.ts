@@ -16,6 +16,8 @@
  *   page routes (Accept prefers text/markdown)                  -> P-06 markdown + Vary
  *   page routes (HTML)          -> SPA shell from ASSETS + P-06 injectEdgeMeta
  *                                  (status from RouteMeta: real 404s, AR-READ-02)
+ *   a missing page: a Markdown 404 when Markdown was asked for (a `.md` path or Accept), an HTML 404 otherwise
+ *   a known docs slug under the wrong quadrant (/docs/guides/cli, with or without `.md`) -> 301 to its real path
  *   missing files (/x.js, /favicon.ico)                         -> text/plain 404
  *
  * Paths are canonicalised first: `/learn/` and `//learn` 301 to `/learn`.
@@ -26,6 +28,7 @@ import type { ExecutionContext } from "@cloudflare/workers-types";
 
 import {
   SITE_VERSION,
+  markdownPathFor,
   normalizeSitePath,
   parseMarkdownPath,
   parseSitePath,
@@ -34,6 +37,8 @@ import {
   type WorkerEnv,
 } from "./contracts.ts";
 import { SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./content/agent/index.ts";
+import { loadPresetCatalog } from "./content/agent/presets.ts";
+import { DOCS_CATALOG } from "./content/docs/index.ts";
 import { FACTS } from "./facts.ts";
 import { CONTENT_SIGNAL, buildAgentLinkHeader, estimateMarkdownTokens, handleMarkdownRoute, wantsMarkdown } from "./server/markdown.ts";
 import { handleOgRequest } from "./server/og.ts";
@@ -160,15 +165,31 @@ const fetchShellHtml = async (edge: EdgeContext): Promise<string> => {
   return response.text();
 };
 
-const renderHtmlRoute = async (edge: EdgeContext, route: SiteRoute): Promise<Response> => {
+/**
+ * The 301 target for a known docs slug under the wrong quadrant (`/docs/guides/cli` -> `/docs/reference/cli`),
+ * keeping a `.md` suffix; null for a real article, an unknown slug or any other route. Slugs are unique across quadrants.
+ */
+const relocatedDocPath = (path: string): string | null => {
+  const suffix = path.endsWith(".md") ? ".md" : "";
+  const route = parseSitePath(suffix === "" ? path : path.slice(0, -suffix.length));
+  if (route._tag !== "DocsArticle") return null;
+  if (DOCS_CATALOG.some((doc) => doc.quadrant === route.quadrant && doc.slug === route.slug)) return null;
+  const home = DOCS_CATALOG.find((doc) => doc.slug === route.slug);
+  return home === undefined ? null : `${home.path}${suffix}`;
+};
+
+/** `markdownAsked`: the request wants Markdown, so a missing page answers a Markdown 404 instead of the HTML one. */
+const renderHtmlRoute = async (edge: EdgeContext, route: SiteRoute, markdownAsked: boolean): Promise<Response> => {
   const [shellHtml, meta] = await Promise.all([fetchShellHtml(edge), resolveRouteMeta(edge, route)]);
+  if (meta.status === 404 && markdownAsked) return withVaryAccept(await handleMarkdownRoute(edge, route));
   return textResponse(injectEdgeMeta(shellHtml, meta, edge.origin), "text/html; charset=utf-8", {
     status: meta.status,
     headers: {
       "cache-control": meta.status === 404 ? "no-store" : "public, max-age=0, must-revalidate",
       "referrer-policy": "strict-origin-when-cross-origin",
       "content-signal": CONTENT_SIGNAL,
-      link: buildAgentLinkHeader(edge.origin, meta.markdownAlternatePath),
+      // A page's `.md` mirror (a 404 has none).
+      link: buildAgentLinkHeader(edge.origin, meta.status === 200 ? (markdownPathFor(route) ?? undefined) : undefined),
       // The page is rendered in the reader's chosen theme (its cookie, src/data/ChosenTheme.ts).
       vary: "Accept, Cookie",
     },
@@ -226,7 +247,7 @@ const dispatch = async (edge: EdgeContext): Promise<Response> => {
         },
       });
     case "/llms-full.txt":
-      return textResponse(buildLlmsFullTxt(edge.origin), "text/plain; charset=utf-8", {
+      return textResponse(buildLlmsFullTxt(edge.origin, await loadPresetCatalog(edge.env, request.url)), "text/plain; charset=utf-8", {
         headers: {
           ...AGENT_CACHE,
           "content-signal": CONTENT_SIGNAL,
@@ -236,8 +257,13 @@ const dispatch = async (edge: EdgeContext): Promise<Response> => {
     case "/robots.txt":
       return textResponse(renderRobotsTxt(edge.origin), "text/plain; charset=utf-8", { headers: SEO_CACHE });
     case "/sitemap.xml":
-      return textResponse(renderSitemapXml(edge.origin), "application/xml; charset=utf-8", { headers: SEO_CACHE });
+      return textResponse(renderSitemapXml(edge.origin, (await loadPresetCatalog(edge.env, edge.request.url)).presets.map((preset) => preset.id)), "application/xml; charset=utf-8", {
+        headers: SEO_CACHE,
+      });
   }
+
+  const relocated = relocatedDocPath(path);
+  if (relocated !== null) return redirect(301, `${relocated}${url.search}`);
 
   if (path.endsWith(".md")) {
     // Explicit Markdown mirrors; unknown ones get handleMarkdownRoute's Markdown 404.
@@ -254,8 +280,10 @@ const dispatch = async (edge: EdgeContext): Promise<Response> => {
   }
 
   const route = parseSitePath(path, url.search);
-  if (isNegotiable(route) && wantsMarkdown(request)) return withVaryAccept(await handleMarkdownRoute(edge, route));
-  return renderHtmlRoute(edge, route);
+  const markdownAsked = wantsMarkdown(request);
+  // A route without a mirror (`/nope`) answers a Markdown 404; a shared playground, only when it is missing.
+  if (markdownAsked && (isNegotiable(route) || route._tag === "NotFound")) return withVaryAccept(await handleMarkdownRoute(edge, route));
+  return renderHtmlRoute(edge, route, markdownAsked);
 };
 
 const internalError = (request: Request): Response => {
@@ -280,8 +308,13 @@ export default {
       response = internalError(request);
     }
     if (request.method.toUpperCase() === "HEAD") {
-      void response.body?.cancel();
-      return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers });
+      // No body, and the length a GET would send (a runtime may otherwise answer `content-length: 0`).
+      const headers = new Headers(response.headers);
+      if (response.body !== null) {
+        const length = (await response.arrayBuffer()).byteLength;
+        if (!headers.has("content-length")) headers.set("content-length", String(length));
+      }
+      return new Response(null, { status: response.status, statusText: response.statusText, headers });
     }
     return response;
   },

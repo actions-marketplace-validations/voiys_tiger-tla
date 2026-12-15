@@ -105,7 +105,7 @@ The Arena also generates modules, checks each with TLC and with the other checke
 
 ${CLAIMS.arenaConformance}
 
-That is ${fmt.arenaAgreement()} agreement. A crash here means TLC reported an error in the module and ttla stopped without a verdict. The Arena has judged ${A.conformance.disputesAgainstTtla} of the disagreements against ttla and none in its favour. All ${A.conformance.unresolvedDisputes} are open.
+That is ${fmt.arenaAgreement()} agreement. A crash here means TLC reported an error in the module and ttla stopped without a verdict. The Arena has judged ${A.conformance.disputesAgainstTtla} of the disagreements against ttla and none in its favor. All ${A.conformance.unresolvedDisputes} are open.
 
 These counts describe ttla ${A.measuredVersion}, revision \`${A.measuredRevision}\`. The Arena has not measured ${fmt.version()} yet. When it reruns, this page changes with it.
 
@@ -281,7 +281,7 @@ ${table(
   ["left", "right", "right", "right"],
 )}
 
-The notes recorded with each run attribute the largest factors to four changes: symmetry canonicalisation, memoised recursive operators, streaming subset filters, and pruning of initial states in the liveness tableau. The smallest factors are on models where the plain search loop already dominated. Peak memory fell from 1,194.7 MB to 227.1 MB over the same period. [How ttla is built, and why](/docs/explanation/architecture#how-states-are-stored) describes the state representation behind that.
+The notes recorded with each run attribute the largest factors to four changes: symmetry canonicalization, memoized recursive operators, streaming subset filters, and pruning of initial states in the liveness tableau. The smallest factors are on models where the plain search loop already dominated. Peak memory fell from 1,194.7 MB to 227.1 MB over the same period. [How ttla is built, and why](/docs/explanation/architecture#how-states-are-stored) describes the state representation behind that.
 
 The totals did not fall in every run. Between two consecutive recorded runs the suite total rose from 4,420 ms to 5,352 ms. A reference checker timed in the same session rose too, from 10.9 s to 12.3 s. That pattern points at a slower VM, not at the code.
 

@@ -1,5 +1,5 @@
 /**
- * The `tiger-figure` filler (MIGRATION.md section 5), for the Worker's host registry (src/server/hosts.ts):
+ * The `tiger-figure` filler, for the Worker's host registry (src/server/hosts.ts):
  * the host's attributes in, its first frame out, pure. It imports static.ts (every ready drawing), so it is
  * the Worker's alone: browser code never imports this module (attach.ts writes the same frame from frame.ts).
  *

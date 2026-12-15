@@ -75,6 +75,17 @@
 /* Too narrow for a label and a row of buttons: the kit's tabs choose the actor, and its buttons
    share one row under them (a single set of steps keeps its label above its row). */
 @container (max-width: 559px) {
+  /* The lead row never leaves one button alone on a line: the solid step across the row, then Check
+     and Reset in one row under it (Check takes the room its label needs, Reset its own width). */
+  .toy-lead { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; }
+  .toy-lead > .toy-primary { grid-column: 1 / -1; display: grid; }
+  .toy-lead .toy-btn { width: 100%; justify-content: center; }
+  /* An actor's steps and the steps of no actor, in an even grid: three to a row when there are three,
+     else two (chapter 7's four are two by two); an odd count past three gives its first step the row. */
+  .toy-actor > .toy-buttons, .toy-more:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+  .toy-actor > .toy-buttons:has(> .toy-btn:nth-child(3):last-child), .toy-more:has(> .toy-btn:nth-child(3):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .toy-actor > .toy-buttons > .toy-btn, .toy-more > .toy-btn { width: 100%; justify-content: center; white-space: normal; }
+  .toy-actor > .toy-buttons > .toy-btn:first-child:nth-last-child(odd):not(:nth-last-child(3)), .toy-more > .toy-btn:first-child:nth-last-child(odd):not(:nth-last-child(3)) { grid-column: 1 / -1; }
   .toy-actor { grid-template-columns: minmax(0, 1fr); }
   .toy-actors:not([data-count="1"]) > .toy-actor-tabs { display: flex; }
   .toy-actors:not([data-count="1"]) > .toy-actor > .toy-actor-name { display: none; }

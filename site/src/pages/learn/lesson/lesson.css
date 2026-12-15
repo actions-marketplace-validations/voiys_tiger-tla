@@ -98,6 +98,13 @@
 .ls-values-cell { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; padding-left: var(--s2); }
 .ls-values-cell > .ls-values { grid-area: 1 / 1; margin: 0; min-width: 0; }
 .ls-values-size { visibility: hidden; }
+/* One value never breaks inside itself, and its dot travels with it (view.ts valuesOf). */
+.ls-value-item { white-space: nowrap; }
+/* Phones: the values take the full width under the step buttons, so they read as one line, not a column. */
+@media (max-width: 639px) {
+  .ls-steps { grid-template-columns: 44px max-content 44px minmax(0, 1fr); row-gap: var(--s1); }
+  .ls-values-cell { grid-column: 1 / -1; padding-left: 0; }
+}
 
 /* The spec lines: the kit's code frame, a tighter block padding, the blank inline on its line. */
 .ls-code { min-height: 0; padding-block: var(--s1); }
@@ -126,6 +133,14 @@
   .ls-panel[data-detail] .ls-figure { display: none; }
   .ls-panel[data-detail] .ls-body { padding-bottom: calc((100% + 2 * var(--inset)) * 2 / 3 + var(--s2)); }
   .ls-root[data-picking] .ls-figure { display: none; }
+}
+/* A phone: the drawing's box is a little shorter (16:9; the drawing scales to fit, the whole machine in frame), so
+   the button stays on the first screen under the chapter's header. The message fold takes that box's height. */
+@media (max-width: 639px) {
+  .ls-root { padding-top: var(--s1); }
+  .ls-steps { row-gap: 0; }
+  .ls-figure { aspect-ratio: 16 / 9; }
+  .ls-panel[data-detail] .ls-body { padding-bottom: calc((100% + 2 * var(--inset)) * 9 / 16 + var(--s2)); }
 }
 @media (max-width: 1023px) and (max-height: 799px) {
   .ls-figure { aspect-ratio: auto; height: 168px; }

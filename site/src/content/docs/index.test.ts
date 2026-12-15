@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { DocQuadrant } from "../../contracts.ts";
 import { CLI_FLAGS, DOCS_CATALOG, DOC_QUADRANTS, EXIT_CODES, findDoc } from "./index.ts";
 import { headingId } from "./support.ts";
+import { fmt } from "../../facts.ts";
 
 const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const mainZig = readFileSync(join(REPO, "src", "main.zig"), "utf8");
@@ -186,6 +187,15 @@ describe("DOCS_CATALOG", () => {
     }
   });
 
+  // Bun writes a template's non-ASCII as `\uXXXX` in its raw text too; `md` reads raw, so "×" once printed as `×`.
+  test("a non-ASCII character in an article prints as itself, not as an escape", () => {
+    for (const doc of DOCS_CATALOG) {
+      expect({ path: doc.path, escapes: doc.markdown.match(/\\u(?:\{[0-9A-Fa-f]+\}|[0-9A-Fa-f]{4})/g) ?? [] }).toEqual({ path: doc.path, escapes: [] });
+      expect({ path: doc.path, entities: withoutFences(doc.markdown).match(/&(?:[a-z]+|#[0-9]+|#x[0-9a-f]+);/gi) ?? [] }).toEqual({ path: doc.path, entities: [] });
+    }
+    expect(findDoc("explanation", "por-and-symbolic")?.markdown).toContain("all 4 × 4 × 4 = 64 combinations");
+  });
+
   test("internal links and relatedPaths resolve", () => {
     const docPaths = new Set<string>(DOCS_CATALOG.map((doc) => doc.path));
     const resolves = (path: string): boolean =>
@@ -275,6 +285,55 @@ describe("ground truth", () => {
       const code = source.replace(/md`[\s\S]*?`\s*,?\n/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
       expect({ file, clean: !/\b(document|window|navigator|localStorage|HTMLElement|customElements)\b\s*[.[(]/.test(code) }).toEqual({ file, clean: true });
       expect({ file, clean: !/import\s+[^;]*\.css["']/.test(source) }).toEqual({ file, clean: true });
+    }
+  });
+});
+
+describe("QA, 2026-12-15", () => {
+  /** Prose only: fenced code and code spans are TLA+, tool output and identifiers, which keep their own spelling. */
+  const prose = (markdown: string): string => withoutFences(markdown).replace(/`[^`\n]*`/g, " ");
+
+  test("every table header cell says what its column holds (axe: empty-table-header)", () => {
+    for (const doc of DOCS_CATALOG) {
+      const lines = doc.markdown.split("\n");
+      lines.forEach((line, index) => {
+        if (!/^\|?\s*:?-{3,}/.test(lines[index + 1] ?? "") || !line.includes("|")) return;
+        const cells = line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+        expect({ path: doc.path, header: line, empty: cells.some((cell) => cell === "") }).toEqual({ path: doc.path, header: line, empty: false });
+      });
+    }
+  });
+
+  test("limits leaves the speed figures and their caveats to the benchmarks page: one sentence and the link", () => {
+    const section = findDoc("explanation", "limits")?.sections.find((entry) => entry.heading === "Speed and agreement with TLC");
+    if (section === undefined) throw new Error("limits has no speed section");
+    const body = section.bodyMarkdown.trim();
+    expect(body.split("\n").filter((line) => line.trim() !== "")).toHaveLength(1);
+    expect(body).toContain("](/docs/explanation/benchmarks#");
+    expect(findDoc("explanation", "limits")?.markdown).not.toContain("Arena");
+  });
+
+  test("por-and-symbolic's description is true of all four modes", () => {
+    const description = findDoc("explanation", "por-and-symbolic")?.description ?? "";
+    for (const flag of ["--por", "--auto-symmetry", "--symbolic", "--prove"]) expect(description).toContain(`\`${flag}\``);
+    // --symbolic can end "bounded-safe up to k" and --prove can answer unknown: not every mode keeps every bug.
+    expect(description).not.toContain("without missing a bug");
+  });
+
+  test("embed-sdk names the archives that hold libtiger_tla as src/facts.ts does", () => {
+    const note = fmt.channel("native-sdk").note;
+    if (note === undefined) throw new Error("the native-sdk channel has no note");
+    expect(note).toContain("Windows");
+    const markdown = findDoc("guides", "embed-sdk")?.markdown ?? "";
+    expect(markdown).toContain(note);
+    expect(markdown).not.toContain("The macOS and Linux release archives");
+  });
+
+  test("docs prose spells US English (code, TLA+ and tool output keep theirs)", () => {
+    const uk = /\b(colour|behaviour|honour|favour|neighbour|recognis|organis|normalis|canonicalis|memois|serialis|initialis|summaris|analys(?:e|ed|es|ing)\b|centre|licence|modell|labell|catalogue|whilst|amongst|artefact)\w*/gi;
+    for (const doc of DOCS_CATALOG) {
+      const text = [doc.title, doc.description, doc.directAnswer, prose(doc.markdown)].join("\n");
+      expect({ path: doc.path, uk: text.match(uk) ?? [] }).toEqual({ path: doc.path, uk: [] });
     }
   });
 });

@@ -8,7 +8,7 @@
  * sentence, the three options with their hints, each file's name and its text as inline code (runs of
  * spaces and tabs read as one, as the page's text does), the editor's hint, then the panes. The example
  * button, tabs, line numbers and empty hosts are not words. playground.test.ts holds the whole mirror
- * byte-equal to what the tree-built page produced (playground.golden.md).
+ * byte-equal to the mirror as captured in playground.golden.md.
  */
 import { EDITOR_HINT, FLAG_NAMES, GRAPH_BEFORE, NO_SCRIPT_LINE, OPTION_TEXT } from "./copy.ts";
 import { START_EXAMPLES, fileNames, staticExampleOf } from "./examples.ts";

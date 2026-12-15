@@ -147,7 +147,7 @@ ${table(
     ["Functions of at most 70 lines, lines of at most 100 columns", "A function that fits on a screen can be checked by reading it."],
     ["No memory leaks", "Tests run under a leak-detecting allocator. A check can run for hours."],
     ["No third-party build dependencies", "The build needs the Zig compiler and nothing else. The source also compiles to a freestanding target."],
-    ["No special cases keyed on spec names", "Behaviour must follow from TLC's semantics. A fast path that recognised a benchmark spec would make the benchmark meaningless."],
+    ["No special cases keyed on spec names", "Behavior must follow from TLC's semantics. A fast path that recognized a benchmark spec would make the benchmark meaningless."],
   ],
 )}
 

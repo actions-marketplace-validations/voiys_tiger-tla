@@ -38,8 +38,7 @@
 import type { Html } from "effect/ui/html";
 import { Tabs as KitTabs } from "effect/ui/kit";
 
-import type { Kid } from "../../ui/kit.ts";
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import { childrenOf, kitFor, type Child } from "./kit.ts";
 import { TrackOverflow } from "./TrackOverflow.ts";
 
@@ -47,7 +46,7 @@ export interface TabsItem<V extends string, M = any> {
   readonly value: V;
   readonly label: string;
   /** The panel's content (the kit's nodes). Required unless the tab set has one shared `panel`. */
-  readonly panel?: ReadonlyArray<Kid<Child<M>>>;
+  readonly panel?: ReadonlyArray<Child<M>>;
   /** This tab's label in mono (a command or file name). */
   readonly mono?: boolean;
   /** More classes on this tab. */

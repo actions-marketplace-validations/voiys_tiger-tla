@@ -14,7 +14,7 @@ src/figures/
   registry.ts          one line per figure (every folder with a build.ts): id -> lazy art + module
   parts.ts             FIGURE_IDS, isFigureReady, provideFigure, the lazy loaders · hostArgs.ts the host's args
   frame.ts fill.ts     the host's first frame (fill.ts: the Worker's filler) · attach.ts what the mount runs
-  steps.ts             FigureSteps (the step list view) · host.ts: DEAD (playground/tree.ts, docs/tree.ts read it)
+  steps.ts             FigureSteps (the step list view)
   manifest.gen.ts      GENERATED: viewBox and every word (card + steps), default terms + MANIFEST_IN_TERMS; no art
   static.ts            the Worker's and previews' entry: provides every ready drawing (static.gen.ts, GENERATED)
   specs.gen.ts         GENERATED: every spec file's text, for pages and the playground
@@ -34,7 +34,7 @@ A folder with only `spec/` (retry, cache, crash) is traced and checked but needs
 - `StepInfo` = `readout` (corner label: short, true, NO step counter), `spoken` (ONE plain sentence, no
   prefix), `violated`, and `position`: the plate's ONE counter in COPY's words ("Start", "Step 3 of 7",
   "After 2 steps", "Line 5 of 7", "Shortest way found"). The card shows it and speaks
-  `position + ": " + spoken`. Give every step a position or none (none: legacy "Step n of N" from 1).
+  `position + ": " + spoken`. Give every step a position or none (none: the card counts "Step n of N" from 1).
 - `CardMeta` = `title`, `hint` (keyboard), `hintTouch` (`(pointer: coarse)`), `label` (the drawing's aria-label,
   as on the art's `<svg>`), `stageLabel`, `variants: { default: { label, caption, keys }, fixed?: {…} }`
   (switch label, caption, legend per variant), `caption`/`keys` (fallback without `variants`), `stepUnit?`.
@@ -94,7 +94,7 @@ registry line and the id to `FIGURE_IDS` (parts.ts), then `bun run traces && bun
   the dark block is mirrored for `:root:not([data-theme])`). Red fills are `--signal-fill` with the ink
   outline kept, red digits `--signal`, green `--pass`. Contrast of every plate text is tested in both themes.
 
-## Putting a figure on a page (src/components/ui/FigureHost.ts; MIGRATION.md section 5)
+## Putting a figure on a page (src/components/ui/FigureHost.ts)
 ```ts
 FigureHost(h, { id: "oversell", fig: "Fig 1", load: "eager" })                    // home Fig 1 (provideFigure in the chunk)
 FigureHost(h, { id: "lease", fig: "Fig 2", load: "near", caption: HOME.leaseCaption }) // home Figs 2-4

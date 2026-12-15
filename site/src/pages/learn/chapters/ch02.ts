@@ -75,6 +75,7 @@ export const CHAPTER_02: LearnChapterDef = {
   slug: "02-nondeterminism",
   title: "Trying every order",
   subtitle: "When two people can act, the checker tries every order they can act in.",
+  description: "Two buyers and one last ticket: the checker tries every order of their steps and finds the one in which both of them get it.",
   estimatedMinutes: 16,
   toyName: "Two buyers, one last ticket",
   prerequisites: ["01-states"],
@@ -159,7 +160,7 @@ export const CHAPTER_02: LearnChapterDef = {
           !cfgChecksInvariant(cfg, "NeverOversold") && "The config file has to keep the line INVARIANT NeverOversold. Without it the checker is not testing the rule.",
           res.status === "invariant" &&
             `${res.violated_name ?? "A rule"} still breaks. Read the trace: a Buy step goes ahead when no ticket is left.`,
-          !hasCompleteGraph(res) && `${checkerSummary(res)} Fix that, then press Check again.`,
+          !hasCompleteGraph(res) && checkerSummary(res),
           (init.length !== 1 || tickets(start) !== 1 || who(start, "alice") !== "browsing" || who(start, "bob") !== "browsing") &&
             "Keep the start as it was: 1 ticket and both buyers browsing.",
           oversold !== -1 && `State ${oversold + 1} has tickets = ${states[oversold]?.tickets ?? "?"}. The count must never go below 0.`,

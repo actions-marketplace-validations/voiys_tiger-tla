@@ -59,7 +59,7 @@ export const RUNS: { readonly diverging: CheckedRun; readonly conforming: Checke
         "fields": {
           "client": "paid",
           "attempts": 2,
-          "charges": 1
+          "charges": 2
         }
       }
     ],

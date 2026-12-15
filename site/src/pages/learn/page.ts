@@ -1,5 +1,5 @@
 /**
- * /learn and /learn/:slug on Effect UI (MIGRATION.md section 3): one instance for both routes (the App
+ * /learn and /learn/:slug on Effect UI: one instance for both routes (the App
  * keys the page by `pageOf`), following the route through its props.
  *
  * - The page owns what outlives a chapter: the reader's progress (three levels, localStorage, read once
@@ -9,37 +9,28 @@
  * - A lesson chapter is the frame (content.ts) around the lesson engineer's `Lesson` component; its
  *   Viewed and Solved mark progress, its Next goes to the next chapter.
  */
-import { Layer, Option, Schema } from "effect";
-import { Command, Component, Head, Router, UiSchema } from "effect/ui";
+import { Effect, Layer, Option, Schema, Stream } from "effect";
+import { Command, Component, Router, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { kitFor } from "../../components/ui/kit.ts";
-import { SITE_TITLES } from "../../contracts.ts";
-import { AppRoute } from "../../routes.ts";
+import { pageHead } from "../../head/pageHead.ts";
+import { AppRoute, PageProps, toSiteRoute } from "../../routes.ts";
 import { ExerciseChapter, chapterOf } from "./chapter.ts";
 import { LEARN_CHAPTERS } from "./chapters/index.ts";
+import { learnHead } from "./head.ts";
 import { CheckLayer } from "./check.ts";
 import { learnIndexContent, learnLessonChapterContent } from "./content.ts";
 import { Lesson, hasLesson } from "./lesson/Lesson.ts";
-import { MarkProgress, NO_PROGRESS, ProgressLayer, ProgressSnapshot, ReadProgress, progressIn, type ProgressLevel } from "./progress.ts";
-
-/** The page's title, as the Worker's head says it (seo.ts): pages.test.ts holds them equal. */
-const titleOf = (route: AppRoute): string => {
-  switch (route._tag) {
-    case "LearnIndex":
-      return SITE_TITLES.learnIndex;
-    case "LearnChapter":
-      return SITE_TITLES.chapter(chapterOf(route.params.slug).title);
-    default:
-      throw new Error(`[learn] the learn page got the route ${route._tag}`);
-  }
-};
+import { MarkProgress, NO_PROGRESS, ProgressChanges, ProgressLayer, ProgressSnapshot, ReadProgress, progressIn, type ProgressLevel } from "./progress.ts";
 
 const Pick = Schema.Struct({ slug: Schema.String, id: Schema.String });
 
 export const LearnPageMessage = UiSchema.TaggedEnum({
   CompletedReadProgress: { snapshot: ProgressSnapshot },
   CompletedMarkProgress: { snapshot: ProgressSnapshot },
+  /** Another tab wrote progress (the `storage` event). */
+  ChangedProgressElsewhere: { snapshot: ProgressSnapshot },
   SolvedChapter: { slug: Schema.String },
   ViewedLesson: { slug: Schema.String },
   SolvedLesson: { slug: Schema.String },
@@ -50,11 +41,22 @@ export const LearnPageMessage = UiSchema.TaggedEnum({
 });
 const M = LearnPageMessage;
 
+/** Progress written in another tab reaches this one without a reload. */
+const otherTabs = Subscription.make(
+  "learn-progress-elsewhere",
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const progress = yield* ProgressChanges;
+      return progress.changes;
+    }),
+  ).pipe(Stream.map((snapshot) => M.ChangedProgressElsewhere({ snapshot }))),
+);
+
 const mark = (slug: string, level: ProgressLevel) => MarkProgress.make({ slug, level }).pipe(Command.map((snapshot) => M.CompletedMarkProgress({ snapshot })));
 
 export const LearnPage = Html.component({
   name: "LearnPage",
-  props: Schema.Struct({ route: AppRoute }),
+  props: PageProps,
   model: Schema.Struct({ progress: ProgressSnapshot, picks: Schema.Array(Pick) }),
   message: LearnPageMessage,
 }).make({
@@ -62,6 +64,7 @@ export const LearnPage = Html.component({
   update: {
     CompletedReadProgress: ($, { snapshot }) => $.evolve({ progress: snapshot }),
     CompletedMarkProgress: ($, { snapshot }) => $.evolve({ progress: snapshot }),
+    ChangedProgressElsewhere: ($, { snapshot }) => $.evolve({ progress: snapshot }),
     SolvedChapter: ($, { slug }) => $.run(mark(slug, "solved")),
     ViewedLesson: ($, { slug }) => $.run(mark(slug, "viewed")),
     SolvedLesson: ($, { slug }) => $.run(mark(slug, "solved")),
@@ -75,7 +78,12 @@ export const LearnPage = Html.component({
       return $.run(Router.push(AppRoute, route.value).pipe(Command.asNoop));
     },
   },
-  head: ($) => [Head.title(titleOf($.props.route))],
+  head: ($) => {
+    const route = toSiteRoute($.props.route);
+    if (route._tag !== "LearnIndex" && route._tag !== "LearnChapter") throw new Error(`[learn] the learn page got the route ${route._tag}`);
+    return pageHead(learnHead(route, $.props.origin));
+  },
+  subscriptions: () => [otherTabs],
   view: (h, model) => {
     const route = h.props.route;
     const k = kitFor(h);

@@ -50,7 +50,7 @@ export interface ResultInput {
   /** The editor, graph and preset assets. */
   readonly assets: "loading" | "ready" | "failed";
   readonly assetsError: string;
-  readonly checkPhase: "idle" | "checking" | "done" | "failed";
+  readonly checkPhase: "idle" | "checking" | "done" | "failed" | "stopped" | "empty";
   readonly checkFailure: string;
   /** The MODULE name of the spec being checked. */
   readonly checkModule: string;
@@ -67,6 +67,8 @@ export type ResultState =
   | { readonly kind: "failedLoad"; readonly error: string }
   | { readonly kind: "failedEditor"; readonly error: string }
   | { readonly kind: "checking"; readonly module: string }
+  | { readonly kind: "stopped"; readonly module: string }
+  | { readonly kind: "emptySpec" }
   | { readonly kind: "parseError"; readonly line: number | null; readonly column: number | null; readonly message: string }
   | { readonly kind: "configError"; readonly message: string }
   | { readonly kind: "passed"; readonly distinct: number; readonly generated: number; readonly depth: number }
@@ -132,6 +134,8 @@ export const resultStateOf = (input: ResultInput): ResultState => {
   if (input.wasm === "failed") return { kind: "failedLoad", error: input.wasmError };
   if (input.checkPhase === "checking") return input.wasm === "ready" ? { kind: "checking", module: input.checkModule } : { kind: "loading" };
   if (input.checkPhase === "failed") return { kind: "checkFailed", message: input.checkFailure };
+  if (input.checkPhase === "stopped") return { kind: "stopped", module: input.checkModule };
+  if (input.checkPhase === "empty") return { kind: "emptySpec" };
   const result = input.result;
   if (input.checkPhase === "done" && result !== null) return fromSummary(result);
   return input.wasm === "ready" && input.assets === "ready" ? { kind: "notChecked" } : { kind: "loading" };
@@ -185,13 +189,15 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: null,
       };
     case "loading":
-      return { tag: "LOADING", tone: "default", text: ["The checker is loading. It is downloaded once."], announce: null };
+      // One state with Check enabled: pressing it now waits for the checker (planCheck's pendingCheck).
+      return { tag: "LOADING", tone: "default", text: ["The checker is loading (it is downloaded once). Press Check now and it runs as soon as the checker is in."], announce: null };
     case "failedLoad":
       return {
         tag: "NOT LOADED",
         tone: "default",
-        text: [`The checker did not load: ${clause(state.error)}. Your spec is still in the editor. Reload the page to try again.`],
-        announce: `The checker did not load: ${clause(state.error)}.`,
+        // Plain words; the browser's own message goes to the console (studioService.ts WatchChecker). "Try again" starts a fresh worker.
+        text: ["The checker could not start in this tab. Your spec is still in the editor. Try again, or reload the page."],
+        announce: "The checker could not start.",
       };
     case "failedEditor":
       // (not in COPY.md) The editor bundle, graph or examples failed: the spec is not in an editor.
@@ -203,6 +209,12 @@ export const resultCopy = (state: ResultState): ResultCopy => {
       };
     case "checking":
       return { tag: "CHECKING", tone: "default", text: ["Checking ", code(state.module), "."], announce: null };
+    // (not in COPY.md) Nothing was sent: there is nothing to check.
+    case "emptySpec":
+      return { tag: "NOT CHECKED", tone: "default", text: ["The spec is empty. Write or paste a TLA+ spec, then press Check."], announce: "The spec is empty." };
+    // (not in COPY.md)
+    case "stopped":
+      return { tag: "STOPPED", tone: "default", text: ["You stopped the check of ", code(state.module), ". Press Check to run it again."], announce: "Check stopped." };
     case "parseError": {
       const where = state.line === null ? "" : state.column === null ? `Line ${state.line}: ` : `Line ${state.line}, column ${state.column}: `;
       return {
@@ -330,6 +342,8 @@ export const SAMPLE_STATES: ReadonlyArray<ResultState> = [
   { kind: "failedLoad", error: "tiger-tla worker error: failed to load /worker.js" },
   { kind: "failedEditor", error: "/editor.bundle.js: could not be downloaded" },
   { kind: "checking", module: "Oversell" },
+  { kind: "stopped", module: "Oversell" },
+  { kind: "emptySpec" },
   { kind: "parseError", line: 4, column: 6, message: "expected definition" },
   { kind: "configError", message: "The constant parameter Buyers is not assigned a value by the configuration file." },
   { kind: "passed", distinct: 14, generated: 15, depth: 5 },

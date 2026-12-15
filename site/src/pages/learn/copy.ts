@@ -24,19 +24,21 @@ export const LEARN_CHAPTER_COPY = {
   crumbChapter: (index: number): string => `Chapter ${index}`,
   /** NEW */
   specHeading: "The spec",
+  /** The spec panel's two tabs (BilingualSpec.ts). */
+  specModes: { en: "Plain English", tla: "TLA+" },
   /** NEW. "State", the word chapter 1 teaches ("A snapshot of every value at one moment is called a state"). */
   graphHeading: "Every state the checker found",
   /** NEW: the graph cell without JavaScript. */
   graphStatic: "With JavaScript on, the checker runs in this page, draws every state this spec allows and marks the one that breaks the rule.",
   /** NEW: the example cell without JavaScript. */
   exampleStatic: "This example runs in your browser with JavaScript on.",
-  /** Old site string, kept. */
+  /** Kept from the previous copy. */
   predictHeading: "Predict first",
   /** NEW */
   predictRight: "Right.",
   /** NEW */
   predictWrong: "Not this one.",
-  /** Old site string, kept. */
+  /** Kept from the previous copy. */
   predictRetry: "Try again",
   /** NEW: the no-JS version of the checkpoint. */
   predictShow: "Show the answer",
@@ -46,6 +48,9 @@ export const LEARN_CHAPTER_COPY = {
   readThrough: "Read it through",
   /** Old Worker string, kept. */
   hint: "Hint",
+  /** The challenge's two text buttons. */
+  applyFix: "Apply fix",
+  backToStart: "Back to the starting spec",
   /** NEW */
   runLocally: "Run it on your machine",
   /** COPY.md (home "More bugs"). */

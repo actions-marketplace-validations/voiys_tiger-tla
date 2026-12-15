@@ -47,7 +47,7 @@ export const labelLockService = (values: Readonly<Record<string, string>>): stri
   return CLIENTS.map((client) => `${client.id.slice(1)}${mark(unquote(status[client.id]))}`).join(" ");
 };
 
-/** A key, bow on the left, centred on 0,0. */
+/** A key, bow on the left, centered on 0,0. */
 const keyShape = (): ReadonlyArray<SVGElement> => [
   svg("circle", { cx: -10, cy: 0, r: 6 }),
   svg("path", { d: "M -4 0 H 14 M 9 0 V 5 M 14 0 V 4", fill: "none" }),

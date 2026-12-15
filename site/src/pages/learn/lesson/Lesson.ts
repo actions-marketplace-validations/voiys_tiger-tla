@@ -12,8 +12,9 @@
  *   It needs no service of the app: the chapter can place it as a kit child.
  * - The first check is the reader's first tap: the server renders the start from the build-time run, and no
  *   worker starts before a tap.
- * - Back and forward bring back where the reader was (`restore`), with nothing that waits on a Command that
- *   did not come along: a run that was playing is paused there, and a check in flight is a failure with Retry.
+ * - Back, forward and a reload bring back where the reader was (`restore`; this tab's sessionStorage through
+ *   `StartLesson`/`KeepLesson`): a run that was playing is paused there, and a check that was cut off is asked
+ *   again (restore.ts), never shown as a failure.
  * - The engine throws on a bug in a script: the lesson is the chapter's child, so it fails alone, loudly.
  */
 import { Component } from "effect/ui";
@@ -21,12 +22,13 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import { Layer, Schema } from "effect";
 
 import { WasmClient } from "../../../wasm/WasmClient.ts";
-import { PrimaryRef, RunLessonCheck, StartLesson, ValuesRef, WaitForChange } from "./commands.ts";
-import { initialState, isMoving, step, type LessonEffect, type LessonEvent } from "./engine.ts";
+import { PrimaryRef, RunLessonCheck, StartLesson, ValuesRef, WaitForChange, lessonMemoryLayer } from "./commands.ts";
+import { initialState, step, type LessonEffect, type LessonEvent } from "./engine.ts";
 import { LessonSlug, hasLesson, scriptFor } from "./lessons.ts";
 import { panelView, type FigureWords } from "./panel.ts";
 import { LessonEvents, LessonMessage, LessonModel } from "./schema.ts";
 import { LESSON_COPY, type LessonScript } from "./script.ts";
+import { restingForm, restoreModel } from "./restore.ts";
 import { startRun } from "./start.ts";
 import { isFolded, lessonView } from "./view.ts";
 import { figureWordsFor } from "./words.ts";
@@ -70,7 +72,7 @@ interface Planned {
 }
 
 /** The secondary control a press came from: when the press makes it vanish, focus goes to the primary. */
-type Control = "fix" | "pick" | "swap" | "write" | "choose";
+type Control = "skip" | "fix" | "pick" | "swap" | "write" | "choose";
 
 /** Runs the engine on `event` and turns its effects into Commands and events. */
 export const planEvent = (script: LessonScript, model: LessonModel, event: LessonEvent, from: Control | null = null): Planned => {
@@ -94,6 +96,19 @@ export const planEvent = (script: LessonScript, model: LessonModel, event: Lesso
 
 const only = (model: LessonModel): Planned => ({ model, commands: [], events: [] });
 
+/**
+ * A check that was cut off (a reload, Back, a stopped worker) is asked again, the same request under the same id:
+ * the reader sees it answer, never a failure for a run that was only interrupted. Once: a check stopped again
+ * after that says so, with Retry (`LESSON_COPY.checkerFailed.stopped`).
+ */
+const resume = (model: LessonModel): Planned => {
+  const busy = model.busy;
+  if (busy.kind !== "checking") return only(model);
+  const request = busy.requests[busy.got.length];
+  if (request === undefined) throw new Error(`[lesson] check ${busy.id} is in flight with no request left to ask`);
+  return { model: { ...model, resumed: busy.id }, commands: [RunLessonCheck.make({ id: busy.id, request })], events: [] };
+};
+
 /** The page's facts: the drawing folds away (and the values line scrolls up) when the keyboard opens over the blank. */
 const planFold = (model: LessonModel, next: LessonModel): Planned =>
   !isFolded(model) && isFolded(next) ? { model: next, commands: [scrollToValues], events: [] } : only(next);
@@ -108,6 +123,7 @@ export const plan = (script: LessonScript, model: LessonModel, message: LessonMe
     ClickedCandidate: ({ index }) => planEvent(script, model, { kind: "choose", index }, "choose"),
     ClickedSwap: () => planEvent(script, model, { kind: "swap" }, "swap"),
     ClickedWrite: () => planEvent(script, model, { kind: "write" }, "write"),
+    ClickedSkip: () => planEvent(script, model, { kind: "skip" }, "skip"),
     ClickedStep: ({ delta }) => (model.shown === null ? only(model) : planEvent(script, model, { kind: "seek", step: model.shown.step + delta })),
     SteppedDrawing: ({ step: at }) => planEvent(script, model, { kind: "seek", step: at }),
     ChangedDraft: ({ text }) => planEvent(script, model, { kind: "draft", text }),
@@ -117,27 +133,23 @@ export const plan = (script: LessonScript, model: LessonModel, message: LessonMe
     ChangedKeyboard: ({ open }) => (open === model.keyboard ? only(model) : planFold(model, { ...model, keyboard: open })),
     FocusedBlank: () => planFold(model, { ...model, blankFocused: true }),
     BlurredBlank: () => only({ ...model, blankFocused: false }),
-    StartedLesson: () => only({ ...model, mounted: true }),
+    // From where this tab left the lesson (its resting form), and a check that was in flight asked again.
+    StartedLesson: ({ saved }) => resume({ ...(saved === null ? model : { ...model, ...restingForm(saved) }), mounted: true }),
+    CancelledCheck: ({ id }) =>
+      model.busy.kind !== "checking" || model.busy.id !== id
+        ? only(model)
+        : model.resumed === id
+          ? planEvent(script, model, { kind: "failed", id, message: LESSON_COPY.checkerFailed.stopped, retry: true })
+          : resume(model),
     ReportedDrawing: ({ note }) => only({ ...model, figureNote: note }),
     CompletedFocusPrimary: () => only(model),
     CompletedScrollToValues: () => only(model),
   });
 
-/**
- * What Back and forward save: where the reader was, minus what waits on a Command that will not come along.
- * A playing run is paused where it was (the engine's own pause: the primary plays the rest); a check in flight
- * is a failure the reader retries (the same request). The page's facts start over.
- */
-export const restoreModel = (model: LessonModel): LessonModel => {
-  const busy = model.busy;
-  const failed =
-    busy.kind === "checking" ? { kind: "failed" as const, key: busy.key, purpose: busy.purpose, requests: busy.requests, got: busy.got, message: LESSON_COPY.interrupted, retry: true } : busy;
-  const pause = isMoving(model) && !model.paused;
-  return { ...model, busy: failed, paused: pause ? true : model.paused, timer: 0, keyboard: false, blankFocused: false, mounted: false, figureNote: null };
-};
-
 /** The Model a lesson starts from: the build-time start, no check asked. */
-export const initialModel = (script: LessonScript): LessonModel => ({ ...initialState(script, startRun()), keyboard: false, blankFocused: false, mounted: false, figureNote: null });
+export const initialModel = (script: LessonScript): LessonModel => ({ ...initialState(script, startRun()), keyboard: false, blankFocused: false, mounted: false, figureNote: null, resumed: null });
+
+export { restoreModel };
 
 const LessonNoDeps = Html.component({
   name: "Lesson",
@@ -147,7 +159,7 @@ const LessonNoDeps = Html.component({
   events: LessonEvents,
   restore: restoreModel,
 }).make({
-  init: ($) => $.set(initialModel(scriptFor($.props.slug))).run(StartLesson.make()),
+  init: ($) => $.set(initialModel(scriptFor($.props.slug))).run(StartLesson.make({ slug: $.props.slug })),
   update: ($, message) => {
     const next = plan(scriptFor($.props.slug), $.model, message);
     return $.set(next.model)
@@ -161,4 +173,6 @@ const LessonNoDeps = Html.component({
 });
 
 /** The lesson brings its own checker Layer (it builds without starting a worker; the first check starts it), so the chapter provides nothing. */
-export const Lesson = LessonNoDeps.pipe(Component.provide(RunLessonCheck.layer.pipe(Layer.provide(WasmClient.layer))));
+export const Lesson = LessonNoDeps.pipe(
+  Component.provide(Layer.mergeAll(RunLessonCheck.layer.pipe(Layer.provide(WasmClient.layer)), StartLesson.layer).pipe(Layer.provideMerge(lessonMemoryLayer))),
+);

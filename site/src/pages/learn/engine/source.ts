@@ -9,6 +9,7 @@
  * Learn rebuild: that is what keeps toy code out of the Worker bundle).
  */
 import type { BilingualSpec, ToyMountContext, WasmCheckResult } from "../../../contracts.ts";
+import { checkerWords } from "../../../wasm/words.ts";
 import { defineSpec as defineSpecRows, specTla, type SpecHead, type SpecRow as Row, type SpecRowMeta } from "./spec.ts";
 import { toyValues } from "./toyKit.ts";
 
@@ -138,20 +139,10 @@ export const definitionBody = (src: string, name: string): string | null => {
 export const cfgHas = (cfg: string, keyword: "INVARIANT" | "PROPERTY", value: string): boolean =>
   new RegExp(`(?:^|\\s)${keyword}(?:S|IES)?\\s+${escapeRe(value)}(?:\\s|$)`).test(stripTlaComments(cfg));
 
-/** One-line verdict for checker failures that are not the bug the chapter is about. */
+/** The words for a result the checker could not check (parse, config, runtime error), else null: `src/wasm/words.ts`. */
 export const checkerProblem = (result: WasmCheckResult): string | null => {
-  const message = (result.message ?? "").trim().replace(/\.+$/, "");
-  const detail = message === "" ? "" : `: ${message}`;
-  switch (result.status) {
-    case "parse_error":
-      return `Parse error (exit ${result.exit_code})${detail}. Fix the syntax and check again.`;
-    case "config_error":
-      return `Config error (exit ${result.exit_code})${detail}.`;
-    case "runtime_error":
-      return `The checker hit a runtime error (exit ${result.exit_code})${detail}.`;
-    default:
-      return null;
-  }
+  const words = checkerWords(result);
+  return words.tone === "problem" ? words.sentence : null;
 };
 
 /** The state a toy mirrors: its values and its depth from the start. */

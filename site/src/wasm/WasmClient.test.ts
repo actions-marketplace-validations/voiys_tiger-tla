@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Cause, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
 
 import type { WasmCheckRequest as ContractRequest } from "../contracts.ts";
-import { createWasmClient, peekWasmEngine, type WasmEngineState } from "./client.ts";
+import { createWasmClient, peekWasmEngine, WASM_FAILURE_MESSAGE, type WasmEngineState } from "./client.ts";
 import type { WasmCheckResult } from "./schema.ts";
 import { WasmBackend, WasmClient, WasmClientError } from "./WasmClient.ts";
 
@@ -136,7 +136,8 @@ describe("WasmClient service", () => {
     if (!Exit.isSuccess(exit)) throw new Error("program failed");
     const error = failure(exit.value.first);
     expect(error.reason).toBe("protocol");
-    expect(error.message).toContain("status");
+    expect(error.message).toBe(WASM_FAILURE_MESSAGE.protocol);
+    expect(String((error.cause as Error).message)).toContain("status");
     expect(exit.value.second).toEqual(okResult);
     expect(state.created).toBe(1);
   });
@@ -151,7 +152,8 @@ describe("WasmClient service", () => {
     const worker = new FakeWorker();
     worker.rejectWith = new TypeError("DataCloneError");
     const error = failure(await runExit(WasmClient.use((wasm) => wasm.check(request)), fakes(worker).layer));
-    expect({ reason: error.reason, message: error.message }).toEqual({ reason: "protocol", message: "DataCloneError" });
+    expect({ reason: error.reason, message: error.message }).toEqual({ reason: "protocol", message: WASM_FAILURE_MESSAGE.protocol });
+    expect(error.cause).toBe(worker.rejectWith);
   });
 
   test("not sticky after a failed boot: the next whenReady starts a fresh worker", async () => {
@@ -291,6 +293,14 @@ describe("WasmClient service", () => {
   });
 });
 
+describe("what a reader sees of a checker that failed", () => {
+  test("every reason has a sentence that names no file, function, worker or service", () => {
+    for (const [reason, message] of Object.entries(WASM_FAILURE_MESSAGE)) {
+      expect({ reason, message, leaks: /\.(?:ts|js|wasm)\b|\bsrc\/|worker|WasmClient|tiger-tla|schema/i.test(message) }).toEqual({ reason, message, leaks: false });
+    }
+  });
+});
+
 describe("WasmClient.memory", () => {
   test("answers check from the test, records the requests, and says so when it has no answer", async () => {
     const memory = WasmClient.memory({ check: () => Effect.succeed(okResult) });
@@ -299,7 +309,8 @@ describe("WasmClient.memory", () => {
     expect(memory.requests).toEqual([request]);
     const none = WasmClient.memory();
     const error = failure(await runExit(WasmClient.use((wasm) => wasm.check(request)), none.layer));
-    expect(error.message).toContain("no `check` handler");
+    expect(error.message).toBe(WASM_FAILURE_MESSAGE.crashed);
+    expect(String((error.cause as Error).message)).toContain("no `check` handler");
   });
 
   test("a test's checker can fail like the real one, be not ready, and feed the LSP", async () => {
@@ -379,7 +390,11 @@ describe("WasmClient.layer over client.ts", () => {
       return { first, stateAfterBoot, checked, readyAfterCrash, again };
     }), WasmClient.layer);
     if (!Exit.isSuccess(exit)) throw new Error(`program failed: ${Cause.pretty(exit.cause)}`);
-    expect(failure(exit.value.first).reason).toBe("boot");
+    const bootFailure = failure(exit.value.first);
+    expect(bootFailure.reason).toBe("boot");
+    // The reader's sentence names no worker or file; the worker's own words are the cause.
+    expect(bootFailure.message).toBe(WASM_FAILURE_MESSAGE.boot);
+    expect(String((bootFailure.cause as Error).message)).toBe("tiger-tla worker error: boom");
     expect(exit.value.stateAfterBoot).toBe("failed");
     expect(exit.value.checked).toEqual(okResult);
     expect(exit.value.readyAfterCrash).toBe(false);
@@ -388,5 +403,139 @@ describe("WasmClient.layer over client.ts", () => {
     expect(StubWorker.made[0]?.terminated).toBe(true);
     expect(StubWorker.made[1]?.terminated).toBe(true);
     expect(StubWorker.made[2]?.terminated).toBe(false);
+  });
+});
+
+/**
+ * One worker shared by every service instance (as the realm's one worker is), that runs nothing until the
+ * test answers. `stop` ends the worker: its pending checks reject as a terminated worker's do, the next
+ * call goes to a fresh worker, and every instance hears the stop.
+ */
+class SharedEngine {
+  stops = 0;
+  generation = 1;
+  readonly listeners = new Set<() => void>();
+  pending: Array<{ readonly req: ContractRequest; readonly generation: number; readonly resolve: (result: WasmCheckResult) => void; readonly reject: (error: unknown) => void }> = [];
+  readonly lspListeners = new Set<(payload: string) => void>();
+
+  /** Answers every check on the current worker with its own module's result (the request's tla names it). */
+  answerAll(): void {
+    const now = this.pending;
+    this.pending = [];
+    for (const entry of now) entry.resolve({ ...okResult, violated_name: entry.req.tla });
+  }
+
+  backend(): WasmBackend {
+    return {
+      state: () => "ready",
+      onFailure: () => () => undefined,
+      stop: () => {
+        this.stops++;
+        this.generation++;
+        const dead = this.pending;
+        this.pending = [];
+        for (const entry of dead) entry.reject(new WasmClientError({ reason: "disposed", message: "tiger-tla wasm client was disposed" }));
+        this.lspListeners.clear();
+        for (const listener of [...this.listeners]) listener();
+      },
+      stops: () => this.stops,
+      onStop: (listener) => {
+        this.listeners.add(listener);
+        return () => void this.listeners.delete(listener);
+      },
+      client: {
+        whenReady: async () => ({ bytes: 1 }),
+        check: (req) => new Promise<WasmCheckResult>((resolve, reject) => this.pending.push({ req, generation: this.generation, resolve, reject })) as never,
+        sendLsp: () => undefined,
+        onLspMessage: (listener) => {
+          this.lspListeners.add(listener);
+          return () => void this.lspListeners.delete(listener);
+        },
+        dispose: () => undefined,
+      },
+    };
+  }
+}
+
+const checkOf = (name: string): ContractRequest => ({ ...request, tla: name });
+
+/** Waits (a few ms at a time) until the engine holds `count` posted checks. */
+const posted = (engine: SharedEngine, count: number) =>
+  Effect.gen(function* () {
+    for (let tries = 0; engine.pending.length < count; tries++) {
+      if (tries > 200) throw new Error(`expected ${count} posted checks, the engine holds ${engine.pending.length}`);
+      yield* Effect.sleep("1 millis");
+    }
+  });
+
+describe("interrupting a check stops its run (QA P0: a check that never ends could not be stopped)", () => {
+  test("interrupt mid-check: the worker is stopped, and the next check runs on a fresh worker with its own result", async () => {
+    const engine = new SharedEngine();
+    const layer = WasmClient.layerWith(() => engine.backend());
+    const result = await run(Effect.gen(function* () {
+      const wasm = yield* WasmClient;
+      const runaway = yield* Effect.forkChild(wasm.check(checkOf("Runaway")));
+      yield* posted(engine, 1);
+      yield* Fiber.interrupt(runaway);
+      expect(engine.stops).toBe(1);
+      expect(engine.pending).toEqual([]);
+      const next = yield* Effect.forkChild(wasm.check(checkOf("Next")));
+      yield* posted(engine, 1);
+      expect(engine.pending[0]?.generation).toBe(2);
+      engine.answerAll();
+      return yield* Fiber.join(next);
+    }), layer);
+    expect(result.violated_name).toBe("Next");
+  });
+
+  test("two overlapping checks from two callers: the first is interrupted, the second still gets its own result", async () => {
+    const engine = new SharedEngine();
+    // Two instances (the playground and a lesson) on the one shared worker.
+    const playground = WasmClient.layerWith(() => engine.backend());
+    const lesson = WasmClient.layerWith(() => engine.backend());
+    const program = Effect.gen(function* () {
+      const first = yield* Effect.forkChild(WasmClient.use((wasm) => wasm.check(checkOf("Interrupted"))).pipe(Effect.provide(playground)));
+      yield* posted(engine, 1);
+      const second = yield* Effect.forkChild(WasmClient.use((wasm) => wasm.check(checkOf("Mine"))).pipe(Effect.provide(lesson)));
+      yield* posted(engine, 2);
+      yield* Fiber.interrupt(first);
+      // The second was posted to the stopped worker: it is posted again to the fresh one, never handed the stop.
+      yield* posted(engine, 1);
+      expect(engine.pending.map((entry) => [entry.req.tla, entry.generation])).toEqual([["Mine", 2]]);
+      engine.answerAll();
+      return yield* Fiber.join(second);
+    });
+    const result = await Effect.runPromise(Effect.scoped(program));
+    expect(result.violated_name).toBe("Mine");
+    expect(engine.stops).toBe(1);
+  });
+
+  test("a check that finished is not stopped by a later interrupt of nothing", async () => {
+    const engine = new SharedEngine();
+    const layer = WasmClient.layerWith(() => engine.backend());
+    await run(Effect.gen(function* () {
+      const wasm = yield* WasmClient;
+      const done = yield* Effect.forkChild(wasm.check(checkOf("Done")));
+      yield* posted(engine, 1);
+      engine.answerAll();
+      yield* Fiber.join(done);
+      yield* Fiber.interrupt(done);
+    }), layer);
+    expect(engine.stops).toBe(0);
+  });
+
+  test("an open language-server stream ends with the stop's reason, so the editor starts a new session", async () => {
+    const engine = new SharedEngine();
+    const layer = WasmClient.layerWith(() => engine.backend());
+    const streamExit = await run(Effect.gen(function* () {
+      const wasm = yield* WasmClient;
+      const stream = yield* Effect.forkChild(Effect.exit(Stream.runDrain(wasm.lsp.messages)));
+      yield* Effect.sleep("5 millis");
+      const runaway = yield* Effect.forkChild(wasm.check(checkOf("Runaway")));
+      yield* posted(engine, 1);
+      yield* Fiber.interrupt(runaway);
+      return yield* Fiber.join(stream);
+    }), layer);
+    expect(failure(streamExit).reason).toBe("stopped");
   });
 });

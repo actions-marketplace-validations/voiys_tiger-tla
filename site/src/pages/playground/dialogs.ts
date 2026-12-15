@@ -19,6 +19,7 @@ import { START_EXAMPLES, START_GROUP } from "./examples.ts";
 import { PlaygroundMessage } from "./messages.ts";
 import type { ShareState } from "./model.ts";
 import type { PresetList } from "./queries.ts";
+import { ShareLink } from "./commands.ts";
 
 type M = PlaygroundMessage;
 type H = Html.H<M>;
@@ -138,7 +139,7 @@ export const shareView = (h: H, share: ShareState) => {
               k.el("p", { class: "pg-share-status", role: "status" }, [SHARE.created[share.copy]]),
               k.el("div", { class: "ui-field" }, [
                 k.el("label", { class: "ui-field-label", for: "pg-share-link" }, [SHARE.link]),
-                h.input.attrs({ class: "ui-input ui-input--mono", id: "pg-share-link", type: "text", readonly: "" }).value(share.url),
+                h.input.ref(ShareLink).attrs({ class: "ui-input ui-input--mono", id: "pg-share-link", type: "text", readonly: "" }).value(share.url),
               ]),
               k.el("div", { class: "ui-actions" }, [
                 Button(h, { variant: "solid", label: SHARE.copy, id: "pg-share-copy", onPress: PlaygroundMessage.ClickedCopyLink() }),

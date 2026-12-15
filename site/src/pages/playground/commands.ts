@@ -1,6 +1,6 @@
 /**
  * Every side effect of the playground, as a Command: the checker, the third-party widgets (through the
- * page's `Studio`), the share API, the clipboard, the legacy hash link and bringing the result into
+ * page's `Studio`), the share API, the clipboard, the hash link and bringing the result into
  * view. `update` issues them as data, so a Story resolves them by hand.
  *
  * The checker's Commands need the root's `WasmClient` and the widget Commands the page's `Studio`; their
@@ -10,11 +10,10 @@ import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 
-import { SHELL_IDS } from "../../layout.ts";
 import { Clipboard } from "../../ui/Clipboard.ts";
 import { SHARE } from "./copy.ts";
 import { EditorFile, FlagsSchema, Variant } from "./model.ts";
-import { PlaygroundMessage as Msg } from "./messages.ts";
+import { PlaygroundMessage as Msg, type PlaygroundMessage } from "./messages.ts";
 import { GetShare } from "./queries.ts";
 import { createShare, readHashSource } from "./source.ts";
 
@@ -46,6 +45,8 @@ export class RunCheck extends Command.Service<RunCheck>()("playground/RunCheck",
     figure: Schema.NullOr(CheckFigure),
   },
   success: Msg,
+  // A newer check interrupts the one in flight (its run stops: WasmClient), and a cut run delivers nothing.
+  mode: "switch",
 }) {}
 
 // ---------------------------------------------------------------------------
@@ -80,10 +81,11 @@ export class CreateShare extends Command.Service<CreateShare>()("playground/Crea
   static readonly layer = this.toLayer(
     Effect.succeed(({ title, flags, presetId, tla, cfg }: { readonly title: string; readonly flags: typeof FlagsSchema.Type; readonly presetId: string | null; readonly tla: string; readonly cfg: string }) =>
       Effect.promise(() => createShare({ title, spec: tla, cfg, flags, ...(presetId === null ? {} : { presetId }) })).pipe(
-        Effect.map((outcome) =>
+        Effect.flatMap((outcome): Effect.Effect<PlaygroundMessage> =>
           outcome._tag === "Created"
-            ? Msg.CreatedShare({ id: outcome.response.id, url: outcome.response.url, title })
-            : Msg.FailedCreateShare({ message: outcome.message }),
+            ? Effect.succeed(Msg.CreatedShare({ id: outcome.response.id, url: outcome.response.url, title }))
+            : // The reader gets plain words; the API's own reason goes to the console.
+              Effect.logError(`[playground] the share link could not be made: ${outcome.detail}`).pipe(Effect.as(Msg.FailedCreateShare({ message: outcome.message }))),
         ),
       ),
     ),
@@ -116,7 +118,7 @@ export const EMPTY_SPEC = SHARE.empty;
 // The browser
 // ---------------------------------------------------------------------------
 
-/** A legacy `#preset=` / `#spec=` link (only the browser has the hash). */
+/** A `#preset=` / `#spec=` link (only the browser has the hash). */
 export const ReadLink = Command.make("ReadLink", {}, () =>
   Effect.sync(() => {
     const parsed = readHashSource(window.location.hash);
@@ -136,24 +138,10 @@ export const ReadLink = Command.make("ReadLink", {}, () =>
 /** The result pane and its heading: a phone scrolls to it after Check, and focus goes to its heading. */
 export const ResultPane = Html.ref("pg-result", "section");
 export const ExampleButton = Html.ref("pg-example-btn", "button");
+export const ShareLink = Html.ref("pg-share-link", "input");
 
-/** Focus back on the example button (after a pick navigated: see `AwaitNavigationFocus`). */
-export const refocusExample = () => HtmlCommand.focus(ExampleButton, () => Component.noop, { preventScroll: true });
-
-/**
- * After a pick navigated. Once a route has changed the App puts focus on main (App.ts `SettleNavigation`),
- * after this page has drawn the new example; this waits for that move (or 400 ms, when the App leaves focus
- * where it is) and says so, so the page puts focus back on the example button the reader picked from.
- */
-export const AwaitNavigationFocus = Command.make("AwaitNavigationFocus", {}, () =>
-  Effect.callback<void>((resume) => {
-    const main = document.getElementById(SHELL_IDS.main);
-    if (main === null) throw new Error(`[playground] no #${SHELL_IDS.main} to watch after a pick`);
-    const moved = () => resume(Effect.void);
-    main.addEventListener("focus", moved, { once: true });
-    return Effect.sync(() => main.removeEventListener("focus", moved));
-  }).pipe(Effect.timeoutOption("400 millis"), Effect.as(Msg.SettledNavigationFocus())),
-);
+/** The clipboard said no: the link is focused and selected, so the reader copies it themselves. */
+export const selectShareLink = () => [HtmlCommand.focus(ShareLink, () => Component.noop), HtmlCommand.select(ShareLink, () => Component.noop)];
 
 /** Asks for a share again after it failed to load (its query is watched, so it refetches at once). */
 export const RetryShare = Command.make("RetryShare", { args: { id: Schema.String } }, ({ id }) => GetShare.invalidate({ id }).pipe(Effect.as(Component.noop)));

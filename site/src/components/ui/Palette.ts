@@ -41,7 +41,7 @@
 import type { Html } from "effect/ui/html";
 import { Combobox, Dialog as KitDialog, ToggleGroup } from "effect/ui/kit";
 
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import { dialogEvents } from "./Dialog.ts";
 import { kitFor, type Child } from "./kit.ts";
 
@@ -178,6 +178,9 @@ export const Palette = <I extends PaletteItem, M>(h: Html.H<M>, opts: PaletteOpt
                     if (source === undefined) throw new Error(`[ui] Palette "${opts.key}": the kit drew an item it was not given (${item.value})`);
                     return combobox
                       .item({ element: h.div.attrs({ class: "ui-palette-option", "aria-current": opts.current === item.value ? "true" : undefined }), value: item.value })
+                      // The palette picks rather than holds a value, so the kit marks every option unselected; the one
+                      // aria-activedescendant names is the selected one for a screen reader (APG listbox, selection follows focus).
+                      .attrs({ "aria-selected": highlighted === item.value ? "true" : "false" })
                       .on("mouseup", ({ button }) => (pickInNewTab !== undefined && button === 1 ? pickInNewTab(item.value) : undefined))
                       .on("mousedown", ({ button, ctrl, meta }) => (opts.onPressItem !== undefined && button === 0 ? opts.onPressItem(item.value, ctrl || meta) : undefined))
                       .children(...opts.renderItem(source, opts.query));

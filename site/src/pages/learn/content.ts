@@ -1,6 +1,6 @@
 /**
- * The learn pages written once over the kit (src/ui/kit.ts): page.ts and chapter.ts call these over
- * Effect UI (`kitFor(h)`); the slots take what only Effect UI draws (buttons, the spec, the hosts).
+ * The learn pages written over the kit (src/components/ui/kit.ts): page.ts and chapter.ts call these with
+ * `kitFor(h)`; the slots take what only Effect UI draws (buttons, the spec, the hosts).
  *
  *   learnIndexContent(k, { progress })   the whole content of /learn's main
  *   inlineWith(k, text)                  a chapter string as running text (code marks, raised plus)
@@ -8,7 +8,7 @@
  * DOM-free: imports no browser code, no chapter or toy module (callers pass the data in).
  */
 import type { LearnChapterDef } from "../../contracts.ts";
-import type { Kid, Kit } from "../../ui/kit.ts";
+import type { Child, Node, SiteKit } from "../../components/ui/kit.ts";
 import { LEARN_CHAPTER_COPY, LEARN_INDEX_COPY as I } from "./copy.ts";
 import type { ChapterProgress } from "./engine/progress.ts";
 import { GRAPH_HEADING_ID } from "./studioTrees.ts";
@@ -25,17 +25,17 @@ export const plain = (text: string): string => text.replace(/`([^`]+)`/g, "$1");
  * A chapter string as running text: backticked spans are the kit's inline `code` (mono, never broken at
  * a hyphen) and "TLA+" gets the raised plus. `plain` is the same words for accessible names.
  */
-export const inlineWith = <N extends C, C>(k: Kit<N, C>, text: string): ReadonlyArray<Kid<C>> =>
+export const inlineWith = <M>(k: SiteKit<M>, text: string): ReadonlyArray<Child<M>> =>
   text
     .split(MARKED)
-    .flatMap((part): ReadonlyArray<Kid<C>> => (part.length > 2 && part.startsWith("`") && part.endsWith("`") ? [k.code(part.slice(1, -1))] : k.withTlaPlus(part, { plain: true })));
+    .flatMap((part): ReadonlyArray<Child<M>> => (part.length > 2 && part.startsWith("`") && part.endsWith("`") ? [k.code(part.slice(1, -1))] : k.withTlaPlus(part, { plain: true })));
 
 /** The index: H1, lead, and one ruled row per chapter (number, name, the system that breaks, minutes, progress). */
-export const learnIndexContent = <N extends C, C>(
-  k: Kit<N, C>,
+export const learnIndexContent = <M>(
+  k: SiteKit<M>,
   chapters: ReadonlyArray<LearnIndexEntry>,
   progress: (slug: string) => ChapterProgress,
-): N =>
+): Node<M> =>
   k.el("div", { class: "learn-page learn-index" }, [
     k.cell({ as: "section", labelledBy: "learn-index-title" }, [
       k.col(1, 8, [k.heading(1, k.withTlaPlus(I.h1, { plain: true }), { id: "learn-index-title" }), k.lead(k.withTlaPlus(I.lead, { plain: true }))]),
@@ -73,7 +73,7 @@ export const learnIndexContent = <N extends C, C>(
 export type LearnChapterPage = Omit<LearnChapterDef, "mountToy">;
 
 /** The tag in a chapter's header (nothing for Not started: the row keeps its height, learn.css). */
-export const progressTag = <N extends C, C>(k: Kit<N, C>, progress: ChapterProgress): N | null =>
+export const progressTag = <M>(k: SiteKit<M>, progress: ChapterProgress): Node<M> | null =>
   progress === "solved" ? k.tag(I.progress.solved, "pass") : progress === "viewed" ? k.tag(I.progress.viewed) : null;
 
 /**
@@ -81,7 +81,7 @@ export const progressTag = <N extends C, C>(k: Kit<N, C>, progress: ChapterProgr
  * part (the options as buttons and the result), drawn by the caller and hidden without scripting; the
  * no-JS version (the options as a list and the answer behind a disclosure) shows only then.
  */
-const predictionCell = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage, answer: Kid<C>): N => {
+const predictionCell = <M>(k: SiteKit<M>, chapter: LearnChapterPage, answer: Child<M>): Node<M> => {
   const prediction = chapter.prediction;
   const correct = prediction.options.find((option) => option.correct);
   return k.cell({ as: "section", labelledBy: "learn-predict-title", pad: "tight", span: 5, class: "learn-predict-cell" }, [
@@ -101,7 +101,7 @@ const predictionCell = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage,
 };
 
 /** The verdict after a pick: right or not, then the option's explanation. */
-export const predictionVerdict = <N extends C, C>(k: Kit<N, C>, option: LearnChapterPage["prediction"]["options"][number]): N =>
+export const predictionVerdict = <M>(k: SiteKit<M>, option: LearnChapterPage["prediction"]["options"][number]): Node<M> =>
   k.el("p", {}, [
     k.el("strong", { class: "ui-points-lead" }, [option.correct ? LEARN_CHAPTER_COPY.predictRight : LEARN_CHAPTER_COPY.predictWrong]),
     " ",
@@ -113,10 +113,15 @@ export const predictionVerdict = <N extends C, C>(k: Kit<N, C>, option: LearnCha
  * h3. The chapter's lead opens the read-through on every chapter page: above the example it gave the
  * answer away before the prediction and, on a phone, pushed Check off the first screen.
  */
-const proseCell = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage, level: 2 | 3): N =>
+const proseCell = <M>(k: SiteKit<M>, chapter: LearnChapterPage, level: 2 | 3): Node<M> =>
   k.cell(level === 3 ? { as: "section", labelledBy: "learn-read-title", pad: "tight", class: "learn-block learn-steps" } : { pad: "tight", class: "learn-block learn-steps" }, [
     level === 3
-      ? k.col(1, 8, [k.heading(2, [LEARN_CHAPTER_COPY.readThrough], { id: "learn-read-title" }), k.lead(inlineWith(k, chapter.directAnswerLead))])
+      ? k.col(1, 8, [
+          // A lesson chapter on a phone: the head's intro line, moved here under the lesson (learn.css).
+          k.lead(inlineWith(k, chapter.subtitle), { class: "learn-intro learn-intro--after" }),
+          k.heading(2, [LEARN_CHAPTER_COPY.readThrough], { id: "learn-read-title" }),
+          k.lead(inlineWith(k, chapter.directAnswerLead)),
+        ])
       : k.col(1, 8, [k.lead(inlineWith(k, chapter.directAnswerLead))]),
     k.col(
       1,
@@ -138,7 +143,7 @@ const proseCell = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage, leve
   ]);
 
 /** The challenge: goal, the live part (editor … Apply fix, drawn by the caller), the no-JS hint, the command and the playground link. */
-const challengeCell = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage, live: Kid<C>): N => {
+const challengeCell = <M>(k: SiteKit<M>, chapter: LearnChapterPage, live: Child<M>): Node<M> => {
   const preset = chapter.relatedPresetIds[0];
   return k.cell({ as: "section", labelledBy: "learn-challenge-title", pad: "tight", class: "learn-block learn-challenge" }, [
     k.col(1, 8, [
@@ -153,7 +158,7 @@ const challengeCell = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage, 
   ]);
 };
 
-const pagerCell = <N extends C, C>(k: Kit<N, C>, side: "previous" | "next", target: LearnIndexEntry | undefined): N =>
+const pagerCell = <M>(k: SiteKit<M>, side: "previous" | "next", target: LearnIndexEntry | undefined): Node<M> =>
   k.cell({ span: 6, pad: "tight", class: `learn-pager-cell learn-pager-cell--${side}` }, [
     k.el("div", { class: "ui-flow" }, [
       k.label([side === "previous" ? LEARN_CHAPTER_COPY.previous : LEARN_CHAPTER_COPY.next]),
@@ -165,7 +170,7 @@ const pagerCell = <N extends C, C>(k: Kit<N, C>, side: "previous" | "next", targ
     ]),
   ]);
 
-const pager = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage, chapters: ReadonlyArray<LearnIndexEntry>): N => {
+const pager = <M>(k: SiteKit<M>, chapter: LearnChapterPage, chapters: ReadonlyArray<LearnIndexEntry>): Node<M> => {
   const position = chapters.findIndex((entry) => entry.slug === chapter.slug);
   if (position === -1) throw new Error(`[learn] ${chapter.slug} is not in the chapter list`);
   return k.el("nav", { class: "learn-pager", "aria-label": "Previous and next chapter" }, [
@@ -181,58 +186,62 @@ export interface ChapterFrame {
 }
 
 /**
- * A chapter with a lesson: the title, then the lesson (the caller's), then the read-through, then
- * previous and next. No prediction, toy, studio or challenge (LEARN.md).
+ * Every chapter's head, the same on all eight: the breadcrumb with the reader's progress, the title, the
+ * subtitle (`learn-intro--head`: on a phone a lesson chapter shows it under the lesson instead, learn.css).
  */
-export const learnLessonChapterContent = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage, frame: ChapterFrame, lesson: Kid<C>): N =>
-  k.el("div", { class: "learn-page learn-chapter learn-chapter--lesson", "data-chapter": chapter.slug }, [
-    k.cell({ as: "section", labelledBy: "learn-chapter-title", pad: "tight", class: "learn-head learn-head--lesson" }, [
-      k.col(1, 9, [k.el("div", { class: "learn-title-row" }, [k.heading(1, [plain(chapter.title)], { id: "learn-chapter-title" }), progressTag(k, frame.progress)])]),
+const chapterHead = <M>(k: SiteKit<M>, chapter: LearnChapterPage, frame: ChapterFrame): ReadonlyArray<Node<M>> => [
+  k.el("div", { class: "learn-crumbs-row" }, [
+    k.el("nav", { class: "learn-crumbs", "aria-label": "Breadcrumb" }, [
+      k.el("ol", { class: "learn-crumbs-list" }, [
+        k.el("li", {}, [k.el("a", { class: "ui-link", href: "/learn" }, [LEARN_CHAPTER_COPY.crumbRoot])]),
+        k.el("li", {}, [k.el("span", { "aria-current": "page" }, [LEARN_CHAPTER_COPY.crumbChapter(chapter.index)])]),
+      ]),
     ]),
+    progressTag(k, frame.progress),
+  ]),
+  k.heading(1, [plain(chapter.title)], { id: "learn-chapter-title" }),
+  k.lead(inlineWith(k, chapter.subtitle), { class: "learn-intro learn-intro--head" }),
+];
+
+/**
+ * A chapter with a lesson: the head every chapter has, then the lesson (the caller's, the body only),
+ * then the read-through, then previous and next. No prediction, toy, studio or challenge (LEARN.md).
+ */
+export const learnLessonChapterContent = <M>(k: SiteKit<M>, chapter: LearnChapterPage, frame: ChapterFrame, lesson: Child<M>): Node<M> =>
+  k.el("div", { class: "learn-page learn-chapter learn-chapter--lesson", "data-chapter": chapter.slug }, [
+    k.cell({ as: "section", labelledBy: "learn-chapter-title", pad: "tight", class: "learn-head learn-head--lesson" }, [k.col(1, 7, [k.stack(3, chapterHead(k, chapter, frame))])]),
     k.cell({ pad: "flush", class: "learn-lesson-cell" }, [lesson]),
     proseCell(k, chapter, 3),
     pager(k, chapter, frame.chapters),
   ]);
 
-/** The live parts of an exercise chapter, drawn by the caller (Effect UI components, or the tree's hosts). */
-export interface ExerciseParts<C> {
+/** The live parts of an exercise chapter, drawn by the caller (Effect UI components and hosts). */
+export interface ExerciseParts<M> {
   /** The prediction's options and result (hidden without scripting). */
-  readonly prediction: Kid<C>;
+  readonly prediction: Child<M>;
   /** The toy's host. */
-  readonly toy: Kid<C>;
+  readonly toy: Child<M>;
   /** The spec panel. */
-  readonly spec: Kid<C>;
+  readonly spec: Child<M>;
   /** The graph cell's heading (the example's Check focuses it). */
-  readonly graphHeading: Kid<C>;
+  readonly graphHeading: Child<M>;
   /** The graph part: verdict, Find every state, the drawing, the trace controls, the state in words. */
-  readonly graph: Kid<C>;
+  readonly graph: Child<M>;
   /** The challenge's live part: editor, Check, verdict, hint, Apply fix. */
-  readonly challenge: Kid<C>;
+  readonly challenge: Child<M>;
 }
 
 /**
  * An exercise chapter: the title and the one-line subtitle beside the prediction, the example and its
  * spec, every state the checker found, the read-through, the challenge, previous and next.
  */
-export const learnExerciseChapterContent = <N extends C, C>(k: Kit<N, C>, chapter: LearnChapterPage, frame: ChapterFrame, parts: ExerciseParts<C>): N =>
+export const learnExerciseChapterContent = <M>(k: SiteKit<M>, chapter: LearnChapterPage, frame: ChapterFrame, parts: ExerciseParts<M>): Node<M> =>
   k.el("div", { class: "learn-page learn-chapter", "data-chapter": chapter.slug }, [
     // The title, with the prediction beside it (above the example on a phone): the reader commits to
     // an answer before the first press.
     k.cellRow(
       [
-        k.cell({ as: "section", labelledBy: "learn-chapter-title", pad: "tight", span: 7, class: "learn-head" }, [
-          k.el("div", { class: "learn-crumbs-row" }, [
-            k.el("nav", { class: "learn-crumbs", "aria-label": "Breadcrumb" }, [
-              k.el("ol", { class: "learn-crumbs-list" }, [
-                k.el("li", {}, [k.el("a", { class: "ui-link", href: "/learn" }, [LEARN_CHAPTER_COPY.crumbRoot])]),
-                k.el("li", {}, [k.el("span", { "aria-current": "page" }, [LEARN_CHAPTER_COPY.crumbChapter(chapter.index)])]),
-              ]),
-            ]),
-            progressTag(k, frame.progress),
-          ]),
-          k.heading(1, [plain(chapter.title)], { id: "learn-chapter-title" }),
-          k.lead(inlineWith(k, chapter.subtitle)),
-        ]),
+        k.cell({ as: "section", labelledBy: "learn-chapter-title", pad: "tight", span: 7, class: "learn-head" }, chapterHead(k, chapter, frame)),
         predictionCell(k, chapter, parts.prediction),
       ],
       { class: "learn-top" },
@@ -261,5 +270,5 @@ export const learnExerciseChapterContent = <N extends C, C>(k: Kit<N, C>, chapte
     pager(k, chapter, frame.chapters),
   ]);
 
-/** The graph cell's heading over trees (Effect UI draws it with a `ref`, so the example's Check can focus it). */
-export const graphHeadingWith = <N extends C, C>(k: Kit<N, C>): N => k.heading(2, [LEARN_CHAPTER_COPY.graphHeading], { id: GRAPH_HEADING_ID, size: "h3" });
+/** The graph cell's heading (drawn with a `ref`, so the example's Check can focus it). */
+export const graphHeadingWith = <M>(k: SiteKit<M>): Node<M> => k.heading(2, [LEARN_CHAPTER_COPY.graphHeading], { id: GRAPH_HEADING_ID, size: "h3" });

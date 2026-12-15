@@ -19,7 +19,7 @@ describe("the route grammar", () => {
     for (const doc of DOCS_CATALOG) expect({ path: doc.path, tag: tagOf(doc.path) }).toEqual({ path: doc.path, tag: "DocsArticle" });
     expect(tagOf("/docs/reference/missing")).toBe("NotFound");
     expect(tagOf("/docs/reference/CLI")).toBe("NotFound");
-    // A known slug under the wrong quadrant parses; the docs page answers it.
+    // A known slug under the wrong quadrant parses; the Worker answers it with a 301 to the real path.
     expect(tagOf("/docs/guides/cli")).toBe("DocsArticle");
   });
 

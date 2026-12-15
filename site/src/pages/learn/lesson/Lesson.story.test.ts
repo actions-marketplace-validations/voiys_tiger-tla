@@ -11,7 +11,8 @@ import { Story } from "effect/ui/testing";
 import { SCRIPT } from "./ch02.ts";
 import { RunLessonCheck, StartLesson, WaitForChange } from "./commands.ts";
 import { FINAL, TIMING, requestFor } from "./engine.ts";
-import { Lesson, focusPrimary, restoreModel, scrollToValues } from "./Lesson.ts";
+import { Lesson, focusPrimary, initialModel, plan, restoreModel, scrollToValues } from "./Lesson.ts";
+import { engineOf } from "./restore.ts";
 import { panelView } from "./panel.ts";
 import { LessonEvents, LessonMessage, type LessonModel } from "./schema.ts";
 import { Driver, realCheck } from "./testDriver.ts";
@@ -48,7 +49,7 @@ const settle = (s: Cursor, limit = 400): Cursor => {
       const { id, request } = next.args as { readonly id: number; readonly request: Parameters<typeof realCheck>[0] };
       s.resolve(RunLessonCheck, LessonMessage.SucceededCheck({ id, result: realCheck(request) }));
     } else if (next.name === "WaitForChange") s.resolve(WaitForChange, LessonMessage.ElapsedWait({ token: (next.args as { readonly token: number }).token }));
-    else if (next.name === "StartLesson") s.resolve(StartLesson, LessonMessage.StartedLesson());
+    else if (next.name === "tiger/lesson/StartLesson") s.resolve(StartLesson, LessonMessage.StartedLesson({ saved: null }));
     else if (next.name === focusPrimary.name) s.resolve(focusPrimary, { found: true });
     else if (next.name === scrollToValues.name) s.resolve(scrollToValues, { found: true });
     else throw new Error(`settle: no answer for ${next.name}`);
@@ -63,7 +64,7 @@ describe("Lesson (Story, real checker)", () => {
     run(
       Effect.gen(function* () {
         const s = yield* Story.make(Lesson, PROPS);
-        s.expectExact(StartLesson).resolve(StartLesson, LessonMessage.StartedLesson());
+        s.expectExact(StartLesson).resolve(StartLesson, LessonMessage.StartedLesson({ saved: null }));
         expect(s.model.mounted).toBe(true);
         expect(s.model.busy.kind).toBe("idle");
         s.send(LessonMessage.ClickedPrimary()).expectExact(RunLessonCheck.make({ id: 1, request: requestFor(SCRIPT, [], null) }));
@@ -83,7 +84,7 @@ describe("Lesson (Story, real checker)", () => {
     run(
       Effect.gen(function* () {
         const s = yield* Story.make(Lesson, PROPS);
-        s.resolve(StartLesson, LessonMessage.StartedLesson()).send(LessonMessage.ClickedPrimary());
+        s.resolve(StartLesson, LessonMessage.StartedLesson({ saved: null })).send(LessonMessage.ClickedPrimary());
         s.resolve(RunLessonCheck, LessonMessage.SucceededCheck({ id: 1, result: realCheck(requestFor(SCRIPT, [], null)) }));
         s.keepPending(WaitForChange).send(LessonMessage.ClickedPrimary());
         expect(s.model.paused).toBe(true);
@@ -211,15 +212,26 @@ describe("restore (what Back and forward bring back)", () => {
     return [reader, demo];
   };
 
-  test("every state the lesson reaches comes back with nothing in flight and a way forward", () => {
+  const page = { keyboard: true, blankFocused: true, mounted: true, figureNote: "x", resumed: 9 } as const;
+  const issued = (commands: ReadonlyArray<unknown>) => commands.map((command) => ({ name: (command as Issued).name, args: (command as Issued).args }));
+
+  test("every state the lesson reaches comes back with no timer, and goes on: a check in flight is asked again, else a way forward", () => {
     const states = stories().flatMap((d) => d.states);
     expect(states.some((state) => state.busy.kind === "checking")).toBe(true);
     expect(states.some((state) => state.timer !== 0)).toBe(true);
     for (const state of states) {
-      const restored = restoreModel({ ...state, keyboard: true, blankFocused: true, mounted: true, figureNote: "x" });
+      const restored = restoreModel({ ...state, ...page });
       expect(restored.timer).toBe(0);
-      expect(restored.busy.kind).not.toBe("checking");
       expect(restored.mounted).toBe(false);
+      const started = plan(SCRIPT, restored, LessonMessage.StartedLesson({ saved: null }));
+      expect(started.model.mounted).toBe(true);
+      const busy = restored.busy;
+      if (busy.kind === "checking") {
+        // No failure sentence: the same check, under the same id, once the lesson runs.
+        expect(issued(started.commands)).toEqual([{ name: "tiger/lesson/RunLessonCheck", args: { id: busy.id, request: busy.requests[busy.got.length] } }]);
+        expect(panelView(SCRIPT, started.model).layer).not.toBe("failed");
+        continue;
+      }
       const view = panelView(SCRIPT, restored);
       // A way forward: the primary acts, or the blank takes the reader's line.
       expect(!view.primary.disabled || view.lines?.blank?.editable === true).toBe(true);
@@ -231,15 +243,41 @@ describe("restore (what Back and forward bring back)", () => {
     }
   });
 
-  test("a check in flight comes back as a failure the reader retries; a playing run comes back paused", () => {
+  test("a check in flight comes back in flight (no failure) and a playing run comes back paused", () => {
     const d = new Driver(SCRIPT);
     d.press();
-    const checking = restoreModel({ ...d.state, keyboard: false, blankFocused: false, mounted: true, figureNote: null });
-    expect(checking.busy.kind).toBe("failed");
-    expect(panelView(SCRIPT, checking).primary.label).toBe("Retry");
+    const checking = restoreModel({ ...d.state, ...page });
+    expect(checking.busy.kind).toBe("checking");
+    expect(panelView(SCRIPT, checking).say?.text ?? "").not.toContain("could not");
     d.deliver();
-    const playing = restoreModel({ ...d.state, keyboard: false, blankFocused: false, mounted: true, figureNote: null });
+    const playing = restoreModel({ ...d.state, ...page });
     expect(playing.paused).toBe(true);
     expect(panelView(SCRIPT, playing).primary.label).toBe("Play the rest");
+  });
+
+  test("a reload comes back to where this tab left the lesson: the beat and the typed text", () => {
+    const d = new Driver(SCRIPT).press().settle().press().settle().press().settle().send({ kind: "draft", text: "tickets >= 1" });
+    const saved = engineOf(restoreModel({ ...d.state, ...page }));
+    const started = plan(SCRIPT, initialModel(SCRIPT), LessonMessage.StartedLesson({ saved }));
+    expect(started.model.beat).toBe(d.state.beat);
+    expect(panelView(SCRIPT, started.model).lines?.blank?.value).toBe("tickets >= 1");
+    expect(started.model.mounted).toBe(true);
+    expect(started.commands).toEqual([]);
+  });
+
+  test("a stopped worker cancels a check: asked again once, and only a second stop says so (with Retry)", () => {
+    const d = new Driver(SCRIPT).press();
+    const model = { ...d.state, keyboard: false, blankFocused: false, mounted: true, figureNote: null, resumed: null };
+    const busy = model.busy;
+    if (busy.kind !== "checking") throw new Error("no check in flight");
+    const first = plan(SCRIPT, model, LessonMessage.CancelledCheck({ id: busy.id }));
+    expect(issued(first.commands)).toEqual([{ name: "tiger/lesson/RunLessonCheck", args: { id: busy.id, request: requestFor(SCRIPT, [], null) } }]);
+    expect(panelView(SCRIPT, first.model).say?.text ?? "").not.toContain("could not");
+    const again = plan(SCRIPT, first.model, LessonMessage.CancelledCheck({ id: busy.id }));
+    expect(again.commands).toEqual([]);
+    expect(panelView(SCRIPT, again.model).say?.text).toBe("ttla could not run. The check was stopped. Try again.");
+    expect(panelView(SCRIPT, again.model).primary.label).toBe("Retry");
+    // A cancel for a check that is no longer the one in flight changes nothing.
+    expect(plan(SCRIPT, again.model, LessonMessage.CancelledCheck({ id: busy.id })).model).toBe(again.model);
   });
 });

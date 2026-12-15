@@ -3,6 +3,10 @@ import { defineDoc, md, table } from "../support.ts";
 
 const SDK = FACTS.sdk.npmPackage;
 
+/** Which release archives hold the library: the Downloads page's sentence (src/facts.ts), so the two never differ. */
+const ARCHIVES = fmt.channel("native-sdk").note;
+if (ARCHIVES === undefined) throw new Error("[docs/embed-sdk] the native-sdk channel in src/facts.ts has no note saying which archives hold the library");
+
 /**
  * Sources: docs/EMBEDDING.md (safety contract, concurrency), include/tiger_tla.hpp
  * (the C++ calls below are its real signatures), sdk/js/tiger-tla-core.d.ts, and
@@ -42,7 +46,7 @@ export const embedSdk = defineDoc({
       body: md`
 \`libtiger_tla\` is the checker as a library. Use it when a test or a simulator must check many runs in one process. For a log file on disk, the command line is enough: see [Check a real execution against a spec](/docs/guides/trace-conformance).
 
-The macOS and Linux release archives contain \`ttla\`, the static library \`libtiger_tla.a\`, the headers \`tiger_tla.h\` and \`tiger_tla.hpp\`, and \`tiger_tla.pc\`. The macOS archive also has the shared library. For JavaScript and TypeScript, install the WebAssembly package (Node ${FACTS.sdk.nodeMin} or later):
+${ARCHIVES} The static library is \`libtiger_tla.a\` (\`tiger_tla.lib\` on Windows), next to the headers \`tiger_tla.h\` and \`tiger_tla.hpp\` and, on macOS and Linux, \`tiger_tla.pc\`. The macOS archive also has the shared library, and the shared Linux builds are in the two \`-sdk-…-linux-gnu\` archives. For JavaScript and TypeScript, install the WebAssembly package (Node ${FACTS.sdk.nodeMin} or later):
 
 \`\`\`sh
 ${FACTS.install.npmSdk}

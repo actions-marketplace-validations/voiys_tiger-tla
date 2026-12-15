@@ -254,6 +254,7 @@ export const CHAPTER_07: LearnChapterDef = {
   slug: "07-protocols",
   title: "All or nothing",
   subtitle: "Messages that arrive late or never, a database that gives up, and one rule: all of them save or none do.",
+  description: "Two-phase commit in TLA+: the checker finds the order of late messages and failures in which one database saves and another gives up.",
   estimatedMinutes: 20,
   toyName: "Three databases that must all agree",
   prerequisites: [

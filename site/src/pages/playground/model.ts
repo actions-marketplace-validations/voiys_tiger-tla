@@ -11,11 +11,11 @@ import { FigureIdSchema, FigureTraceSchema } from "../../figures/hostArgs.ts";
 
 import { SHARE_LIMITS, SITE_TITLES } from "../../contracts.ts";
 import type { AppRoute } from "../../routes.ts";
-import { FLAG_NAMES, badLinkNote, LINK_DESCRIPTION, LINK_TITLE, PRESET_LOADING, SHARE, SHARE_DESCRIPTION, SHARE_FAILED, SHARE_LOADING, SHARE_MISSING, unknownExampleNote, type FlagName, type Flags } from "./copy.ts";
+import { badLinkNote, LINK_DESCRIPTION, LINK_TITLE, PRESET_LOADING, SHARE, SHARE_DESCRIPTION, SHARE_FAILED, SHARE_LOADING, SHARE_MISSING, unknownExampleNote, type Flags } from "./copy.ts";
 import { START_EXAMPLES, isStartExampleId, ruleOf, startExampleById, type StartExample, type StartExampleId } from "./examples.ts";
 import { resultStateOf, type ResultState } from "./states.ts";
 import { traceLead, type BrokenAt, type TraceData } from "./trace.ts";
-import { decodeLegacySpec } from "./source.ts";
+import { decodeHashSpec } from "./source.ts";
 
 // ============================================================================
 // Schemas
@@ -39,7 +39,7 @@ const StartId = Schema.Literals(["oversell", "lease", "retry", "cache", "crash"]
 /**
  * What the editors were loaded from. Its words (title, sentence) and files come from examples.ts for a
  * Start here example, from the `GetPreset` / `GetShare` queries for a synced preset or a share, and from
- * the link itself for a legacy `#spec=` link (the server never sees a hash).
+ * the link itself for a `#spec=` link (the server never sees a hash).
  */
 export const Source = Schema.Union([
   Schema.TaggedStruct("Start", { id: StartId }),
@@ -136,7 +136,7 @@ export const Model = Schema.Struct({
   wide: Schema.Boolean,
   /** Check was asked for (Ctrl/Cmd+Enter) before the editor was ready: it runs once it is. */
   pendingCheck: Schema.Boolean,
-  checkPhase: Schema.Literals(["idle", "checking", "done", "failed"]),
+  checkPhase: Schema.Literals(["idle", "checking", "done", "failed", "stopped", "empty"]),
   checkSeq: Schema.Number,
   checkFailure: Schema.String,
   checkModule: Schema.String,
@@ -165,8 +165,6 @@ export const Model = Schema.Struct({
   share: ShareState,
   /** The share this page just created: the route change to it keeps the editors. */
   lastSharedId: Schema.NullOr(Schema.String),
-  /** A pick in the picker navigated: focus goes back to the example button once the route has changed. */
-  refocusExample: Schema.Boolean,
 });
 export type Model = typeof Model.Type;
 
@@ -197,7 +195,7 @@ export const arrivalOf = (route: PlaygroundRoute): Arrival => {
   const { spec, preset } = route.search;
   if (spec !== undefined) {
     try {
-      const decoded = decodeLegacySpec(spec);
+      const decoded = decodeHashSpec(spec);
       return { source: { _tag: "Link", docs: { tla: decoded.tla, cfg: decoded.cfg }, flags: decoded.flags }, notes: [] };
     } catch (error) {
       return { source: { _tag: "Start", id: DEFAULT_START_ID }, notes: [badLinkNote(error instanceof Error ? error.message : String(error))] };
@@ -211,14 +209,24 @@ export const sourceOfRoute = (route: PlaygroundRoute): Source => arrivalOf(route
 
 /**
  * The URL the Worker renders a playground request at: its canonical path (which never carries a spec, so
- * a spec link is not a page of its own), plus the `spec` the request carried, so a cold load of a spec
- * link is served with that spec (and nothing moves when the app takes over). Other paths are unchanged.
+ * a spec link is not a page of its own, nor an unknown `?preset=`), plus what the request carried for the
+ * page itself: a `spec` (served with it, so nothing moves when the app takes over) and a `preset` id the
+ * site does not know (the page says so above the first example; the head stays `/playground`'s). Only an
+ * id the route takes is kept. Other paths are unchanged.
  */
 export const playgroundRenderPath = (canonicalPath: string, search: string): string => {
-  const spec = new URLSearchParams(search).get("spec");
-  if (spec === null || new URL(canonicalPath, "http://x").pathname !== "/playground") return canonicalPath;
-  return `${canonicalPath}${canonicalPath.includes("?") ? "&" : "?"}${new URLSearchParams({ spec }).toString()}`;
+  const url = new URL(canonicalPath, "http://x");
+  if (url.pathname !== "/playground") return canonicalPath;
+  const asked = new URLSearchParams(search);
+  const preset = asked.get("preset");
+  const spec = asked.get("spec");
+  if (preset !== null && PRESET_ID.test(preset)) url.searchParams.set("preset", preset);
+  if (spec !== null) url.searchParams.set("spec", spec);
+  return `${url.pathname}${url.search}`;
 };
+
+/** The ids `?preset=` takes (routes.ts `PresetId`). */
+const PRESET_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const initialModel = (route: PlaygroundRoute): Model => ({
   source: sourceOfRoute(route),
@@ -259,12 +267,13 @@ export const initialModel = (route: PlaygroundRoute): Model => ({
   pickerQuery: "",
   share: CLOSED_SHARE,
   lastSharedId: null,
-  refocusExample: false,
 });
 
 /** The result of the last check and the editors' text go; what the reader chose (tab, options, dialogs) stays. */
 export const cleared = (model: Model): Model => ({
   ...model,
+  // A run still out for the old spec can never land on the new one.
+  checkSeq: model.checkSeq + 1,
   docs: null,
   edited: false,
   result: null,
@@ -294,6 +303,7 @@ export interface SharedSpec {
   readonly tla: string;
   readonly cfg: string;
   readonly flags: Flags;
+  readonly createdAt: string;
 }
 
 export interface SyncedPreset {
@@ -401,21 +411,8 @@ export const presetIdForShare = (model: Model): string | null => {
 // Titles
 // ============================================================================
 
-/** The page title: what server/seo.ts writes for the route (stage 1 keeps them equal). */
-export const titleFor = (route: PlaygroundRoute, data: SourceData): string => {
-  if (route._tag === "SharedPlayground") {
-    return SITE_TITLES.share(data.share._tag === "Ready" ? data.share.value.title : `Shared spec ${route.params.id}`);
-  }
-  const id = route.search.preset;
-  // A spec carried in the link is the reader's own: the playground's title, as the Worker's (it never sees `spec`).
-  if (id === undefined || route.search.spec !== undefined) return SITE_TITLES.playground;
-  const start = startExampleById(id);
-  if (start !== undefined) return SITE_TITLES.preset(start.title);
-  return data.preset._tag === "Ready" ? SITE_TITLES.preset(data.preset.value.name) : SITE_TITLES.playground;
-};
-
 /**
- * A synced preset's name from the Edge's `<title>` (`SITE_TITLES.preset(name)`, the contract both sides
+ * A synced preset's name from the page's `<title>` (`SITE_TITLES.preset(name)`, the contract both sides
  * build titles with); null when the title is not a preset's or names only the id.
  */
 export const nameFromTitle = (title: string, id: string): string | null => {

@@ -79,19 +79,12 @@
   gap: var(--s2) var(--s3);
   min-height: 24px;
 }
-/* A lesson's title row: the tag sits at the right end of the title's first line at any width, so it
-   never costs a line of the first screen. Its room is kept whether or not it is there (the Worker
-   cannot know the reader's progress), so the title wraps the same before and after the app mounts. */
-.learn-title-row { position: relative; padding-right: 5rem; }
-.learn-title-row > .ui-tag { position: absolute; top: 12px; right: 0; }
-@media (max-width: 1023px) {
-  .learn-title-row > .ui-tag { top: 8px; }
-}
-
 /* What a reader without scripting gets instead of a client-only part: never shown with scripting on. */
 .learn-nojs { display: none; }
 @media (scripting: none) {
   .learn-nojs { display: block; }
+  /* The toy's first frame is its drawing and its words; its buttons need the client. */
+  .learn-host--toy button { display: none; }
 }
 
 /* The head: breadcrumb, title and lead sit closer than the cell's 32 (they are one block). */
@@ -101,6 +94,15 @@
 @media (max-width: 1023px) {
   .learn-top.cell-row { row-gap: 0; }
   .learn-top > .learn-predict-cell { padding-top: 0; }
+}
+
+/* A lesson chapter on a phone: the head keeps its eyebrow, title and tag, and its intro line moves under
+   the lesson (to the top of the read-through), so the lesson's drawing and its button fit the first
+   screen. Keyed on the body being a lesson and the width only; one copy shows at a time. */
+.learn-intro--after { display: none; }
+@media (max-width: 639px) {
+  .learn-chapter--lesson .learn-intro--head { display: none; }
+  .learn-chapter--lesson .learn-intro--after { display: block; }
 }
 
 /* A lesson: the host runs edge to edge between the frame rules (no inset of ours), right under the lead. */
@@ -162,7 +164,10 @@
 /* Focus: the standard 2px ring, drawn as a rect around the node (SVG groups have no box to outline). */
 .lg-ring { fill: none; stroke: none; stroke-width: 2; }
 .lg-node:focus { outline: none; }
-.lg-node:focus-visible .lg-ring { stroke: var(--focus); }
+/* Shown for :focus-visible (Tab in) and for data-ring, which graph.ts sets when the arrow keys move focus
+   (not every browser counts scripted focus as focus-visible). A mouse click sets neither. The ring sits 4px
+   outside the box, so it reads on a plain, path, current (filled ink) and violated node, light or dark. */
+.lg-node:focus-visible .lg-ring, .lg-node[data-ring="true"] .lg-ring { stroke: var(--focus); }
 .lg-label {
   font-family: var(--mono);
   font-size: 13px;
@@ -178,7 +183,7 @@
 .learn-static-note { color: var(--muted); }
 
 /* Prose steps, the checkpoint, the challenge: plain ruled blocks at the measure. */
-/* Every cell of a chapter has the same inset (tight), so no two neighbours differ. The rule between
+/* Every cell of a chapter has the same inset (tight), so no two neighbors differ. The rule between
    two steps runs exactly as wide as their text (the prose's measure). */
 .learn-step + .learn-step { margin-top: var(--s6); }
 .learn-step + .learn-step > .ui-prose { padding-top: var(--s6); border-top: 1px solid var(--rule-soft); }

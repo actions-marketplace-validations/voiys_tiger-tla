@@ -195,7 +195,7 @@ export const labelTwoPhase = (values: Readonly<Record<string, string>>): string 
   return st === null ? "?" : `${st.tmState === "init" ? "–" : st.tmState === "committed" ? "C" : "A"} | ${RMS.map((r) => short(st.rmState[r])).join("")}`;
 };
 
-/** An envelope with a flap, centred on 0,0. */
+/** An envelope with a flap, centered on 0,0. */
 const envelope = (): SVGGElement => {
   const label = svg("text", { class: "k-text", y: 24, "text-anchor": "middle", style: "font-size:12px" });
   return svg("g", {}, svg("rect", { class: "k-body", x: -18, y: -12, width: 36, height: 24 }), svg("path", { class: "k-thin", d: "M -18 -12 L 0 2 L 18 -12" }), label);

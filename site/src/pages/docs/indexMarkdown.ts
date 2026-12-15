@@ -1,6 +1,6 @@
 /**
  * /docs as Markdown, for its mirror (`/docs.md`) and `llms-full.txt`: the page's H1 as `title`, the lead
- * and the catalogue table as `body`. Pure and DOM-free (content/agent/pages.ts calls it in the Worker);
+ * and the catalog table as `body`. Pure and DOM-free (content/agent/pages.ts calls it in the Worker);
  * the same words and order as the page (view.ts `docsIndexView`), each page linked through `link`.
  *
  *   docsIndexMarkdown((href) => markdownUrlFor(origin, href))

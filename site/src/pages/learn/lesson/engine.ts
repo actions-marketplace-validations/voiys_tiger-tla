@@ -85,7 +85,9 @@ export type LessonEvent =
   | { readonly kind: "checked"; readonly id: number; readonly result: WasmCheckResult }
   | { readonly kind: "failed"; readonly id: number; readonly message: string; readonly retry: boolean }
   | { readonly kind: "tick"; readonly token: number }
-  | { readonly kind: "seek"; readonly step: number };
+  | { readonly kind: "seek"; readonly step: number }
+  /** The reader skips to the end of the run being played (LessonEngine.tla `Skip`). */
+  | { readonly kind: "skip" };
 
 export type LessonEffect =
   | { readonly kind: "check"; readonly id: number; readonly request: WasmCheckRequest }
@@ -490,6 +492,19 @@ const onSeek = (state: LessonState, step: number): Stepped => {
   return out({ ...state, shown: { ...shown, step: at }, ...(holding ? { paused: true, timer: 0 } : {}) });
 };
 
+/**
+ * Skip: the run being played jumps to its last change and is done (its words show at once), unpaused; in
+ * "Show the fix" the story goes on from there, as after any run (LessonEngine.tla `Skip`). Only while a run of
+ * the spec in force plays.
+ */
+export const offersSkip = (state: LessonState): boolean => state.busy.kind === "idle" && state.shown?.play === "running" && state.shown.lit;
+
+const onSkip = (state: LessonState): Stepped => {
+  const shown = state.shown;
+  if (shown === null || !offersSkip(state)) return out(state);
+  return arrive({ ...state, shown: { ...shown, step: shown.run.steps.length - 1, play: "done" }, paused: false, timer: 0 });
+};
+
 /** After "Show the fix": the blank again, empty, on the state both specs share. Progress stays "viewed" until the reader's own line passes. */
 export const offersWrite = (state: LessonState): boolean => state.beat === FINAL && state.mode === "demo" && state.busy.kind === "idle" && state.rest;
 
@@ -552,6 +567,8 @@ export const step = (script: LessonScript, state: LessonState, event: LessonEven
       return onTick(script, state, event.token);
     case "seek":
       return onSeek(state, event.step);
+    case "skip":
+      return onSkip(state);
   }
 };
 

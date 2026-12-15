@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 
 import type { ShareRecord, WorkerEnv } from "../contracts.ts";
-import { INITIAL_SHARE_ELEMENT_ID, ShareSource, type ShareBrowser } from "./ShareSource.ts";
+import { SHARE_LOAD_MESSAGE, SHARE_NETWORK_MESSAGE, ShareSource, type ShareBrowser } from "./ShareSource.ts";
 import { shareSourceFromKv } from "../server/dataSources.ts";
 
 const record: ShareRecord = {
@@ -23,6 +23,12 @@ const get = (layer: Layer.Layer<ShareSource>, id: string) =>
 
 const found = (layer: Layer.Layer<ShareSource>, id: string) => Effect.runPromise(get(layer, id));
 const failed = (layer: Layer.Layer<ShareSource>, id: string) => Effect.runPromise(get(layer, id).pipe(Effect.flip));
+
+/** A message a reader can see names no file, function or store. */
+const READER_SAFE = /\.(?:ts|js)\b|\bsrc\/|Schema|Source|KV|JSON/;
+
+/** The developer's detail of a `ShareLoadError`: its `cause`'s message. */
+const detailOf = (error: { readonly cause?: unknown }): string => (error.cause instanceof Error ? error.cause.message : String(error.cause));
 
 describe("ShareSource.memory", () => {
   test("serves the records it was given by id, and anything else is ShareNotFound", async () => {
@@ -65,21 +71,22 @@ describe("shareSourceFromKv (src/server/dataSources.ts)", () => {
     expect(keys).toEqual([]);
   });
 
-  test("KV failing is ShareLoadError carrying the message, never ShareNotFound", async () => {
+  test("KV failing is ShareLoadError: a reader's sentence, the detail in its cause, never ShareNotFound", async () => {
     const { env } = envWith(async () => {
       throw new Error("kv exploded");
     });
     const error = await failed(shareSourceFromKv(env), record.id);
     expect(error._tag).toBe("ShareLoadError");
     expect(error._tag === "ShareLoadError" && error.id).toBe(record.id);
-    expect(error._tag === "ShareLoadError" && error.message).toContain(`SHARES_KV get share:${record.id} failed`);
+    expect(error._tag === "ShareLoadError" && error.message).not.toMatch(/SHARES_KV|share:/);
+    expect(error._tag === "ShareLoadError" && detailOf(error)).toContain(`SHARES_KV get share:${record.id} failed`);
   });
 
   test("a stored value that is not a ShareRecord is ShareLoadError", async () => {
     const { env } = envWith(async () => ({ id: record.id, title: 5 }));
     const error = await failed(shareSourceFromKv(env), record.id);
     expect(error._tag).toBe("ShareLoadError");
-    expect(error._tag === "ShareLoadError" && error.message).toContain("does not match ShareRecordSchema");
+    expect(error._tag === "ShareLoadError" && detailOf(error)).toContain("does not match ShareRecordSchema");
   });
 });
 
@@ -87,46 +94,27 @@ describe("ShareSource.browser", () => {
   interface Spy {
     readonly browser: ShareBrowser;
     readonly requests: Array<{ readonly url: string; readonly init: RequestInit | undefined }>;
-    readonly reads: { count: number };
   }
 
-  /** An injected document (`embedded`: the element's text, or null for none) and `fetch` (`answer`). */
-  const spy = (embedded: string | null | (() => never), answer: () => Promise<Response> = async () => new Response("unexpected request", { status: 500 })): Spy => {
+  /** An injected `fetch` (`answer`). */
+  const spy = (answer: () => Promise<Response> = async () => new Response("unexpected request", { status: 500 })): Spy => {
     const requests: Spy["requests"] = [];
-    const reads = { count: 0 };
     const browser: ShareBrowser = {
-      embeddedText: () => {
-        reads.count += 1;
-        return typeof embedded === "function" ? embedded() : embedded;
-      },
       fetch: async (url, init) => (requests.push({ url, init }), answer()),
     };
-    return { browser, requests, reads };
+    return { browser, requests };
   };
 
   const json = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
 
-  test("building the Layer touches neither the document nor fetch", () => {
-    const probe = spy("{}");
+  test("building the Layer does not fetch", () => {
+    const probe = spy();
     ShareSource.browser(probe.browser);
-    expect(probe.reads.count).toBe(0);
     expect(probe.requests).toEqual([]);
   });
 
-  test("the record the Worker embedded for this id is the share, with no request", async () => {
-    const probe = spy(JSON.stringify(record));
-    expect(await found(ShareSource.browser(probe.browser), record.id)).toEqual(record);
-    expect(probe.requests).toEqual([]);
-  });
-
-  test("an embedded record for another id is not used: the API answers", async () => {
-    const probe = spy(JSON.stringify(other), json(record));
-    expect(await found(ShareSource.browser(probe.browser), record.id)).toEqual(record);
-    expect(probe.requests.map((request) => request.url)).toEqual([`/api/share/${record.id}`]);
-  });
-
-  test("no embedded record: GET /api/share/:id (JSON accepted), a 200 decodes with ShareRecordSchema", async () => {
-    const probe = spy(null, json(record));
+  test("GET /api/share/:id (JSON accepted), a 200 decodes with ShareRecordSchema", async () => {
+    const probe = spy(json(record));
     expect(await found(ShareSource.browser(probe.browser), record.id)).toEqual(record);
     expect(probe.requests).toHaveLength(1);
     expect(probe.requests[0]?.url).toBe(`/api/share/${record.id}`);
@@ -134,76 +122,72 @@ describe("ShareSource.browser", () => {
   });
 
   test("a 404 is ShareNotFound", async () => {
-    const probe = spy(null, json({ error: "Share not found", code: "NOT_FOUND" }, 404));
+    const probe = spy(json({ error: "Share not found", code: "NOT_FOUND" }, 404));
     const error = await failed(ShareSource.browser(probe.browser), record.id);
     expect(error._tag).toBe("ShareNotFound");
     expect(error._tag === "ShareNotFound" && error.id).toBe(record.id);
   });
 
   test("any other status is ShareLoadError, with the API's own reason when it sent one", async () => {
-    const withReason = await failed(ShareSource.browser(spy(null, json({ error: "Share storage is unavailable", code: "KV_UNAVAILABLE" }, 503)).browser), record.id);
+    const withReason = await failed(ShareSource.browser(spy(json({ error: "Share storage is unavailable", code: "KV_UNAVAILABLE" }, 503)).browser), record.id);
     expect(withReason._tag).toBe("ShareLoadError");
-    expect(withReason._tag === "ShareLoadError" && withReason.message).toBe("Share storage is unavailable (HTTP 503)");
-    const bare = await failed(ShareSource.browser(spy(null, async () => new Response("boom", { status: 502 })).browser), record.id);
-    expect(bare._tag === "ShareLoadError" && bare.message).toContain("HTTP 502");
+    if (withReason._tag !== "ShareLoadError") throw new Error("expected ShareLoadError");
+    expect(withReason.message).toBe("The server answered with an error (HTTP 503)");
+    expect(detailOf(withReason)).toBe("Share storage is unavailable (HTTP 503)");
+    const bare = await failed(ShareSource.browser(spy(async () => new Response("boom", { status: 502 })).browser), record.id);
+    if (bare._tag !== "ShareLoadError") throw new Error("expected ShareLoadError");
+    expect(bare.message).toBe("The server answered with an error (HTTP 502)");
+    expect(detailOf(bare)).toContain("HTTP 502");
   });
 
   test("a 200 that is invalid JSON, or not a ShareRecord, is ShareLoadError", async () => {
-    const invalid = await failed(ShareSource.browser(spy(null, async () => new Response("<html>", { status: 200 })).browser), record.id);
-    expect(invalid._tag === "ShareLoadError" && invalid.message).toContain("invalid JSON");
-    const wrong = await failed(ShareSource.browser(spy(null, json({ id: record.id, title: 1 })).browser), record.id);
-    expect(wrong._tag).toBe("ShareLoadError");
-    expect(wrong._tag === "ShareLoadError" && wrong.message).toContain("Unexpected share record");
+    const invalid = await failed(ShareSource.browser(spy(async () => new Response("<html>", { status: 200 })).browser), record.id);
+    if (invalid._tag !== "ShareLoadError") throw new Error("expected ShareLoadError");
+    expect(invalid.message).toBe(SHARE_LOAD_MESSAGE);
+    expect(detailOf(invalid)).toContain("invalid JSON");
+    const wrong = await failed(ShareSource.browser(spy(json({ id: record.id, title: 1 })).browser), record.id);
+    if (wrong._tag !== "ShareLoadError") throw new Error("expected ShareLoadError");
+    expect(wrong.message).toBe(SHARE_LOAD_MESSAGE);
+    expect(detailOf(wrong)).toContain("unexpected share record");
   });
 
   test("a network error is ShareLoadError", async () => {
-    const probe = spy(null, async () => {
+    const probe = spy(async () => {
       throw new TypeError("Failed to fetch");
     });
     const error = await failed(ShareSource.browser(probe.browser), record.id);
-    expect(error._tag).toBe("ShareLoadError");
-    expect(error._tag === "ShareLoadError" && error.message).toBe("Failed to fetch");
+    if (error._tag !== "ShareLoadError") throw new Error("expected ShareLoadError");
+    expect(error.message).toBe(SHARE_NETWORK_MESSAGE);
+    expect(detailOf(error)).toBe("Failed to fetch");
   });
 
-  test("a broken embedded payload is ShareLoadError (a server bug is not a 404), and no request follows", async () => {
-    const notJson = spy("{ nope");
-    const first = await failed(ShareSource.browser(notJson.browser), record.id);
-    expect(first._tag === "ShareLoadError" && first.message).toBe(`#${INITIAL_SHARE_ELEMENT_ID} is not valid JSON`);
-    const notRecord = spy(JSON.stringify({ id: record.id }));
-    const second = await failed(ShareSource.browser(notRecord.browser), record.id);
-    expect(second._tag === "ShareLoadError" && second.message).toContain("does not match ShareRecordSchema");
-    expect(notJson.requests).toEqual([]);
-    expect(notRecord.requests).toEqual([]);
-  });
-
-  test("an id that cannot be a share's is ShareNotFound before the document or the network is read", async () => {
-    const probe = spy(JSON.stringify(record), json(record));
+  test("an id that cannot be a share's is ShareNotFound before the network is read", async () => {
+    const probe = spy(json(record));
     const error = await failed(ShareSource.browser(probe.browser), "../etc/passwd");
     expect(error._tag).toBe("ShareNotFound");
-    expect(probe.reads.count).toBe(0);
     expect(probe.requests).toEqual([]);
   });
 
   test("an id is one path segment in the request", async () => {
-    const probe = spy(null, json({}, 404));
+    const probe = spy(json({}, 404));
     await failed(ShareSource.browser(probe.browser), "a_b-c_d-e1");
     expect(probe.requests[0]?.url).toBe("/api/share/a_b-c_d-e1");
   });
 
-  test("a document that throws is ShareLoadError", async () => {
-    const probe = spy(() => {
-      throw new Error("no document");
-    });
-    const error = await failed(ShareSource.browser(probe.browser), record.id);
-    expect(error._tag === "ShareLoadError" && error.message).toBe("no document");
-  });
-});
-
-describe("ShareSource.layer", () => {
-  test("outside a browser (Bun has no document) get fails as ShareLoadError, naming what is missing; building it did not throw", async () => {
-    expect(typeof document).toBe("undefined");
-    const error = await failed(ShareSource.layer, record.id);
-    expect(error._tag).toBe("ShareLoadError");
-    expect(error._tag === "ShareLoadError" && error.message).toContain("there is no document here");
+  test("no ShareLoadError message from the browser's source names a file, function or store", async () => {
+    const cases = [
+      spy(json({ error: "Share storage is unavailable (KV)", code: "KV_UNAVAILABLE" }, 503)),
+      spy(async () => new Response("<html>", { status: 200 })),
+      spy(json({ id: record.id, title: 1 })),
+      spy(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    ];
+    for (const probe of cases) {
+      const error = await failed(ShareSource.browser(probe.browser), record.id);
+      if (error._tag !== "ShareLoadError") throw new Error("expected ShareLoadError");
+      expect({ message: error.message, leaks: READER_SAFE.test(error.message) }).toEqual({ message: error.message, leaks: false });
+      expect(error.cause).toBeInstanceOf(Error);
+    }
   });
 });

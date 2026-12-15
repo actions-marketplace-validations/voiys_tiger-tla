@@ -24,7 +24,8 @@ import { BilingualSpec } from "../../components/BilingualSpec.ts";
 import { Button } from "../../components/ui/Button.ts";
 import { kitFor, type Child, type SiteKit } from "../../components/ui/kit.ts";
 import type { WasmCheckResult } from "../../contracts.ts";
-import { cx } from "../../ui/tree.ts";
+import { isEmptySpec } from "../../wasm/words.ts";
+import { cx } from "../../ui/cx.ts";
 import { LEARN_CHAPTERS } from "./chapters/index.ts";
 import { CheckFailure, CheckSpec, LoadChecker } from "./check.ts";
 import { inlineWith, learnExerciseChapterContent, predictionVerdict, type LearnChapterPage } from "./content.ts";
@@ -35,7 +36,6 @@ import { AttachStateGraph, AttachToy, GraphEvent, StateGraphHost, ToyEvent, ToyH
 import { ChapterSlug } from "./schemas.ts";
 import {
   activeAction,
-  applyStep,
   argsOf,
   canStepForward,
   challengeVerdict,
@@ -60,6 +60,7 @@ import {
   violatedName,
   violatedState,
   type Verdict,
+  refusedEmpty,
 } from "./studio.ts";
 import { CHALLENGE_IDLE_SENTENCE, GRAPH_HEADING_ID, GRAPH_IDLE_SENTENCE, TOY_HOST_ID, editorId, editorRows, graphIdBase, specIdBase } from "./studioTrees.ts";
 import { TOYS } from "./toys/registry.ts";
@@ -92,9 +93,9 @@ export const ExerciseChapterMessage = UiSchema.TaggedEnum({
   ClickedRetryPrediction: {},
   PressedStudio: {},
   SucceededLoadChecker: {},
-  FailedLoadChecker: { reason: Schema.String },
+  FailedLoadChecker: { failure: CheckFailure },
   ReceivedCheck: {},
-  FailedCheck: { reason: Schema.String },
+  FailedCheck: { failure: CheckFailure },
   FiredToyAction: { tag: Schema.String },
   HoveredToyAction: { tag: Schema.NullOr(Schema.String) },
   PickedToyState: { state: Schema.Number },
@@ -137,7 +138,7 @@ const scrollToVerdict = HtmlCommand.scrollIntoView(VerdictHeading, () => M.Compl
 const focusVerdict = HtmlCommand.focus(VerdictHeading, () => M.CompletedFocusVerdict(), { preventScroll: true });
 
 const loadChecker = LoadChecker.make().pipe(
-  Command.match({ onSuccess: () => M.SucceededLoadChecker(), onFailure: (failure: CheckFailure) => M.FailedLoadChecker({ reason: failure.message }) }),
+  Command.match({ onSuccess: () => M.SucceededLoadChecker(), onFailure: (failure: CheckFailure) => M.FailedLoadChecker({ failure }) }),
 );
 
 /** The query's result, when it is a finished one. */
@@ -157,7 +158,7 @@ export const ExerciseChapter = Html.component({
         AsyncResult.isSuccess(result) && !result.waiting
           ? M.ReceivedCheck()
           : AsyncResult.isFailure(result) && !result.waiting
-            ? M.FailedCheck({ reason: Option.match(AsyncResult.error(result), { onNone: () => "the checker stopped", onSome: (failure) => failure.message }) })
+            ? M.FailedCheck({ failure: Option.getOrElse(AsyncResult.error(result), () => ({ reason: "stopped", message: "The checker was stopped" })) })
             : undefined,
     },
   },
@@ -172,6 +173,8 @@ export const ExerciseChapter = Html.component({
     const begin = (next: Studio) => (next.checker === "idle" ? set({ ...next, checker: "loading" }).run(loadChecker) : set(next));
     /** A check of the editor's text: asked by the reader (reveal) or after loading (not). */
     const ask = (next: Studio, reveal: boolean) => {
+      // Nothing to check: say so, and send nothing (the checker has no useful words for an empty buffer).
+      if (isEmptySpec(next.buffer)) return set(refusedEmpty(next));
       const args = argsOf(chapter, next);
       const asked: Studio = { ...next, checkArgs: args, reveal, playing: false };
       // The cache answers a check of the same text at once, and then no new result arrives: apply it here.
@@ -194,7 +197,7 @@ export const ExerciseChapter = Html.component({
         // Loaded: check what the editor holds (the starter on a first press).
         return set({ ...studio, checker: "ready", checkArgs: studio.checkArgs ?? argsOf(chapter, studio), reveal: studio.checkArgs === null ? false : studio.reveal });
       case "FailedLoadChecker":
-        return set(failed(studio, message.reason));
+        return set(failed(studio, message.failure));
       case "ReceivedCheck": {
         if (result === null) return $.model;
         const done = received(chapter, studio, result);
@@ -202,7 +205,7 @@ export const ExerciseChapter = Html.component({
         return done.passed ? step.emit(ExerciseChapterEvents.Solved()) : step;
       }
       case "FailedCheck":
-        return set(failed(studio, message.reason));
+        return set(failed(studio, message.failure));
       case "FiredToyAction":
       case "PickedSpecStep": {
         const tag = message._tag === "FiredToyAction" ? message.tag : message.action;
@@ -294,8 +297,8 @@ export const ExerciseChapter = Html.component({
             onEmit: { PickedStep: ({ action }) => M.PickedSpecStep({ action }), HoveredStep: ({ action }) => M.HoveredSpecStep({ action }) },
           }),
         ),
-      // The example's Check moves focus here, so the heading takes focus (tabindex -1). Drawn with `h` until
-      // the kit's heading takes a tabIndex (MIGRATION-requests.md); same element and classes as k.heading.
+      // The example's Check moves focus here, so the heading takes focus (tabindex -1). Drawn with `h` because
+      // the kit's heading takes no tabIndex; same element and classes as k.heading.
       graphHeading: h.h2.attrs({ class: "ui-h3", id: GRAPH_HEADING_ID, tabindex: "-1" }).ref(VerdictHeading).children(C.graphHeading),
       graph: h.div
         .attrs({ class: "learn-host learn-host--graph", "data-requires-js": "" })
@@ -378,7 +381,8 @@ const predictionAnswer = (h: Html.H<ExerciseChapterMessage>, k: SiteKit<Exercise
           label: inlineWith(k, option.label) as ReadonlyArray<Child<ExerciseChapterMessage>>,
           onPress: M.PickedPrediction({ id: option.id }),
           pressed: option.id === pick,
-          disabled: chosen !== undefined,
+          // A right answer ends the checkpoint; after a wrong one the other options still answer.
+          disabled: chosen !== undefined && (chosen.correct || option.id === pick),
           attrs: { "data-answer": chosen === undefined ? "open" : option.id === pick ? (option.correct ? "right" : "wrong") : option.correct ? "answer" : "other" },
         }),
       ),
@@ -422,8 +426,8 @@ const challengePart = (
     h.p
       .attrs({ class: "learn-after-hint" })
       .children(
-        Button(h, { variant: "bare", class: "learn-text-btn", label: "Apply fix", onPress: M.ClickedApplyFix(), disabled: isFixApplied(chapter, studio), attrs: { "data-part": "fix" } }),
-        Button(h, { variant: "bare", class: "learn-text-btn", label: "Back to the starting spec", onPress: M.ClickedBackToStart(), attrs: { "data-part": "reset" } }),
+        Button(h, { variant: "bare", class: "learn-text-btn", label: C.applyFix, onPress: M.ClickedApplyFix(), disabled: isFixApplied(chapter, studio), attrs: { "data-part": "fix" } }),
+        Button(h, { variant: "bare", class: "learn-text-btn", label: C.backToStart, onPress: M.ClickedBackToStart(), attrs: { "data-part": "reset" } }),
       ),
   ];
 };

@@ -1,7 +1,8 @@
 /**
  * Pure search index + ranking for the global ⌘K palette.
  *
- * Three sources, each one item per entity so the counts are checkable:
+ * Four sources, each one item per entity so the counts are checkable:
+ *   pages   = 4 (Learn, Docs, Playground, Downloads: the site's own pages, found by their names)
  *   docs    = DOCS_CATALOG.length
  *   learn   = 8 (LEARN_CHAPTER_SLUGS, enriched from LEARN_CHAPTERS when present)
  *   presets = PRESETS.length from /presets.js (54)
@@ -13,16 +14,18 @@ import {
   type LearnChapterSlug,
 } from "../../contracts.ts";
 import { QUADRANT_META } from "./catalog.ts";
-import type { Markdown } from "effect/ui/html";
+import { DOCS_COPY } from "./copy.ts";
+import { DOWNLOADS } from "../downloads/copy.ts";
+import { inlineRuns, stripFrontmatter } from "../../markdown/plainText.ts";
 
-import { inlineOf, stripFrontmatter } from "../../markdown/plainText.ts";
+export type SearchCategory = "pages" | "docs" | "learn" | "presets";
 
-export type SearchCategory = "docs" | "learn" | "presets";
-
-export const SEARCH_CATEGORIES: ReadonlyArray<SearchCategory> = ["docs", "learn", "presets"];
+/** The categories a reader filters by (the pills). The site's pages are only in "All". */
+export const SEARCH_CATEGORIES: ReadonlyArray<Exclude<SearchCategory, "pages">> = ["docs", "learn", "presets"];
 
 /** What a reader sees for each category (the playground calls its presets "examples" everywhere). */
 export const CATEGORY_LABEL: Readonly<Record<SearchCategory, string>> = {
+  pages: "Pages",
   docs: "Docs",
   learn: "Learn",
   presets: "Examples",
@@ -34,26 +37,8 @@ export interface SubtitleRun {
   readonly code: boolean;
 }
 
-/** Inline Markdown as runs of text and code (emphasis and links keep only their words). */
-export const subtitleRuns = (markdown: string): ReadonlyArray<SubtitleRun> => {
-  const runs: SubtitleRun[] = [];
-  const push = (text: string, code: boolean): void => {
-    const last = runs[runs.length - 1];
-    if (last !== undefined && last.code === code && !code) runs[runs.length - 1] = { text: last.text + text, code };
-    else if (text !== "") runs.push({ text, code });
-  };
-  const visit = (nodes: ReadonlyArray<Markdown.Inline>): void => {
-    for (const node of nodes) {
-      if (node._tag === "Text") push(node.value, false);
-      else if (node._tag === "InlineCode") push(node.value, true);
-      else if (node._tag === "HardBreak") push(" ", false);
-      else if (node._tag === "Image") push(node.alt, false);
-      else visit(node.content);
-    }
-  };
-  visit(inlineOf(markdown));
-  return runs;
-};
+/** A description's runs of text and code (inline Markdown: code spans only, src/markdown/plainText.ts). */
+export const subtitleRuns = (markdown: string): ReadonlyArray<SubtitleRun> => inlineRuns(markdown);
 
 export interface SearchItem {
   readonly key: string;
@@ -66,8 +51,13 @@ export interface SearchItem {
   /** Short tag shown on the row (`Reference`, `CH 03`, preset group). */
   readonly tag: string;
   readonly href: string;
+  /** Lower-cased text, by how strongly a match in it says "this is the item" (see `searchItems`). */
   readonly fields: {
     readonly title: string;
+    /** The item's own name in the URL: the doc's or chapter's slug, the example's id, the page's path. */
+    readonly name: string;
+    /** Its section headings. */
+    readonly headings: string;
     readonly keywords: string;
     readonly subtitle: string;
     readonly body: string;
@@ -79,6 +69,23 @@ const lower = (text: string): string => text.toLowerCase();
 // ---------------------------------------------------------------------------
 // Builders
 // ---------------------------------------------------------------------------
+
+/** The site's own pages, so "playground" or "downloads" finds the page first. Subtitles: COPY.md. */
+export const buildPageItems = (): ReadonlyArray<SearchItem> =>
+  [
+    { slug: "learn", title: "Learn TLA+", subtitle: "Eight chapters, each a small system with a bug in it.", keywords: "learn course chapters tutorial" },
+    { slug: "docs", title: "Docs", subtitle: DOCS_COPY.index.lead, keywords: "docs documentation reference guides" },
+    { slug: "playground", title: "Playground", subtitle: "Edit a TLA+ spec and check it in the browser tab.", keywords: "playground editor try check browser" },
+    { slug: "downloads", title: "Downloads", subtitle: DOWNLOADS.metaDescription, keywords: "downloads download install homebrew npm" },
+  ].map((page): SearchItem => ({
+    key: `page:${page.slug}`,
+    category: "pages",
+    title: page.title,
+    subtitle: page.subtitle,
+    tag: "Page",
+    href: `/${page.slug}`,
+    fields: { title: lower(page.title), name: page.slug, headings: "", keywords: page.keywords, subtitle: lower(page.subtitle), body: "" },
+  }));
 
 export const buildDocItems = (catalog: ReadonlyArray<DocEntry>): ReadonlyArray<SearchItem> =>
   catalog.map((doc) => {
@@ -94,6 +101,8 @@ export const buildDocItems = (catalog: ReadonlyArray<DocEntry>): ReadonlyArray<S
     href: doc.path,
     fields: {
       title: lower(doc.title),
+      name: lower(doc.slug.replace(/-/g, " ")),
+      headings: lower(doc.sections.map((section) => section.heading).join(" · ")),
       keywords: lower([doc.slug, doc.quadrant, QUADRANT_META[doc.quadrant].label, ...doc.keywords].join(" ")),
       subtitle: lower(subtitle),
       body: lower(
@@ -128,13 +137,11 @@ export const buildLearnItems = (chapters: ReadonlyArray<LearnChapterDef>): Reado
       href: `/learn/${slug}`,
       fields: {
         title: lower(title),
+        name: lower(slug.replace(/^\d+-/, "").replace(/-/g, " ")),
+        headings: lower((chapter?.narrativeSections ?? []).map((section) => section.heading).join(" · ")),
         keywords: lower([slug, `chapter ${Number(number)}`, `ch ${number}`, ...(chapter?.conceptsIntroduced ?? [])].join(" ")),
         subtitle: lower(subtitle),
-        body: lower(
-          chapter === undefined
-            ? ""
-            : [chapter.directAnswerLead, chapter.toyName, ...chapter.narrativeSections.map((section) => section.heading)].join(" "),
-        ),
+        body: lower(chapter === undefined ? "" : [chapter.directAnswerLead, chapter.toyName].join(" ")),
       },
     };
   });
@@ -207,6 +214,8 @@ export const buildPresetItems = (catalog: PresetCatalog): ReadonlyArray<SearchIt
       href: `/playground?preset=${encodeURIComponent(preset.id)}`,
       fields: {
         title: lower(preset.name),
+        name: lower(preset.id.replace(/-/g, " ")),
+        headings: "",
         keywords: lower(`${preset.id} ${preset.id.replace(/-/g, " ")} ${groupLabel} example preset playground`),
         subtitle: lower(preset.note),
         body: "",
@@ -251,18 +260,77 @@ export const fuzzyScore = (haystack: string, needle: string): number => {
   return Math.max(1, 12 - Math.floor((span - needle.length) / 2));
 };
 
+/**
+ * One edit apart (an insertion, a deletion, a substitution or two neighbors swapped), for typos:
+ * "invarant" is "invariant".
+ */
+export const withinOneEdit = (a: string, b: string): boolean => {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+  if (a.length === b.length) {
+    if (a.slice(i + 1) === b.slice(i + 1)) return true;
+    return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2);
+  }
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+};
+
+/**
+ * A typed word that is a word of the field, or the start of one, give or take one edit ("invarant" ~
+ * "invariants"). Six letters at least: one edit away from a shorter word is too many other words
+ * ("lease" would find "leader").
+ */
+const nearWord = (words: ReadonlyArray<string>, token: string): boolean =>
+  token.length >= 6 &&
+  words.some((word) => {
+    if (word.length + 1 < token.length) return false;
+    for (let length = token.length - 1; length <= token.length + 1; length += 1) {
+      if (length <= word.length && withinOneEdit(word.slice(0, length), token)) return true;
+    }
+    return false;
+  });
+
+const WORDS = new WeakMap<SearchItem, Readonly<Record<"title" | "name" | "headings" | "keywords" | "subtitle", ReadonlyArray<string>>>>();
+const wordsOf = (item: SearchItem) => {
+  let words = WORDS.get(item);
+  if (words === undefined) {
+    const split = (text: string): ReadonlyArray<string> => text.split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "");
+    const f = item.fields;
+    words = { title: split(f.title), name: split(f.name), headings: split(f.headings), keywords: split(f.keywords), subtitle: split(f.subtitle) };
+    WORDS.set(item, words);
+  }
+  return words;
+};
+
+/**
+ * How well one typed word matches an item: its best field, by how strongly a match there says "this
+ * is the item" (title, the item's own name, a section heading, its keywords, its one-line description,
+ * its text), plus a little for each other field it is also in. A word that matches nowhere, but is
+ * one edit from a word of a field, counts at a lower weight there.
+ */
 const scoreToken = (item: SearchItem, token: string): number => {
-  const { title, keywords, subtitle, body } = item.fields;
-  if (title === token) return 140;
-  if (title.startsWith(token)) return 110;
-  if (wordStartIndex(title, token) !== -1) return 85;
-  if (title.includes(token)) return 60;
-  if (wordStartIndex(keywords, token) !== -1) return 45;
-  if (keywords.includes(token)) return 32;
-  if (wordStartIndex(subtitle, token) !== -1) return 24;
-  if (subtitle.includes(token)) return 16;
-  if (body.includes(token)) return 8;
-  return fuzzyScore(title, token);
+  const { title, name, headings, keywords, subtitle, body } = item.fields;
+  const exact: ReadonlyArray<number> = [
+    title === token ? 140 : title.startsWith(token) ? 110 : wordStartIndex(title, token) !== -1 ? 85 : title.includes(token) ? 60 : 0,
+    name === token ? 90 : wordStartIndex(name, token) !== -1 ? 80 : name.includes(token) ? 50 : 0,
+    wordStartIndex(headings, token) !== -1 ? 70 : headings.includes(token) ? 40 : 0,
+    wordStartIndex(keywords, token) !== -1 ? 45 : keywords.includes(token) ? 32 : 0,
+    wordStartIndex(subtitle, token) !== -1 ? 24 : subtitle.includes(token) ? 16 : 0,
+    body.includes(token) ? 8 : 0,
+  ];
+  const best = Math.max(...exact);
+  if (best > 0) return best + 2 * (exact.filter((score) => score > 0).length - 1);
+  const words = wordsOf(item);
+  const near = [
+    nearWord(words.title, token) ? 50 : 0,
+    nearWord(words.name, token) ? 45 : 0,
+    nearWord(words.headings, token) ? 35 : 0,
+    nearWord(words.keywords, token) ? 25 : 0,
+    nearWord(words.subtitle, token) ? 12 : 0,
+  ];
+  const nearBest = Math.max(...near);
+  return nearBest > 0 ? nearBest : fuzzyScore(title, token);
 };
 
 export interface SearchResult {

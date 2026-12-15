@@ -5,63 +5,19 @@
 import { DOC_QUADRANTS, type DocEntry, type DocQuadrant } from "../../contracts.ts";
 import { countWords } from "../../markdown/plainText.ts";
 
+/** What the docs say about a quadrant: its name in the sidebar and index, and its tag on a row or a result. */
 export interface QuadrantMeta {
   readonly quadrant: DocQuadrant;
-  readonly index: string;
   readonly label: string;
   readonly short: string;
-  /** Diátaxis axes: study (acquisition) vs work (application), practical vs theoretical. */
-  readonly axis: { readonly use: "Study" | "Work"; readonly knowledge: "Practical" | "Theoretical" };
-  readonly orientation: string;
-  readonly role: string;
-  readonly answers: string;
 }
 
 export const QUADRANT_META: Readonly<Record<DocQuadrant, QuadrantMeta>> = {
-  tutorials: {
-    quadrant: "tutorials",
-    index: "01",
-    label: "Tutorials",
-    short: "Tutorial",
-    axis: { use: "Study", knowledge: "Practical" },
-    orientation: "Learning-oriented",
-    role: "Lessons that take you by the hand through a first real check, start to finish.",
-    answers: "“Teach me.”",
-  },
-  guides: {
-    quadrant: "guides",
-    index: "02",
-    label: "Guides",
-    short: "Guide",
-    axis: { use: "Work", knowledge: "Practical" },
-    orientation: "Task-oriented",
-    role: "Recipes for one concrete job: migrate from TLC, wire CI, validate traces, scale up.",
-    answers: "“How do I…?”",
-  },
-  explanation: {
-    quadrant: "explanation",
-    index: "04",
-    label: "Explanation",
-    short: "Explanation",
-    axis: { use: "Study", knowledge: "Theoretical" },
-    orientation: "Understanding-oriented",
-    role: "Background and design reasoning: why model checking, how the JIT and reductions work.",
-    answers: "“Why?”",
-  },
-  reference: {
-    quadrant: "reference",
-    index: "03",
-    label: "Reference",
-    short: "Reference",
-    axis: { use: "Work", knowledge: "Theoretical" },
-    orientation: "Information-oriented",
-    role: "Exact, complete descriptions: every flag, exit code, directive, operator and API.",
-    answers: "“What exactly is…?”",
-  },
+  tutorials: { quadrant: "tutorials", label: "Tutorials", short: "Tutorial" },
+  guides: { quadrant: "guides", label: "Guides", short: "Guide" },
+  reference: { quadrant: "reference", label: "Reference", short: "Reference" },
+  explanation: { quadrant: "explanation", label: "Explanation", short: "Explanation" },
 };
-
-/** Compass layout order: practical row first (tutorials, guides), theoretical row second. */
-export const COMPASS_ORDER: ReadonlyArray<DocQuadrant> = ["tutorials", "guides", "explanation", "reference"];
 
 const quadrantRank = (quadrant: DocQuadrant): number => DOC_QUADRANTS.indexOf(quadrant);
 

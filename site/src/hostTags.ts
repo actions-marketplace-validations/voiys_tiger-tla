@@ -1,5 +1,5 @@
 /**
- * Every custom element the App's views leave for their own code to draw in (MIGRATION.md section 5).
+ * Every custom element the App's views leave for their own code to draw in.
  * entry.ts defines each one before hydration (a defined custom element keeps nodes the view does not
  * declare), and the Worker's registry (src/server/hosts.ts) says how each is filled: one entry per tag,
  * checked by the type. Browser-safe: no filler is imported here.

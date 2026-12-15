@@ -1,5 +1,5 @@
 /**
- * The two regions of a chapter drawn by their own code (MIGRATION.md section 5): the toy and the state
+ * The two regions of a chapter drawn by their own code: the toy and the state
  * graph. Each is a custom-element host the view leaves empty; the Worker fills it with its first frame
  * (`tiger-toy`: the toy at its start, firstFrames.gen.ts; `tiger-state-graph`: the graph's skeleton,
  * studioTrees.ts), and its mount attaches the runtime to those nodes, or writes the same frame first
@@ -61,7 +61,7 @@ export const ToyArgs = {
 };
 
 /** Mounts the chapter's toy on its host (adopting the served first frame) and follows the studio. */
-export const AttachToy = Mount.makeStream("AttachToy", { args: ToyArgs }, (node: HTMLElement, first, changes) =>
+export const AttachToy = Mount.makeStream("AttachToy", { args: ToyArgs, beforeCommit: true }, (node: HTMLElement, first, changes) =>
   Stream.callback<ToyEvent>(
     Effect.fnUntraced(function* (queue) {
       const offer = (event: ToyEvent): void => void Queue.offerUnsafe(queue, event);
@@ -108,7 +108,7 @@ export const StateGraphArgs = {
 };
 
 /** Mounts the state graph on its host (adopting the served skeleton) and follows the studio. */
-export const AttachStateGraph = Mount.makeStream("AttachStateGraph", { args: StateGraphArgs }, (node: HTMLElement, first, changes) =>
+export const AttachStateGraph = Mount.makeStream("AttachStateGraph", { args: StateGraphArgs, beforeCommit: true }, (node: HTMLElement, first, changes) =>
   Stream.callback<GraphEvent>(
     Effect.fnUntraced(function* (queue) {
       const toy = TOYS[first.slug];

@@ -5,8 +5,11 @@
  *   FileTabs(h, { key: "home-files" })
  *
  * - Oversell.tla opens on the step that breaks the rule and the rule's line, at their real numbers
- *   (POLISH H2); "Show all 37 lines" is a native `details` that opens the whole file in place
- *   (landing.css swaps the two, no script).
+ *   (POLISH H2). "Show all 37 lines" sits above the code and opens the whole file in place, so the toggle
+ *   never moves under the pointer; open, it says "Show fewer lines". It is a `details` the Model owns
+ *   (`showAll`), so it opens without scripting too (landing.css hides the excerpt while it is open).
+ * - One copy button for the file, on the whole file: the excerpt has none. Copying, or selecting the text
+ *   when the clipboard refuses, always acts on the 37 lines the button names.
  * - Every panel is drawn; without scripting they show stacked under their titles (`Tabs`).
  */
 import { Schema } from "effect";
@@ -23,6 +26,7 @@ export type FileTab = typeof FileTab.Type;
 
 export const FileTabsMessage = UiSchema.TaggedEnum({
   SelectedFileTab: { tab: FileTab },
+  ToggledShowAll: { open: Schema.Boolean },
 });
 
 /** Oversell.tla as the tab shows it: numbered, the breaking step and the rule marked, no title (the tab names it). */
@@ -39,12 +43,13 @@ const specBlock = (tla: string) =>
 
 export const FileTabs = Html.component({
   name: "FileTabs",
-  model: Schema.Struct({ tab: FileTab }),
+  model: Schema.Struct({ tab: FileTab, showAll: Schema.Boolean }),
   message: FileTabsMessage,
 }).make({
-  init: () => ({ tab: "tla" as const }),
+  init: () => ({ tab: "tla" as const, showAll: false }),
   update: {
     SelectedFileTab: ($, { tab }) => $.evolve({ tab }),
+    ToggledShowAll: ($, { open }) => $.evolve({ showAll: open }),
   },
   view: (h, model) => {
     const k = kitFor(h);
@@ -61,8 +66,16 @@ export const FileTabs = Html.component({
           label: WRITE.tabs.tla,
           panel: [
             k.el("div", { class: "home-code" }, [
-              k.codeBlock({ ...specBlock(tla), ranges: WRITE.excerpt, regionLabel: WRITE.excerptRegion, class: "home-code-excerpt" }),
-              k.details({ summary: WRITE.showAll, class: "home-code-all" }, [k.codeBlock(specBlock(tla))]),
+              k.details(
+                {
+                  summary: model.showAll ? WRITE.showFewer : WRITE.showAll,
+                  class: "home-code-all",
+                  open: model.showAll,
+                  onToggle: (open) => FileTabsMessage.ToggledShowAll({ open }),
+                },
+                [k.codeBlock(specBlock(tla))],
+              ),
+              k.codeBlock({ ...specBlock(tla), copy: false, ranges: WRITE.excerpt, regionLabel: WRITE.excerptRegion, class: "home-code-excerpt" }),
             ]),
           ],
         },

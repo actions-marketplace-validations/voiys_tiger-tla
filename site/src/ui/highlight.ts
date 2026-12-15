@@ -3,7 +3,6 @@
  *
  *   tokenize(code, "tla")      -> Token[]           (concatenated text === code, always)
  *   highlightLines(code, lang) -> Token[][]          (split on "\n"; multi-line comments survive)
- *   highlight(code, lang)      -> UiNode[]           (span.syn-* runs, plain text unwrapped)
  *
  * Wrong highlighting is worse than none: every language only colours what it
  * can recognise without context (keywords, strings, numbers, comments,
@@ -11,7 +10,6 @@
  * src/components/BilingualSpec.ts (TLA_TOKEN, TLA_KEYWORDS) and the fence
  * languages follow src/pages/docs/markdown.ts; neither module is imported.
  */
-import { el, text, type UiNode } from "./tree.ts";
 
 export type Lang = "tla" | "cfg" | "sh" | "json" | "yaml" | "ts" | "js" | "c" | "zig" | "toml" | "lua" | "text";
 
@@ -313,10 +311,3 @@ export const highlightLines = (code: string, lang: Lang): ReadonlyArray<Readonly
   }
   return lines;
 };
-
-/** One token as a node: plain text stays a text node, everything else is `span.syn-<kind>`. */
-export const tokenNode = (token: Token): UiNode =>
-  token.kind === "plain" ? text(token.text) : el("span", { class: `syn-${token.kind}` }, [token.text]);
-
-/** Highlighted inline nodes for `code` (no line wrappers). */
-export const highlight = (code: string, lang: Lang): ReadonlyArray<UiNode> => tokenize(code, lang).map(tokenNode);

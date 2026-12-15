@@ -115,6 +115,12 @@ export interface EditorViewLike {
   destroy(): void;
   /** CodeMirror's measure pass (run from its frame callback as `this.measure()`): reads the DOM, applies a pending scroll. */
   measure(flush?: boolean): void;
+  /** The element that scrolls the editor's lines. */
+  readonly scrollDOM: HTMLElement;
+  /** The space above the first line, inside `scrollDOM`. */
+  readonly documentPadding: { readonly top: number };
+  /** The line (a wrapped line is one block) at a height from the top of the document. */
+  lineBlockAtHeight(height: number): { readonly top: number; readonly bottom: number };
 }
 
 export interface PlaygroundWorkspace {
@@ -156,10 +162,14 @@ declare global {
 // Loading
 // ---------------------------------------------------------------------------
 
-export class LegacyAssetError extends Error {
+/** What a reader sees when an editor asset does not load: no file or function name. */
+export const WORKBENCH_LOAD_MESSAGE = "The editor could not be loaded";
+
+/** `message` is the reader's sentence; `cause` holds the detail (which asset, what was wrong) for the console and the logs. */
+export class WorkbenchAssetError extends Error {
   readonly asset: string;
-  constructor(asset: string, message: string, options?: { readonly cause?: unknown }) {
-    super(`${asset}: ${message}`, options);
+  constructor(asset: string, detail: string, options?: { readonly cause?: unknown }) {
+    super(WORKBENCH_LOAD_MESSAGE, { cause: new Error(`${asset}: ${detail}`, options) });
     this.asset = asset;
   }
 }
@@ -173,11 +183,11 @@ const importPublic = async (path: string): Promise<Record<string, unknown>> => {
     // to `<path>?import`, which its public-dir middleware answers with a 500.
     const url = new URL(path, window.location.origin).href;
     const mod: unknown = await import(/* @vite-ignore */ url);
-    if (!isRecord(mod)) throw new LegacyAssetError(path, "did not evaluate to a module namespace");
+    if (!isRecord(mod)) throw new WorkbenchAssetError(path, "did not evaluate to a module namespace");
     return mod;
   } catch (error) {
-    if (error instanceof LegacyAssetError) throw error;
-    throw new LegacyAssetError(path, `could not be loaded (${error instanceof Error ? error.message : String(error)})`, {
+    if (error instanceof WorkbenchAssetError) throw error;
+    throw new WorkbenchAssetError(path, `could not be loaded (${error instanceof Error ? error.message : String(error)})`, {
       cause: error,
     });
   }
@@ -189,14 +199,48 @@ export const EDITOR_BUNDLE_URL = "/editor.bundle.js";
 
 export const loadBusModule = async (): Promise<{ readonly createBus: () => Bus }> => {
   const mod = await importPublic(BUS_URL);
-  if (typeof mod.createBus !== "function") throw new LegacyAssetError(BUS_URL, "createBus is not exported");
+  if (typeof mod.createBus !== "function") throw new WorkbenchAssetError(BUS_URL, "createBus is not exported");
   return mod as unknown as { readonly createBus: () => Bus };
 };
 
+/** The graph's own stylesheet (synced from docs/ with /visualizer.js): its layout, the `.viz-sr` line, the svg's size. */
+export const VISUALIZER_CSS_URL = "/visualizer.css";
+
+/** What `loadStylesheet` needs of a document (a test passes its own). */
+export interface StylesheetDocument {
+  readonly head: { readonly appendChild: (node: HTMLLinkElement) => unknown };
+  readonly createElement: (tag: "link") => HTMLLinkElement;
+  readonly querySelector: (selector: string) => HTMLLinkElement | null;
+}
+
+/**
+ * Links a stylesheet once and resolves when it has loaded (the graph is drawn styled); a sheet that is
+ * already linked and loaded resolves at once. A sheet that cannot load rejects, and its link goes, so the
+ * next boot tries again.
+ */
+export const loadStylesheet = (doc: StylesheetDocument, href: string): Promise<void> => {
+  const existing = doc.querySelector(`link[rel="stylesheet"][href="${href}"]`);
+  if (existing !== null && existing.sheet !== null) return Promise.resolve();
+  const link = existing ?? Object.assign(doc.createElement("link"), { rel: "stylesheet", href });
+  if (existing === null) doc.head.appendChild(link);
+  return new Promise((resolve, reject) => {
+    link.addEventListener("load", () => resolve(), { once: true });
+    link.addEventListener(
+      "error",
+      () => {
+        link.remove();
+        reject(new WorkbenchAssetError(href, "the stylesheet did not load"));
+      },
+      { once: true },
+    );
+  });
+};
+
+/** /visualizer.js and its stylesheet, together: the graph is never drawn without its CSS. */
 export const loadVisualizerModule = async (): Promise<VisualizerModule> => {
-  const mod = await importPublic(VISUALIZER_URL);
+  const [mod] = await Promise.all([importPublic(VISUALIZER_URL), loadStylesheet(document, VISUALIZER_CSS_URL)]);
   if (typeof mod.createVisualizer !== "function" || typeof mod.modelFromWasmResult !== "function") {
-    throw new LegacyAssetError(VISUALIZER_URL, "createVisualizer / modelFromWasmResult are not exported");
+    throw new WorkbenchAssetError(VISUALIZER_URL, "createVisualizer / modelFromWasmResult are not exported");
   }
   return mod as unknown as VisualizerModule;
 };
@@ -220,13 +264,13 @@ export const loadEditorBundle = (): Promise<TigerTlaEditor> => {
     script.addEventListener("load", () => {
       const api = ready();
       if (api === null) {
-        reject(new LegacyAssetError(EDITOR_BUNDLE_URL, "loaded but did not define window.TigerTlaEditor.createPlaygroundWorkspace"));
+        reject(new WorkbenchAssetError(EDITOR_BUNDLE_URL, "loaded but did not define window.TigerTlaEditor.createPlaygroundWorkspace"));
       } else {
         resolve(api);
       }
     });
     script.addEventListener("error", () => {
-      reject(new LegacyAssetError(EDITOR_BUNDLE_URL, "could not be downloaded"));
+      reject(new WorkbenchAssetError(EDITOR_BUNDLE_URL, "could not be downloaded"));
     });
     document.head.append(script);
   });

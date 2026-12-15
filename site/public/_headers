@@ -1,15 +1,34 @@
+# Unhashed files the browser loads together: one revalidating policy, so a
+# deploy never mixes a fresh module with a stale sibling. Listed one by one
+# because `*` matches across `/` and two Cache-Control rules on one path join
+# into conflicting directives. test/static-headers.test.ts guards this.
 /tiger-tla.wasm
   Content-Type: application/wasm
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=0, must-revalidate
+
+/bus.js
+  Cache-Control: public, max-age=0, must-revalidate
+
+/worker.js
+  Cache-Control: public, max-age=0, must-revalidate
+
+/visualizer.js
+  Cache-Control: public, max-age=0, must-revalidate
+
+/visualizer.css
+  Cache-Control: public, max-age=0, must-revalidate
+
+/presets.js
+  Cache-Control: public, max-age=0, must-revalidate
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
 /editor.bundle.js
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=0, must-revalidate
 
 /graph/*
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=0, must-revalidate
 
 /specs/*
   Content-Type: text/plain; charset=utf-8

@@ -3,7 +3,7 @@
  * from the start (one row per step), with the path the studio is showing.
  * Client only; module scope is DOM-free.
  *
- * Reading it without colour: the state showing now is filled ink; the
+ * Reading it without color: the state showing now is filled ink; the
  * states on the path have a 2px outline and the edges between them are
  * 2px ink; the state that breaks the rule is filled red AND carries a
  * drawn cross. A text summary above ("12 states, 1 breaks the rule") and a
@@ -253,7 +253,7 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
       const name = `State ${index + 1}${isInit ? ", the start" : ""}, ${graph.level[node.id] === undefined ? "" : `${(graph.level[node.id] ?? 1) - 1} ${(graph.level[node.id] ?? 1) - 1 === 1 ? "step" : "steps"} from the start`}: ${sentence}`;
       const group = svg(
         "g",
-        { class: "lg-node", role: "option", tabindex: -1, "aria-label": name, "aria-selected": "false", "data-state": node.id, transform: `translate(${r2(node.x)} ${r2(node.y)})` },
+        { class: "lg-node", id: `${uid}-state-${node.id}`, role: "option", tabindex: -1, "aria-label": name, "aria-selected": "false", "data-state": node.id, transform: `translate(${r2(node.x)} ${r2(node.y)})` },
         svg("rect", { class: "lg-ring", x: -4, y: -4, width: node.w + 8, height: NODE_H + 8 }),
         svg("rect", { class: "lg-box", width: node.w, height: NODE_H }),
         svg("path", { class: "lg-cross", d: `M ${node.w - 10} 3 l 7 7 m 0 -7 l -7 7` }),
@@ -314,15 +314,21 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
   const setRoving = (id: number, focus: boolean): void => {
     if (!nodeEls.has(id)) return;
     rovingId = id;
-    for (const [nodeId, node] of nodeEls) node.setAttribute("tabindex", nodeId === id ? "0" : "-1");
+    for (const [nodeId, node] of nodeEls) {
+      node.setAttribute("tabindex", nodeId === id ? "0" : "-1");
+      // Keyboard focus ring: drawn from this attribute, not only from :focus-visible, which browsers
+      // decide by their own heuristics (synthetic or scripted focus after a key press may not match).
+      if (nodeId !== id) node.removeAttribute("data-ring");
+    }
     if (focus) {
       const node = nodeEls.get(id);
+      node?.setAttribute("data-ring", "true");
       node?.focus();
       node?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   };
 
-  const neighbour = (id: number, key: string): number | null => {
+  const neighbor = (id: number, key: string): number | null => {
     const node = layout.byId.get(id);
     if (node === undefined) return null;
     const row = layout.rows[node.row] ?? [];
@@ -356,9 +362,15 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
     return raw === undefined ? null : Number(raw);
   };
 
+  // Focus leaves a node (Tab away, click elsewhere): its ring goes with it.
+  const onFocusOut = (event: FocusEvent): void => {
+    const node = event.target instanceof Element ? event.target.closest<SVGGElement>(".lg-node") : null;
+    node?.removeAttribute("data-ring");
+  };
   const onClick = (event: MouseEvent): void => {
     const state = stateOf(event);
     if (state === null) return;
+    nodeEls.get(state)?.removeAttribute("data-ring"); // a mouse click shows no ring
     setRoving(state, false);
     current.onSelectState(state);
   };
@@ -371,7 +383,7 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
       setRoving(state, true);
       return;
     }
-    const next = neighbour(state, event.key);
+    const next = neighbor(state, event.key);
     if (next === null) return;
     event.preventDefault();
     setRoving(next, true);
@@ -391,6 +403,7 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
   };
   root.addEventListener("click", onClick);
   root.addEventListener("keydown", onKeyDown);
+  root.addEventListener("focusout", onFocusOut);
   root.addEventListener("pointerover", onPointerOver);
   root.addEventListener("pointerleave", onPointerLeave);
 
@@ -419,6 +432,7 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
       destroyed = true;
       root.removeEventListener("click", onClick);
       root.removeEventListener("keydown", onKeyDown);
+      root.removeEventListener("focusout", onFocusOut);
       root.removeEventListener("pointerover", onPointerOver);
       root.removeEventListener("pointerleave", onPointerLeave);
       host.replaceChildren();

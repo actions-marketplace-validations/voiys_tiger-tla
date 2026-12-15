@@ -99,7 +99,7 @@ ${optionTables}
       heading: "Options accepted but not listed by --help",
       body: md`
 ${table(
-  ["Option", "Behaviour"],
+  ["Option", "Behavior"],
   [
     ["`-continue`", "TLC's `-continue`: keep exploring after the first violation."],
     ["`-view`", "Accepted for TLC compatibility."],
@@ -185,7 +185,7 @@ ${table(
   ["Argument before the main class", "Handling"],
   [
     ["`-cp X`, `-classpath X`, `--class-path X`, `-jar X`", "Skipped together with the value."],
-    ["`-DTLA-Library=DIRS`", "Honoured as a module search path."],
+    ["`-DTLA-Library=DIRS`", "Honored as a module search path."],
     ["Any other argument starting with `-`", "Skipped."],
     ["`tlc2.TLC`", "Main class. Everything after it is parsed as ttla options."],
     ["Any other main class", "`ttla java shim: unsupported main class NAME`, exit code 1."],
@@ -348,8 +348,8 @@ ${table(
     ["`outdegree`", "object", "always", "`min`, `avg`, `p95`, `max` successors per state. All 0 on a `--cache` hit."],
     ["`error_code`", "string", "non-`ok`", "The error code, such as `E5003`. `ttla explain` describes it."],
     ["`hints`", "array of strings", "non-`ok`", "Suggested next steps for that error code."],
-    ["`traces`, `avg_depth`, `seed`", "integer", "`-simulate`", "Behaviours simulated, their mean length, and the PRNG seed used."],
-    ["`loop_to`, `loopTo`", "integer", "liveness violations", "Zero-based index of the state the lasso returns to; -1 when the behaviour ends in stuttering. Both spellings carry the same value."],
+    ["`traces`, `avg_depth`, `seed`", "integer", "`-simulate`", "Behaviors simulated, their mean length, and the PRNG seed used."],
+    ["`loop_to`, `loopTo`", "integer", "liveness violations", "Zero-based index of the state the lasso returns to; -1 when the behavior ends in stuttering. Both spellings carry the same value."],
     ["`por_active`", "boolean", "`--por`", "Whether partial-order reduction was applied."],
     ["`por_components`, `por_invisible`, `por_ample_commits`", "integer", "`por_active` true", "Action components, components invisible to the invariants, and reduced expansions."],
     ["`por_fallback`", "string", "`por_active` false", "Why the full search ran."],

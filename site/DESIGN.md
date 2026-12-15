@@ -30,10 +30,10 @@ colors:
     block-btn-text: "{colors.light.ink}"
     block-btn-hover: "{colors.light.panel}"
     block-line-hover: "{colors.light.ink-hover}"
-    syn-keyword: "#1d4f9c"
-    syn-string: "#1a6b3f"
-    syn-number: "#8a4b12"
-    syn-comment: "#64615a"
+    syn-keyword: "#1b4991"
+    syn-string: "#155633"
+    syn-number: "#733e0f"
+    syn-comment: "#4d4b46"
     syn-operator: "{colors.light.ink}"
     syn-name: "{colors.light.ink}"
   dark:
@@ -60,7 +60,7 @@ colors:
     syn-keyword: "#8ab4f8"
     syn-string: "#7fd3a0"
     syn-number: "#e5b072"
-    syn-comment: "#9c988c"
+    syn-comment: "#b2afa5"
     syn-operator: "{colors.dark.ink}"
     syn-name: "{colors.dark.ink}"
 typography:
@@ -836,7 +836,8 @@ changes with the ink.
   inverted). In dark it is composed, not inverted: a `panel-2` ground with ink text and the button
   pair as on paper, so the block stays the heaviest mass on the page without being the brightest.
 - **Syntax** (`syn-*`) is the only other hue on the site and stays muted: keyword, string, number
-  and comment, each at least 4.5:1 on panel and panel 2 in its theme; operators and names are ink.
+  and comment, each at least 7:1 (AAA: code is content) on panel and panel 2 in its theme;
+  operators and names are ink. Line numbers are not content and stay at 4.5:1.
 
 The `pair-*` components list every text-on-ground pairing the site allows; the linter checks each
 for WCAG AA in both themes, and `src/ui/contrast.test.ts` holds the stricter rule (body and muted
@@ -1055,7 +1056,6 @@ soft rule, never removed and never dashed.
   drawing. Not for decoration: a figure is a machine driven by a real trace.
 - **Copy button, skip link, live region, sr-only**: `CopyButton` is 44px (32 in a desktop code bar)
   and announces into the shared status region; the skip link is the first tab stop.
-- **Deprecated:** `platePlaceholder` (no page uses it).
 
 ## Page sections
 

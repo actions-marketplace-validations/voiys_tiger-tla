@@ -24,7 +24,7 @@ ${table(
     ["Documents", "TLA+ modules (`.tla`, including PlusCal algorithms) and TLC configuration files (`.cfg`)"],
     ["Position encoding", "`utf-16`"],
     ["Server info", `\`{"name": "tiger-tla", "version": "${FACTS.version}"}\``],
-    ["File access", "None. Only documents sent with `textDocument/didOpen` are analysed."],
+    ["File access", "None. Only documents sent with `textDocument/didOpen` are analyzed."],
   ],
 )}
 

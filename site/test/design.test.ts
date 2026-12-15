@@ -134,7 +134,7 @@ const mediaHolds = (media: ReadonlyArray<string>, width: number): boolean =>
   });
 
 /** The parts an @media query may be built from: a width bound or one of the known features. Anything new fails loud. */
-const MEDIA_PART = /^(\((max|min)-width: \d+px\)|\(prefers-color-scheme: dark\)|\(prefers-reduced-motion: ?reduce\)|print|\(scripting: none\)|\(pointer: ?coarse\))$/;
+const MEDIA_PART = /^(\((max|min)-width: \d+px\)|\(prefers-color-scheme: dark\)|\(prefers-reduced-motion: ?reduce\)|print|\(scripting: none\)|\(pointer: ?coarse\)|\(forced-colors: active\))$/;
 
 /** The value of `prop` on `selector` at `width`: the last matching declaration in source order. */
 const valueAt = (rules: ReadonlyArray<CssRule>, selector: string, prop: string, width: number): string | undefined => {

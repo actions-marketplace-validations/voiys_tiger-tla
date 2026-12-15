@@ -1,6 +1,6 @@
 /**
  * The ONE source of truth for figure card markup (and the step list beside it), as pure string
- * functions (DOM-free, Worker-safe). card.ts, static.ts and host.ts render it; the stepper finds its
+ * functions (DOM-free, Worker-safe). card.ts, static.ts and frame.ts render it; the stepper finds its
  * elements by `data-*`. A card with its drawing, a card whose stage only reserves the drawing's box
  * (`reserveSvg`: the drawing loads later), and a mounted card are the same size, box for box.
  *
@@ -256,63 +256,12 @@ export function figureStageHtml(o: FigureStageOptions): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// The step list: every step as position and sentence, beside the figure (host.ts figureStepsTree)
+// The step list's words: every step as position and sentence (src/figures/steps.ts draws the list)
 // ---------------------------------------------------------------------------------------------------------
 
 export interface StepWords {
   readonly position?: string;
   readonly spoken: string;
-}
-
-export interface FigureStepsOptions {
-  /** The figure's id; the list is found by `[data-figure-steps="<id>"]`. */
-  readonly id: string;
-  readonly steps: { readonly default: ReadonlyArray<StepWords>; readonly fixed?: ReadonlyArray<StepWords> };
-  readonly active?: FigureVariant;
-  /** The `details` summary, shown at phone widths where the list starts collapsed ("All 7 steps"); per variant when they differ. */
-  readonly summary: string | { readonly default: string; readonly fixed?: string };
-  /** Kept for older callers: every render has the same markup (buttons, disabled until mounted). */
-  readonly interactive?: boolean;
-}
-
-/**
- * `div.fig-steps[data-figure-steps]` > a toggle (phones) and one `ol` per variant (the other hidden). The
- * current step (the last, as the card opens) carries `aria-current="step"`. Not a live region: the figure
- * speaks for itself, the list only follows it.
- */
-export function figureStepsHtml(o: FigureStepsOptions): string {
-  const active = o.active ?? "default";
-  if (active === "fixed" && !o.steps.fixed) throw new Error(`figureStepsHtml(${o.id}): active "fixed" but there are no fixed steps`);
-  const summaryId = `fig-steps-${o.id}-summary`;
-  const bodyId = `fig-steps-${o.id}-body`;
-  // Items are buttons in every render, disabled until mountFigureHost wires the list: the served page is the
-  // app's first frame, so both must have the same boxes (`interactive` only says whether they will work).
-  const list = (which: FigureVariant, steps: ReadonlyArray<StepWords>): string => {
-    if (steps.length === 0) throw new Error(`figureStepsHtml(${o.id}): ${which} has no steps`);
-    const items = steps
-      .map((step, index) => {
-        const current = index === steps.length - 1 ? ' aria-current="step"' : "";
-        const body = `${step.position !== undefined ? `<span class="fig-step-at">${escape(step.position)}</span><span class="fig-step-sep">: </span>` : ""}<span class="fig-step-text">${escape(step.spoken)}</span>`;
-        return `<li><button type="button" class="fig-step" data-step="${index}"${current} disabled>${body}</button></li>`;
-      })
-      .join("");
-    const hidden = which === active ? "" : " hidden";
-    return `<ol class="fig-steps-list" data-for="${which}" aria-labelledby="${summaryId}"${hidden}>${items}</ol>`;
-  };
-  const summaries = typeof o.summary === "string" ? { default: o.summary } : o.summary;
-  const summaryText =
-    summaries.fixed === undefined || summaries.fixed === summaries.default
-      ? `<span>${escape(summaries.default)}</span>`
-      : (["default", "fixed"] as const).map((which) => `<span data-for="${which}"${which === active ? "" : " hidden"}>${escape(summaries[which]!)}</span>`).join("");
-  // Phones: the list sits collapsed under its toggle (CSS decides, so the served page and the mounted one agree);
-  // wider: the toggle is not shown and the list is open; without script: always open, no toggle.
-  return (
-    `<div class="fig-steps" data-figure-steps="${escape(o.id)}" data-variant="${active}">` +
-    `<button type="button" class="fig-steps-toggle fig-js" aria-expanded="false" aria-controls="${bodyId}" disabled>` +
-    `<span id="${summaryId}">${summaryText}</span><span class="fig-steps-mark" aria-hidden="true"></span></button>` +
-    `<div class="fig-steps-body" id="${bodyId}">${list("default", o.steps.default)}${o.steps.fixed ? list("fixed", o.steps.fixed) : ""}</div>` +
-    `</div>`
-  );
 }
 
 /**

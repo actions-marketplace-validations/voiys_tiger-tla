@@ -23,6 +23,7 @@ import {
   type Studio,
 } from "./studio.ts";
 import { loadChecker } from "./testing/wasm.ts";
+import { checkerWords } from "../../wasm/words.ts";
 
 const EXERCISES = LEARN_CHAPTERS.filter((chapter) => !hasLesson(chapter.slug));
 let check: Awaited<ReturnType<typeof loadChecker>>;
@@ -59,6 +60,51 @@ describe("the studio's steps, every exercise chapter", () => {
       expect(next.verdict?.passed, chapter.slug).toBe(false);
       if (result.status !== "ok") expect(violatedName(next) ?? result.status, chapter.slug).not.toBeNull();
       expect(checkerVerdict(chapter, next, result, false)?.tag, chapter.slug).toBe(result.status === "ok" ? "Passed" : "Violated");
+    }
+  });
+
+  test("the verdict counts the checker's shortest trace, not the steps the reader took since", () => {
+    for (const chapter of EXERCISES) {
+      const studio = asked(chapter, initialStudio(chapter), true);
+      const result = resultFor(chapter, studio);
+      if (result.status !== "invariant" && result.status !== "deadlock") continue;
+      const { studio: checked } = received(chapter, studio, result);
+      // The checker's own trace: parent links from the broken state back to an initial state.
+      let depth = 0;
+      for (let at = checked.violation?.state ?? -1; (result.graph?.parent[at] ?? -1) !== -1; at = result.graph?.parent[at] ?? -1) depth += 1;
+      const sentence = checkerVerdict(chapter, checked, result, false)?.sentence ?? "";
+      expect(sentence, chapter.slug).toContain(`${depth} step`);
+      // Back to the start, then one step of the reader's own: the walk is now 1 step long.
+      const start = moveCursor(checked, result, -checked.cursor) ?? checked;
+      const first = result.actions?.[result.graph?.edge_acts[result.graph.offsets[result.graph.init_indices[0] ?? 0] ?? 0] ?? -1];
+      if (first === undefined) continue;
+      const stepped = fire(start, result, first);
+      expect(stepped.walk.length, chapter.slug).toBe(2);
+      expect(checkerVerdict(chapter, stepped, result, false)?.sentence, chapter.slug).toBe(sentence);
+    }
+  });
+
+  test("chapter 7's prose gives the step count the checker reports", () => {
+    const chapter = EXERCISES.find((entry) => entry.slug === "07-protocols");
+    if (chapter === undefined) throw new Error("no chapter 7");
+    const studio = asked(chapter, initialStudio(chapter), true);
+    const result = resultFor(chapter, studio);
+    const { studio: checked } = received(chapter, studio, result);
+    expect(checkerVerdict(chapter, checked, result, false)?.sentence).toContain("after 5 steps");
+    expect(chapter.narrativeSections.flatMap((section) => section.paragraphs).join(" ")).toContain("breaks after five steps");
+  });
+
+  test("a spec that does not parse reads the same in every chapter: the checker's words, once", () => {
+    for (const chapter of EXERCISES) {
+      const broken = specTla(chapter.starterSpec).replace(/\n====/, "\nBroken == ((\n====");
+      const studio = asked(chapter, { ...initialStudio(chapter), buffer: broken }, true);
+      const result = resultFor(chapter, studio);
+      expect(result.status, chapter.slug).toBe("parse_error");
+      const { studio: next } = received(chapter, studio, result);
+      const words = checkerWords(result).sentence;
+      expect(words).toMatch(/^Line \d+ of the spec has a bracket that does not match\. Fix it and check again\.$/);
+      expect(next.verdict?.feedback, chapter.slug).toBe(words);
+      expect(checkerVerdict(chapter, next, result, false)?.sentence, chapter.slug).toBe(words);
     }
   });
 

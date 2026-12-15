@@ -4,14 +4,9 @@
  * after. Browser-only functions; the App calls them from Commands.
  *
  *   readTheme()                   // { theme, chosen } as the document has it
- *   applyTheme("dark", true)      // data-theme, one theme-color meta, the stored choice and its cookie, `tiger:theme-changed`
- *
- * Code outside the App that follows the theme listens for `THEME_CHANGED`.
+ *   applyTheme("dark", true)      // data-theme, one theme-color meta, the stored choice and its cookie
  */
 import { THEME_STORAGE_KEY, type ThemeMode } from "../contracts.ts";
-
-/** Fired on window after the theme changed: `detail.theme`. */
-export const THEME_CHANGED = "tiger:theme-changed";
 
 export const readDocumentTheme = (): ThemeMode => (document.documentElement.dataset.theme === "light" ? "light" : "dark");
 
@@ -59,5 +54,4 @@ export const applyTheme = (theme: ThemeMode, persist: boolean): void => {
     // The Worker reads the choice from this cookie, so the next page is served in it (src/data/ChosenTheme.ts).
     document.cookie = `${THEME_STORAGE_KEY}=${theme}; Path=/; Max-Age=31536000; SameSite=Lax`;
   }
-  if (changed) window.dispatchEvent(new CustomEvent(THEME_CHANGED, { detail: { theme } }));
 };

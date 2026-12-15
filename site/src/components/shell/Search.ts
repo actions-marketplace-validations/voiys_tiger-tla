@@ -4,8 +4,9 @@
  * it while its Model says the search is open, so every open starts fresh (no query, every category);
  * it asks to close (`Closed`) or to go to a result (`Picked`), and the App takes it away.
  *
- * - The docs are in the bundle. The eight Learn chapters (a chunk of their own) and the 54 examples
- *   (`/presets.js`, served from public/) load on first open, as two queries kept out of server renders;
+ * - The site's pages (Learn, Docs, Playground, Downloads) and the docs are in the bundle; the pages
+ *   come first, so a page's own name finds it. The eight Learn chapters (a chunk of their own) and the 54 examples
+ *   (the root's `PresetSource`, as the playground reads them) load on first open, as two queries kept out of server renders;
  *   later opens reuse them. While one loads the count line says "Loading…" and its pill "…"; a failure
  *   is said in the count line (the details go to the console) and is not kept: the next open retries.
  * - Keys and presses are the Palette's: type, arrows, Enter goes to the result, ⌘/Ctrl+Enter, a
@@ -22,7 +23,9 @@ import { Html } from "effect/ui/html";
 import { DOCS_CATALOG } from "../../content/docs/index.ts";
 import { orderDocs } from "../../pages/docs/catalog.ts";
 import { CATEGORY_LABEL, SEARCH_CATEGORIES, type SearchCategory } from "../../pages/docs/searchIndex.ts";
-import { SearchResultRow, buildDocItems, buildLearnItems, buildPresetItems, parsePresetModule, searchItems, type SearchItem, type SearchResult } from "../../pages/docs/SearchResult.ts";
+import { buildPageItems } from "../../pages/docs/searchIndex.ts";
+import { SearchResultRow, buildDocItems, buildLearnItems, buildPresetItems, searchItems, type SearchItem, type SearchResult } from "../../pages/docs/SearchResult.ts";
+import { PresetSource } from "../../data/PresetSource.ts";
 import { Palette } from "../ui/Palette.ts";
 
 /** COPY.md "Shell": the dialog's name and the field's placeholder, and the no-result line. */
@@ -33,13 +36,13 @@ const COUNT = new Intl.NumberFormat("en-US");
 /** A search item as Schema data (a query's result is Schema-encoded). */
 const Item = Schema.Struct({
   key: Schema.String,
-  category: Schema.Literals(["docs", "learn", "presets"]),
+  category: Schema.Literals(["pages", "docs", "learn", "presets"]),
   title: Schema.String,
   subtitle: Schema.String,
   subtitleRuns: Schema.optional(Schema.Array(Schema.Struct({ text: Schema.String, code: Schema.Boolean }))),
   tag: Schema.String,
   href: Schema.String,
-  fields: Schema.Struct({ title: Schema.String, keywords: Schema.String, subtitle: Schema.String, body: Schema.String }),
+  fields: Schema.Struct({ title: Schema.String, name: Schema.String, headings: Schema.String, keywords: Schema.String, subtitle: Schema.String, body: Schema.String }),
 });
 
 /** The eight chapters, loaded on first open. */
@@ -61,21 +64,24 @@ export class LearnSearchItems extends Query.Service<LearnSearchItems>()("tiger/s
   );
 }
 
-/** The 54 examples, from `/presets.js` (served from public/, imported at run time, not bundled). */
+/**
+ * The 54 examples, from the root's `PresetSource` (src/data/PresetSource.ts): the same catalog the
+ * playground reads, loaded once per visit by whichever asks first. The source logs a failure.
+ */
 export class PresetSearchItems extends Query.Service<PresetSearchItems>()("tiger/shell/PresetSearchItems", {
   success: Schema.Array(Item),
   error: Schema.String,
   staleTime: "Infinity",
   server: false,
 }) {
-  static readonly layer = this.toLayer(() =>
-    Effect.tryPromise({
-      // Absolute: Vite's dev server rewrites root-relative dynamic imports and refuses public/ files.
-      try: () => import(/* @vite-ignore */ new URL("/presets.js", window.location.origin).href).then((mod: unknown) => buildPresetItems(parsePresetModule(mod))),
-      catch: (error) => {
-        console.error("[search] could not load the examples from /presets.js:", error);
-        return String(error);
-      },
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const presets = yield* PresetSource;
+      return () =>
+        presets.list.pipe(
+          Effect.map(buildPresetItems),
+          Effect.mapError((error) => error.message),
+        );
     }),
   );
 }
@@ -107,14 +113,14 @@ export const SearchEvents = UiSchema.TaggedEnum({
   Closed: {},
 });
 
-const docItems: ReadonlyArray<SearchItem> = buildDocItems(orderDocs(DOCS_CATALOG));
+const bundled: ReadonlyArray<SearchItem> = [...buildPageItems(), ...buildDocItems(orderDocs(DOCS_CATALOG))];
 
 type Loaded = AsyncResult.AsyncResult<ReadonlyArray<SearchItem>, string>;
 const loading = (result: Loaded): boolean => !AsyncResult.isSuccess(result) && !AsyncResult.isFailure(result);
 
-/** Every item loaded so far: the docs, then the chapters and the examples once they arrive. */
+/** Every item loaded so far: the pages and the docs, then the chapters and the examples once they arrive. */
 const allItems = (queries: { readonly learn: Loaded; readonly presets: Loaded }): ReadonlyArray<SearchItem> => [
-  ...docItems,
+  ...bundled,
   ...(AsyncResult.isSuccess(queries.learn) ? queries.learn.value : []),
   ...(AsyncResult.isSuccess(queries.presets) ? queries.presets.value : []),
 ];
@@ -205,8 +211,9 @@ export const SearchNoDeps = Html.component({
             })),
           ],
           onFilter: (category) => {
-            if (category !== "all" && !SEARCH_CATEGORIES.includes(category as SearchCategory)) throw new Error(`[search] unknown category "${category}"`);
-            return SearchMessage.ChoseCategory({ category: category as Category });
+            const chosen = category === "all" ? category : SEARCH_CATEGORIES.find((candidate) => candidate === category);
+            if (chosen === undefined) throw new Error(`[search] unknown category "${category}"`);
+            return SearchMessage.ChoseCategory({ category: chosen });
           },
         },
       },

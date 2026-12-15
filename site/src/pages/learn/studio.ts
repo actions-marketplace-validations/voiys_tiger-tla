@@ -16,6 +16,7 @@ import { Schema } from "effect";
 import type { BilingualSpec, LearnChapterDef, WasmCheckResult } from "../../contracts.ts";
 import { outgoingEdges, parseStateText, specTla } from "./engine/spec.ts";
 import { changedVariables, findEdge, initialWalk, pathToState } from "./engine/trace.ts";
+import { EMPTY_SPEC_WORDS, checkerFailureWords, checkerWords } from "../../wasm/words.ts";
 import { SpecFlash } from "./schemas.ts";
 
 export type StudioChapter = Pick<LearnChapterDef, "slug" | "starterSpec" | "fixedSpec" | "challenge">;
@@ -29,7 +30,8 @@ export type WalkStep = typeof WalkStep.Type;
 export const CheckArgs = Schema.Struct({ tla: Schema.String, cfg: Schema.String, deadlock: Schema.Boolean, symbolic: Schema.Boolean, symmetry: Schema.Boolean });
 export type CheckArgs = typeof CheckArgs.Type;
 
-export const ChallengeVerdict = Schema.Struct({ passed: Schema.Boolean, feedback: Schema.String });
+/** The challenge's judgment; `tag` when it is not about a check at all (an empty editor). */
+export const ChallengeVerdict = Schema.Struct({ passed: Schema.Boolean, feedback: Schema.String, tag: Schema.optionalKey(Schema.String) });
 export type ChallengeVerdict = typeof ChallengeVerdict.Type;
 
 export const CheckerPhase = Schema.Literals(["idle", "loading", "ready", "failed"]);
@@ -40,7 +42,8 @@ export const Studio = Schema.Struct({
   /** The last spec the buffer matched (shown while the reader's edit matches neither). */
   shown: Schema.Literals(["starter", "fixed"]),
   checker: CheckerPhase,
-  checkerError: Schema.NullOr(Schema.String),
+  /** Why the checker gave no result (`WasmClientError`'s reason and its reader clause). */
+  checkerError: Schema.NullOr(Schema.Struct({ reason: Schema.String, message: Schema.String })),
   /** What the reader last asked to check (the query's args); null before the first press. */
   checkArgs: Schema.NullOr(CheckArgs),
   /** The last ask was the reader's Check: jump to the end and name the broken rule. */
@@ -48,7 +51,8 @@ export const Studio = Schema.Struct({
   verdict: Schema.NullOr(ChallengeVerdict),
   walk: Schema.Array(WalkStep),
   cursor: Schema.Number,
-  violation: Schema.NullOr(Schema.Struct({ state: Schema.NullOr(Schema.Number), name: Schema.NullOr(Schema.String) })),
+  /** The state that breaks the rule, the rule, and how many steps the checker's shortest trace takes to it. */
+  violation: Schema.NullOr(Schema.Struct({ state: Schema.NullOr(Schema.Number), name: Schema.NullOr(Schema.String), steps: Schema.Number })),
   violationRevealed: Schema.Boolean,
   queued: Schema.Array(Schema.String),
   hover: Schema.NullOr(Schema.String),
@@ -196,7 +200,7 @@ export const received = (chapter: StudioChapter, studio: Studio, result: WasmChe
     playing: false,
     walk,
     cursor: studio.reveal ? Math.max(0, walk.length - 1) : 0,
-    violation: isViolation ? { state: walk[walk.length - 1]?.state ?? null, name: result.violated_name ?? null } : null,
+    violation: isViolation ? { state: walk[walk.length - 1]?.state ?? null, name: result.violated_name ?? null, steps: Math.max(0, walk.length - 1) } : null,
     violationRevealed: studio.reveal,
     verdict,
     queued: [],
@@ -207,7 +211,13 @@ export const received = (chapter: StudioChapter, studio: Studio, result: WasmChe
 };
 
 /** The check failed (the checker did not load, or crashed). */
-export const failed = (studio: Studio, message: string): Studio => ({ ...studio, checker: "failed", checkerError: message, queued: [], playing: false });
+export const failed = (studio: Studio, failure: { readonly reason: string; readonly message: string }): Studio => ({
+  ...studio,
+  checker: "failed",
+  checkerError: { reason: failure.reason, message: failure.message },
+  queued: [],
+  playing: false,
+});
 
 // ---------------------------------------------------------------------------------------------
 // What the parts show
@@ -242,33 +252,30 @@ export const checkerVerdict = (chapter: StudioChapter, studio: Studio, result: W
   const module = chapter.starterSpec.moduleName;
   if (studio.checker === "idle") return null;
   if (studio.checker === "loading") return { tag: "Loading", tone: "default", sentence: "The checker is loading. It is downloaded once." };
-  if (studio.checker === "failed") return { tag: "Not loaded", tone: "default", sentence: `The checker did not load: ${studio.checkerError ?? "unknown error"}. Reload the page to try again.` };
-  if (checking || result === null) return { tag: "Checking", tone: "default", sentence: `Checking ${module}.` };
-  const steps = Math.max(0, studio.walk.length - 1);
-  const total = result.graph?.state_count ?? result.distinct ?? 0;
-  switch (result.status) {
-    case "ok":
-      return { tag: "Passed", tone: "pass", sentence: `No rule was broken in any of the ${plural(total, "state", "states")} the checker found.` };
-    case "invariant":
-    case "action_property":
-    case "assertion":
-      return { tag: "Violated", tone: "violated", sentence: `${result.violated_name ?? "A rule"} is broken after ${plural(steps, "step", "steps")}. The marked path is the shortest way there.` };
-    case "deadlock":
-      return { tag: "Violated", tone: "violated", sentence: `After ${plural(steps, "step", "steps")} nothing more can happen: the system is stuck. The marked path is the shortest way there.` };
-    case "property":
-      return { tag: "Violated", tone: "violated", sentence: `${result.violated_name ?? "A rule"} is broken: the marked steps can repeat forever, so what it promises never happens.` };
-    case "parse_error":
-      return { tag: "Parse error", tone: "default", sentence: `The spec did not parse${result.message === undefined ? "" : `: ${result.message}`}. Nothing was checked.` };
-    default:
-      return { tag: result.status.replace(/_/g, " "), tone: "default", sentence: `The checker stopped: ${result.message ?? result.status.replace(/_/g, " ")}.` };
+  if (studio.checker === "failed") {
+    const words = checkerFailureWords(studio.checkerError ?? { reason: "boot", message: "The checker could not start" });
+    return { tag: words.tag, tone: "default", sentence: words.sentence };
   }
+  if (checking || result === null) return { tag: "Checking", tone: "default", sentence: `Checking ${module}.` };
+  // The checker's shortest trace, not the walk on screen: the reader may have stepped since.
+  const words = checkerWords(result, isTrace(result.status) ? { steps: studio.violation?.steps ?? Math.max(0, studio.walk.length - 1) } : undefined);
+  // What only this page can add: the graph marks the trace, or the loop.
+  const marked = isTrace(result.status) ? " The marked path is the shortest way there." : result.status === "property" ? " The marked steps are that loop." : "";
+  return { tag: words.tag, tone: words.tone === "problem" ? "default" : words.tone, sentence: `${words.sentence}${marked}` };
 };
 
-/** The challenge's verdict line: the last judgement, or "solved before", or nothing yet. */
+/** Statuses that come with a counterexample to a state (the graph marks the path to it). */
+const isTrace = (status: WasmCheckResult["status"]): boolean => status === "invariant" || status === "action_property" || status === "deadlock" || status === "assertion";
+
+/** An empty editor: nothing is sent, and the challenge says so. */
+export const refusedEmpty = (studio: Studio): Studio => ({ ...studio, playing: false, verdict: { passed: false, feedback: EMPTY_SPEC_WORDS.sentence, tag: EMPTY_SPEC_WORDS.tag } });
+
+/** The challenge's verdict line: the last judgment, or "solved before", or nothing yet. */
 export const challengeVerdict = (studio: Studio, result: WasmCheckResult | null, solvedBefore: boolean): Verdict | null => {
   const verdict = studio.verdict;
   if (verdict === null) return solvedBefore ? { tag: "Passed", tone: "pass", sentence: "You solved this chapter before. Edit the spec and press Check to try again." } : null;
   if (verdict.passed) return { tag: "Passed", tone: "pass", sentence: verdict.feedback };
+  if (verdict.tag !== undefined) return { tag: verdict.tag, tone: "default", sentence: verdict.feedback };
   const violated = result !== null && VIOLATION_STATUSES.has(result.status);
   return { tag: violated ? "Violated" : "Not yet", tone: violated ? "violated" : "default", sentence: verdict.feedback };
 };

@@ -2,13 +2,12 @@
  * Captures golden pages: a route's served document from a running Worker (the Bun edge harness, or
  * alchemy dev), the snapshot test/pages.test.ts compares the site with.
  *
- *   bun scripts/golden/capture.ts http://127.0.0.1:8871 test/golden app home docs docs-reference-cli
- *   bun scripts/golden/capture.ts http://127.0.0.1:8871 test/golden app            // every route
+ *   bun scripts/golden/capture.ts http://127.0.0.1:8871 test/golden home docs docs-reference-cli
+ *   bun scripts/golden/capture.ts http://127.0.0.1:8871 test/golden            // every route
  *
- * The third argument is the source each captured entry records in `manifest.json`: `app` for the new
- * app's own render (point it at this branch, once the route's owner reported parity with the old site);
- * a commit for a capture of another build. Name routes to capture only those; the others keep their
- * files and entries. It writes `<name>.html` per route and `manifest.json` (name, path, status, source);
+ * Re-capture a route when its page changes on purpose, and say why in the commit. Name routes to capture
+ * only those; the others keep their files and entries. It writes `<name>.html` per route and
+ * `manifest.json` (name, path, status);
  * when it captures the share route it creates the share (same content, so the same id) and writes
  * `share.json`, so a test can serve the same record. A route that answers with another status than its
  * entry says stops the capture.
@@ -19,9 +18,9 @@ import { join } from "node:path";
 import { LEARN_CHAPTER_SLUGS, type ShareRecord } from "../../src/contracts.ts";
 import { DOCS_CATALOG } from "../../src/content/docs/index.ts";
 
-const [base, out, source, ...only] = process.argv.slice(2);
-if (base === undefined || out === undefined || source === undefined) {
-  throw new Error("usage: bun scripts/golden/capture.ts <worker base URL> <output dir> <source: app | a commit> [route names...]");
+const [base, out, ...only] = process.argv.slice(2);
+if (base === undefined || out === undefined) {
+  throw new Error("usage: bun scripts/golden/capture.ts <worker base URL> <output dir> [route names...]");
 }
 
 /** The share every golden run creates: same content, so the same id (ids are content hashes). */
@@ -36,7 +35,6 @@ interface Entry {
   readonly name: string;
   readonly path: string;
   readonly status: 200 | 404;
-  readonly source: string;
 }
 
 const wantsShare = only.length === 0 || only.some((name) => name.startsWith("p-"));
@@ -50,7 +48,7 @@ if (wantsShare) {
   writeFileSync(join(out, "share.json"), `${JSON.stringify(record, null, 2)}\n`);
 }
 
-const routes: ReadonlyArray<Omit<Entry, "source">> = [
+const routes: ReadonlyArray<Entry> = [
   { name: "home", path: "/", status: 200 },
   { name: "downloads", path: "/downloads", status: 200 },
   { name: "docs", path: "/docs", status: 200 },
@@ -77,7 +75,7 @@ for (const route of chosen) {
   if (res.status !== route.status) throw new Error(`${route.path} answered ${res.status}, expected ${route.status}`);
   writeFileSync(join(out, `${route.name}.html`), await res.text());
 }
-const captured = new Map(chosen.map((route) => [route.name, { ...route, source }] as const));
+const captured = new Map(chosen.map((route) => [route.name, route] as const));
 const merged = [...previous.map((entry) => captured.get(entry.name) ?? entry), ...[...captured.values()].filter((entry) => !previous.some((p) => p.name === entry.name))];
 writeFileSync(manifestPath, `${JSON.stringify({ routes: merged }, null, 2)}\n`);
-console.log(`captured ${chosen.length} routes from ${base} as "${source}" into ${out}`);
+console.log(`captured ${chosen.length} routes from ${base} into ${out}`);

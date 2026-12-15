@@ -21,7 +21,7 @@ import { Button } from "effect/ui/kit";
 import { Announce } from "../../status/Announce.ts";
 import { Clipboard } from "../../ui/Clipboard.ts";
 import { isApplePlatform } from "../../ui/platform.ts";
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import { kitFor } from "./kit.ts";
 
 /** COPY.md "Copy buttons": the tip after a copy, and the sentence when the clipboard refuses (this platform's keys). */

@@ -13,16 +13,12 @@
  * When the TLA+ Arena reruns, edit `FACTS.arena` once and every output follows.
  */
 
-/** `pub const version` in ../src/main.zig:15 and `.version` in ../build.zig.zon:3 (checked 2026-12-15). */
-const VERSION = "0.12.1";
-/** github.com/voiys/tiger-tla (`gh api repos/voiys/tiger-tla`, checked 2026-12-15). */
-const REPO_SLUG = "voiys/tiger-tla";
-const REPO_URL = `https://github.com/${REPO_SLUG}`;
+// The site's identity (version, license, the repository and the two outside pages every footer links)
+// lives in src/facts/identity.ts, so the shell carries it without the rest of this module.
+import { ARENA_ROOT, ARENA_URL, FUZZTLA_FINDINGS_URL, FUZZTLA_REPO, LICENSE, RELEASES_URL, REPO_SLUG, REPO_URL, VERSION } from "./facts/identity.ts";
+
+export { ARENA_URL, FUZZTLA_FINDINGS_URL, LICENSE, RELEASES_URL, REPO_URL, VERSION };
 const RAW_MAIN = `https://raw.githubusercontent.com/${REPO_SLUG}/main`;
-/** TLA+ Arena site root (footer: "Built on 2026-12-14 from f9a893e by workflow run 49196705092"; fetched 2026-12-15). */
-const ARENA_ROOT = "https://tlaplus-arena.julin.ai";
-/** TLA+ Foundation FuzzTLA repo (`gh api repos/tlaplus/model-checker-hardening`, checked 2026-12-15). */
-const FUZZTLA_REPO = "https://github.com/tlaplus/model-checker-hardening";
 /** ../mise.toml `zig = "0.17.1"`; ../build.zig.zon `.minimum_zig_version`; README "Build from source" (checked 2026-12-15). */
 const ZIG = "0.17.1";
 /** npm `tiger-tla` (the CLI launcher) and `@tiger-tla/core` (the WebAssembly SDK), both 0.12.1 on the registry (checked 2026-12-15). */
@@ -321,8 +317,7 @@ export const FACTS = {
   version: VERSION,
   /** ../mise.toml `zig = "0.17.1"`; ../build.zig.zon `.minimum_zig_version`; README "Build from source" (checked 2026-12-15). */
   zig: ZIG,
-  /** ../LICENSE:1-3; GitHub API `license: MIT` (checked 2026-12-15). */
-  license: "MIT",
+  license: LICENSE,
   /** First GitHub release v0.1.0 (`gh api …/releases`, checked 2026-12-15). */
   firstReleaseDate: "2026-12-03",
   /** README "The command is `ttla`"; install.sh:78-79 also links `tiger-tla` (checked 2026-12-15). */
@@ -334,7 +329,7 @@ export const FACTS = {
     maintainers: 1,
     slug: REPO_SLUG,
     url: REPO_URL,
-    releasesUrl: `${REPO_URL}/releases`,
+    releasesUrl: RELEASES_URL,
     latestReleaseUrl: LATEST_RELEASE_URL,
     tagUrl: `${REPO_URL}/releases/tag/v${VERSION}`,
     benchmarksUrl: `${REPO_URL}/blob/main/BENCHMARKS.md`,
@@ -378,7 +373,7 @@ export const FACTS = {
    * ../BENCHMARKS.md:103-115 repeats the CPU, memory and results columns.
    */
   arena: {
-    url: `${ARENA_ROOT}/checkers/ttla/index.html`,
+    url: ARENA_URL,
     overviewUrl: `${ARENA_ROOT}/`,
     performanceUrl: `${ARENA_ROOT}/performance/`,
     methodologyUrl: `${ARENA_ROOT}/methodology/`,
@@ -442,7 +437,7 @@ export const FACTS = {
    */
   fuzztla: {
     repoUrl: FUZZTLA_REPO,
-    findingsUrl: `${FUZZTLA_REPO}/tree/main/findings/ttla`,
+    findingsUrl: FUZZTLA_FINDINGS_URL,
     harnessConfigUrl: `${FUZZTLA_REPO}/blob/main/generic/ttla.toml`,
     /** generic/ttla.toml added in PR #479, merged 2026-12-10. */
     harnessPr: 479,
@@ -811,5 +806,4 @@ export const CLAIMS = {
 } as const;
 
 /** Kept for contracts.ts and the many existing importers. */
-export const SITE_VERSION = FACTS.version;
-export const GITHUB_REPO_URL = FACTS.repo.url;
+export { GITHUB_REPO_URL, SITE_VERSION } from "./facts/identity.ts";

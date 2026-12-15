@@ -51,7 +51,7 @@ export const labelLastTicket = (values: Readonly<Record<string, string>>): strin
   return `${values.tickets ?? "?"} · A ${short(values.alice)} · B ${short(values.bob)}`;
 };
 
-/** A ticket stub (rectangle with a notch on each side), centred on 0,0. */
+/** A ticket stub (rectangle with a notch on each side), centered on 0,0. */
 const ticketPath = (w: number, h: number): string => {
   const x = w / 2;
   const y = h / 2;

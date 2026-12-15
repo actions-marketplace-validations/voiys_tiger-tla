@@ -10,7 +10,7 @@ export const porAndSymbolic = defineDoc({
   slug: "por-and-symbolic",
   title: "Partial-order reduction, symmetry and symbolic checking",
   description:
-    "How ttla's four opt-in modes skip work without missing a bug, and where each stops: `--por`, `--auto-symmetry`, `--symbolic` and `--prove`.",
+    "What ttla's four opt-in modes skip, and what each promises: `--por` and `--auto-symmetry` miss no bug; `--symbolic` and `--prove` can stop short of a proof.",
   directAnswer:
     "ttla has four ways to do less than visit every state: `--por`, `--auto-symmetry`, `--symbolic` and `--prove`. Each one applies or says why it did not. `--por` skips orders of independent steps with the same result. `--auto-symmetry` stores one state per group of equivalent states. `--symbolic` reasons about integers and Booleans with a solver. `--prove` checks that an invariant is inductive.",
   keywords: ["partial-order reduction", "por", "ample set", "symmetry", "symbolic", "bmc", "k-induction", "qf_lia", "smt", "inductive invariant", "cti"],
@@ -185,7 +185,7 @@ For the counter, the CTI points at the missing fact: reachable values are even. 
       heading: "How the four relate",
       body: md`
 ${table(
-  ["", "`--por`", "`--auto-symmetry`", "`--symbolic`", "`--prove`"],
+  ["Property", "`--por`", "`--auto-symmetry`", "`--symbolic`", "`--prove`"],
   [
     ["Still visits states", "yes", "yes", "no", "no"],
     ["Removes", "orders of independent steps", "renamings", "data ranges", "the depth limit"],

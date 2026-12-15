@@ -200,7 +200,7 @@ ${rows([
 Used in the formula named by \`SPECIFICATION\` and in \`PROPERTY\` entries. A property built with \`<>\` or \`~>\` is a liveness rule: it says something eventually happens.
 
 ${rows([
-  ["[]P", "P holds in every state of the behaviour.", "[]TypeOK"],
+  ["[]P", "P holds in every state of the behavior.", "[]TypeOK"],
   ["<>P", "P holds in some state.", "<>(x = Limit)"],
   ["P ~> Q", "Whenever P holds, Q holds then or later.", "(x = 0) ~> (x = Limit)"],
   ["<>[]P", "Eventually P holds forever.", "<>[](x = Limit)"],
@@ -252,11 +252,11 @@ CHECK_DEADLOCK FALSE
 ${table(
   ["Directive", "Argument", "Meaning"],
   [
-    ["`SPECIFICATION`", "formula name", "The behaviour spec, usually `Init /\\ [][Next]_vars` plus fairness. Use this or `INIT` + `NEXT`."],
+    ["`SPECIFICATION`", "formula name", "The behavior spec, usually `Init /\\ [][Next]_vars` plus fairness. Use this or `INIT` + `NEXT`."],
     ["`INIT`", "predicate name", "Initial-state predicate."],
     ["`NEXT`", "action name", "Next-state relation."],
     ["`INVARIANT`, `INVARIANTS`", "predicate names", "Invariants: state predicates that must hold in every reachable state. Violation: exit code 12."],
-    ["`PROPERTY`, `PROPERTIES`", "formula names", "Temporal formulas that must hold for every behaviour. Violation: exit code 13."],
+    ["`PROPERTY`, `PROPERTIES`", "formula names", "Temporal formulas that must hold for every behavior. Violation: exit code 13."],
     ["`CONSTANT`, `CONSTANTS`", "assignments", "Values for the module's `CONSTANT` parameters. An unassigned constant: exit code 151."],
     ["`CONSTRAINT`, `CONSTRAINTS`", "predicate names", "States that fail the predicate are not explored further."],
     ["`ACTION_CONSTRAINT`, `ACTION_CONSTRAINTS`", "action names", "Steps that fail the action formula are not taken."],

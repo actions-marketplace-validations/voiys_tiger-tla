@@ -2,8 +2,8 @@ One item left, two shoppers, and both get charged.
 
 - Check for deadlock
    Report a state where no step can run.
-- Prove the rules
-   Try to prove each rule for every step, without listing every state.
+- Symbolic mode
+   Check with a solver instead of listing every state. It can prove a rule holds at every depth.
 - Use symmetry
    Count states that differ only by swapping interchangeable values once.
 
@@ -63,7 +63,7 @@ In the editor, Tab indents. Press Escape, then Tab, to move on.
 
 LOADING
 
-The checker is loading. It is downloaded once.
+The checker is loading (it is downloaded once). Press Check now and it runs as soon as the checker is in.
 
 The checker runs in this page and needs JavaScript. Turn it on to edit and check this spec.
 
@@ -79,7 +79,7 @@ Every state the checker finds is drawn here.
 - [Lost transfer](https://tiger-tla.dev/playground?preset=crash): The app takes 10 from Alice's balance and crashes before adding it to Bob's. When it restarts, the money is missing.
 - [Late save](https://tiger-tla.dev/playground?preset=lease): Two servers take turns saving. One freezes, its turn runs out, and its old save lands on top of a newer one.
 
-## All 54 examples
+## 54 more examples
 
 ### Everyday machines
 

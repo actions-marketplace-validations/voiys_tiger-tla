@@ -12,8 +12,7 @@ import type { Markdown } from "effect/ui/html";
 
 import { DOCS_CATALOG, type DocArticle } from "../../content/docs/index.ts";
 import { SITE_TITLES } from "../../contracts.ts";
-import { MANIFEST } from "../../figures/manifest.gen.ts";
-import { articleBodyMarkdown, figuresOf, type DocFigure, type DocFigurePart } from "./articleFigures.ts";
+import { figuresOf, type DocFigure, type DocFigurePart } from "./articleFigures.ts";
 import { DOCS_COPY } from "./copy.ts";
 import { SlugRegistry, inlineOf, inlineText, parseDoc, splitSentences } from "./markdown.ts";
 
@@ -207,15 +206,6 @@ export const leadOf = (article: Pick<DocArticle, "directAnswer" | "path">): { re
   return { lead: sentences.slice(0, take).join(" "), rest: sentences.slice(take).join(" ") };
 };
 
-/** The caption a figure's card shows first (its default run): what "Copy page as Markdown" puts in the drawing's place. */
-const captionOf = (figure: DocFigure): string => {
-  const entry = MANIFEST[figure.figure];
-  if (entry === undefined) throw new Error(`[docs] figure "${figure.figure}" is not ready (no manifest entry)`);
-  return entry.card.caption;
-};
-
-/** "Copy page as Markdown": title, the direct answer, then every section with its figure blocks in place. */
-export const docsPageMarkdown = (article: DocArticle): string => `# ${article.title}\n\n${article.directAnswer}\n\n${articleBodyMarkdown(article, captionOf)}\n`;
 
 /** The article for a docs route, or undefined when the pair is not in the catalog. */
 export const articleAt = (quadrant: string, slug: string): DocArticle | undefined => DOCS_CATALOG.find((doc) => doc.quadrant === quadrant && doc.slug === slug);

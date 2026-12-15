@@ -1,7 +1,6 @@
 /**
- * The docs on Effect UI: the Markdown module (markdown.ts, Effect UI's parser), the outline, the page and
- * the command builder against the golden pages (test/golden, the site before the port), and their
- * update logic as Stories.
+ * The docs page: the Markdown module (markdown.ts, Effect UI's parser), the outline, the command builder
+ * and the page's update logic as Stories. The served pages are test/pages.test.ts's.
  */
 import { describe, expect, test } from "bun:test";
 import { Effect, Option } from "effect";
@@ -12,15 +11,19 @@ import { Story } from "effect/ui/testing";
 import { DOCS_CATALOG } from "../../content/docs/index.ts";
 import { AppRoute } from "../../routes.ts";
 import { Announce } from "../../status/Announce.ts";
-import { canonicalMarkup, goldenHtml, goldenManifest, portedMarkup, regionsOf } from "../../../test/support/golden.ts";
 import { figuresOf } from "./articleFigures.ts";
-import { INITIAL_BUILDER } from "./cliBuilder.ts";
+import { INITIAL_BUILDER, exitCodesFor } from "./cliBuilder.ts";
 import { BuilderMessage, CommandBuilder, isGroupOpen } from "./CommandBuilder.ts";
 import { DOCS_COPY } from "./copy.ts";
-import { COPY_STATUS_MS, CopyPageMarkdown, DocsMessage, DocsPage, ElapseCopyStatus } from "./DocsPage.ts";
+import { COPY_STATUS_MS, CopyPageMarkdown, DocsMessage, DocsPage, ElapseCopyStatus, currentSection } from "./DocsPage.ts";
 import headingIds from "./headingIds.golden.json" with { type: "json" };
 import { codeTitle, fenceOf, inlineOf, numericColumns, parseDoc, singleCommand, splitSentences } from "./markdown.ts";
-import { docsPageMarkdown, outlineOf, tocIds, tocOf } from "./outline.ts";
+import { outlineOf, tocIds, tocOf } from "./outline.ts";
+import { docTwin } from "./twin.ts";
+import { docsHead } from "./head.ts";
+import { metaDescription } from "../../head/site.ts";
+import { parseSitePath } from "../../contracts.ts";
+import { handleMarkdownRoute } from "../../server/markdown.ts";
 
 const run = <A>(effect: Effect.Effect<A, never, import("effect").Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
 
@@ -31,7 +34,7 @@ const routeOf = (path: string): AppRoute => {
 };
 
 const render = async (path: string): Promise<string> => {
-  const rendered = await Effect.runPromise(HtmlServer.renderToHtml(DocsPage, { route: routeOf(path) }));
+  const rendered = await Effect.runPromise(HtmlServer.renderToHtml(DocsPage, { route: routeOf(path), origin: "https://tiger-tla.test" }));
   if (rendered.failures.length > 0) throw new Error(`${path} failed: ${JSON.stringify(rendered.failures)}`);
   return rendered.html;
 };
@@ -60,7 +63,8 @@ describe("docs Markdown on Effect UI's parser", () => {
     expect(fenceOf(titled)).toEqual({ lang: "json", title: "run.ndjson" });
     expect(codeTitle("tla", null, module.value)).toBe("Lease.tla");
     expect(codeTitle("json", null, "{}")).toBeNull();
-    expect(singleCommand("sh", null, plain.value)).toBe("ttla Spec.tla");
+    expect(singleCommand("sh", null, plain.value)).toEqual({ command: "ttla Spec.tla", prompt: "$" });
+    expect(singleCommand("powershell", null, "irm https://example.test/install.ps1 | iex")).toEqual({ command: "irm https://example.test/install.ps1 | iex", prompt: "PS>" });
     expect(singleCommand("sh", null, "# comment\nls")).toBeNull();
     const [odd] = parseDoc("```json lang=x\n{}\n```").blocks;
     expect(() => (odd?._tag === "CodeBlock" ? fenceOf(odd) : null)).toThrow(/only title=/);
@@ -96,15 +100,15 @@ describe("docs Markdown on Effect UI's parser", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// The outline and the pages against the site before the port
+// The outline and the pages against the golden fixtures
 // ---------------------------------------------------------------------------------------------
 
 describe("docs outline", () => {
-  test("every heading keeps the id it had before the port (headingIds.golden.json, from the site's own parser)", async () => {
+  test("every heading has the id captured in headingIds.golden.json (from the site's own parser)", async () => {
     for (const doc of DOCS_CATALOG) {
       const expected = (headingIds as Record<string, ReadonlyArray<string>>)[doc.path];
       if (figuresOf(doc).length > 0) {
-        // Hosted until the figure host lands: the outline alone gives the same ids, in the same order.
+        // An article with a figure: the outline alone gives the same ids, in the same order.
         const ids = tocIds(tocOf(doc));
         expect(ids.every((id) => expected?.includes(id))).toBe(true);
         continue;
@@ -115,51 +119,76 @@ describe("docs outline", () => {
     }
   });
 
-  test("Copy page as Markdown keeps the figure block: its words, the log and the caption in the drawing's place", () => {
-    const markdown = docsPageMarkdown(DOCS_CATALOG.find((doc) => doc.slug === "trace-conformance") ?? DOCS_CATALOG[0]!);
-    expect(markdown).toContain('```json title="run.ndjson"');
-    expect(markdown).toContain("Fig 1: ");
+  // QA: the copy said "snapshot" where the page and the .md say "state", and lacked the steps, the front matter,
+  // the agents' line and Related. One builder now: the twin the Worker serves is what the button copies.
+  // QA: PowerShell's one-line install was a code block under an empty bar ("Copy commands") beside the macOS
+  // command row, output blocks had empty bars too, and pages held two buttons named "Copy text".
+  // QA: the rail kept the previous section until its heading was within about 60 px of the top.
+  test("the current section is the last whose heading has passed the top third of the viewport", () => {
+    const headings = [{ id: "a", top: -400 }, { id: "b", top: 250 }, { id: "c", top: 700 }];
+    expect(currentSection(headings, 900, false)).toBe("b"); // 250 is above 300, a third of 900
+    expect(currentSection(headings, 600, false)).toBe("a"); // 250 is below 200
+    expect(currentSection([{ id: "a", top: 500 }], 900, false)).toBe("a"); // before any heading: the first
+    expect(currentSection(headings, 900, true)).toBe("c"); // scrolled to the end: the last
+    expect(currentSection([], 900, false)).toBeNull();
+  });
+
+  // QA: /docs's meta description was the page's lead cut mid-sentence with "…".
+  test("/docs has a written meta description, short enough that no head cuts it", () => {
+    const description = docsHead({ _tag: "DocsIndex" }, "https://tiger-tla.test").description;
+    expect(description.length).toBeLessThanOrEqual(155);
+    expect(description).not.toContain("…");
+    expect(metaDescription(description)).toBe(description);
+  });
+
+  test("no bar without a file name, and every copy button says what it copies", async () => {
+    const paths = ["/docs", ...DOCS_CATALOG.map((doc) => doc.path)];
+    for (const path of paths) {
+      const html = await render(path);
+      const bars = (html.match(/class="ui-code-bar[" ]/g) ?? []).length;
+      expect({ path, untitled: html.includes("ui-code-bar--untitled"), titled: (html.match(/class="ui-code-title"/g) ?? []).length }).toEqual({ path, untitled: false, titled: bars });
+      const names = [...html.matchAll(/<button class="ui-copy"[^>]*aria-label="([^"]*)"/g)].map((match) => match[1] ?? "");
+      const vague = names.filter((name) => !/^Copy command: \S/.test(name) && !/^Copy \S+\.\w+$/.test(name));
+      expect({ path, vague }).toEqual({ path, vague: [] });
+    }
+    const install = await render("/docs/tutorials/first-spec");
+    expect(install).toContain('aria-label="Copy command: curl -fsSL');
+    expect(install).toContain('aria-label="Copy command: irm https://');
+    expect(install).toContain('data-prompt="PS&gt;"');
+  });
+
+  test("Copy page as Markdown copies exactly what <path>.md serves, for all 16 articles", async () => {
+    const origin = "https://tiger-tla.test";
+    for (const doc of DOCS_CATALOG) {
+      const edge = { origin } as unknown as Parameters<typeof handleMarkdownRoute>[0];
+      const served = await (await handleMarkdownRoute(edge, parseSitePath(doc.path, ""))).text();
+      expect(served).toStartWith("---\n");
+      // QA: the twin said "Explanation: …" where the page's meta did not: one sentence in both.
+      const route = parseSitePath(doc.path, "");
+      if (route._tag !== "DocsArticle") throw new Error(`${doc.path} is not an article route`);
+      expect(served).toContain(`\ndescription: ${JSON.stringify(docsHead(route, origin).description)}\n`);
+      await run(
+        Effect.gen(function* () {
+          const story = yield* Story.make(DocsPage, { route: routeOf(doc.path), origin });
+          story
+            .send(DocsMessage.ClickedCopyPage())
+            .expectExact(CopyPageMarkdown.make({ text: served }))
+            .resolve(CopyPageMarkdown, DocsMessage.CompletedCopyPage({ ok: true }))
+            .expectExact(Announce.make({ text: DOCS_COPY.actions.copied }), ElapseCopyStatus.make({ seq: 1 }))
+            .resolve(Announce, Component.noop)
+            .resolve(ElapseCopyStatus, DocsMessage.ElapsedCopyStatus({ seq: 1 }));
+        }),
+      );
+    }
+    const traceConformance = docTwin(origin, DOCS_CATALOG.find((doc) => doc.slug === "trace-conformance")!);
+    expect(traceConformance).toContain('```json title="run.ndjson"');
+    expect(traceConformance).toContain("## Related");
   });
 
   test("outlines are parsed once per article (the same heading nodes every render)", () => {
     const doc = DOCS_CATALOG[0]!;
     expect(outlineOf(doc)).toBe(outlineOf(doc));
   });
-});
-
-/**
- * Where the ported page differs from the golden page, by design (named here so nothing else can):
- * - the "All docs" drawer (the kit's `Drawer`, `keepMounted`) is in the served page, closed, hidden and
- *   inert, as the layout's last child, so the button's `aria-controls` resolves (before, the served page
- *   pointed at a dialog only the app drew);
- * - the builder's tab set is the kit's `Tabs`, which writes `data-tabs="static"` (before: "managed"),
- *   which only matters without scripting, where the builder is not drawn.
- */
-const DRAWER_START = '<div class="ui-overlay">';
-const withoutDrawer = (page: string): string => {
-  const at = page.indexOf(DRAWER_START);
-  if (at === -1) return page;
-  // The drawer is the layout's last child: what follows it is the layout's own end tag.
-  return `${page.slice(0, at)}</div>`;
-};
-const knownDifferences = (page: string): string => withoutDrawer(page).replace('<div class="ui-tabs" data-tabs="static" id="#">', '<div class="ui-tabs" data-tabs="managed" id="#">');
-
-describe("the docs pages against the golden pages", () => {
-  // A route whose golden is a snapshot of this app (source "app", after the port's parity report) is checked by test/pages.test.ts.
-  for (const route of goldenManifest().routes.filter((entry) => entry.name.startsWith("docs") && entry.source !== "app")) {
-    const doc = DOCS_CATALOG.find((entry) => entry.path === route.path);
-    // The two figure pages: the figure host and its step list are the figures owner's markup (tiger-figure, FigureSteps); pages.test.ts compares the served, filled page.
-    if (doc !== undefined && figuresOf(doc).length > 0) continue;
-    test(route.path, async () => {
-      const mine = portedMarkup(canonicalMarkup(await render(route.path)));
-      const golden = portedMarkup(regionsOf(goldenHtml(route.name)).page);
-      expect(knownDifferences(mine)).toBe(golden);
-      if (doc !== undefined) {
-        expect(mine.slice(mine.indexOf(DRAWER_START))).toContain('aria-label="All docs"');
-        expect(mine.endsWith("</div></div>")).toBe(true);
-      }
-    });
-  }
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -177,9 +206,9 @@ describe("CommandBuilder", () => {
         expect(story.model.groupOpen).toEqual({ Storage: true });
         story.send(BuilderMessage.ToggledOption({ key: "store" }));
         expect(isGroupOpen(story.model, "Storage", story.model.groupOpen)).toBe(true);
-        story.send(BuilderMessage.ToggledGroup({ group: "Search" }));
+        story.send(BuilderMessage.ToggledGroup({ group: "Search", open: false }));
         expect(story.model.groupOpen["Search"]).toBe(false);
-        story.send(BuilderMessage.ToggledExitCodes());
+        story.send(BuilderMessage.ToggledExitCodes({ open: true }));
         expect(story.model.exitCodesOpen).toBe(true);
         story.send(BuilderMessage.ClickedReset());
         expect(story.model.groupOpen).toEqual({});
@@ -187,6 +216,16 @@ describe("CommandBuilder", () => {
         expect(story.model.exitCodesOpen).toBe(true);
       }),
     ));
+
+  // QA: the fold said "All 13 exit codes" while the page lists 18; it lists the codes this command can return.
+  test("the exit-code fold says how many codes this command can return, the rows it holds", async () => {
+    const html = await render("/docs/reference/cli");
+    const exits = html.slice(html.indexOf('class="docs-builder-exits"'), html.indexOf("</table>", html.indexOf('class="docs-builder-exits"')));
+    const rows = [...exits.slice(exits.indexOf("<tbody")).matchAll(/<tr\b/g)].length;
+    expect(rows).toBe(exitCodesFor(INITIAL_BUILDER).length);
+    expect(exits).toContain(`${rows} exit codes this command can return`);
+    expect(html).not.toMatch(/All \d+ exit codes/);
+  });
 
   test("subcommand, mode and values change the Model and nothing else", () =>
     run(
@@ -204,13 +243,13 @@ describe("CommandBuilder", () => {
 });
 
 describe("DocsPage", () => {
-  const cli = { route: routeOf("/docs/reference/cli") };
+  const cli = { route: routeOf("/docs/reference/cli"), origin: "https://tiger-tla.test" };
 
   test("Copy page as Markdown: writes the page, shows and says Copied., clears it after 2 s; a stale timer clears nothing", () =>
     run(
       Effect.gen(function* () {
         const story = yield* Story.make(DocsPage, cli);
-        const text = docsPageMarkdown(DOCS_CATALOG.find((doc) => doc.slug === "cli")!);
+        const text = docTwin(cli.origin, DOCS_CATALOG.find((doc) => doc.slug === "cli")!);
         story
           .send(DocsMessage.ClickedCopyPage())
           .expectExact(CopyPageMarkdown.make({ text }))
@@ -270,7 +309,7 @@ describe("SearchResult", () => {
 });
 
 describe("/docs as Markdown (its mirror)", () => {
-  test("byte for byte what the mirror served before the port (indexMarkdown.golden.md, origin https://tiger-tla.dev)", async () => {
+  test("byte for byte the mirror as captured in indexMarkdown.golden.md (origin https://tiger-tla.dev)", async () => {
     const { docsIndexMarkdown } = await import("./indexMarkdown.ts");
     const golden = await Bun.file(new URL("./indexMarkdown.golden.md", import.meta.url)).text();
     const mirror = (href: string) => `https://tiger-tla.dev${href}.md`;

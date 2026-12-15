@@ -189,8 +189,12 @@ export const fallbackTitle = (spec: string): string => {
 // KV access
 // ---------------------------------------------------------------------------
 
+/** The two ways a read fails; their messages name the store and the key for the log, never for a client. */
 class KvError extends Error {}
 class CorruptRecordError extends Error {}
+
+/** What a client is told when a stored record is damaged (the detail is the error's message, in the log). */
+const CORRUPT_RECORD_MESSAGE = "The saved spec is damaged and could not be read";
 
 const readRecord = async (env: Parameters<GetShareRecord>[0], id: string): Promise<ShareRecord | null> => {
   let raw: unknown;
@@ -262,7 +266,7 @@ export const handleSharePost: HandleSharePost = async (edge) => {
 
   const decoded = decodeShareInput(parsed);
   if (Result.isFailure(decoded)) {
-    return fail(400, { error: `Request body does not match ShareCreateInput: ${decoded.failure.message}`, code: "INVALID_BODY" });
+    return fail(400, { error: `Request body is not a valid share: ${decoded.failure.message}`, code: "INVALID_BODY" });
   }
   const input = decoded.success;
   if (input.spec.trim() === "") return fail(400, { error: "spec must not be empty", code: "EMPTY_SPEC", field: "spec" });
@@ -295,9 +299,7 @@ export const handleSharePost: HandleSharePost = async (edge) => {
   } catch (error) {
     // Full detail goes to the log; the client only gets a fixed message.
     console.error("[tiger-tla] share create failed:", error);
-    if (error instanceof CorruptRecordError) {
-      return fail(500, { error: error.message, code: "CORRUPT_RECORD" });
-    }
+    if (error instanceof CorruptRecordError) return fail(500, { error: CORRUPT_RECORD_MESSAGE, code: "CORRUPT_RECORD" });
     return fail(503, { error: "Share storage is unavailable", code: "KV_UNAVAILABLE" });
   }
 
@@ -318,7 +320,7 @@ export const handleShareGet: HandleShareGet = async (edge, id) => {
     record = await readRecord(edge.env, id);
   } catch (error) {
     console.error("[tiger-tla] share read failed:", error);
-    if (error instanceof CorruptRecordError) return fail(500, { error: error.message, code: "CORRUPT_RECORD" });
+    if (error instanceof CorruptRecordError) return fail(500, { error: CORRUPT_RECORD_MESSAGE, code: "CORRUPT_RECORD" });
     return fail(503, { error: "Share storage is unavailable", code: "KV_UNAVAILABLE" });
   }
   if (record === null) return fail(404, { error: "Share not found", code: "NOT_FOUND" });

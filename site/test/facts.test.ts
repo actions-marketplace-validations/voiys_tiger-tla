@@ -21,6 +21,7 @@ import { CLAIMS, FACTS, fmt, GITHUB_REPO_URL, SITE_VERSION } from "../src/facts.
 import * as contracts from "../src/contracts.ts";
 import { LEARN_CHAPTER_SLUGS, SHELL_MARKERS, type EdgeContext, type WorkerEnv } from "../src/contracts.ts";
 import { SKILL_MD, buildLlmsFullTxt, buildLlmsTxt } from "../src/content/agent/index.ts";
+import { parsePresetCatalog } from "../src/content/agent/presets.ts";
 import { DOCS_CATALOG } from "../src/content/docs/index.ts";
 import { handleMarkdownRoute } from "../src/server/markdown.ts";
 import { injectEdgeMeta, resolveRouteMeta } from "../src/server/seo.ts";
@@ -235,6 +236,8 @@ const SCAN_GLOBS = ["src/**/*.ts", "src/**/*.css", "index.html", "scripts/*.ts"]
 
 const skipped = (path: string): boolean =>
   path === "src/facts.ts" ||
+  // The site's identity, apart from src/facts.ts so the shell carries only it; src/facts.ts re-exports it.
+  path === "src/facts/identity.ts" ||
   path.endsWith(".test.ts") ||
   path.startsWith("test/") ||
   path.endsWith(".gen.ts") ||
@@ -532,6 +535,11 @@ describe("facts match the product's own sources", () => {
 
 const ORIGIN = "https://tiger-tla.test";
 
+/** A one-example catalog in the shape of the synced `/presets.js` (the facts under test are not the examples). */
+const PRESET_CATALOG = parsePresetCatalog(
+  'export const PRESET_GROUPS = [\n  {"id": "g", "label": "Group G"}\n];\nexport const PRESETS = [\n  {"id": "p", "group": "g", "name": "Preset P", "note": "what p shows", "tla": "---- MODULE P ----\\n====", "cfg": "INIT Init"}\n];\n',
+);
+
 const edgeFor = (path: string): EdgeContext => {
   const env = {
     ASSETS: { fetch: async () => new Response("not used", { status: 500 }) },
@@ -651,7 +659,7 @@ describe("served outputs carry the current facts and nothing stale", () => {
       ["/ (Worker HTML)", homeHtml],
       ["/index.md", indexMd],
       ["/llms.txt", buildLlmsTxt(ORIGIN)],
-      ["/llms-full.txt", buildLlmsFullTxt(ORIGIN)],
+      ["/llms-full.txt", buildLlmsFullTxt(ORIGIN, PRESET_CATALOG)],
       ["/skill.md", SKILL_MD],
       ["/downloads (Worker HTML)", injectEdgeMeta(SHELL, downloadsMeta, ORIGIN)],
       ["/downloads.md", downloadsMd],

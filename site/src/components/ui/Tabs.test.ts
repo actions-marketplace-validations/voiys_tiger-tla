@@ -6,15 +6,10 @@ import { HtmlPlay, HtmlScene } from "effect/ui/html/testing";
 import { Tabs as KitTabs, TabsEvents } from "effect/ui/kit";
 import { Locator, TestHost } from "effect/ui/testing";
 
-import { withTlaPlus } from "../../ui/components.ts";
-import { el, toHtml } from "../../ui/tree.ts";
 import { markupOf, renderView } from "../../../test/support/render.ts";
 import { kitFor } from "./kit.ts";
 import { Tabs, tabIdOf } from "./Tabs.ts";
 import { TrackOverflow } from "./TrackOverflow.ts";
-
-/** What the kit's parts write for themselves (test/support/golden.ts KIT_ATTRIBUTES). */
-const KIT = ["data-orientation", "data-activation-direction", "data-active", "data-hidden", "data-index", "data-disabled"];
 
 const Mode = Schema.Literals(["en", "tla"]);
 const Message = UiSchema.TaggedEnum({ Switched: { mode: Mode } });
@@ -42,9 +37,6 @@ const Spec = Html.component({ name: "Spec", model: Mode, message: Message }).mak
     ),
 });
 
-const specTab = (mode: "en" | "tla", label: string, selected: boolean) =>
-  el("button", { class: "ui-tab bspec-tab", type: "button", role: "tab", id: `s-tab-${mode}`, "aria-selected": selected ? "true" : "false", "aria-controls": "s-panel", tabindex: selected ? 0 : -1, "data-mode": mode }, withTlaPlus(label, { plain: true }));
-
 describe("Tabs", () => {
   test("over one shared panel with a bar: the learn spec's markup, the site's tab ids", async () => {
     const html = await renderView((h) =>
@@ -62,11 +54,10 @@ describe("Tabs", () => {
         onSelect: () => undefined as never,
       }),
     );
-    const expected = el("div", { class: "bspec-bar" }, [
-      el("div", { class: "ui-tablist bspec-tablist", role: "tablist", "aria-label": "Show the spec in" }, [specTab("en", "English", true), specTab("tla", "TLA+", false)]),
-      el("span", { class: "bspec-module" }, ["Counter.tla"]),
-    ]);
-    expect(markupOf(html, KIT)).toEqual(markupOf(toHtml(expected)));
+    // The kit's parts write their own data-orientation, data-activation-direction and data-active.
+    const expected =
+      '<div data-orientation="horizontal" data-activation-direction="none" class="bspec-bar"><div data-orientation="horizontal" data-activation-direction="none" role="tablist" class="ui-tablist bspec-tablist" aria-label="Show the spec in"><button data-orientation="horizontal" data-activation-direction="none" role="tab" aria-selected="true" tabindex="0" data-active type="button" data-mode="en" class="ui-tab bspec-tab" id="s-tab-en" aria-controls="s-panel">English</button><button data-orientation="horizontal" data-activation-direction="none" role="tab" aria-selected="false" tabindex="-1" type="button" data-mode="tla" class="ui-tab bspec-tab" id="s-tab-tla" aria-controls="s-panel"><span class="ui-tlaplus">TLA<sup>+</sup></span></button></div><span class="bspec-module">Counter.tla</span></div>';
+    expect(markupOf(html)).toEqual(markupOf(expected));
   });
 
   test("over one shared panel without a bar: the playground's Spec / Config row is the root", async () => {
@@ -85,10 +76,9 @@ describe("Tabs", () => {
         onSelect: () => undefined as never,
       }),
     );
-    const tab = (file: "tla" | "cfg", label: string, selected: boolean) =>
-      el("button", { class: "ui-tab pg-tab", type: "button", role: "tab", id: `pg-tab-${file}`, "aria-selected": selected ? "true" : "false", "aria-controls": "pg-editor-panel", tabindex: selected ? 0 : -1 }, [label]);
-    const expected = el("div", { class: "ui-tablist pg-tabs", role: "tablist", "aria-label": "Files", "data-requires-js": "" }, [tab("tla", "Spec", true), tab("cfg", "Config", false)]);
-    expect(markupOf(html, KIT)).toEqual(markupOf(toHtml(expected)));
+    const expected =
+      '<div data-orientation="horizontal" data-activation-direction="none" role="tablist" data-requires-js class="ui-tablist pg-tabs" aria-label="Files"><button data-orientation="horizontal" data-activation-direction="none" role="tab" aria-selected="true" tabindex="0" data-active type="button" class="ui-tab pg-tab" id="pg-tab-tla" aria-controls="pg-editor-panel">Spec</button><button data-orientation="horizontal" data-activation-direction="none" role="tab" aria-selected="false" tabindex="-1" type="button" class="ui-tab pg-tab" id="pg-tab-cfg" aria-controls="pg-editor-panel">Config</button></div>';
+    expect(markupOf(html)).toEqual(markupOf(expected));
   });
 
   test("with panels: panelClass and panelAttrs on every panel, a bar row inside the root", async () => {
@@ -117,6 +107,77 @@ describe("Tabs", () => {
     }
     expect(html).toMatch(/^<div[^>]* class="ui-tabs"[^>]* id="t"[^>]*><div class="x-bar"><div[^>]*role="tablist"/);
     expect(html).toContain('<span class="x-end">end</span>');
+  });
+
+  test("every tab panel starts with its title; headingLevel makes it a heading", async () => {
+    const tabs = (headingLevel?: 2 | 3 | 4) =>
+      renderView((h) =>
+        Tabs(h, {
+          id: "t",
+          label: "Files",
+          value: "a",
+          ...(headingLevel === undefined ? {} : { headingLevel }),
+          items: [
+            { value: "a", label: "A.tla", panel: ["x"] },
+            { value: "b", label: "A.cfg", panel: ["y"] },
+          ],
+          onSelect: () => undefined as never,
+        }),
+      );
+    const titles = (html: string) => [...html.matchAll(/<(p|h\d) class="ui-tabpanel-title">([^<]*)<\/\1>/g)].map((match) => [match[1], match[2]]);
+    expect(titles(await tabs())).toEqual([["p", "A.tla"], ["p", "A.cfg"]]);
+    expect(titles(await tabs(4))).toEqual([["h4", "A.tla"], ["h4", "A.cfg"]]);
+  });
+
+  test("equalHeight is a class on the tabs; the default markup is unchanged", async () => {
+    const tabs = (equalHeight: boolean) =>
+      renderView((h) =>
+        Tabs(h, {
+          id: "e",
+          label: "L",
+          value: "a",
+          equalHeight,
+          items: [
+            { value: "a", label: "A", panel: ["x"] },
+            { value: "b", label: "B", panel: ["y"] },
+          ],
+          onSelect: () => undefined as never,
+        }),
+      );
+    expect(await tabs(true)).toContain('class="ui-tabs ui-tabs--equal"');
+    expect(await tabs(false)).toContain('class="ui-tabs"');
+    expect(await tabs(false)).not.toContain("ui-tabs--equal");
+  });
+
+  test("mono sets the labels (and their panel titles) in mono, per strip or per item", async () => {
+    const strip = await renderView((h) =>
+      Tabs(h, {
+        id: "sub",
+        label: "Subcommand",
+        value: "check",
+        mono: true,
+        items: [
+          { value: "check", label: "check", panel: ["a"] },
+          { value: "pcal", label: "pcal", panel: ["b"] },
+        ],
+        onSelect: () => undefined as never,
+      }),
+    );
+    expect([...strip.matchAll(/class="ui-tab ui-tab--mono"/g)].length).toBe(2);
+    expect([...strip.matchAll(/class="ui-tabpanel-title ui-tabpanel-title--mono"/g)].length).toBe(2);
+    const mixed = await renderView((h) =>
+      Tabs(h, {
+        id: "f",
+        label: "Files",
+        value: "a",
+        items: [
+          { value: "a", label: "Spec.tla", panel: ["a"], mono: true },
+          { value: "b", label: "Notes", panel: ["b"] },
+        ],
+        onSelect: () => undefined as never,
+      }),
+    );
+    expect([...mixed.matchAll(/<button[^>]* class="(ui-tab[^"]*)"/g)].map((match) => match[1])).toEqual(["ui-tab ui-tab--mono", "ui-tab"]);
   });
 
   test("a tab with no panel and no shared panel is an error, not a missing panel", async () => {

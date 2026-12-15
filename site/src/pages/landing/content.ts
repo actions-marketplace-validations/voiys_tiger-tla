@@ -18,7 +18,6 @@ import type { Html } from "effect/ui/html";
 
 import { MANIFEST } from "../../figures/manifest.gen.ts";
 import type { Child, SiteKit } from "../../components/ui/kit.ts";
-import type { Kid } from "../../ui/kit.ts";
 import { INSTALL_TABS } from "../downloads/copy.ts";
 import { InstallMethodTabs } from "../downloads/InstallMethodTabs.ts";
 import { NEUTRAL_INSTALL_TAB } from "../downloads/installTabs.ts";
@@ -69,22 +68,22 @@ export const HOME_IDS = {
 // ---------------------------------------------------------------------------------------------
 
 /** Visible text with the raised plus (site-wide: "TLA+" in page text is set with the kit's tlaPlus()). */
-const t = <M>(k: SiteKit<M>, text: string): ReadonlyArray<Kid<Child<M>>> => k.withTlaPlus(text, { plain: true });
+const t = <M>(k: SiteKit<M>, text: string): ReadonlyArray<Child<M>> => k.withTlaPlus(text, { plain: true });
 
-const inline = <M>(k: SiteKit<M>, part: Inline): Kid<Child<M>> => {
+const inline = <M>(k: SiteKit<M>, part: Inline): ReadonlyArray<Child<M>> => {
   if (typeof part === "string") return t(k, part);
-  if ("code" in part) return k.code(part.code);
-  if ("strong" in part) return k.el("strong", {}, [part.strong]);
-  return k.link({ href: part.link.href, label: rich(k, part.link.label) });
+  if ("code" in part) return [k.code(part.code)];
+  if ("strong" in part) return [k.el("strong", {}, [part.strong])];
+  return [k.link({ href: part.link.href, label: rich(k, part.link.label) })];
 };
 
-const rich = <M>(k: SiteKit<M>, parts: Rich): ReadonlyArray<Kid<Child<M>>> => parts.map((part) => inline(k, part));
+const rich = <M>(k: SiteKit<M>, parts: Rich): ReadonlyArray<Child<M>> => parts.flatMap((part) => inline(k, part));
 
 const para = <M>(k: SiteKit<M>, parts: Rich | string, className?: string) =>
   k.el("p", className === undefined ? {} : { class: className }, typeof parts === "string" ? t(k, parts) : rich(k, parts));
 
 /** A page section made of a cell row (cellRow is a div; the section carries the landmark name). */
-const section = <M>(k: SiteKit<M>, labelledBy: string, className: string, children: ReadonlyArray<Kid<Child<M>>>, id?: string) =>
+const section = <M>(k: SiteKit<M>, labelledBy: string, className: string, children: ReadonlyArray<Child<M>>, id?: string) =>
   k.el("section", { class: className, "aria-labelledby": labelledBy, ...(id !== undefined ? { id } : {}) }, children);
 
 // ---------------------------------------------------------------------------------------------
@@ -204,8 +203,8 @@ const bugs = <M>(k: SiteKit<M>) =>
             // Two pieces of code with a breakable " · " between, so the line wraps there in a narrow cell.
             k.el("p", { class: "home-bug-rule" }, [k.code(card.rule), " · ", k.code(BUGS.stepsText(card))]),
             k.el("p", { class: "home-bug-links" }, [
-              k.link({ href: card.open, label: BUGS.open }),
-              card.more !== undefined ? [k.el("span", { "aria-hidden": "true" }, [" · "]), inline(k, card.more)] : null,
+              ...inline(k, { link: card.open }),
+              ...(card.more !== undefined ? [k.el("span", { "aria-hidden": "true" }, [" · "]), ...inline(k, card.more)] : []),
             ]),
           ]),
         ]),

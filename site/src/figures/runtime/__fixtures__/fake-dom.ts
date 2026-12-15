@@ -1,7 +1,7 @@
 /**
  * A tiny fake DOM for the runtime tests (bun has no DOM and the site has no DOM library): enough of
  * Element, events, focus, timers, requestAnimationFrame, matchMedia and IntersectionObserver to drive
- * stepper.ts, mount.ts and host.ts deterministically. It parses the markup chrome.ts generates (and
+ * stepper.ts, mount.ts and attach.ts deterministically. It parses the markup chrome.ts generates (and
  * kit SVG); it is not a general HTML parser. Test-only: never imported by the site.
  */
 

@@ -1,18 +1,27 @@
 /**
  * The playground's pure parts: the Start here examples, the result states' words, the trace's words,
  * the trace columns, the graph's node names, the title a synced preset's name is read from, and the
- * `/playground.md` mirror (byte-equal to what the tree-built page produced: playground.golden.md).
+ * `/playground.md` mirror (byte-equal to the mirror as captured in playground.golden.md).
  * The component itself is tested in PlaygroundPage.story.test.ts (update) and PlaygroundPage.scene.test.ts (view).
  */
 import { describe, expect, test } from "bun:test";
+import { Layer } from "effect";
+
+import { ChosenTheme } from "../../data/ChosenTheme.ts";
+import { PresetSource } from "../../data/PresetSource.ts";
+import { ShareSource } from "../../data/ShareSource.ts";
+import { SiteOrigin } from "../../data/SiteOrigin.ts";
 
 import { SPECS } from "../../figures/specs.gen.ts";
 import { parsePresetCatalog } from "../../content/agent/presets.ts";
 import { playgroundMarkdown } from "../../content/agent/pages.ts";
 import { SITE_TITLES } from "../../contracts.ts";
+import { AppRoute } from "../../routes.ts";
+import { PLAYGROUND_SUMMARY, SHARE_SUMMARY } from "./copy.ts";
+import { playgroundHead } from "./head.ts";
 import { START_EXAMPLES, isStartExampleId, ruleOf, startExampleById, startExampleHref, type StartExampleId } from "./examples.ts";
 import { nameFromTitle, playgroundRenderPath } from "./model.ts";
-import { encodeLegacySpec } from "./source.ts";
+import { encodeHashSpec } from "./source.ts";
 import { NO_SHARES_OR_PRESETS, renderAppHtml } from "../../server/render.ts";
 import { SAMPLE_STATES, parseErrorOf, plainOf, resultCopy, resultStateOf, type ResultInput, type ResultState } from "./states.ts";
 import { graphSummary, stepAnnouncement } from "./trace.ts";
@@ -212,7 +221,7 @@ describe("a synced preset's name", () => {
 });
 
 describe("the /playground.md mirror", () => {
-  test("byte for byte what the mirror served before the port (playground.golden.md, origin https://tiger-tla.dev, public/presets.js)", async () => {
+  test("byte for byte the mirror as captured in playground.golden.md (origin https://tiger-tla.dev, public/presets.js)", async () => {
     const catalog = parsePresetCatalog(await Bun.file(new URL("../../../public/presets.js", import.meta.url)).text());
     const golden = await Bun.file(new URL("./playground.golden.md", import.meta.url)).text();
     expect(playgroundMarkdown("https://tiger-tla.dev", catalog)).toBe(golden);
@@ -223,14 +232,85 @@ describe("a spec link on the server", () => {
   test("the Worker renders /playground at its canonical path plus the spec the request carried", () => {
     expect(playgroundRenderPath("/playground", "?spec=abc_-")).toBe("/playground?spec=abc_-");
     expect(playgroundRenderPath("/playground?preset=lease", "?preset=lease&spec=abc")).toBe("/playground?preset=lease&spec=abc");
-    expect(playgroundRenderPath("/playground", "?preset=nope")).toBe("/playground");
+    expect(playgroundRenderPath("/playground", "?preset=nope")).toBe("/playground?preset=nope");
+    expect(playgroundRenderPath("/playground", "?preset=%3Cscript%3E")).toBe("/playground");
     expect(playgroundRenderPath("/docs", "?spec=abc")).toBe("/docs");
   });
 
   test("and serves the spec it carries, its files in the editor's box", async () => {
-    const spec = encodeLegacySpec({ tla: "---- MODULE Linked ----\nVARIABLE x\n====\n", cfg: "INIT Init\n", flags: { deadlock: false, symbolic: false, symmetry: false } });
+    const spec = encodeHashSpec({ tla: "---- MODULE Linked ----\nVARIABLE x\n====\n", cfg: "INIT Init\n", flags: { deadlock: false, symbolic: false, symmetry: false } });
     const html = await renderAppHtml(playgroundRenderPath("/playground", `?spec=${spec}`), NO_SHARES_OR_PRESETS);
     expect(html).toContain("Linked.tla");
     expect(html).not.toContain("Oversell.tla");
+  });
+});
+
+describe("the playground's head (QA: /playground carried the Sold twice blurb; one card for 54 presets; two share title patterns)", () => {
+  const ORIGIN = "https://tiger-tla.test";
+  const loaded = { share: { _tag: "Idle" }, preset: { _tag: "Idle" } } as const;
+
+  test("/playground says what the playground is, with its own card", () => {
+    const head = playgroundHead(AppRoute.Playground({ search: {} }), ORIGIN, loaded);
+    expect(head).toMatchObject({ title: SITE_TITLES.playground, canonicalPath: "/playground", ogImagePath: "/og/page/playground.png" });
+    expect(head.description).toBe(PLAYGROUND_SUMMARY);
+  });
+
+  test("a preset page is that example: its title, its blurb, its own card and canonical", () => {
+    const head = playgroundHead(AppRoute.Playground({ search: { preset: "lease" } }), ORIGIN, loaded);
+    const lease = startExampleById("lease");
+    expect(head).toMatchObject({ title: SITE_TITLES.preset(lease?.title ?? ""), canonicalPath: "/playground?preset=lease", ogImagePath: "/og/preset/lease.png" });
+    expect(head.description).toBe(lease?.description ?? "no lease example");
+  });
+
+  test("the default example's preset page is /playground under its canonical", () => {
+    expect(playgroundHead(AppRoute.Playground({ search: { preset: "oversell" } }), ORIGIN, loaded).canonicalPath).toBe("/playground");
+  });
+
+  test("a share: one title pattern with the presets, one sentence with its card", () => {
+    const head = playgroundHead(AppRoute.SharedPlayground({ params: { id: "abcdefghij" } }), ORIGIN, {
+      share: { _tag: "Ready", value: { title: "Counter", tla: "", cfg: "", flags: { deadlock: true, symbolic: false, symmetry: false }, createdAt: "2026-12-15T00:00:00.000Z" } },
+      preset: { _tag: "Idle" },
+    } as never);
+    expect(head.title).toBe("Counter · Playground · tiger-tla");
+    expect(head.title).toBe(SITE_TITLES.preset("Counter"));
+    expect(head.description).toBe(SHARE_SUMMARY);
+  });
+});
+
+describe("a share that does not exist (QA: /p/doesnotexist loaded the playground and the checker for a 404)", () => {
+  test("is the site's 404 page: no editor, no checker, no playground", async () => {
+    const html = await renderAppHtml("/p/abcdefghij", NO_SHARES_OR_PRESETS);
+    expect(html).toContain("There is no page at");
+    expect(html).toContain("abcdefghij");
+    expect(html).not.toContain("tiger-editor");
+    expect(html).not.toContain('class="pg"');
+  });
+});
+
+describe("what the tester found, served", () => {
+  test("?preset=<an id nobody knows> serves the first example with the note that says so", async () => {
+    const html = await renderAppHtml(playgroundRenderPath("/playground", "?preset=nope"), NO_SHARES_OR_PRESETS);
+    expect(html).toContain("nope");
+    expect(html).toContain("which does not exist");
+    expect(html).toContain("Oversell.tla");
+  });
+
+  test("a symbolic run's graph pane says what is true: it lists no states", () => {
+    const violated: ResultState = { kind: "violated", rule: "NoOverflow", steps: 3, distinct: 0 };
+    expect(graphSummary({ state: violated, distinct: null, drawn: false, hasPath: false, symbolic: true })).toBe("Nothing to draw: a symbolic run checks with a solver and lists no states.");
+    expect(graphSummary({ state: { kind: "proved", k: 2 }, distinct: null, drawn: false, hasPath: false, symbolic: true })).toContain("symbolic run");
+    expect(graphSummary({ state: { kind: "parseError", line: 1, column: 1, message: "x" }, distinct: null, drawn: false, hasPath: false, symbolic: true })).toBe("Nothing to draw: the spec was not checked.");
+  });
+});
+
+describe("every example, served (QA: without scripting the 54 examples were not in the page)", () => {
+  test("the served page links every example, grouped as the picker groups them", async () => {
+    const catalog = parsePresetCatalog(await Bun.file(new URL("../../../public/presets.js", import.meta.url)).text());
+    const data = Layer.mergeAll(ShareSource.memory([]), PresetSource.memory(catalog), SiteOrigin.at("https://tiger-tla.test"), ChosenTheme.at(null));
+    const html = await renderAppHtml("/playground", data);
+    for (const id of [...START_EXAMPLES.map((example) => example.id), ...catalog.presets.map((preset) => preset.id)]) {
+      expect({ id, linked: html.includes(`href="/playground?preset=${id}"`) }).toEqual({ id, linked: true });
+    }
+    expect(html).toContain('class="pg-all-examples"');
   });
 });

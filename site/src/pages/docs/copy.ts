@@ -8,6 +8,8 @@ export const DOCS_COPY = {
   index: {
     h1: "Documentation",
     lead: "Every flag, exit code and JSON field, plus guides for running in CI, checking logs from a running system, calling the checker from a test, and setting up an editor.",
+    /** (not in COPY.md) `/docs`'s meta description: under 155 characters, so no head cuts it with "…" (the lead is longer). */
+    metaDescription: "Every ttla flag, exit code and JSON field, plus guides for CI, checking logs from a running system, testing with the library and editor setup.",
     catalogCaption: "All documentation pages",
     catalogHead: ["Page", "What it covers", "Kind"],
   },
@@ -39,7 +41,7 @@ export const DOCS_COPY = {
     next: "Next",
   },
   builder: {
-    /** (not in COPY.md; the old page's words) */
+    /** (not in COPY.md) */
     heading: "Command builder",
     intro: "Pick flags, copy the command, see its exit codes.",
     subcommand: "Subcommand",
@@ -57,8 +59,8 @@ export const DOCS_COPY = {
     whatItDoes: "What it does",
     defaults: "Defaults: exhaustive check of every invariant and property in the `.cfg`, with deadlock checking on.",
     exitCodes: "Exit codes this command can return",
-    /** (not in COPY.md) The exit-code table's fold on a phone. */
-    allExitCodes: (n: number): string => `All ${n} exit codes`,
+    /** (not in COPY.md) The exit-code table's fold on a phone: the codes this command can return, not all the binary's. */
+    commandExitCodes: (n: number): string => `${n} exit codes this command can return`,
     exitHead: ["Code", "Name", "Meaning"],
     problems: (n: number): string => `${n} ${n === 1 ? "problem" : "problems"}, left out of the command:`,
     ignoredIn: (mode: string): string => `Not read in ${mode} mode:`,

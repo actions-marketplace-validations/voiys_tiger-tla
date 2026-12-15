@@ -14,9 +14,9 @@
  * - `ShareNotFound`: no record for this id (including an id that cannot be one).
  * - `ShareLoadError`: KV or the API failed, or the record is corrupt or does not decode.
  *
- * The browser's layer reads, in order: the record the Worker embedded in the page for this id (the
- * `<script type="application/json" id="tiger-initial-share">` that `server/seo.ts` writes), else
- * `GET /api/share/:id`. Neither `document` nor `fetch` is touched when the Layer is built, only inside `get`.
+ * The browser's layer fetches `GET /api/share/:id`. It serves a client navigation to a share: a cold
+ * `/p/:id` load never reaches it, because the page adopts the server's `GetShare` result from the App's
+ * state (src/pages/playground/queries.ts). `fetch` is not touched when the Layer is built, only inside `get`.
  */
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Result from "effect/Result";
@@ -25,56 +25,47 @@ import { SHARE_LIMITS, ShareRecordSchema, type ShareRecord } from "../contracts.
 
 export class ShareNotFound extends Schema.TaggedError<ShareNotFound>()("ShareNotFound", { id: Schema.String }) {}
 
-export class ShareLoadError extends Schema.TaggedError<ShareLoadError>()("ShareLoadError", { id: Schema.String, message: Schema.String }) {}
+/** What a reader sees when a share cannot be read. It names no file, function or store; what went wrong for a developer rides in the error's `cause`. */
+export const SHARE_LOAD_MESSAGE = "The saved spec could not be read";
+/** The reader's sentence when the request itself did not get through. */
+export const SHARE_NETWORK_MESSAGE = "The request did not get through";
 
-/** The element `server/seo.ts` writes the share record into (a cold `/p/:id` load). */
-export const INITIAL_SHARE_ELEMENT_ID = "tiger-initial-share";
+/** `message` is the reader's sentence (it defaults to `SHARE_LOAD_MESSAGE`); `cause` is the detail for the console and the logs. */
+export class ShareLoadError extends Schema.TaggedError<ShareLoadError>()("ShareLoadError", {
+  id: Schema.String,
+  message: Schema.String.pipe(Schema.withConstructorDefault(Effect.succeed(SHARE_LOAD_MESSAGE))),
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
-const messageOf = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
+/** A read that failed in a way a reader can be told about: their sentence, and the developer's detail as the Error's own message. */
+class ShareReadFailure extends Error {
+  readonly reader: string;
+  constructor(reader: string, detail: string, options?: { readonly cause?: unknown }) {
+    super(detail, options);
+    this.reader = reader;
+  }
+}
+
+/** The `ShareLoadError` for a failed read: the sentence of a `ShareReadFailure`, else the default one; the failure is the `cause`. */
+const loadError = (id: string, cause: unknown): ShareLoadError => {
+  console.error(`[tiger-tla] the share ${id} could not be loaded:`, cause);
+  return cause instanceof ShareReadFailure ? new ShareLoadError({ id, message: cause.reader, cause }) : new ShareLoadError({ id, cause });
+};
 
 const decodeRecord = Schema.decodeUnknownResult(ShareRecordSchema);
 
 /** What the browser's layer reads, injected so a test needs no browser. */
 export interface ShareBrowser {
-  /** The text of the embedded record's element, `null` when the page has none. Throws where there is no document. */
-  readonly embeddedText: () => string | null;
   /** `fetch`, as the browser's (a relative URL). */
   readonly fetch: (input: string, init?: RequestInit) => Promise<Response>;
 }
 
-/** The page's own `document` and `fetch`, read when `get` runs and never before. */
+/** The page's own `fetch`, read when `get` runs and never before. */
 const pageBrowser: ShareBrowser = {
-  embeddedText: () => {
-    if (typeof document === "undefined") {
-      throw new Error("ShareSource.layer is the browser's: there is no document here (the server uses shareSourceFromKv, src/server/dataSources.ts)");
-    }
-    return document.getElementById(INITIAL_SHARE_ELEMENT_ID)?.textContent ?? null;
-  },
   fetch: (input, init) => fetch(input, init),
 };
 
-/** The embedded record when it is for `id`; `null` when there is none or it is another share's. A broken payload fails (a server bug is not a 404). */
-const readEmbedded = (browser: ShareBrowser, id: string): Effect.Effect<ShareRecord | null, ShareLoadError> =>
-  Effect.try({
-    try: (): ShareRecord | null => {
-      const text = browser.embeddedText();
-      if (text === null) return null;
-      let raw: unknown;
-      try {
-        raw = JSON.parse(text);
-      } catch (error) {
-        throw new Error(`#${INITIAL_SHARE_ELEMENT_ID} is not valid JSON`, { cause: error });
-      }
-      const decoded = decodeRecord(raw);
-      if (Result.isFailure(decoded)) {
-        throw new Error(`#${INITIAL_SHARE_ELEMENT_ID} does not match ShareRecordSchema: ${decoded.failure.message}`);
-      }
-      return decoded.success.id === id ? decoded.success : null;
-    },
-    catch: (cause) => new ShareLoadError({ id, message: messageOf(cause) }),
-  });
-
-/** A failed response's one-line reason: the API's `{ error }` when it sent one, else the status line. */
+/** A failed response's one-line reason: the API's `{ error }` when it sent one, else the status line. For the log, not the page. */
 const failureReason = async (response: Response): Promise<string> => {
   try {
     const body: unknown = await response.json();
@@ -90,20 +81,25 @@ const failureReason = async (response: Response): Promise<string> => {
 const fetchRecord = (browser: ShareBrowser, id: string): Effect.Effect<ShareRecord, ShareNotFound | ShareLoadError> =>
   Effect.tryPromise({
     try: async (): Promise<ShareRecord | null> => {
-      const response = await browser.fetch(`/api/share/${encodeURIComponent(id)}`, { headers: { accept: "application/json" } });
+      let response: Response;
+      try {
+        response = await browser.fetch(`/api/share/${encodeURIComponent(id)}`, { headers: { accept: "application/json" } });
+      } catch (error) {
+        throw new ShareReadFailure(SHARE_NETWORK_MESSAGE, error instanceof Error ? error.message : String(error), { cause: error });
+      }
       if (response.status === 404) return null;
-      if (!response.ok) throw new Error(await failureReason(response));
+      if (!response.ok) throw new ShareReadFailure(`The server answered with an error (HTTP ${response.status})`, await failureReason(response));
       let raw: unknown;
       try {
         raw = await response.json();
       } catch (error) {
-        throw new Error("The share API answered with invalid JSON.", { cause: error });
+        throw new ShareReadFailure(SHARE_LOAD_MESSAGE, "the share API answered with invalid JSON", { cause: error });
       }
       const decoded = decodeRecord(raw);
-      if (Result.isFailure(decoded)) throw new Error(`Unexpected share record: ${decoded.failure.message}`);
+      if (Result.isFailure(decoded)) throw new ShareReadFailure(SHARE_LOAD_MESSAGE, `unexpected share record: ${decoded.failure.message}`);
       return decoded.success;
     },
-    catch: (cause) => new ShareLoadError({ id, message: messageOf(cause) }),
+    catch: (cause) => loadError(id, cause),
   }).pipe(Effect.flatMap((record) => (record === null ? Effect.fail(new ShareNotFound({ id })) : Effect.succeed(record))));
 
 export class ShareSource extends Context.Service<
@@ -114,23 +110,20 @@ export class ShareSource extends Context.Service<
   }
 >()("tiger/data/ShareSource") {
   /**
-   * The browser's, over what it can read: the record the Worker embedded for this id, else
-   * `GET /api/share/:id` (200 decodes with `ShareRecordSchema`; 404 is `ShareNotFound`; any other
+   * The browser's, over `GET /api/share/:id` (200 decodes with `ShareRecordSchema`; 404 is `ShareNotFound`; any other
    * status, a network error, invalid JSON or a record that does not decode is `ShareLoadError`).
    * An id that cannot be a share's (`SHARE_LIMITS.ID_PATTERN`) is `ShareNotFound` without a request.
-   * `ShareSource.layer` is this over the page's `document` and `fetch`; a test passes its own.
+   * `ShareSource.layer` is this over the page's `fetch`; a test passes its own.
    */
   static readonly browser = (browser: ShareBrowser) =>
     Layer.succeed(this, {
       get: (id) =>
         SHARE_LIMITS.ID_PATTERN.test(id)
-          ? readEmbedded(browser, id).pipe(
-              Effect.flatMap((embedded) => (embedded === null ? fetchRecord(browser, id) : Effect.succeed(embedded))),
-            )
+          ? fetchRecord(browser, id)
           : Effect.fail(new ShareNotFound({ id })),
     });
 
-  /** The browser's own: the page's `document` and `fetch`, read inside `get`. */
+  /** The browser's own: the page's `fetch`, read inside `get`. */
   static readonly layer = this.browser(pageBrowser);
 
   /** Shares kept in memory, by id: for tests. Anything else is `ShareNotFound`. */

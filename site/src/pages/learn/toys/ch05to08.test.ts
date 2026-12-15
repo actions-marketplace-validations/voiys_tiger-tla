@@ -244,7 +244,7 @@ const ATTEMPTS: ReadonlyArray<Attempt> = [
     passed: false,
     says: "Consistent",
   },
-  { name: "parse error is reported as such", chapter: 7, base: "starter", tla: (t) => swap(t, "Commit ==", "Commit == (("), passed: false, says: "Parse error" },
+  { name: "parse error is reported as such", chapter: 7, base: "starter", tla: (t) => swap(t, "Commit ==", "Commit == (("), passed: false, says: "a bracket that does not match" },
   // Ch 8 — PlusCal
   {
     name: "NoOverdraft weakened",
@@ -270,7 +270,7 @@ const ATTEMPTS: ReadonlyArray<Attempt> = [
     base: "starter",
     tla: (t) => swap(t, "process (ATM", "process ((ATM"),
     passed: false,
-    says: "Parse error",
+    says: "the checker did not expect",
   },
   {
     name: "fixed algorithm with a comment inside",

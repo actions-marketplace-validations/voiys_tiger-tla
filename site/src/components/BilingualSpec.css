@@ -194,3 +194,11 @@
   /* The kit hides the tab strip: the file name takes the whole bar (and comes back at any width). */
   .bspec-bar > .bspec-module { display: flex; flex: 1 1 auto; min-height: 44px; color: var(--ink); }
 }
+
+/* A step's first line is a button that needs the client: without scripting, its words as plain text
+   (the same layers, drawn beside it and shown only here). Keyed on the media query alone. */
+.bspec-code.bspec-static { display: none; }
+@media (scripting: none) {
+  .bspec-act { display: none; }
+  .bspec-code.bspec-static { display: block; }
+}

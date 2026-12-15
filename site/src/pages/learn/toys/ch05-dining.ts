@@ -4,7 +4,7 @@
  * A local JS replica of DiningEngineers' Next relation drives a flat line
  * drawing: chairs around a table, probes that lie on the table between two
  * chairs or sit in an engineer's hand, and a thin arrow from each engineer who
- * holds one probe and waits for a neighbour's. When no step can happen, the
+ * holds one probe and waits for a neighbor's. When no step can happen, the
  * arrows are drawn red, the sentence says nobody can move, and the tag says
  * "Violated" (a deadlock). The probe order (starter `First(s) == s` vs fixed
  * lower-ID-first) is read from the spec the studio shows, so applying the fix

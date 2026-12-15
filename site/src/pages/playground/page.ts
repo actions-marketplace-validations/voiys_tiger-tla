@@ -1,5 +1,5 @@
 /**
- * /playground and /p/:id on Effect UI (MIGRATION.md section 3): `PlaygroundPageNoDeps` with its services.
+ * /playground and /p/:id on Effect UI: `PlaygroundPageNoDeps` with its services.
  *
  * - The Studio (the editor, the graph, the checker lease) is built per instance (`local: true`): leaving
  *   the page disposes it, and its mounts and Commands share that one Studio.

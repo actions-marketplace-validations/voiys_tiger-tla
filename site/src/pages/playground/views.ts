@@ -3,7 +3,7 @@
  * the editor pane, the result pane (verdict, story, trace, Details) and the state graph pane. The same
  * markup and classes the page always had (test/golden), now one view for the server and the browser.
  *
- * Three regions are drawn by their own code inside empty custom-element hosts (MIGRATION.md section 5):
+ * Three regions are drawn by their own code inside empty custom-element hosts:
  * `tiger-editor` (CodeMirror), `tiger-graph` (the visualizer) and the figure. Their mounts come from the
  * page (`EditorMounts`), so these views stay free of services.
  */
@@ -15,7 +15,7 @@ import { TrackOverflow } from "../../components/ui/TrackOverflow.ts";
 import { Tabs, tabIdOf } from "../../components/ui/Tabs.ts";
 import { kitFor, type Child, type Node } from "../../components/ui/kit.ts";
 import { highlightLines, type Token } from "../../ui/highlight.ts";
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import {
   CHANGED_MARK,
   DETAILS_LABEL,
@@ -37,14 +37,16 @@ import {
   TRACE_KEY,
   WAIT_REASON,
   WAIT_REASON_ID,
+  ALL_EXAMPLES,
   gotoLabel,
 } from "./copy.ts";
 import { ExampleButton } from "./commands.ts";
-import { fileNames, type StartExample } from "./examples.ts";
+import { START_EXAMPLES, START_GROUP, fileNames, type StartExample } from "./examples.ts";
 import { PlaygroundMessage as Msg, type PlaygroundMessage, type StepKey } from "./messages.ts";
 import type { Docs, EditorFile, Resolved, TraceView, Variant } from "./model.ts";
 import { formatCount, resultCopy, richWith, type ResultState } from "./states.ts";
 import { graphSummary, playLabel, positionText, valuePieces } from "./trace.ts";
+import type { PresetList } from "./queries.ts";
 
 type M = PlaygroundMessage;
 type H = Html.H<M>;
@@ -204,7 +206,7 @@ export interface EditorPaneView {
 }
 
 /** The editor pane around the `tiger-editor` host (drawn by the page: its mount needs the page's Studio). */
-export const editorPaneView = <R>(h: H, k: K, v: EditorPaneView, host: View.Content<M, R>) => {
+export const editorPaneView = <R>(h: H, k: K, v: EditorPaneView, host: View.Content<M, R> | null) => {
   const tabLabel = (text: string, diag: string | null): string => (diag === null ? text : `${text} ${diag}`);
   return h.section.attrs({ class: "pg-pane pg-editor", "aria-label": "Editor" }).children(
     h.div.attrs({ class: "pg-editor-body" }).children(
@@ -292,7 +294,17 @@ const STEPPER_KEYS = [
 
 export interface StepperKeys {
   readonly handler: (payload: Html.KeyPayload) => M | undefined;
+  /** The trace table's: Up and Down step, Home and End jump (Left and Right still scroll a wide table). */
+  readonly table: (payload: Html.KeyPayload) => M | undefined;
 }
+
+/** With focus in the trace table: rows run down, so Up and Down step; Left and Right are left to scroll it. */
+export const TABLE_KEYS = [
+  { key: "ArrowUp", message: Msg.PressedStepKey({ key: "prev" }) },
+  { key: "ArrowDown", message: Msg.PressedStepKey({ key: "next" }) },
+  { key: "Home", message: Msg.PressedStepKey({ key: "first" }) },
+  { key: "End", message: Msg.PressedStepKey({ key: "last" }) },
+] as const;
 
 const stepButton = (h: H, k: K, keys: StepperKeys, name: StepKey, target: number, disabled: boolean): Child<M> =>
   Button(h, {
@@ -342,11 +354,17 @@ const valueCell = (k: K, value: string | undefined, changed: boolean): Node<M> =
   ]);
 
 /** Every variable at every step, and the key under it. */
-const traceTableView = (k: K, t: TraceView): ReadonlyArray<Node<M>> => {
+const traceTableView = (h: H, k: K, keys: StepperKeys, t: TraceView) => {
   const { trace } = t;
   const lastIndex = trace.rows.length - 1;
   return [
-    k.el("div", { class: "pg-table-scroll", tabindex: 0, role: "region", "aria-label": "Trace table", "data-scroll-region": "" }, [
+    // The keys step with focus anywhere in the table (as the hint says), and a click on a row goes to that step.
+    h.div
+      .attrs({ class: "pg-table-scroll", tabindex: "0", role: "region", "aria-label": "Trace table", "data-scroll-region": "" })
+      .on("keydown", keys.table, { preventDefault: true })
+      // Always a tab stop (it steps the trace), so the mount only tracks its fades (`region: false`).
+      .onMount(TrackOverflow({ region: false }))
+      .children(
       k.el("table", { class: "pg-trace-table" }, [
         k.el("caption", { class: "sr-only" }, [TRACE_CAPTION]),
         k.el("thead", {}, [
@@ -361,27 +379,26 @@ const traceTableView = (k: K, t: TraceView): ReadonlyArray<Node<M>> => {
           trace.rows.map((row, index) => {
             const previous = index === 0 ? null : (trace.rows[index - 1] ?? null);
             const broken = index === lastIndex && t.brokenAt !== null;
-            return k.el(
-              "tr",
-              {
+            return h.tr
+              .attrs({
                 "data-step": String(index),
-                ...(index === t.step ? { "aria-current": "step" } : {}),
-                ...(broken ? { "data-violated": "" } : {}),
-                ...(trace.loopTo === index ? { "data-loop": "" } : {}),
-              },
-              [
+                "aria-current": index === t.step ? "step" : undefined,
+                "data-violated": broken ? "" : undefined,
+                "data-loop": trace.loopTo === index ? "" : undefined,
+              })
+              .on("click", Msg.ClickedStep({ index }))
+              .children(
                 k.el("th", { scope: "row", class: "pg-col-step" }, [
                   k.el("span", { class: "pg-step-n" }, [index === 0 ? "Start" : `Step ${formatCount(index)}`]),
                   row.action === null ? null : k.el("code", { class: "pg-step-act" }, [row.action]),
                   broken ? k.tag("Rule broken", "violated") : null,
                 ]),
                 ...trace.vars.map((name) => valueCell(k, row.values[name], previous !== null && previous.values[name] !== row.values[name])),
-              ],
-            );
+              );
           }),
         ),
       ]),
-    ]),
+    ),
     k.el("p", { class: "ui-small pg-trace-key" }, [k.el("span", { class: "pg-key-box", "aria-hidden": "true" }), TRACE_KEY]),
   ];
 };
@@ -400,7 +417,7 @@ const traceView = <R>(h: H, k: K, keys: StepperKeys, t: TraceView, figure: View.
     k.el("p", { class: "pg-trace-lead" }, [t.lead]),
     figureView(k, t, figure),
     ...stepperView(h, k, keys, t, null),
-    ...traceTableView(k, t),
+    ...traceTableView(h, k, keys, t),
   );
 
 // ============================================================================
@@ -485,7 +502,7 @@ const storyResult = <R>(h: H, k: K, v: ResultView, story: StoryView, figure: Vie
         k.el("p", { class: "pg-verdict-text" }, richWith(k, copy.text)),
         v.counts === null ? null : countsView(k, v.counts),
         // With the figure on screen the wide table is a detail; without one it is the drawing, above.
-        t !== null && figureShown ? k.el("div", { class: "pg-trace pg-trace--details" }, traceTableView(k, t)) : null,
+        t !== null && figureShown ? h.div.attrs({ class: "pg-trace pg-trace--details" }).children(...traceTableView(h, k, v.keys, t)) : null,
       ]),
     );
   return [
@@ -499,7 +516,7 @@ const storyResult = <R>(h: H, k: K, v: ResultView, story: StoryView, figure: Vie
       : h.div.attrs({ class: "pg-trace", role: "group", "aria-label": "Trace" }).children(
           figureView(k, t, figure),
           ...stepperView(h, k, v.keys, t, storyButton(h, story)),
-          ...(figureShown ? [] : traceTableView(k, t)),
+          ...(figureShown ? [] : traceTableView(h, k, v.keys, t)),
         ),
     details,
   ] as const;
@@ -531,6 +548,9 @@ export const resultView = <R>(h: H, k: K, v: ResultView, figure: View.Content<M,
               before ? beforeCheckTag(k, v.state) : k.tag(copy.tag, copy.tone),
               before ? beforeCheckText(k, v.state) : k.el("p", { class: "pg-verdict-text" }, richWith(k, copy.text)),
               v.stale ? k.el("p", { class: "pg-stale" }, [STALE_NOTE]) : null,
+              // A check that runs long (or never ends) can be stopped: the run is interrupted, its worker stops.
+              v.state.kind === "checking" ? Button(h, { variant: "line", class: "pg-stop", label: "Stop", onPress: Msg.ClickedStop() }) : null,
+              v.state.kind === "failedLoad" ? Button(h, { variant: "line", class: "pg-retry", label: "Try again", onPress: Msg.ClickedRetryChecker() }) : null,
               v.gotoLine === null
                 ? null
                 : Button(h, { variant: "line", class: "pg-goto", label: gotoLabel(v.gotoLine.file, formatCount(v.gotoLine.line)), onPress: Msg.ClickedGotoError() }),
@@ -551,6 +571,8 @@ export interface GraphView {
   readonly distinct: number | null;
   readonly drawn: boolean;
   readonly hasPath: boolean;
+  /** The run was symbolic (no states to draw). */
+  readonly symbolic: boolean;
   /** Minimum width of the drawing, so a long path scrolls instead of being cut off. */
   readonly minWidth: number;
   /** The drawing is wider than its region: its zoom buttons hide. */
@@ -586,3 +608,31 @@ export const graphView = <R>(h: H, k: K, v: GraphView, host: View.Content<M, R>)
   );
 
 export { STEPPER_KEYS };
+
+// ============================================================================
+// Every example, served
+// ============================================================================
+
+/**
+ * Every example as a link to its `?preset=` page, grouped as the picker groups them: in the served page
+ * for a reader without scripting and for a crawler (with scripting it is not shown: the picker is the
+ * list). Nothing is drawn until the list is in.
+ */
+export const allExamplesView = (k: K, list: { readonly _tag: "Loading" } | { readonly _tag: "Failed"; readonly message: string } | { readonly _tag: "Ready"; readonly value: PresetList }): Node<M> | null => {
+  if (list._tag !== "Ready") return null;
+  const groups = [
+    { id: START_GROUP.id, label: START_GROUP.label, items: START_EXAMPLES.map((example) => ({ id: example.id, name: example.title, note: example.description })) },
+    ...list.value.groups.map((group) => ({ id: group.id, label: group.label, items: list.value.presets.filter((preset) => preset.group === group.id).map(({ id, name, note }) => ({ id, name, note })) })),
+  ].filter((group) => group.items.length > 0);
+  return k.el("nav", { class: "pg-all-examples", "aria-labelledby": "pg-all-examples-h" }, [
+    k.el("h2", { class: "ui-label", id: "pg-all-examples-h" }, [ALL_EXAMPLES]),
+    ...groups.flatMap((group) => [
+      k.el("h3", { class: "pg-all-examples-group" }, [group.label]),
+      k.el(
+        "ul",
+        { class: "pg-all-examples-list" },
+        group.items.map((item) => k.el("li", {}, [k.link({ href: `/playground?preset=${encodeURIComponent(item.id)}`, label: item.name }), ` ${item.note}`])),
+      ),
+    ]),
+  ]);
+};

@@ -18,7 +18,7 @@
  * The parts that stay one element for the whole lesson (focus and the caret must survive every update):
  * the primary button, the blank, every secondary button (hidden, never removed), the step buttons.
  */
-import { Component, Mount, type View } from "effect/ui";
+import { Component, Mount } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { VirtualKeyboard } from "effect/ui/kit";
 
@@ -27,17 +27,19 @@ import { FigureHost, type FigureEvent } from "../../../components/ui/FigureHost.
 import { kitFor, type Child, type SiteKit } from "../../../components/ui/kit.ts";
 import { isFigureId } from "../../../figures/parts.ts";
 import { WORKED } from "./ch02.gen.ts";
-import { PrimaryRef, ValuesRef } from "./commands.ts";
+import { KeepLesson, PrimaryRef, ValuesRef } from "./commands.ts";
 import { initialState } from "./engine.ts";
 import { isTall, panelView, type FigureWords, type LinesView, type PanelView, type Tag } from "./panel.ts";
 import { traceOfRun, type Run } from "./runs.ts";
 import { LessonMessage, type LessonModel } from "./schema.ts";
 import { LESSON_COPY, type LessonScript, type ShownLine } from "./script.ts";
+import { engineOf, restingForm } from "./restore.ts";
 import { startRun, workedSale } from "./start.ts";
+import { MARK_WORD } from "./walk.ts";
 
 type M = LessonMessage;
 type K = SiteKit<M>;
-type Kids = ReadonlyArray<Child<M> | ReadonlyArray<Child<M>> | null | false | undefined>;
+type Kids = ReadonlyArray<Child<M>>;
 
 /** Ids inside one lesson (one lesson per page, but keep them per slug). */
 export const idsOf = (slug: string) =>
@@ -58,7 +60,6 @@ const tagsOf = (k: K, tags: ReadonlyArray<Tag>): Kids => tags.flatMap((item) => 
 
 const sayOf = (k: K, say: PanelView["say"]): Kids => (say === null ? [] : [...tagsOf(k, say.tags), say.text]);
 
-const MARK_WORD: Readonly<Record<NonNullable<ShownLine["mark"]>, string | null>> = { new: "new", mine: "yours", step: null };
 
 const lineOf = (k: K, line: ShownLine) => {
   const word = line.mark === undefined ? null : MARK_WORD[line.mark];
@@ -67,11 +68,15 @@ const lineOf = (k: K, line: ShownLine) => {
 
 const linesOf = (k: K, lines: ReadonlyArray<ShownLine>) => lines.map((line) => lineOf(k, line));
 
+/** Each value one unbreakable item, its dot glued to the item it introduces: a line breaks between items, never after a dot. */
 const valuesOf = (k: K, values: PanelView["values"]): Kids =>
   values.flatMap((part, index) => [
-    index === 0 ? null : " · ",
-    k.el("code", { class: "ls-value" }, [`${part.name} `]),
-    part.bad ? k.tag(part.value, "violated") : k.el("code", { class: "ls-value" }, [part.value]),
+    index === 0 ? null : " ",
+    k.el("span", { class: "ls-value-item" }, [
+      index === 0 ? null : "· ",
+      k.el("code", { class: "ls-value" }, [`${part.name} `]),
+      part.bad ? k.tag(part.value, "violated") : k.el("code", { class: "ls-value" }, [part.value]),
+    ]),
   ]);
 
 const claimsOf = (k: K, claims: PanelView["claims"]) => claims.map((claim) => k.el("p", { class: "ls-claim" }, [...tagsOf(k, [claim.tag]), claim.text]));
@@ -109,7 +114,7 @@ interface BodyContent {
 
 /** A part of a layer, hidden while it has nothing to say. `live`: the reader's layer (with its `data-ls` hook). */
 const slot = (k: K, tag: "p" | "div", name: string, content: Kids, live: boolean, attrs: Readonly<Record<string, string | undefined>> = {}) =>
-  k.el(tag, { class: `ls-${name}`, ...(live ? { "data-ls": name } : {}), ...(content.length === 0 ? { hidden: true } : {}), ...attrs }, content as ReadonlyArray<Child<M>>);
+  k.el(tag, { class: `ls-${name}`, ...(live ? { "data-ls": name } : {}), ...(content.length === 0 ? { hidden: true } : {}), ...attrs }, content);
 
 /** The blank: the reader's line, one controlled input for the whole lesson (the host keeps the caret). */
 const blankRow = (h: Html.H<M>, k: K, script: LessonScript, lines: LinesView | null) => {
@@ -150,7 +155,7 @@ const blankTwin = (k: K, script: LessonScript, lines: LinesView | null) => {
 const actions = (h: Html.H<M>, k: K, script: LessonScript, view: PanelView) => {
   const ids = idsOf(script.slug);
   const offered = new Map(view.secondary.map((action) => [action.id, action]));
-  const secondary = (id: "pick" | "fix" | "swap" | "write", label: string, onPress: M, attrs: Readonly<Record<string, string | undefined>> = {}) =>
+  const secondary = (id: "skip" | "pick" | "fix" | "swap" | "write", label: string, onPress: M, attrs: Readonly<Record<string, string | undefined>> = {}) =>
     Button(h, { variant: "text", label, onPress, attrs: { ...attrs, "data-ls": id, hidden: offered.has(id) ? undefined : "" } });
   return k.el("div", { class: "ls-actions" }, [
     k.el("div", { class: "ls-act-main" }, [
@@ -166,7 +171,9 @@ const actions = (h: Html.H<M>, k: K, script: LessonScript, view: PanelView) => {
       }),
       k.el("p", { class: "ls-why ui-small", id: ids.why, "data-ls": "why", ...(view.primary.why === null ? { hidden: true } : {}) }, view.primary.why === null ? [] : [view.primary.why]),
     ]),
-    k.el("div", { class: "ls-act-more ui-actions" }, [
+    // No secondary action on offer: the row is gone (the sizers hold the body's height, so nothing below moves).
+    k.el("div", { class: "ls-act-more ui-actions", ...(offered.size === 0 ? { hidden: true } : {}) }, [
+      secondary("skip", LESSON_COPY.skip, LessonMessage.ClickedSkip()),
       secondary("pick", script.pick, LessonMessage.ClickedPick(), { "aria-expanded": offered.get("pick")?.expanded === true ? "true" : "false", "aria-controls": ids.picks }),
       secondary("fix", script.fix, LessonMessage.ClickedShowFix()),
       secondary("swap", script.final.swap, LessonMessage.ClickedSwap()),
@@ -222,7 +229,7 @@ const liveLayer = (h: Html.H<M>, k: K, script: LessonScript, view: PanelView) =>
         Button(h, { variant: "text", label: [k.el("code", {}, [candidate.text])], onPress: LessonMessage.ClickedCandidate({ index }), attrs: { "data-ls": "choose", "data-index": String(index) } }),
       ),
     ),
-    k.details({ summary: LESSON_COPY.full, class: "ls-full" }, [k.el("div", { class: "ui-flow", "data-ls": "full" }, fullBodyOf(k, view.full, script.spec.file) as ReadonlyArray<Child<M>>)]),
+    k.details({ summary: LESSON_COPY.full, class: "ls-full" }, [k.el("div", { class: "ui-flow", "data-ls": "full" }, fullBodyOf(k, view.full, script.spec.file))]),
   ]);
 };
 
@@ -326,7 +333,7 @@ const startNoJs = (k: K, script: LessonScript) => {
   return k.el("div", { class: "ls-nojs" }, [
     k.el("div", { class: "ui-code ls-lines" }, [k.el("pre", { class: "ui-code-pre ls-code" }, [k.el("code", { class: "ui-code-body" }, linesOf(k, view.lines?.before ?? []))])]),
     view.task === null ? null : k.el("p", {}, [view.task]),
-    k.details({ summary: LESSON_COPY.full, class: "ls-full" }, [k.el("div", { class: "ui-flow" }, fullBodyOf(k, view.full, script.spec.file) as ReadonlyArray<Child<M>>)]),
+    k.details({ summary: LESSON_COPY.full, class: "ls-full" }, [k.el("div", { class: "ui-flow" }, fullBodyOf(k, view.full, script.spec.file))]),
   ]);
 };
 
@@ -352,8 +359,8 @@ const stepRow = (h: Html.H<M>, k: K, script: LessonScript, view: PanelView, moun
     k.el("span", { class: "ls-counter ui-label ls-js", "data-ls": "counter" }, [view.steps.counter]),
     step("forward", view.steps.forward),
     k.el("div", { class: "ls-values-cell" }, [
-      h.p.attrs({ class: "ls-values ui-small", "data-ls": "values" }).ref(ValuesRef).children(...(valuesOf(k, view.values) as ReadonlyArray<Child<M>>)),
-      k.el("p", { class: "ls-values ls-values-size ui-small ls-js", "aria-hidden": "true" }, valuesOf(k, script.values(script.widestValues)) as ReadonlyArray<Child<M>>),
+      h.p.attrs({ class: "ls-values ui-small", "data-ls": "values" }).ref(ValuesRef).children(...(valuesOf(k, view.values))),
+      k.el("p", { class: "ls-values ls-values-size ui-small ls-js", "aria-hidden": "true" }, valuesOf(k, script.values(script.widestValues))),
     ]),
   ]);
 };
@@ -390,22 +397,22 @@ const figureBox = (h: Html.H<M>, k: K, script: LessonScript, view: PanelView, no
 /** The keyboard folds the drawing away only while the reader types in the blank. */
 export const isFolded = (model: Pick<LessonModel, "keyboard" | "blankFocused">): boolean => model.keyboard && model.blankFocused;
 
-export const lessonView = (h: Html.H<M>, script: LessonScript, model: LessonModel, figure: FigureWords): View.Content<M, never> => {
+export const lessonView = (h: Html.H<M>, script: LessonScript, model: LessonModel, figure: FigureWords) => {
   const k = kitFor(h);
   const ids = idsOf(script.slug);
   const view = panelView(script, model, figure);
-  const panel = k.el(
-    "div",
-    { class: "ls-panel", "data-layer": view.layer, "data-beat": view.beat, ...(view.detail !== null ? { "data-detail": "" } : {}), ...(isTall(view) ? { "data-tall": "" } : {}) },
-    [
+  // The panel also keeps where the reader is in this tab (KeepLesson), in its resting form, once the lesson runs.
+  const panel = h.div
+    .attrs({ class: "ls-panel", "data-layer": view.layer, "data-beat": view.beat, "data-detail": view.detail !== null ? "" : undefined, "data-tall": isTall(view) ? "" : undefined })
+    .onMount(KeepLesson({ slug: script.slug, live: model.mounted, state: restingForm(engineOf(model)) }).pipe(Mount.map(() => Component.noop)))
+    .children(
       k.heading(2, [view.title], { id: ids.title, size: "h3", class: "ls-title" }),
       k.el("div", { class: "ls-stage" }, [figureBox(h, k, script, view, model.figureNote), stepRow(h, k, script, view, model.mounted)]),
       // One grid cell: the live layer over invisible sizers. Inert until the lesson runs: the served page is the first frame.
       k.el("div", { class: "ls-body ls-js", ...(model.mounted ? {} : { inert: true }) }, [liveLayer(h, k, script, view), ...sizers(script, workedSale()).map((content) => sizerLayer(k, script, content))]),
       startNoJs(k, script),
       k.srOnly([view.announce], "p", { role: "status", "aria-live": "polite", "data-ls": "announce" }),
-    ],
-  );
+    );
   return h.section
     .attrs({
       class: "ls-root",

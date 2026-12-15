@@ -32,7 +32,8 @@ export const CLI_SUBCOMMANDS: ReadonlyArray<{ readonly usage: string; readonly s
   { usage: "ttla [options] SPEC[.tla]", summary: "Model-check a spec (reads SPEC.cfg unless -config is given)." },
   { usage: "ttla mcp", summary: `MCP server (JSON-RPC 2.0 on stdio) exposing ${FACTS.mcp.tools} tools and ttla://skill.` },
   { usage: "ttla skill [--json]", summary: "Print the built-in LLM skill document (Markdown or JSON)." },
-  { usage: "ttla explain <CODE|EXIT|--list> [-json]", summary: "Explain any RFC #15 error code or process exit code." },
+  // `ttla --help` (main.zig:251) omits SLUG; `ttla explain --help` (error_codes.zig:1163) and `lookup_code` (error_codes.zig:793) take it.
+  { usage: "ttla explain <CODE|EXIT|SLUG|--list> [-json]", summary: "Explain any RFC #15 error code, process exit code or error slug." },
   { usage: "ttla fix [--write] [--auto-cfg] [-json] SPEC[.tla]", summary: "Apply safe mechanical fixes and optional auto-cfg." },
   { usage: "ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]", summary: "Translate a PlusCal algorithm to TLA+." },
   { usage: "ttla conform [options] SPEC[.tla] TRACE", summary: "Check a recorded trace conforms to the spec." },
@@ -55,7 +56,7 @@ export const CLI_SUBCOMMANDS: ReadonlyArray<{ readonly usage: string; readonly s
  */
 export const EXIT_STATUS: ReadonlyArray<{ readonly code: number; readonly status: string; readonly meaning: string }> = [
   { code: 0, status: "ok", meaning: "Success: every invariant, property, assumption and deadlock check passed" },
-  { code: 1, status: "-", meaning: "Command-line usage error" },
+  { code: 1, status: "-", meaning: "Command-line usage error, or a `typecheck` type error" },
   { code: 10, status: "assumption", meaning: "An ASSUME failed" },
   { code: 11, status: "deadlock", meaning: "Deadlock reached" },
   { code: 12, status: "invariant", meaning: "Safety invariant violated (also a --prove failure or a --trace invariant violation)" },
@@ -63,7 +64,7 @@ export const EXIT_STATUS: ReadonlyArray<{ readonly code: number; readonly status
   { code: 14, status: "assertion", meaning: "An Assert(...) failed" },
   { code: 20, status: "-", meaning: "conform / --trace: trace diverges from the spec" },
   { code: 21, status: "-", meaning: "conform / --trace: NDJSON trace parse or input error" },
-  { code: 22, status: "-", meaning: "conform: state or depth limit exceeded" },
+  { code: 22, status: "-", meaning: "conform: candidate state limit exceeded (-limit N)" },
   { code: 23, status: "-", meaning: "--trace coverage gate failed (--require-all-actions, --require-all-fields, --max-stutters)" },
   { code: 24, status: "-", meaning: "quality, mutation, vacuity, observation, or suite gate failed" },
   { code: 75, status: "runtime_error", meaning: "Evaluation error in the spec, Init, Next, a property or constraint, or a nested expression (TLC EC 2100)" },

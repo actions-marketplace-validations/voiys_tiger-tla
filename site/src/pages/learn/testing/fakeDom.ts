@@ -187,7 +187,7 @@ export class FakeElement extends FakeTarget {
   set textContent(value: string) {
     this.replaceChildren(value);
   }
-  /** Parses the kit's own well-formed markup (what `toHtml` writes); throws on anything else. */
+  /** Parses the kit's own well-formed markup (what `HtmlServer.renderToHtml` writes); throws on anything else. */
   set innerHTML(value: string) {
     this.replaceChildren(...parseHtml(value, this.namespaceURI));
   }
@@ -363,7 +363,7 @@ export interface FakeDom {
   readonly click: (target: FakeElement) => void;
   /** Runs pending animation frames (up to `rounds` rounds). */
   readonly runFrames: (rounds?: number) => void;
-  /** Listeners not removed, timers not cleared or fired, frames not cancelled or run. */
+  /** Listeners not removed, timers not cleared or fired, frames not canceled or run. */
   readonly leaks: () => { readonly listeners: number; readonly timers: number; readonly frames: number };
   readonly uninstall: () => void;
 }

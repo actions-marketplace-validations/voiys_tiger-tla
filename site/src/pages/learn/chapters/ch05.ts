@@ -168,6 +168,7 @@ export const CHAPTER_05: LearnChapterDef = {
   slug: "05-deadlock",
   title: "Getting stuck",
   subtitle: "No rule is broken, and still no step is possible.",
+  description: "Three engineers each hold one probe and wait for a second: the checker finds the state in which no step is possible.",
   estimatedMinutes: 14,
   toyName: "Three engineers who all wait for each other",
   prerequisites: ["01-states", "02-nondeterminism", "03-invariants", "04-sets-functions"],
@@ -206,7 +207,7 @@ export const CHAPTER_05: LearnChapterDef = {
       heading: "How the circle closes",
       paragraphs: [
         "Lines 6 and 7 say which probe an engineer takes first and which second. `First(s) == s` means everyone starts with the probe that has their own number.",
-        "Nothing says who moves when, so all three can take a first probe before anyone takes a second. Now engineer 0 holds probe 0, engineer 1 holds probe 1 and engineer 2 holds probe 2. Each one needs a probe that a neighbour is holding.",
+        "Nothing says who moves when, so all three can take a first probe before anyone takes a second. Now engineer 0 holds probe 0, engineer 1 holds probe 1 and engineer 2 holds probe 2. Each one needs a probe that a neighbor is holding.",
         "Nobody can take a second probe. Nobody can let go either, because `ReleaseBoth` needs an engineer who has both. Three steps from the start, everything has stopped.",
       ],
       callout: { kind: "tip", text: "Have all three engineers take their first probe in the example, then look at who is waiting for whom." },
@@ -241,7 +242,7 @@ export const CHAPTER_05: LearnChapterDef = {
         label: "3. Each engineer takes a second probe.",
         correct: false,
         explanation:
-          "Each engineer's second probe is in a neighbour's hand: engineer 0 needs probe 1, engineer 1 needs probe 2 and engineer 2 needs probe 0. `TakeSecond` needs that probe to be `Free`, so it cannot happen for anyone.",
+          "Each engineer's second probe is in a neighbor's hand: engineer 0 needs probe 1, engineer 1 needs probe 2 and engineer 2 needs probe 0. `TakeSecond` needs that probe to be `Free`, so it cannot happen for anyone.",
       },
       {
         id: "b",

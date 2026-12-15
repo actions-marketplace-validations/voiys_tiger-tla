@@ -24,11 +24,29 @@ import type { WasmCheckRequest, WasmCheckResult, WasmClient } from "../contracts
 
 export const WASM_WORKER_URL = "/worker.js";
 
+/** boot: worker/wasm failed to load · crashed: worker died · disposed: client torn down · protocol: bad message · stopped: a check was interrupted, so the worker was stopped (WasmClient.ts) */
+export type WasmFailureReason = "boot" | "crashed" | "disposed" | "protocol" | "stopped";
+
+/** What a reader sees for each reason: no file, function or worker name. The detail for a developer rides in the error's `cause`. */
+export const WASM_FAILURE_MESSAGE: Readonly<Record<WasmFailureReason, string>> = {
+  boot: "The checker could not start",
+  crashed: "The checker stopped working",
+  disposed: "The checker was closed before it finished",
+  protocol: "The checker's answer could not be read",
+  stopped: "The checker was stopped",
+};
+
+/** `message` is the reader's sentence; `cause` is the detail for the console and the logs. */
 export class WasmClientError extends Data.TaggedError("WasmClientError")<{
-  /** boot: worker/wasm failed to load · crashed: worker died · disposed: client torn down · protocol: bad message */
-  readonly reason: "boot" | "crashed" | "disposed" | "protocol";
+  readonly reason: WasmFailureReason;
   readonly message: string;
-}> {}
+  readonly cause?: unknown;
+}> {
+  /** The error for `reason`, with the reader's sentence for it and `cause` (an Error or a message) as the detail. */
+  static because(reason: WasmFailureReason, cause?: unknown): WasmClientError {
+    return new WasmClientError({ reason, message: WASM_FAILURE_MESSAGE[reason], cause: typeof cause === "string" ? new Error(cause) : cause });
+  }
+}
 
 type WorkerInbound =
   | { readonly type: "ready"; readonly bytes: number }
@@ -47,7 +65,7 @@ const isInbound = (data: unknown): data is WorkerInbound =>
 const toWasmClientError = (cause: unknown): WasmClientError =>
   cause instanceof WasmClientError
     ? cause
-    : new WasmClientError({ reason: "protocol", message: cause instanceof Error ? cause.message : String(cause) });
+    : WasmClientError.because("protocol", cause);
 
 /** One live worker. Replaced (never revived) after dispose or crash. */
 class WasmEngine {
@@ -75,15 +93,10 @@ class WasmEngine {
     this.worker.addEventListener("message", (event: MessageEvent<unknown>) => this.onMessage(event.data));
     this.worker.addEventListener("error", (event: ErrorEvent) => {
       event.preventDefault();
-      this.fail(
-        new WasmClientError({
-          reason: this.isReady ? "crashed" : "boot",
-          message: `tiger-tla worker error: ${event.message || `failed to load ${url}`}`,
-        }),
-      );
+      this.fail(WasmClientError.because(this.isReady ? "crashed" : "boot", `tiger-tla worker error: ${event.message || `failed to load ${url}`}`));
     });
     this.worker.addEventListener("messageerror", () => {
-      this.fail(new WasmClientError({ reason: "protocol", message: "tiger-tla worker sent an undecodable message" }));
+      this.fail(WasmClientError.because("protocol", "tiger-tla worker sent an undecodable message"));
     });
   }
 
@@ -104,7 +117,7 @@ class WasmEngine {
     if (this.failure !== null) throw this.failure;
     await this.readyPromise;
     if (this.failure !== null) throw this.failure;
-    if (this.terminated) throw new WasmClientError({ reason: "disposed", message: "tiger-tla wasm client was disposed" });
+    if (this.terminated) throw WasmClientError.because("disposed", "tiger-tla wasm client was disposed");
     const id = this.nextId++;
     return new Promise<WasmCheckResult>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -140,7 +153,7 @@ class WasmEngine {
     if (this.terminated) return;
     this.terminated = true;
     this.worker.terminate();
-    const error = new WasmClientError({ reason: "disposed", message: "tiger-tla wasm client was disposed" });
+    const error = WasmClientError.because("disposed", "tiger-tla wasm client was disposed");
     if (!this.isReady) this.rejectReady(error);
     this.rejectAll(error);
     this.lspListeners.clear();
@@ -148,7 +161,7 @@ class WasmEngine {
 
   private onMessage(data: unknown): void {
     if (!isInbound(data)) {
-      this.fail(new WasmClientError({ reason: "protocol", message: `unexpected worker message: ${String(data)}` }));
+      this.fail(WasmClientError.because("protocol", `unexpected worker message: ${String(data)}`));
       return;
     }
     switch (data.type) {
@@ -173,7 +186,7 @@ class WasmEngine {
         }
         return;
       case "error":
-        this.fail(new WasmClientError({ reason: this.isReady ? "crashed" : "boot", message: data.message }));
+        this.fail(WasmClientError.because(this.isReady ? "crashed" : "boot", data.message));
         return;
     }
   }
@@ -181,7 +194,7 @@ class WasmEngine {
   private fail(error: WasmClientError): void {
     if (this.failure !== null || this.terminated) return;
     this.failure = error;
-    console.error(`[tiger-tla] wasm ${error.reason}: ${error.message}`);
+    console.error(`[tiger-tla] wasm ${error.reason}:`, error.cause);
     this.rejectReady(error);
     this.rejectAll(error);
     // After the rejections: a listener that drops its lease must not beat the pending promises' own reasons.
@@ -235,6 +248,33 @@ const rootClient: WasmClient = {
 /** The shared worker's state. Never starts a worker. */
 export const peekWasmEngine = (): WasmEngineState => (engine === null ? "idle" : engine.state);
 
+/** How often the shared worker has been stopped, and who hears it: kept with the worker they are about. */
+let engineStops = 0;
+const stopListeners = new Set<() => void>();
+
+/**
+ * Stops the shared worker on purpose (a check was interrupted: WasmClient.ts): the run in it ends now,
+ * every pending promise rejects as on a dispose, then every listener hears it (before those rejections
+ * land, so a caller can tell a stop it did not cause from its own failure). The next call boots fresh.
+ */
+export const stopWasmEngine = (): void => {
+  engineStops += 1;
+  engine?.terminate();
+  engine = null;
+  for (const listener of [...stopListeners]) listener();
+};
+
+/** How many times the shared worker has been stopped (`stopWasmEngine`). */
+export const wasmEngineStops = (): number => engineStops;
+
+/** Calls `listener` right after each `stopWasmEngine`. Returns an unsubscribe. */
+export const onWasmEngineStop = (listener: () => void): (() => void) => {
+  stopListeners.add(listener);
+  return () => {
+    stopListeners.delete(listener);
+  };
+};
+
 /** Drops the shared worker if it FAILED (a healthy one is left alone), so the next call boots a fresh one. */
 export const resetFailedWasmEngine = (): void => {
   if (engine === null || engine.alive) return;
@@ -261,7 +301,7 @@ export const leaseWasmClient = (): WasmClient => {
   const pendingRejects = new Set<(error: WasmClientError) => void>();
 
   const disposedError = (): WasmClientError =>
-    new WasmClientError({ reason: "disposed", message: "the page that owned this wasm lease was unmounted" });
+    WasmClientError.because("disposed", "the page that owned this wasm lease was unmounted");
 
   const guard = <A>(start: () => Promise<A>): Promise<A> => {
     if (disposed) return Promise.reject(disposedError());

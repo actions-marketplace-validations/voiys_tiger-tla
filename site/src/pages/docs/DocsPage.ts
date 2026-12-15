@@ -1,5 +1,5 @@
 /**
- * /docs and /docs/:quadrant/:slug as one Effect UI page (MIGRATION.md section 3): one instance for every
+ * /docs and /docs/:quadrant/:slug as one Effect UI page: one instance for every
  * docs route (`pageOf`), so the command builder keeps its state while the reader moves between articles.
  *
  * - Model: the section in view, the "Copy page as Markdown" status, the "All docs" drawer, and `live`
@@ -10,28 +10,35 @@
  * - The view is view.ts on the site's kit; the article's Markdown is markdown.ts (Effect UI's parser).
  */
 import { Effect, Layer, Queue, Schema, Stream } from "effect";
-import { Command, Component, Head, Mount, UiSchema } from "effect/ui";
+import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 
 import { NotFound } from "../../components/shell/Shell.ts";
 import { kitFor, type Node } from "../../components/ui/kit.ts";
-import { SITE_TITLES } from "../../contracts.ts";
-import { AppRoute } from "../../routes.ts";
+import { pageHead } from "../../head/pageHead.ts";
+import { AppRoute, PageProps, toSiteRoute } from "../../routes.ts";
 import { Announce } from "../../status/Announce.ts";
 import { Clipboard } from "../../ui/Clipboard.ts";
-import { CommandBuilder } from "./CommandBuilder.ts";
 import { DOCS_COPY } from "./copy.ts";
-import { DOCS_IDS, articleAt, docsPageMarkdown, docsTitle, isCliReference, tocIds, tocOf } from "./outline.ts";
+import { docsHead } from "./head.ts";
+import { DOCS_IDS, articleAt, isCliReference, tocIds, tocOf } from "./outline.ts";
+import { docTwin } from "./twin.ts";
 import { docsArticleView, docsIndexView, type ArticleState } from "./view.ts";
 import type { DocFigure } from "./articleFigures.ts";
 import { FigureHost, type FigureEvent } from "../../components/ui/FigureHost.ts";
 import { manifestOf } from "../../figures/parts.ts";
 import { FigureSteps } from "../../figures/steps.ts";
 
+/**
+ * The command builder, drawn only on the CLI reference: its code (and its Field and Checkbox) loads with that page
+ * alone. The server waits for it and hydration keeps its nodes while the module loads (`Component.lazy`).
+ */
+const CommandBuilder = Component.lazy("CommandBuilder", () => import("./CommandBuilder.ts").then((module) => module.CommandBuilder));
+
 /** How long "Copied." stays beside the page actions. */
 export const COPY_STATUS_MS = 2000;
-/** A heading counts as "in view" once its top is this close to the top of the viewport. */
-const SPY_OFFSET_PX = 96;
+/** A section is current once its heading's top has passed this fraction of the viewport, from the top (QA: 96 px was late). */
+export const SPY_LINE = 1 / 3;
 
 const FigureVariantSchema = Schema.Literals(["default", "fixed"]);
 
@@ -102,20 +109,31 @@ export const ElapseCopyStatus = Command.make("ElapseCopyStatus", { args: { seq: 
   Effect.sleep(COPY_STATUS_MS).pipe(Effect.as(DocsMessage.ElapsedCopyStatus({ seq }))),
 );
 
-/** The "On this page" entry for the heading nearest above the top of the viewport (the first before any; the last at the bottom). */
-const sectionInView = (doc: Document, ids: ReadonlyArray<string>): string | null => {
-  const headings = ids.map((id) => doc.getElementById(id)).filter((node): node is HTMLElement => node !== null);
+/**
+ * The current "On this page" entry: the last heading whose top has passed the top third of the viewport (the first
+ * before any has; the last once the page is scrolled to its end, where a short last section never gets that high).
+ */
+export const currentSection = (headings: ReadonlyArray<{ readonly id: string; readonly top: number }>, viewportHeight: number, atEnd: boolean): string | null => {
   const first = headings[0];
   if (first === undefined) return null;
-  const view = doc.defaultView;
-  const scroller = doc.scrollingElement ?? doc.documentElement;
-  if (view !== null && scroller.scrollTop > 0 && scroller.scrollTop + view.innerHeight >= scroller.scrollHeight - 2) return headings[headings.length - 1]?.id ?? null;
+  if (atEnd) return headings[headings.length - 1]?.id ?? null;
   let active = first.id;
-  for (const node of headings) {
-    if (node.getBoundingClientRect().top > SPY_OFFSET_PX) break;
-    active = node.id;
+  for (const heading of headings) {
+    if (heading.top > viewportHeight * SPY_LINE) break;
+    active = heading.id;
   }
   return active;
+};
+
+const sectionInView = (doc: Document, ids: ReadonlyArray<string>): string | null => {
+  const headings = ids.flatMap((id) => {
+    const node = doc.getElementById(id);
+    return node === null ? [] : [{ id, top: node.getBoundingClientRect().top }];
+  });
+  const view = doc.defaultView;
+  const scroller = doc.scrollingElement ?? doc.documentElement;
+  const height = view?.innerHeight ?? 0;
+  return currentSection(headings, height, scroller.scrollTop > 0 && scroller.scrollTop + height >= scroller.scrollHeight - 2);
 };
 
 /**
@@ -182,17 +200,9 @@ const figureStepOf = (figure: DocFigure, state: DocsModel["figure"]): number => 
 
 const initialModel = (): DocsModel => ({ live: false, activeSection: null, copyStatus: "", copySeq: 0, drawerOpen: false, figure: initialFigure() });
 
-/** The `<title>` of a docs route: the same string the Worker writes (SITE_TITLES). */
-export const docsTitleOf = (route: AppRoute): string => {
-  if (route._tag === "DocsIndex") return docsTitle(null);
-  if (route._tag !== "DocsArticle") throw new Error(`[docs] the docs page got the route ${route._tag}`);
-  const article = articleAt(route.params.quadrant, route.params.slug);
-  return article === undefined ? SITE_TITLES.notFound : docsTitle(article);
-};
-
 export const DocsPage = Html.component({
     name: "DocsPage",
-    props: Schema.Struct({ route: AppRoute }),
+    props: PageProps,
     model: DocsModel,
     message: DocsMessage,
   })
@@ -204,7 +214,8 @@ export const DocsPage = Html.component({
           const route = $.props.route;
           const article = route._tag === "DocsArticle" ? articleAt(route.params.quadrant, route.params.slug) : undefined;
           if (article === undefined) throw new Error("[tiger-tla] docs: Copy page as Markdown outside an article");
-          return $.run(CopyPageMarkdown.make({ text: docsPageMarkdown(article) }));
+          // The page's Markdown twin, the string /docs/<quadrant>/<slug>.md serves (twin.ts).
+          return $.run(CopyPageMarkdown.make({ text: docTwin($.props.origin, article) }));
         },
         CompletedCopyPage: ($, { ok }) => {
           const seq = $.model.copySeq + 1;
@@ -224,7 +235,11 @@ export const DocsPage = Html.component({
       },
       onPropsChange: (props, previous) => (AppRoute.print(props.route) === AppRoute.print(previous.route) ? undefined : DocsMessage.ChangedRoute()),
       subscriptions: ($) => [$.model.drawerOpen && HtmlSubscription.onMediaQuery("(min-width: 1024px)", (wide) => (wide ? DocsMessage.WidenedPastDrawer() : undefined))],
-      head: ($) => [Head.title(docsTitleOf($.props.route))],
+      head: ($) => {
+        const route = toSiteRoute($.props.route);
+        if (route._tag !== "DocsIndex" && route._tag !== "DocsArticle") throw new Error(`[docs] the docs page got the route ${route._tag}`);
+        return pageHead(docsHead(route, $.props.origin));
+      },
       view: (h, model) => {
         const k = kitFor(h);
         const route = h.props.route;
@@ -241,7 +256,7 @@ export const DocsPage = Html.component({
           onAllDocs: DocsMessage.ClickedAllDocs(),
           onCloseDrawer: DocsMessage.ClosedDrawer(),
           builder: isCliReference(article) ? CommandBuilder(h, { key: "cli-builder", props: { live: model.live } }) : null,
-          // Served posed, the drawing in the page as before the port (readers without scripting see it too).
+          // Served posed, the drawing in the page (readers without scripting see it too).
           figure: (figure) =>
             FigureHost(
               h,

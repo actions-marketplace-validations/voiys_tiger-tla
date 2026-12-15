@@ -6,6 +6,12 @@
 
 /** (copy edit) The caption of a spec opened from a share link. The Worker's head says the same (server/seo.ts). */
 export const SHARE_DESCRIPTION = "Opened from a shared link.";
+/** (not in COPY.md) The served list of every example (shown without scripting). */
+export const ALL_EXAMPLES = "All examples";
+/** What a share IS, for its head (meta description, og, twitter) and its social card: one sentence, everywhere. */
+export const SHARE_SUMMARY = "A TLA+ spec shared from the tiger-tla playground.";
+/** The playground's own sentence, for `/playground`'s head and card (its Markdown twin opens with it). */
+export const PLAYGROUND_SUMMARY = "Edit a TLA+ spec and check it in the browser tab. ttla runs as WebAssembly and prints the shortest trace that breaks a rule.";
 
 /** (not in COPY.md) A `#spec=` link (a lesson hands its spec over this way): true for every way of arriving. */
 export const LINK_TITLE = "Your spec";
@@ -29,7 +35,8 @@ export const FLAG_NAMES: ReadonlyArray<FlagName> = ["deadlock", "symbolic", "sym
 /** (not in COPY.md) The three checker switches, in plain words. */
 export const OPTION_TEXT: Readonly<Record<FlagName, { readonly label: string; readonly hint: string }>> = {
   deadlock: { label: "Check for deadlock", hint: "Report a state where no step can run." },
-  symbolic: { label: "Prove the rules", hint: "Try to prove each rule for every step, without listing every state." },
+  // The docs' name for `--symbolic` ("Symbolic mode"): it checks with a solver; the browser build has no `--prove`.
+  symbolic: { label: "Symbolic mode", hint: "Check with a solver instead of listing every state. It can prove a rule holds at every depth." },
   symmetry: { label: "Use symmetry", hint: "Count states that differ only by swapping interchangeable values once." },
 };
 /** (not in COPY.md) */

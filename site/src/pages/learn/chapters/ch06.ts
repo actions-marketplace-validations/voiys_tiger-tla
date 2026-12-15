@@ -126,6 +126,7 @@ export const CHAPTER_06: LearnChapterDef = {
   slug: "06-liveness",
   title: "Waiting forever",
   subtitle: "Some rules say a thing must eventually happen. The checker looks for a loop in which it never does.",
+  description: "A rule says Alice eventually gets the lock, and the checker finds the loop in which Bob takes it again and again while she waits.",
   estimatedMinutes: 18,
   toyName: "A worker that never gets its turn",
   prerequisites: ["01-states", "02-nondeterminism", "03-invariants", "04-sets-functions", "05-deadlock"],

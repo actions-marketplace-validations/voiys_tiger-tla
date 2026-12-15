@@ -30,7 +30,7 @@
 import type { Html } from "effect/ui/html";
 import { Dialog as KitDialog, type DialogDismissReason } from "effect/ui/kit";
 
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import type { Child } from "./kit.ts";
 
 /** The kit Dialog's parts, as a body callback receives them. */

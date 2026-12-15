@@ -98,6 +98,8 @@ export const LessonModel = Schema.Struct({
   mounted: Schema.Boolean,
   /** The one sentence over the drawing when the figure cannot draw the run on screen (it reported so). */
   figureNote: Schema.NullOr(Schema.String),
+  /** The check the lesson asked again after it was cut off (a reload, Back, a stopped worker): asked again once. */
+  resumed: Schema.NullOr(Schema.Number),
 });
 export type LessonModel = typeof LessonModel.Type;
 
@@ -112,6 +114,8 @@ export const LessonMessage = UiSchema.TaggedEnum({
   ClickedCandidate: { index: Schema.Number },
   ClickedSwap: {},
   ClickedWrite: {},
+  /** "Skip to the end" while a run plays. */
+  ClickedSkip: {},
   /** A step button under the drawing: -1 back, +1 forward. */
   ClickedStep: { delta: Schema.Number },
   ChangedDraft: { text: Schema.String },
@@ -123,13 +127,15 @@ export const LessonMessage = UiSchema.TaggedEnum({
   ReportedDrawing: { note: Schema.NullOr(Schema.String) },
   SucceededCheck: { id: Schema.Number, result: WasmCheckResult },
   FailedCheck: { id: Schema.Number, message: Schema.String, retry: Schema.Boolean },
+  /** The check was cut off (its worker was stopped): not a failure, the lesson asks it again. */
+  CancelledCheck: { id: Schema.Number },
   ElapsedWait: { token: Schema.Number },
   /** The on-screen keyboard opened or closed (kit `VirtualKeyboard.TrackKeyboard`). */
   ChangedKeyboard: { open: Schema.Boolean },
   FocusedBlank: {},
   BlurredBlank: {},
-  /** The lesson runs in the browser (an init Command): its controls work from here on. */
-  StartedLesson: {},
+  /** The lesson runs in the browser (an init Command): its controls work from here on, from where this tab left it. */
+  StartedLesson: { saved: Schema.NullOr(EngineModel) },
   CompletedFocusPrimary: {},
   CompletedScrollToValues: {},
 });

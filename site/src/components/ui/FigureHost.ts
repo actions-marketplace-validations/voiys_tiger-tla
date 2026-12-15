@@ -1,5 +1,5 @@
 /**
- * FigureHost: a figure on any page (MIGRATION.md section 5), one view function and one mount for home, docs,
+ * FigureHost: a figure on any page, one view function and one mount for home, docs,
  * the playground and a lesson.
  *
  *   FigureHost(h, { id: "oversell", fig: "Fig 1", load: "eager" })

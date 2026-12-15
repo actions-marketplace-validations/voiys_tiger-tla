@@ -34,7 +34,7 @@ const marked = <M>(h: Html.H<M>, text: string, query: string, from = 0, to = tex
   return out;
 };
 
-/** The subtitle: plain, or a description's runs with its code in mono (`code.ui-inline-code`, as in the docs catalogue). */
+/** The subtitle: plain, or a description's runs with its code in mono (`code.ui-inline-code`, as in the docs catalog). */
 const subtitle = <M>(h: Html.H<M>, item: SearchItem, query: string): ReadonlyArray<Child<M>> => {
   if (item.subtitleRuns === undefined) return marked(h, item.subtitle, query);
   const out: Array<Child<M>> = [];

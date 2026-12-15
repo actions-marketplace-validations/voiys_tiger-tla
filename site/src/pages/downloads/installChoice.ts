@@ -1,20 +1,17 @@
 /**
- * Client only: which install tab to select, and remembering the reader's own choice.
+ * Which install tab to select, and remembering the reader's own choice: what InstallMethodTabs'
+ * Commands run in the browser (`DetectInstallTab`, `RememberInstallTab`).
  *
- *   initialInstallTab()            // before the first render: the reader's choice, else detectOs(navigator)
- *   const stop = watchInstallChoice(document)   // in a page's mount(); call stop() in dispose()
+ *   initialInstallTab()          // the reader's choice this visit, else the tab for their system
+ *   rememberInstallTab("npm")    // the reader picked a tab
  *
- * The reader's manual choice wins over detection for the rest of the visit: it is kept in memory
- * (survives client navigation between / and /downloads) and in sessionStorage (survives a reload in
- * the same tab). A storage failure is logged and the in-memory choice still holds.
+ * The choice is kept in sessionStorage: it holds across / and /downloads and a reload in the same tab.
+ * A storage failure is logged and the choice is then this page's only (detection decides next time).
  */
 import { fmt, type ChannelId } from "../../facts.ts";
-import { INSTALL_TABS_ID, installTabIdOf } from "./installTabs.ts";
 import { detectOs } from "./os.ts";
 
 const STORAGE_KEY = "tiger-tla-install-tab";
-
-let chosen: ChannelId | null = null;
 
 const isLiveTab = (id: string): id is ChannelId => fmt.installTabs().some((tab) => tab.id === id);
 
@@ -28,38 +25,15 @@ const readStored = (): ChannelId | null => {
   }
 };
 
-/** Records the reader's own choice for the visit (memory + sessionStorage). */
-export const rememberInstallTab = (id: ChannelId): void => store(id);
-
-function store(id: ChannelId): void {
-  chosen = id;
+/** Records the reader's own choice for the visit. */
+export const rememberInstallTab = (id: ChannelId): void => {
   try {
     window.sessionStorage.setItem(STORAGE_KEY, id);
   } catch (error) {
-    console.warn("[downloads] install tab remembered for this page view only (sessionStorage unavailable):", error);
+    console.warn("[downloads] the install tab is remembered for this page only (sessionStorage unavailable):", error);
   }
-}
-
-/** The tab to select at first render: the reader's choice this visit, else the one for their system. */
-export const initialInstallTab = (): ChannelId => {
-  chosen ??= readStored();
-  return chosen ?? fmt.defaultChannelFor(detectOs(navigator as Navigator & { readonly userAgentData?: { readonly platform?: string } }));
 };
 
-/**
- * Records a click on an install tab (keyboard selection clicks the tab too, behaviors.ts) as the
- * reader's choice. Listens on `root` (the document).
- */
-export const watchInstallChoice = (root: Document | HTMLElement): (() => void) => {
-  const onClick = (event: Event): void => {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    const tab = target.closest<HTMLElement>(`#${INSTALL_TABS_ID} [role="tab"]`);
-    if (tab === null) return;
-    const id = installTabIdOf(tab.id);
-    if (id === null) throw new Error(`[downloads] an install tab with an unknown id: ${tab.id}`);
-    store(id);
-  };
-  root.addEventListener("click", onClick);
-  return () => root.removeEventListener("click", onClick);
-};
+/** The tab to select once the page is in the browser: the reader's choice this visit, else the one for their system. */
+export const initialInstallTab = (): ChannelId =>
+  readStored() ?? fmt.defaultChannelFor(detectOs(navigator as Navigator & { readonly userAgentData?: { readonly platform?: string } }));

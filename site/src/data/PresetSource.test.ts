@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect";
 
 import type { WorkerEnv } from "../contracts.ts";
 import { forgetPresetCatalog } from "../content/agent/presets.ts";
-import { PresetLoadError, PresetSource, type Catalog, type PresetBrowser } from "./PresetSource.ts";
+import { PRESET_LOAD_MESSAGE, PresetLoadError, PresetSource, type Catalog, type PresetBrowser } from "./PresetSource.ts";
 import { presetSourceForWorker } from "../server/dataSources.ts";
 
 const ORIGIN = "https://tiger-tla.test";
@@ -35,6 +35,12 @@ const found = (layer: Layer.Layer<PresetSource>, id: string) => Effect.runPromis
 const getFailed = (layer: Layer.Layer<PresetSource>, id: string) => Effect.runPromise(get(layer, id).pipe(Effect.flip));
 const listed = (layer: Layer.Layer<PresetSource>) => Effect.runPromise(list(layer));
 const listFailed = (layer: Layer.Layer<PresetSource>) => Effect.runPromise(list(layer).pipe(Effect.flip));
+
+/** A message a reader can see names no file, function or store. */
+const READER_SAFE = /\.(?:ts|js)\b|\bsrc\/|PRESET|Source|presets/;
+
+/** The developer's detail of a `PresetLoadError`: its `cause`'s message. */
+const detailOf = (error: { readonly cause?: unknown }): string => (error.cause instanceof Error ? error.cause.message : String(error.cause));
 
 describe("PresetSource.memory / fromCatalog", () => {
   test("get is one preset with its files, the three flags gathered into `flags`", async () => {
@@ -77,14 +83,18 @@ describe("PresetSource.memory / fromCatalog", () => {
   test("a preset naming a group the catalog lacks is PresetLoadError (both get and list)", async () => {
     const layer = PresetSource.memory({ ...catalog, presets: [{ ...catalog.presets[0]!, group: "ghost" }] });
     const fromGet = await getFailed(layer, "lights");
-    expect(fromGet._tag === "PresetLoadError" && fromGet.message).toBe("preset lights names unknown group ghost");
+    if (fromGet._tag !== "PresetLoadError") throw new Error("expected PresetLoadError");
+    expect(fromGet.message).toBe(PRESET_LOAD_MESSAGE);
+    expect(detailOf(fromGet)).toBe("preset lights names unknown group ghost");
     expect((await listFailed(layer))._tag).toBe("PresetLoadError");
   });
 
   test("two presets with one id are PresetLoadError, not a silent first match", async () => {
     const layer = PresetSource.memory({ ...catalog, presets: [catalog.presets[0]!, { ...catalog.presets[1]!, id: "lights" }] });
     const error = await getFailed(layer, "lights");
-    expect(error._tag === "PresetLoadError" && error.message).toBe("preset id lights appears twice");
+    if (error._tag !== "PresetLoadError") throw new Error("expected PresetLoadError");
+    expect(error.message).toBe(PRESET_LOAD_MESSAGE);
+    expect(detailOf(error)).toBe("preset id lights appears twice");
   });
 
   test("the load runs per call (the caller caches), so a recovered load is seen", async () => {
@@ -147,11 +157,12 @@ describe("presetSourceForWorker (src/server/dataSources.ts)", () => {
     forgetPresetCatalog();
   });
 
-  test("a failing asset is PresetLoadError with the Worker's message", async () => {
+  test("a failing asset is PresetLoadError: a reader's sentence, the Worker's detail in its cause", async () => {
     forgetPresetCatalog();
     const error = await getFailed(presetSourceForWorker(envServing("down", 500).env, ORIGIN), "lights");
     expect(error._tag).toBe("PresetLoadError");
-    expect(error._tag === "PresetLoadError" && error.message).toBe("/presets.js from ASSETS returned HTTP 500");
+    expect(error._tag === "PresetLoadError" && error.message).not.toContain("/presets.js");
+    expect(error._tag === "PresetLoadError" && detailOf(error)).toBe("/presets.js from ASSETS returned HTTP 500");
     expect((await listFailed(presetSourceForWorker(envServing("down", 500).env, ORIGIN)))._tag).toBe("PresetLoadError");
     forgetPresetCatalog();
   });
@@ -160,7 +171,7 @@ describe("presetSourceForWorker (src/server/dataSources.ts)", () => {
     forgetPresetCatalog();
     const error = await listFailed(presetSourceForWorker(envServing("export const PRESETS = 1;").env, ORIGIN));
     expect(error._tag).toBe("PresetLoadError");
-    expect(error._tag === "PresetLoadError" && error.message).toContain("/presets.js");
+    expect(error._tag === "PresetLoadError" && detailOf(error)).toContain("/presets.js");
     forgetPresetCatalog();
   });
 });
@@ -230,7 +241,9 @@ describe("PresetSource.browser", () => {
     const layer = PresetSource.browser(probe.browser);
     const error = await getFailed(layer, "lights");
     expect(error._tag).toBe("PresetLoadError");
-    expect(error._tag === "PresetLoadError" && error.message).toBe("/presets.js: Failed to fetch dynamically imported module");
+    if (error._tag !== "PresetLoadError") throw new Error("expected PresetLoadError");
+    expect(error.message).toBe(PRESET_LOAD_MESSAGE);
+    expect(detailOf(error)).toBe("Failed to fetch dynamically imported module");
     expect((await found(layer, "lights")).name).toBe("Lights");
     expect(probe.urls).toHaveLength(2);
   });
@@ -245,8 +258,9 @@ describe("PresetSource.browser", () => {
       namespace({ PRESET_GROUPS: [{ id: "everyday" }] }),
     ]) {
       const error = await listFailed(PresetSource.browser(spy(mod).browser));
-      expect(error._tag).toBe("PresetLoadError");
-      expect(error._tag === "PresetLoadError" && error.message).toContain("/presets.js");
+      if (error._tag !== "PresetLoadError") throw new Error("expected PresetLoadError");
+      expect({ message: error.message, leaks: READER_SAFE.test(error.message) }).toEqual({ message: PRESET_LOAD_MESSAGE, leaks: false });
+      expect(error.cause).toBeInstanceOf(Error);
     }
   });
 
@@ -259,11 +273,12 @@ describe("PresetSource.browser", () => {
 });
 
 describe("PresetSource.layer", () => {
-  test("outside a browser (Bun has no window) the first call fails as PresetLoadError, naming what is missing; building it did not throw", async () => {
+  test("outside a browser (Bun has no window) the first call fails as PresetLoadError, the missing window in its cause; building it did not throw", async () => {
     expect(typeof window).toBe("undefined");
     const error = await listFailed(PresetSource.layer);
-    expect(error._tag).toBe("PresetLoadError");
-    expect(error._tag === "PresetLoadError" && error.message).toContain("there is no window here");
+    if (error._tag !== "PresetLoadError") throw new Error("expected PresetLoadError");
+    expect(error.message).toBe(PRESET_LOAD_MESSAGE);
+    expect(detailOf(error)).toContain("there is no window here");
   });
 });
 

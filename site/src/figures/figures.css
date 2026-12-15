@@ -316,9 +316,10 @@
   .fig-hint-keys { display: none; }
   .fig-hint-touch { display: inline; }
 }
-/* Phones: the drawing scaled up a little inside the stage (keep fitProjection pad >= 30). */
+/* Phones: the drawing scaled up a little inside the plate's stage (keep fitProjection pad >= 30). A bare stage
+   (plate: false, the lesson) keeps the framing its page gives it. */
 @media (max-width: 560px) {
-  .fig-stage .iso-svg { width: 112%; margin: -2% -6% -1%; }
+  .fig-plate .fig-stage .iso-svg { width: 112%; margin: -2% -6% -1%; }
 }
 /* Below 480 the corner labels stack in pairs and the readout wraps inside the plate. */
 @media (max-width: 479px) {
@@ -328,12 +329,14 @@
   .fig-readout.fig-stack { justify-items: start; }
   .fig-buttons { gap: var(--s1); }
 }
-/* The step list beside a figure (figureStepsTree): every step, the current one marked with a 2px ink bar. Phones:
+/* The step list beside a figure (steps.ts FigureSteps): every step, the current one marked with a 2px ink bar. Phones:
    collapsed under its toggle; wider: open, no toggle; without script: open. CSS decides, so the served page and
    the mounted one agree; the toggle (data-open) only flips it after mount. */
 .fig-steps { border-top: 1px solid var(--rule-soft); border-bottom: 1px solid var(--rule-soft); }
 .fig-steps-toggle { display: none; align-items: center; justify-content: space-between; gap: var(--s3); width: 100%; min-height: 44px; padding: 10px 0; border: 0; background: transparent; color: var(--fig-ink); font-family: var(--sans); font-size: 16px; line-height: 24px; text-align: left; cursor: pointer; }
 .fig-steps-toggle:disabled { cursor: default; }
+/* The kit's Button wraps the label in one span: let the summary and the mark be the row's two ends again. */
+.fig-steps-toggle > .ui-btn-label { display: contents; }
 .fig-steps-toggle:focus-visible { outline-offset: 2px; }
 .fig-steps-mark { position: relative; width: 12px; height: 12px; flex: none; }
 .fig-steps-mark::before, .fig-steps-mark::after { content: ""; position: absolute; top: 5.5px; left: 0; width: 12px; height: 1px; background: currentColor; }

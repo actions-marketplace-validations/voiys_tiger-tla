@@ -1,11 +1,12 @@
 /**
- * What the playground fetches, as queries (MIGRATION.md section 3: data from the request is a query, so
+ * What the playground fetches, as queries (data from the request is a query, so
  * the server renders it within the budget and ships it in the state):
  *
  * - `GetShare`: a share's record, for `/p/:id` (title, both files, flags). A missing one is
  *   `ShareNotFound` (the page says so; the Worker answers 404).
  * - `GetPreset`: one synced preset, for `?preset=<id>` (any id that is not a Start here example).
- * - `ListPresets`: the picker's list. Never on the server (`server: false`): the picker is closed there.
+ * - `ListPresets`: every example, for the picker and for the list the page serves (a reader without
+ *   scripting and a crawler get a link to every `?preset=`), so it renders on the server too.
  *
  * Their fetchers ask the root's `ShareSource` and `PresetSource` (src/data): the Worker's read KV and
  * the catalog from ASSETS, the browser's the embedded record, the share API and /presets.js.
@@ -18,7 +19,8 @@ import { PresetList, PresetLoadError, PresetNotFound, PresetSource, SyncedPreset
 import { ShareLoadError, ShareNotFound, ShareSource } from "../../data/ShareSource.ts";
 import { FlagsSchema, type Loaded, type SharedSpec } from "./model.ts";
 
-export const SharedSpecSchema = Schema.Struct({ title: Schema.String, tla: Schema.String, cfg: Schema.String, flags: FlagsSchema });
+/** A share as the page reads it; `createdAt` is for the head (its JSON-LD). */
+export const SharedSpecSchema = Schema.Struct({ title: Schema.String, tla: Schema.String, cfg: Schema.String, flags: FlagsSchema, createdAt: Schema.String });
 
 export class GetShare extends Query.Service<GetShare>()("playground/GetShare", {
   args: { id: Schema.String },
@@ -31,7 +33,7 @@ export class GetShare extends Query.Service<GetShare>()("playground/GetShare", {
     Effect.gen(function* () {
       const shares = yield* ShareSource;
       return ({ id }: { readonly id: string }) =>
-        shares.get(id).pipe(Effect.map((record) => ({ title: record.title, tla: record.spec, cfg: record.cfg, flags: record.flags })));
+        shares.get(id).pipe(Effect.map((record) => ({ title: record.title, tla: record.spec, cfg: record.cfg, flags: record.flags, createdAt: record.createdAt })));
     }),
   );
 }
@@ -55,7 +57,6 @@ export class ListPresets extends Query.Service<ListPresets>()("playground/ListPr
   success: PresetList,
   error: PresetLoadError,
   staleTime: "Infinity",
-  server: false,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {

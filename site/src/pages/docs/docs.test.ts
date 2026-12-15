@@ -6,7 +6,7 @@ import { EXIT_STATUS } from "../../content/agent/facts.ts";
 import { DOCS_CATALOG, EXIT_CODES } from "../../content/docs/index.ts";
 import { WORKED_EXAMPLE_LOG } from "../../content/docs/guides/trace-conformance.ts";
 import { RUNS } from "../../figures/oracle/session.gen.ts";
-import { inlineOf, inlineText } from "../../markdown/plainText.ts";
+import { inlineOf, inlineText } from "../../markdown/parse.ts";
 import { LEARN_CHAPTERS } from "../learn/chapters/index.ts";
 import { figuresOf } from "./articleFigures.ts";
 import { neighboursOf, orderDocs, pageMarkdown, readingMinutes } from "./catalog.ts";
@@ -26,7 +26,6 @@ import {
   validateWorkers,
   type BuilderState,
 } from "./cliBuilder.ts";
-import { DOCS_COPY } from "./copy.ts";
 import { CATEGORY_LABEL, buildDocItems, buildLearnItems, buildPresetItems, highlightRanges, parsePresetModule, searchItems } from "./searchIndex.ts";
 
 // ---------------------------------------------------------------------------

@@ -25,7 +25,8 @@
 
 /* --- 2. what you write: the tabs sit on the code (no gap, one rule where they meet) ---------------- */
 .home-write-files .ui-tabpanel { padding-top: 0; margin-top: -1px; }
-/* The code tab: the excerpt, then "Show all 37 lines" under it; opened, the whole file takes the excerpt's place. */
+/* The code tab: "Show all 37 lines" above the excerpt (the toggle never moves under the pointer); opened,
+   the whole file takes the excerpt's place below it. Without scripting the native toggle does the same. */
 .home-code { display: grid; grid-template-columns: minmax(0, 1fr); }
 .home-code:has(> .home-code-all[open]) > .home-code-excerpt { display: none; }
 /* "What ttla printed" needs about 80 columns of mono (its State line is 77 characters): from 1024 to 1279

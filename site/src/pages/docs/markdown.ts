@@ -1,7 +1,7 @@
 /**
  * The docs' Markdown on Effect UI: `MarkdownParser` reads the articles, `Markdown.viewBlocks` draws them
  * with view overrides that call the site's kit, so an article looks and reads as it did on the site's
- * own parser (MIGRATION.md section 4; parity: 16 of 16 articles identical token for token).
+ * own parser (16 of 16 articles come out identical token for token).
  *
  *   const doc = parseDoc(section.bodyMarkdown);                  // outline.ts keeps one per article
  *   Markdown.viewBlocks(h, doc, docsViews(h, k, render))       // the kit's markup, in reading order
@@ -26,8 +26,7 @@ import { Markdown } from "effect/ui/html";
 import type { Html } from "effect/ui/html";
 
 import type { Child, Node, SiteKit } from "../../components/ui/kit.ts";
-import type { Kid } from "../../ui/kit.ts";
-import { inlineOf, inlineText, parseStrict } from "../../markdown/plainText.ts";
+import { inlineOf, inlineText, parseStrict } from "../../markdown/parse.ts";
 import { langFromFence, type Lang } from "../../ui/highlight.ts";
 
 export { inlineOf, inlineText };
@@ -99,7 +98,7 @@ const withCallouts = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArray<Mark
   });
 
 /**
- * Markdown the docs write, as a document with its callouts recognised. Not cached here: the outline
+ * Markdown the docs write, as a document with its callouts recognized. Not cached here: the outline
  * (outline.ts) parses each article once and keeps it, so its heading nodes are the page's own.
  */
 export const parseDoc = (source: string): Markdown.Document => ({ blocks: withCallouts(parseStrict(source).blocks) });
@@ -202,12 +201,13 @@ export const splitSentences = (markdown: string): ReadonlyArray<string> => {
 /** Fence languages the highlighter does not know and that are shown as plain text on purpose. */
 const PLAIN_LANGS: ReadonlySet<string> = new Set(["nix", "ini", "diff", "makefile", "dockerfile"]);
 
-/** Shell fences: a single command in one of these becomes a command row. */
+/** Shell fences: a single command in one of these becomes a command row, with the shell's prompt. */
 const SHELL_LANGS: ReadonlySet<string> = new Set(["sh", "bash", "shell", "zsh", "console"]);
+const POWERSHELL_LANGS: ReadonlySet<string> = new Set(["powershell", "ps1", "pwsh"]);
 
 /**
- * A block's language as a word. It names the block's scroll region and copy button ("Copy JSON") when the
- * bar has no title; it is never the bar's title (POLISH D3: a bar says a file name or nothing).
+ * A block's language as a word: it names the block's scroll region ("JSON, Exit codes") when the block has no
+ * file name. It is never a bar's title (POLISH D3: a bar says a file name or nothing).
  */
 const LANG_TITLE: Readonly<Record<string, string>> = {
   tla: "TLA+",
@@ -223,6 +223,7 @@ const LANG_TITLE: Readonly<Record<string, string>> = {
   console: "Shell",
   powershell: "PowerShell",
   ps1: "PowerShell",
+  pwsh: "PowerShell",
   json: "JSON",
   jsonc: "JSON",
   ndjson: "NDJSON",
@@ -254,25 +255,6 @@ const LANG_TITLE: Readonly<Record<string, string>> = {
   plain: "Text",
   output: "Output",
   "": "Text",
-};
-
-/** What the copy button of a block without a file name copies, as the word after "Copy". */
-const COPY_WHAT: Readonly<Record<string, string>> = {
-  sh: "commands",
-  bash: "commands",
-  shell: "commands",
-  zsh: "commands",
-  console: "commands",
-  powershell: "commands",
-  ps1: "commands",
-  cfg: "config",
-  ndjson: "log",
-  text: "text",
-  txt: "text",
-  plain: "text",
-  "": "text",
-  output: "output",
-  diff: "diff",
 };
 
 export const langOf = (fenceLang: string): Lang => (PLAIN_LANGS.has(fenceLang) ? "text" : langFromFence(fenceLang));
@@ -309,14 +291,18 @@ export const codeLanguageName = (lang: string): string => {
   return word;
 };
 
-/** A one-line shell fence (no comment, no continuation) is a command, drawn as a command row. */
-export const singleCommand = (lang: string, title: string | null, text: string): string | null => {
-  if (title !== null || !SHELL_LANGS.has(lang)) return null;
+/**
+ * A one-line shell or PowerShell fence (no comment, no continuation) is a command, drawn as a command row with
+ * its shell's prompt: "Install" on macOS and on Windows looks and is labelled the same ("Copy command: …").
+ */
+export const singleCommand = (lang: string, title: string | null, text: string): { readonly command: string; readonly prompt: "$" | "PS>" } | null => {
+  const prompt = SHELL_LANGS.has(lang) ? "$" : POWERSHELL_LANGS.has(lang) ? "PS>" : null;
+  if (title !== null || prompt === null) return null;
   const lines = text.split("\n").filter((line) => line.trim() !== "");
   if (lines.length !== 1) return null;
   const only = (lines[0] ?? "").trim();
-  if (only.startsWith("#") || only.endsWith("\\") || only.startsWith("$")) return null;
-  return only;
+  if (only.startsWith("#") || only.endsWith("\\") || only.endsWith("`") || only.startsWith("$") || only.startsWith("PS>")) return null;
+  return { command: only, prompt };
 };
 
 /** A code block's value as Effect UI keeps it (the closing newline of the fence is not part of it). */
@@ -346,8 +332,8 @@ export const numericColumns = (table: Markdown.Table): ReadonlyArray<number> =>
 // ---------------------------------------------------------------------------------------------
 
 /** Inline nodes as the kit draws them: text with the raised plus, code in mono, links as the site's links. */
-export const inlineNodes = <M>(k: SiteKit<M>, nodes: ReadonlyArray<Markdown.Inline>): ReadonlyArray<Kid<Child<M>>> =>
-  nodes.flatMap((node): ReadonlyArray<Kid<Child<M>>> => {
+export const inlineNodes = <M>(k: SiteKit<M>, nodes: ReadonlyArray<Markdown.Inline>): ReadonlyArray<Child<M>> =>
+  nodes.flatMap((node): ReadonlyArray<Child<M>> => {
     switch (node._tag) {
       case "Text":
         // Visible text sets TLA+ with the raised plus (POLISH "The plus"); code keeps it as typed.
@@ -373,7 +359,7 @@ export const inlineNodes = <M>(k: SiteKit<M>, nodes: ReadonlyArray<Markdown.Inli
   });
 
 /** One line of inline Markdown, drawn: a lead, a description, a heading, a table cell. */
-export const inlineMarkdown = <M>(k: SiteKit<M>, source: string): ReadonlyArray<Kid<Child<M>>> => inlineNodes(k, inlineOf(source));
+export const inlineMarkdown = <M>(k: SiteKit<M>, source: string): ReadonlyArray<Child<M>> => inlineNodes(k, inlineOf(source));
 
 /** What a page's rendering carries from one block to the next, in reading order. */
 export interface DocRender {
@@ -392,20 +378,20 @@ export const codeBlockView = <M>(
   block: { readonly lang: string; readonly title: string | null; readonly text: string; readonly numbered?: boolean; readonly violated?: ReadonlyArray<{ readonly line: number; readonly note?: string }> },
 ): Node<M> => {
   const command = block.numbered === undefined && block.violated === undefined ? singleCommand(block.lang, block.title, block.text) : null;
-  if (command !== null) return k.commandRow({ command });
-  // The bar says a file name or nothing (POLISH D3); without one, the language names the region
-  // ("JSON, Exit codes") and the copy button says what it copies ("Copy JSON", "Copy commands").
+  if (command !== null) return k.commandRow(command);
+  // A bar says a file name or nothing (POLISH D3), and a bar with only a button is an empty bar (QA): a block
+  // with a file name has its bar and "Copy <file>"; any other block (output, a fragment, a sample) has neither,
+  // and the language names its region ("JSON, Exit codes").
   const file = codeTitle(block.lang, block.title, block.text);
   const name = file ?? codeLanguageName(block.lang);
   const where = render.heading;
   const region = render.names.claim(name, (n) => (where === "" ? `${name} ${n}` : n === 2 ? `${name}, ${where}` : `${name}, ${where} ${n - 1}`));
-  const title = file ?? COPY_WHAT[block.lang] ?? name;
   return k.codeBlock({
-    title,
+    title: name,
     code: block.text,
     lang: langOf(block.lang),
-    ...(file === null ? { showTitle: false } : {}),
-    ...(region === title ? {} : { regionLabel: region }),
+    ...(file === null ? { showTitle: false, copy: false } : {}),
+    ...(region === name ? {} : { regionLabel: region }),
     ...(block.numbered === true ? { numbered: true } : {}),
     ...(block.violated !== undefined ? { violated: block.violated } : {}),
   });

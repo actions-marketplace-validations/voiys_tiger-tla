@@ -9,7 +9,8 @@
  *
  * A param that fails its Schema makes the URL fall through to `NotFound` (a real 404): an unknown
  * chapter, a quadrant outside the four, a docs slug outside the sixteen, a share id of the wrong shape.
- * A known slug under the wrong quadrant (`/docs/guides/cli`) still parses: the docs page answers it.
+ * A known slug under the wrong quadrant (`/docs/guides/cli`) still parses as a `DocsArticle`; the Worker answers
+ * it with a 301 to the article's real path (`/docs/reference/cli`), and an unknown slug stays a 404.
  */
 import { Schema } from "effect";
 import { Route } from "effect/ui";
@@ -33,7 +34,7 @@ export const AppRoute = Route.union({
   LearnChapter: Route.make("/learn/:slug", { params: { slug: ChapterSlug } }),
   DocsIndex: Route.make("/docs"),
   DocsArticle: Route.make("/docs/:quadrant/:slug", { params: { quadrant: Quadrant, slug: DocSlug } }),
-  // `spec`: a spec carried in the link (base64url, source.ts `encodeLegacySpec`), as the lessons' "Open in the playground".
+  // `spec`: a spec carried in the link (base64url, source.ts `encodeHashSpec`), as the lessons' "Open in the playground".
   Playground: Route.make("/playground", { search: { preset: Schema.optional(PresetId), spec: Schema.optional(Schema.String) } }),
   SharedPlayground: Route.make("/p/:id", { params: { id: ShareId } }),
   Downloads: Route.make("/downloads"),
@@ -41,7 +42,7 @@ export const AppRoute = Route.union({
 });
 export type AppRoute = typeof AppRoute.Type;
 
-/** The same route as contracts.ts `SiteRoute` (what the Worker's meta, the Markdown mirrors and the legacy pages read). */
+/** The same route as contracts.ts `SiteRoute` (what the Worker's meta, the Markdown mirrors and the pages read). */
 export const toSiteRoute = (route: AppRoute): SiteRoute => {
   switch (route._tag) {
     case "Home":
@@ -72,7 +73,7 @@ export const toSiteRoute = (route: AppRoute): SiteRoute => {
 export const PageProps = Schema.Struct({ route: AppRoute, origin: Schema.String });
 export type PageProps = typeof PageProps.Type;
 
-/** The page a route belongs to: the App keys the page by it (MIGRATION.md section 1). */
+/** The page a route belongs to: the App keys the page by it. */
 export type PageOf = "home" | "learn" | "docs" | "playground" | "downloads" | "not-found";
 
 /**

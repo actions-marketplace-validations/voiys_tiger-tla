@@ -1,5 +1,5 @@
 /**
- * What a `tiger-figure` host is told (MIGRATION.md section 5): one Schema for the view, the mount and the
+ * What a `tiger-figure` host is told: one Schema for the view, the mount and the
  * Worker's filler, so the served first frame and the client's own first frame are built from the same
  * args. DOM-free and Effect-UI-free: the Worker's filler reads the host's `data-*` back with
  * `figureArgsOfAttrs`; the view writes them with `figureHostAttrs`.

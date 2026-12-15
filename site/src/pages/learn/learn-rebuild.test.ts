@@ -190,10 +190,29 @@ describe("widgets (fake DOM)", () => {
     expect(stops().length).toBe(1);
     expect(stops()[0]).not.toBe(start);
     expect(dom.document.activeElement).toBe(stops()[0] ?? null);
+    // The focused node shows a keyboard ring (data-ring draws the 2px --focus rect) and carries the name a
+    // screen reader speaks on arrival. Only that one node has the ring.
+    const rung = (): ReadonlyArray<typeof nodes[number]> => nodes.filter((node) => node.getAttribute("data-ring") === "true");
+    const focused = stops()[0];
+    if (focused === undefined) throw new Error("no focused node");
+    expect(rung()).toEqual([focused]);
+    expect(focused.getAttribute("role")).toBe("option");
+    expect(focused.getAttribute("aria-label") ?? "").toMatch(/^State \d+/);
+    expect(focused.id).not.toBe("");
+    // Real focus is on the option (roving tabindex), so its own name is what a screen reader reads.
+    expect(host.querySelector(".lg-svg")?.getAttribute("aria-activedescendant") ?? null).toBeNull();
+    expect(focused.querySelector(".lg-ring")).not.toBeNull();
+    // Focus leaving the node takes the ring with it; a mouse click never draws one.
+    dom.dispatch(focused, "focusout");
+    expect(rung().length).toBe(0);
+    dom.dispatch(focused, "click");
+    expect(rung().length).toBe(0);
+    dom.dispatch(focused, "keydown", { key: "ArrowDown" });
+    expect(rung().length).toBe(1);
     dom.dispatch(stops()[0] ?? start, "keydown", { key: "Home" });
     expect(stops()[0]?.dataset.state).toBe(String(result.graph?.init_indices[0]));
     dom.dispatch(stops()[0] ?? start, "keydown", { key: "Enter" });
-    expect(selected).toEqual([result.graph?.init_indices[0] ?? -1]);
+    expect(selected).toEqual([Number(focused.dataset.state), result.graph?.init_indices[0] ?? -1]); // the click, then Enter
     graph.destroy();
     expect(host.childNodes.length).toBe(0);
     expect(dom.leaks()).toEqual({ listeners: 0, timers: 0, frames: 0 });

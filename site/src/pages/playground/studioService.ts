@@ -16,7 +16,7 @@ import { Context, Effect, Fiber, Layer, PubSub, Queue, Schema, Stream } from "ef
 import { Component, Mount } from "effect/ui";
 
 import type { CheckResult as FigureCheckResult } from "../../figures/runtime/trace.ts";
-import { WasmClient } from "../../wasm/WasmClient.ts";
+import { WasmClient, type WasmClientError } from "../../wasm/WasmClient.ts";
 import { ClearResult, GoStep, GotoLine, MarkFix, PeekChecker, RunCheck, SetPlaying, WatchChecker } from "./commands.ts";
 import { PlaygroundMessage as Msg, type PlaygroundMessage } from "./messages.ts";
 import { figureOf } from "./liveFigure.ts";
@@ -31,20 +31,20 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
  * session is reported once through `failed` (the next `ready` starts a fresh worker). Nothing runs
  * until the editor connects, so the server never starts a worker.
  */
-const studioLsp = (wasm: typeof WasmClient.Service, failed: (message: string) => void) =>
+const studioLsp = (wasm: typeof WasmClient.Service, failed: (error: WasmClientError) => void) =>
   Effect.gen(function* () {
     const listeners = new Set<(message: string) => void>();
     let reader: Fiber.Fiber<void> | null = null;
     yield* Effect.addFinalizer(() => (reader === null ? Effect.void : Fiber.interrupt(reader)));
     const read = wasm.lsp.messages.pipe(
       Stream.runForEach((message) => Effect.sync(() => listeners.forEach((listener) => listener(message)))),
-      Effect.catch((error) => Effect.sync(() => failed(error.message))),
+      Effect.catch((error) => Effect.sync(() => failed(error))),
       Effect.ensuring(Effect.sync(() => (reader = null))),
     );
     const lsp: StudioLsp = {
       ready: () => Effect.runPromise(wasm.whenReady),
       send: (message) => {
-        Effect.runFork(wasm.lsp.send(message).pipe(Effect.catch((error) => Effect.sync(() => failed(error.message)))));
+        Effect.runFork(wasm.lsp.send(message).pipe(Effect.catch((error) => Effect.sync(() => failed(error)))));
       },
       onMessage: (listener) => {
         listeners.add(listener);
@@ -69,8 +69,13 @@ export class PlaygroundStudio extends Context.Service<
       const hub = yield* PubSub.unbounded<StudioEvent>();
       const wasm = yield* WasmClient;
       const emit = (event: StudioEvent) => PubSub.publishUnsafe(hub, event);
-      const lsp = yield* studioLsp(wasm, (message) => emit({ _tag: "WidgetFailed", widget: "lsp", message }));
-      const studio = new Studio(lsp, emit);
+      // A stopped check took the language server's session with its worker: the editor starts a new one.
+      // Any other loss is the widget's failure, said on the page.
+      let studio: Studio | null = null;
+      const lsp = yield* studioLsp(wasm, (error) =>
+        error.reason === "stopped" ? studio?.reconnectLsp() : emit({ _tag: "WidgetFailed", widget: "lsp", message: error.message }),
+      );
+      studio = new Studio(lsp, emit);
       yield* Effect.addFinalizer(() => Effect.sync(() => studio.dispose()));
       return PlaygroundStudio.of({ studio, events: Stream.fromPubSub(hub) });
     }),
@@ -129,6 +134,7 @@ export const AttachEditor = Mount.makeStream(
     Stream.callback<PlaygroundMessage, never, PlaygroundStudio>(
       Effect.fnUntraced(function* (queue) {
         const { studio, events } = yield* PlaygroundStudio;
+        Queue.offerUnsafe(queue, Msg.MountedEditor());
         // Listen before attaching: the editor's "ready" comes at once when the assets are already in.
         yield* Stream.runForEach(events, (event) =>
           Effect.sync(() => {
@@ -212,7 +218,10 @@ export const studioLayer = Layer.mergeAll(
       return () =>
         wasm.whenReady.pipe(
           Effect.as(Msg.LoadedChecker()),
-          Effect.catch((error) => Effect.succeed(Msg.FailedChecker({ message: error.message }))),
+          Effect.catch((error) =>
+            // The reader gets plain words (states.ts "failedLoad"); the browser's own message is for the console.
+            Effect.logError(`[playground] the checker could not start (${error.reason})`, error.cause).pipe(Effect.as(Msg.FailedChecker({ message: error.message }))),
+          ),
         );
     }),
   ),

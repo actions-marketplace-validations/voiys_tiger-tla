@@ -32,7 +32,7 @@ import {
   type PlaygroundWorkspace,
   type TigerTlaEditor,
   type VisualizerModule,
-} from "./legacy.ts";
+} from "./workbench.ts";
 import { columnOrder } from "./trace.ts";
 
 export type EditorFile = "tla" | "cfg";
@@ -110,13 +110,30 @@ const keepWindowStill = (view: EditorViewLike): void => {
     const win = view.dom.ownerDocument.defaultView;
     if (win === null) return measure(flush);
     const scrollBy = win.scrollBy;
+    const before = view.scrollDOM.scrollTop;
     win.scrollBy = (() => undefined) as typeof win.scrollBy;
     try {
       measure(flush);
     } finally {
       win.scrollBy = scrollBy;
     }
+    // The measure pass itself scrolled (a step's line brought into view, not the reader's own scroll).
+    if (view.scrollDOM.scrollTop !== before) snapToWholeLine(view);
   };
+};
+
+/**
+ * After the bundle scrolls a line into view, the top line can sit half under the editor's edge: move to
+ * the nearer whole line (up or down, by less than a line), so every line the editor shows is whole.
+ */
+export const snapToWholeLine = (view: Pick<EditorViewLike, "scrollDOM" | "documentPadding" | "lineBlockAtHeight">): void => {
+  const pad = view.documentPadding.top;
+  const height = view.scrollDOM.scrollTop - pad;
+  if (height <= 0) return;
+  const block = view.lineBlockAtHeight(height);
+  const cut = height - block.top;
+  if (cut < 0.5 || block.bottom - height < 0.5) return;
+  view.scrollDOM.scrollTop = pad + (cut < block.bottom - height ? block.top : block.bottom);
 };
 
 /** The language server as the editor's workspace takes it (callbacks over the `WasmClient` service). */
@@ -194,7 +211,7 @@ export class Studio {
   // Documents
   // -------------------------------------------------------------------------
 
-  /** Programmatic load (preset, share, legacy link): never counts as a user edit. */
+  /** Programmatic load (preset, share, hash link): never counts as a user edit. */
   setDocs(tla: string, cfg: string): void {
     this.docs = { tla, cfg };
     this.lastLiveStep = null;
@@ -313,6 +330,16 @@ export class Studio {
     this.emit({ _tag: "EditorReady" });
   }
 
+  /** A new language-server session (the last one died with a stopped worker): disconnect, then connect again. */
+  reconnectLsp(): void {
+    const workspace = this.workspace;
+    if (workspace === null || this.disposed) return;
+    workspace.disconnect();
+    for (const unsubscribe of this.lspUnsubscribers.values()) unsubscribe();
+    this.lspUnsubscribers.clear();
+    this.connectLsp(workspace);
+  }
+
   /** Connects once the wasm is up: the bundle's LSP `initialize` times out after 5 s. */
   private connectLsp(workspace: PlaygroundWorkspace): void {
     this.lsp.ready().then(
@@ -389,6 +416,10 @@ export class Studio {
     if (this.disposed || host === null || assets === null || this.visualizer !== null) return;
     const graphEl = document.createElement("div");
     graphEl.className = "pg-slot-graph";
+    // The graph's own keys move focus from state to state: a state focused off the region's edge comes into view.
+    graphEl.addEventListener("focusin", (event) => {
+      if (event.target instanceof Element && event.target.closest(".viz-node") !== null) this.bringIntoRegion(event.target.closest(".viz-node"));
+    });
     // Detached on purpose: the page owns the trace stepper and table (one counter, one set of controls).
     const timelineEl = document.createElement("div");
     const traceEl = document.createElement("div");
@@ -474,13 +505,19 @@ export class Studio {
         this.scrolls = scrolls;
         this.emit({ _tag: "Scrolls", scrolls });
       }
-      const node = host.querySelector<SVGGraphicsElement>(".viz-node.is-selected");
-      if (node === null || !scrolls) return;
-      const box = node.getBoundingClientRect();
-      const frame = region.getBoundingClientRect();
-      const centre = box.left + box.width / 2 - frame.left + region.scrollLeft;
-      region.scrollLeft = Math.max(0, Math.min(region.scrollWidth - region.clientWidth, centre - region.clientWidth / 2));
+      if (scrolls) this.bringIntoRegion(host.querySelector(".viz-node.is-selected"), true);
     });
+  }
+
+  /** Scrolls the graph's region sideways so `node` is inside it (centred when `centre`, else only when it is not). */
+  private bringIntoRegion(node: Element | null, centre = false): void {
+    const region = this.visualizerHost?.closest<HTMLElement>(".pg-graph-scroll") ?? null;
+    if (node === null || region === null || region.scrollWidth <= region.clientWidth + 1) return;
+    const box = node.getBoundingClientRect();
+    const frame = region.getBoundingClientRect();
+    if (!centre && box.left >= frame.left && box.right <= frame.right) return;
+    const middle = box.left + box.width / 2 - frame.left + region.scrollLeft;
+    region.scrollLeft = Math.max(0, Math.min(region.scrollWidth - region.clientWidth, middle - region.clientWidth / 2));
   }
 
   /** Moves the trace to step `index` (clamped by the bus). */

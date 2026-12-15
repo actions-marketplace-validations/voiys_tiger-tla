@@ -510,7 +510,7 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
   {
     code: 1,
     name: "usage error",
-    meaning: "The command line could not be parsed: unknown option, missing value, bad number, no spec, or two specs.",
+    meaning: "The command line could not be parsed: unknown option, missing value, bad number, no spec, or two specs. Also `typecheck` when it finds a type error.",
   },
   {
     code: 10,
@@ -541,7 +541,7 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
   {
     code: 20,
     name: "conform/trace divergence",
-    meaning: "`conform` or `--trace`: the recorded execution is not a behaviour of the spec.",
+    meaning: "`conform` or `--trace`: the recorded execution is not a behavior of the spec.",
   },
   {
     code: 21,

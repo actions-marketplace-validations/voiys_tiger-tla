@@ -61,7 +61,7 @@ export interface CardVariant {
 /** Card words, kept next to the model (DOM-free, kit-free) so the view, the Worker and previews share them. */
 export interface CardMeta {
   /**
-   * `Fig 3`. The page that shows a figure numbers it (figureHostTree / staticFigureCardHtml take `fig`);
+   * `Fig 3`. The page that shows a figure numbers it (FigureHost's `fig`);
    * a figure module may leave it out. Shown only by the low-level figureCardHtml and previews.
    */
   readonly fig?: string;

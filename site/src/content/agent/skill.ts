@@ -68,7 +68,7 @@ ttla quality [options] SPEC[.tla]                          vacuity, dead-action 
 ttla mutate [options] SPEC[.tla]                           spec mutation testing (--min-score P)
 ttla conform [options] SPEC[.tla] TRACE                    trace conformance
 ttla suite [options] SUITE.(json|toml|cfg)                 multi-spec test manifest
-ttla explain <CODE|EXIT|--list> [-json]                    explain RFC #15 / exit code
+ttla explain <CODE|EXIT|SLUG|--list> [-json]               explain RFC #15 code, exit code or slug
 ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]  translate PlusCal
 ttla debug [--stdio | --port ${FACTS.debugger.port}] [SPEC[.tla]]            time-travel DAP debugger
 ttla mcp                                                   MCP server on stdio (${FACTS.mcp.tools} tools)
@@ -115,7 +115,7 @@ JSON carries no trace; re-run with \`--diff-trace\` to read a counterexample. \`
 | 14 | \`assertion\`: an \`Assert(...)\` failed |
 | 20 | trace diverges from the spec (\`conform\`, \`--trace\`) |
 | 21 | trace file parse or input error |
-| 22 | \`conform\` state or depth limit exceeded |
+| 22 | \`conform\` candidate state limit exceeded (\`-limit N\`) |
 | 23 | trace coverage gate failed |
 | 24 | \`quality\`, \`mutate\`, \`--vacuity\`, \`--observation\`, or \`suite\` gate failed |
 | 75 | \`runtime_error\` evaluating spec or nested expression |
@@ -164,3 +164,14 @@ CHECK_DEADLOCK FALSE
 - \`/learn/01-states.md\`: the interactive course, chapter 1 of 8
 - Benchmarks: ${CLAIMS.benchmarkPointer} \`/docs/explanation/benchmarks.md\` (results: ${FACTS.arena.url})
 `;
+
+/** The skill's own front matter: the one place its name and description are written. */
+const frontMatterField = (field: "name" | "description"): string => {
+  const block = /^---\n([\s\S]*?)\n---\n/.exec(SKILL_MD)?.[1];
+  const value = block === undefined ? undefined : new RegExp(`^${field}: (.+)$`, "m").exec(block)?.[1]?.trim();
+  if (value === undefined || value === "") throw new Error(`[skill] SKILL_MD front matter has no \`${field}:\` line`);
+  return value;
+};
+
+export const SKILL_NAME: string = frontMatterField("name");
+export const SKILL_DESCRIPTION: string = frontMatterField("description");

@@ -1,10 +1,9 @@
 /**
- * The shell's views: header, drawer, footer, 404, skip link and live region, over the kit, with the
- * App's Messages on the controls. Markup and classes are layout.ts's (the header and drawer mirror its
- * interactive trees; the footer and the 404 are its kit-generic functions), so the served page and the
- * app are one markup. shell.test.ts holds them equal.
+ * The shell's views: header, footer, 404, skip link, live region and a failed part, over the kit, with
+ * the App's Messages on the controls (the Menu drawer is MenuDrawer.ts, loaded on its first open). The link tables and ids are nav.ts's. The Worker renders these same
+ * views, so the served page is the app's first frame.
  *
- * The header is layout.ts's two headers in one view, switched by `interactive` (the App's `mounted`):
+ * The header switches on `interactive` (the App's `mounted`):
  * - not interactive (the Worker's render, and the first frame it hydrates): the controls that need
  *   scripting (search, the theme toggle, Menu) are inert and carry `data-requires-js`, so tokens.css
  *   hides them without scripting and shows the plain "Menu" link to the footer instead;
@@ -14,12 +13,12 @@
 import type { Html } from "effect/ui/html";
 
 import type { SiteRoute, ThemeMode } from "../../contracts.ts";
-import { FACTS } from "../../facts.ts";
-import { PRIMARY_NAV, SHELL_IDS, footerWith, notFoundWith, type NavItem } from "../../layout.ts";
-import { STATUS_REGION_ID } from "../../ui/kit.ts";
-import { cx } from "../../ui/tree.ts";
-import { Drawer as SiteDrawer } from "../ui/Drawer.ts";
-import type { Node, SiteKit } from "../ui/kit.ts";
+import { REPO_URL } from "../../facts/identity.ts";
+import { cx } from "../../ui/cx.ts";
+import { Button } from "../ui/Button.ts";
+import type { DescribedFailure } from "../../ui/failure.ts";
+import { STATUS_REGION_ID, type Node, type SiteKit } from "../ui/kit.ts";
+import { FOOTER_COLUMNS, FOOTER_LINE, NOT_FOUND_LINKS, PRIMARY_NAV, SHELL_IDS, type NavItem } from "./nav.ts";
 
 export interface ShellState<M> {
   readonly route: SiteRoute;
@@ -34,18 +33,20 @@ export interface ShellState<M> {
   readonly onMenu: M;
   /** The drawer closed itself (Escape, the browser): the Model follows. */
   readonly onDrawerClosed: M;
+  /** The drawer finished closing (focus has gone back): what waited on it can go on. */
+  readonly onDrawerSettled: M;
 }
 
-const brand = <M>(k: SiteKit<M>): Node<M> => k.el("a", { class: "site-brand", href: "/" }, [k.el("span", { class: "ui-wordmark" }, ["tiger-tla"])]);
+export const brand = <M>(k: SiteKit<M>): Node<M> => k.el("a", { class: "site-brand", href: "/" }, [k.el("span", { class: "ui-wordmark" }, ["tiger-tla"])]);
 
-const navLink = <M>(k: SiteKit<M>, item: NavItem, route: SiteRoute, className: string): Node<M> =>
+export const navLink = <M>(k: SiteKit<M>, item: NavItem, route: SiteRoute, className: string): Node<M> =>
   k.el("a", { class: className, href: item.href, ...(item.isActive(route) ? { "aria-current": "page" } : {}) }, [item.label]);
 
 /** A control the served page shows in its final place before the app runs: inert, and hidden without scripting. */
 const UNTIL_MOUNT = { inert: "", "data-requires-js": "" } as const;
 
-const githubLink = <M>(k: SiteKit<M>, className: string): Node<M> =>
-  k.el("a", { class: className, href: FACTS.repo.url, rel: "noopener" }, ["GitHub", k.icon("external", "ui-ext")]);
+export const githubLink = <M>(k: SiteKit<M>, className: string): Node<M> =>
+  k.el("a", { class: className, href: REPO_URL, rel: "noopener" }, ["GitHub", k.icon("external", "ui-ext")]);
 
 /** The site header. */
 export const Header = <M>(h: Html.H<M>, k: SiteKit<M>, s: ShellState<M>) =>
@@ -106,43 +107,61 @@ export const Header = <M>(h: Html.H<M>, k: SiteKit<M>, s: ShellState<M>) =>
     s.interactive ? null : k.el("a", { class: "site-menu-link", href: `#${SHELL_IDS.footerNav}` }, ["Menu"]),
   );
 
-/**
- * The drawer below 1024: the site's `Drawer` (src/components/ui/Drawer.ts, the kit's Drawer): modal
- * (the page behind inert, focus kept inside), Escape, Close, a swipe left and the browser's close
- * request come back as `onDrawerClosed`.
- */
-export const Drawer = <M>(h: Html.H<M>, k: SiteKit<M>, s: ShellState<M>) =>
-  SiteDrawer(
-    h,
-    {
-      key: "site-drawer",
-      id: SHELL_IDS.drawer,
-      // Kept in the page closed (hidden), so the Menu button's aria-controls always names it.
-      keepMounted: true,
-      open: s.drawerOpen,
-      label: "Menu",
-      onOpenChange: (open) => (open ? s.onMenu : s.onDrawerClosed),
-      head: [brand(k)],
-      close: "Close menu",
-    },
-    [
-      k.el("nav", { class: "site-drawer-nav", "aria-label": "Main navigation" }, [
-        k.el("ul", { class: "site-drawer-list" }, PRIMARY_NAV.map((item) => k.el("li", {}, [navLink(k, item, s.route, "site-drawer-link")]))),
-      ]),
-      h.div.attrs({ class: "site-drawer-tools" }).children(
-        h.button.attrs({ class: "ui-btn ui-btn--line", type: "button", "aria-haspopup": "dialog" }).on("click", s.onSearch).children("Search"),
-        h.button
-          .attrs({ class: "ui-btn ui-btn--line site-theme-switch theme-toggle", type: "button", "aria-pressed": s.theme === "dark" ? "true" : "false" })
-          .on("click", s.onTheme)
-          .children("Dark theme", h.span.attrs({ class: "site-theme-box", "aria-hidden": "true" })),
-        githubLink(k, "ui-btn ui-btn--line"),
+/** The site footer: wordmark, three link groups, the version line in a 64px bar. */
+export const Footer = <M>(k: SiteKit<M>): Node<M> =>
+  k.el("footer", { class: "site-footer" }, [
+    k.el("div", { class: "site-footer-grid" }, [
+      k.el("div", { class: "site-footer-brand" }, [brand(k)]),
+      k.el(
+        "nav",
+        { class: "site-footer-nav", id: SHELL_IDS.footerNav, "aria-label": "Footer navigation" },
+        FOOTER_COLUMNS.map((column) =>
+          k.el("div", { class: `site-footer-group ${column.id.replace("footer-", "site-footer-group--")}` }, [
+            k.el("p", { class: "ui-label", id: column.id }, [column.heading]),
+            k.el(
+              "ul",
+              { class: "site-footer-list", "aria-labelledby": column.id },
+              column.links.map((item) =>
+                k.el("li", {}, [k.link({ href: item.href, label: k.withTlaPlus(item.label), ...(item.saysExternal === true ? { saysExternal: true } : {}) })]),
+              ),
+            ),
+          ]),
+        ),
       ),
-    ],
-  );
+    ]),
+    k.el("div", { class: "site-footer-bar" }, [k.el("p", { class: "site-footer-line" }, [FOOTER_LINE])]),
+  ]);
 
-export const Footer = <M>(k: SiteKit<M>): Node<M> => footerWith(k);
+/** The 404 page: one ink cell filling the page (COPY.md "404"). */
+export const NotFound = <M>(k: SiteKit<M>, path: string): Node<M> =>
+  k.cell({ as: "section", labelledBy: "not-found-title", tone: "ink", class: "site-not-found" }, [
+    k.el("div", { class: "c-1-8 ui-flow" }, [
+      k.el("h1", { class: "ui-display", id: "not-found-title" }, ["404"]),
+      // The path breaks only after a "/", never at a hyphen (inline code is otherwise unbroken).
+      k.el("p", { class: "ui-lead" }, ["There is no page at ", k.el("code", { class: "ui-inline-code ui-inline-code--long" }, k.codePieces(path, "/")), "."]),
+      // Three links, no buttons (DESIGN.md "404"). Playground is one step away in the header.
+      k.el(
+        "ul",
+        { class: "site-not-found-links" },
+        NOT_FOUND_LINKS.map((item) => k.el("li", {}, [k.link({ href: item.href, label: item.label })])),
+      ),
+    ]),
+  ]);
 
-export const NotFound = <M>(k: SiteKit<M>, path: string): Node<M> => notFoundWith(k, path);
+/**
+ * A page or a part that failed, in the page's place inside the shell: what happened in plain words, a
+ * Reload that loads it again, and the error's own words folded away for a bug report. Never an empty
+ * `main` (App.ts draws it as every page's fallback).
+ */
+export const PartFailed = <M>(h: Html.H<M>, k: SiteKit<M>, o: { readonly failure: DescribedFailure; readonly onReload: M; readonly page: boolean }): Node<M> =>
+  k.cell({ as: "section", labelledBy: "part-failed-title" }, [
+    k.el("div", { class: "c-1-8 ui-flow" }, [
+      k.heading(o.page ? 1 : 2, [o.failure.kind === "load" ? (o.page ? "This page did not load" : "This part did not load") : o.page ? "This page stopped working" : "This part stopped working"], { id: "part-failed-title" }),
+      k.lead([o.failure.words]),
+      k.actions([Button(h, { variant: "solid", label: "Reload", onPress: o.onReload })]),
+      k.details({ summary: "Details for a bug report" }, [k.code(o.failure.detail)]),
+    ]),
+  ]);
 
 /** The skip link and the shell's polite live region (#ui-status: copy results, route titles). */
 export const SkipLink = <M>(k: SiteKit<M>): Node<M> => k.skipLink(`#${SHELL_IDS.main}`);

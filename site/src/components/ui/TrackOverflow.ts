@@ -1,6 +1,6 @@
 /**
- * Overflow state for a scroll region or a tab row, owned by the element itself (it used to live in
- * behaviors.ts and was reconciled away by hydration). Put it on the element:
+ * Overflow state for a scroll region or a tab row, owned by the element itself, so hydration
+ * does not reconcile it away. Put it on the element:
  *
  *   h.div.attrs({ class: "ui-tablist", ... }).onMount(TrackOverflow({ region: false }))
  *

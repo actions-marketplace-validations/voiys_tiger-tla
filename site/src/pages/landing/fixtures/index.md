@@ -4,9 +4,9 @@ Version 0.12.1 · MIT license
 
 One item left, two shoppers, and both get charged. **ttla** finds bugs like that. You write down the steps your app can take and a rule that must never break, in a small language called TLA+. ttla tries the steps in every order and shows you the shortest one that breaks the rule.
 
-[Try this bug in your browser](https://tiger-tla.dev/playground.md)
+[Try this bug in your browser](https://tiger-tla.dev/playground?preset=oversell)
 
-[Don't take our word for it. Check the benchmarks.](https://tiger-tla.dev/index.md#benchmarks)
+[Don't take our word for it. Check the benchmarks.](https://tiger-tla.dev/#benchmarks)
 
 **Fig 1 · One item, two shoppers.** Both checkouts looked at the stock before either one paid, so both sold the last item. ttla tried every order and found this one in 4 steps.
 
@@ -130,7 +130,7 @@ State 5: <Checkout(bob) line 21, col 3 to line 26, col 19 of module Oversell>
 The depth of the complete state graph search is 5.
 ```
 
-[Open in the playground](https://tiger-tla.dev/playground.md)
+[Open `Oversell.tla` in the playground](https://tiger-tla.dev/playground?preset=oversell)
 
 What ttla printed
 
@@ -156,7 +156,7 @@ The app didn't get a reply, so it tried again. The payment went through twice.
 
 `ChargedAtMostOnce` · `5 steps`
 
-[Open in the playground](https://tiger-tla.dev/playground.md)
+[Open `Retry.tla` in the playground](https://tiger-tla.dev/playground?preset=retry)
 
 ### Stale price
 
@@ -164,7 +164,7 @@ The price is now $20. The shop still shows $10, because a slow request put the o
 
 `CacheNotStale` · `5 steps`
 
-[Open in the playground](https://tiger-tla.dev/playground.md)
+[Open `CacheAside.tla` in the playground](https://tiger-tla.dev/playground?preset=cache)
 
 ### Lost transfer
 
@@ -172,7 +172,7 @@ The app takes 10 from Alice's balance and crashes before adding it to Bob's. Whe
 
 `MoneyConserved` · `4 steps`
 
-[Open in the playground](https://tiger-tla.dev/playground.md)
+[Open `Transfer.tla` in the playground](https://tiger-tla.dev/playground?preset=crash)
 
 ### Late save
 
@@ -180,7 +180,8 @@ Two servers take turns saving. One freezes, its turn runs out, and its old save 
 
 `NoStaleWrite` · `7 steps`
 
-[Open in the playground](https://tiger-tla.dev/playground.md)[See it step by step](https://tiger-tla.dev/index.md#a-harder-one)
+[Open `Lease.tla` in the playground](https://tiger-tla.dev/playground?preset=lease)
+[See it step by step](https://tiger-tla.dev/#a-harder-one)
 
 ## A harder one: can a slow save undo a newer one?
 
@@ -197,7 +198,7 @@ Two servers save to the same place. To take turns, each asks for a numbered tick
 7. Step 6 of 7: Server 2's changes arrive first and are saved with ticket 2.
 8. Step 7 of 7: Server 1's changes arrive late and are saved after server 2's, so the tickets read 2, then 1.
 
-[Open `Lease.tla` in the playground](https://tiger-tla.dev/playground.md). If you know this bug by name: it is a lock with a timeout, and the fix is a fencing token.
+[Open `Lease.tla` in the playground](https://tiger-tla.dev/playground?preset=lease). If you know this bug by name: it is a lock with a timeout, and the fix is a fencing token.
 
 ## How does it know there is no shorter way?
 
@@ -232,7 +233,7 @@ Here an app asked a payment service to charge twice for the same payment. The se
 {"action": "Send", "state": {"client": "waiting", "attempts": 2, "charges": 0}}
 {"action": "ServerCharges", "state": {"client": "waiting", "attempts": 2, "charges": 1}}
 {"action": "ServerCharges", "state": {"client": "waiting", "attempts": 2, "charges": 2}}
-{"action": "GetReply", "state": {"client": "paid", "attempts": 2, "charges": 1}}
+{"action": "GetReply", "state": {"client": "paid", "attempts": 2, "charges": 2}}
 ```
 
 ```
@@ -259,18 +260,19 @@ Candidate actions: GetReply(1), GetReply(2), ServerCharges(1), ServerCharges(2),
 
 ## ttla used the least CPU time.
 
-The TLA+ Arena is an independent test. It runs every checker on the same examples and adds up the CPU time. A shorter bar is less time.
+The TLA+ Arena is an independent test. It runs the checkers on the same examples and adds up the CPU time. A shorter bar is less time.
 
-[See the results on the TLA+ Arena](https://tlaplus-arena.julin.ai/checkers/ttla/index.html)[How we benchmark](https://tiger-tla.dev/docs/explanation/benchmarks.md)
+[See the results on the TLA+ Arena](https://tlaplus-arena.julin.ai/checkers/ttla/index.html)
+[How we benchmark](https://tiger-tla.dev/docs/explanation/benchmarks.md)
 
 | Checker | CPU time |
 |---|---|
-| ttla |  |
-| tlx |  |
-| Manyan |  |
-| everystate |  |
-| WarpSpec |  |
-| TLC |  |
+| ttla | Shortest bar |
+| tlx | Second shortest bar |
+| Manyan | Third shortest bar |
+| everystate | Fourth shortest bar |
+| WarpSpec | Fifth shortest bar |
+| TLC | Longest bar |
 
 ## Other commands
 
@@ -290,9 +292,10 @@ You don't need any of these to start.
 
 ## Coming from TLC
 
-Keep your specs and your scripts. ttla reads the same `.tla` and `.cfg` files, returns the same exit codes and prints the same state counts. It runs a `java -cp tla2tools.jar tlc2.TLC ...` command line as it is, so a CI job changes by one word.
+Your `.tla` and `.cfg` files, the common TLC options and your exit-code checks work unchanged: swap `java -cp tla2tools.jar tlc2.TLC` for `ttla`.
 
-[Moving from TLC](https://tiger-tla.dev/docs/guides/migrate-from-tlc.md)[What ttla does not do](https://tiger-tla.dev/docs/explanation/limits.md)
+[Moving from TLC](https://tiger-tla.dev/docs/guides/migrate-from-tlc.md)
+[What ttla does not do](https://tiger-tla.dev/docs/explanation/limits.md)
 
 ## Install
 
@@ -380,7 +383,7 @@ Get [`Oversell.tla`](https://tiger-tla.dev/specs/Oversell.tla) and [`Oversell.cf
 npx -y tiger-tla mcp
 ```
 
-For coding agents. [Setup for Claude Code, Codex and others](https://tiger-tla.dev/downloads.md#channel-mcp).
+For coding agents. [Setup for Claude Code, Codex and others](https://tiger-tla.dev/downloads#channel-mcp).
 
 **WASM SDK**
 
@@ -398,4 +401,5 @@ The example opens filled in. Change one line and check again.
 
 A pass means ttla found no way to break the rule inside the limits you set.
 
-[Open the playground](https://tiger-tla.dev/playground.md)[Learn TLA+ in eight chapters](https://tiger-tla.dev/learn.md)
+[Open the playground](https://tiger-tla.dev/playground.md)
+[Learn TLA+ in eight chapters](https://tiger-tla.dev/learn.md)

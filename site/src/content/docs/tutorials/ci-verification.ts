@@ -45,7 +45,7 @@ specs/LostUpdate.cfg
       body: md`
 Create \`.github/workflows/tla.yml\`:
 
-\`\`\`yaml
+\`\`\`yaml title=".github/workflows/tla.yml"
 name: TLA+
 on: [push, pull_request]
 

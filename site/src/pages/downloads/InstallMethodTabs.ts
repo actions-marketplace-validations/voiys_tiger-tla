@@ -1,7 +1,7 @@
 /**
  * The install tabs, an Effect UI component: one tab per live install channel, each panel the channel's
- * quick start and its next step (installTabs.ts `installPanelWith`). /downloads draws it; the home
- * page draws it once it is ported (MIGRATION.md).
+ * quick start and its next step (installTabs.ts `installPanelWith`). /downloads and the home page
+ * draw it.
  *
  *   InstallMethodTabs(h, { key: "install", props: { initialTab: NEUTRAL_INSTALL_TAB } })
  *

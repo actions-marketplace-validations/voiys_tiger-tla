@@ -7,14 +7,9 @@
  *   expect(served.page).toBe(golden.page);
  *
  * Regions: `head` (what the Worker writes into the head: title, meta, canonical, alternates, JSON-LD),
- * `header`, `page` (inside main#page-host) and `footer`. Both sides drop what is not the page's own:
- * build asset tags (hashed in the golden, source paths here), HTML comments (Effect UI's hydration
- * markers), and the origin.
- *
- * Markup is compared as HTML, not as bytes: each tag's attributes are sorted (the tree and Effect UI
- * write them in different orders) and `name=""` is the bare `name` (Effect UI writes a boolean attribute
- * bare). `rel="external"` is dropped: Effect UI's BrowserRouter needs it on a link to a site file
- * (`/skill.md`, `/specs/*.tla`) that its catch-all route would otherwise catch (src/ui/kit.ts `link`).
+ * `header`, `page` (inside main#page-host) and `footer`, compared as bytes. Both sides drop only what
+ * is not the page's own: build asset tags (hashed in the golden, source paths here), HTML comments
+ * (Effect UI's hydration markers), and the origin.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,19 +26,10 @@ export interface GoldenRoute {
   readonly name: string;
   readonly path: string;
   readonly status: 200 | 404;
-  /** `app`: a snapshot of this app's own render (the regression check); a commit: a capture of the old site, until the route's owner reports parity. */
-  readonly source: string;
 }
 
 export const goldenManifest = (): { readonly routes: ReadonlyArray<GoldenRoute> } =>
   JSON.parse(readFileSync(join(GOLDEN_DIR, "manifest.json"), "utf8")) as { readonly routes: ReadonlyArray<GoldenRoute> };
-
-/** Where a route's golden came from: `app` (a snapshot of this app, checked by test/pages.test.ts) or the old site's commit. */
-export const goldenSource = (name: string): string => {
-  const route = goldenManifest().routes.find((entry) => entry.name === name);
-  if (route === undefined) throw new Error(`[golden] no route named ${name} in test/golden/manifest.json`);
-  return route.source;
-};
 
 export const goldenShare = (): ShareRecord => JSON.parse(readFileSync(join(GOLDEN_DIR, "share.json"), "utf8")) as ShareRecord;
 
@@ -94,20 +80,6 @@ const outer = (html: string, open: RegExp, close: string, what: string): string 
 
 const withoutComments = (html: string): string => html.replace(/<!--[\s\S]*?-->/g, "");
 
-const START_TAG = /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'>/=]+(?:="[^"]*")?)*)\s*(\/?)>/g;
-const ATTRIBUTE = /([^\s"'>/=]+)(?:="([^"]*)")?/g;
-
-/** Every start tag with its attributes sorted, `name=""` bare, and no `rel="external"`. */
-export const canonicalMarkup = (html: string): string =>
-  withoutComments(html).replace(START_TAG, (_tag, name: string, attributes: string, selfClosing: string) => {
-    const pairs = [...attributes.matchAll(ATTRIBUTE)]
-      .map((match) => ({ name: match[1] ?? "", value: match[2] ?? "" }))
-      .filter((attribute) => !(attribute.name === "rel" && attribute.value === "external"))
-      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const written = pairs.map((attribute) => (attribute.value === "" ? attribute.name : `${attribute.name}="${attribute.value}"`));
-    return `<${name}${written.map((attribute) => ` ${attribute}`).join("")}${selfClosing}>`;
-  });
-
 /** The site's own origin on either side: the golden's local Worker, and the in-process one here. */
 const SITE_ORIGINS = /https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?|https:\/\/tiger-tla\.test/g;
 
@@ -124,7 +96,7 @@ const headOf = (html: string): string =>
     .join("\n");
 
 export const regionsOf = (html: string): Regions => {
-  const body = canonicalMarkup(between(html, /<body>/, "</body>", "body"));
+  const body = withoutComments(between(html, /<body>/, "</body>", "body"));
   return {
     head: headOf(html),
     header: outer(body, /<header class="site-header">/, "</header>", "site header"),
@@ -133,76 +105,6 @@ export const regionsOf = (html: string): Regions => {
   };
 };
 
-/**
- * The kit's own attributes: state and styling hooks its parts write (effect/ui/kit, e.g. Tabs: "every
- * part: `data-orientation` and `data-activation-direction`"). The site's CSS keys on none of them (its
- * `[data-active="true"]` and `[data-hidden="true"]` are its own, on other elements). Add one here when
- * a ported page uses a kit part that writes another, and say which part in the commit.
- */
-export const KIT_ATTRIBUTES: ReadonlySet<string> = new Set([
-  "data-orientation",
-  "data-activation-direction",
-  "data-active",
-  "data-hidden",
-  "data-index",
-  "data-disabled",
-  "data-starting-style",
-  "data-ending-style",
-  // kit Toolbar's button part (the learn spec's step buttons).
-  "data-focusable",
-]);
-
-/** behaviors.ts wiring the tree carries; a ported page's controls are its components instead. */
-const BEHAVIOR_ATTRIBUTES: ReadonlySet<string> = new Set(["data-action", "data-action-arg"]);
-
-/** Attributes whose value is an id or a list of ids: the kit names its parts by instance path. */
-const ID_ATTRIBUTES: ReadonlySet<string> = new Set(["id", "for", "aria-controls", "aria-labelledby", "aria-describedby", "aria-owns", "aria-activedescendant"]);
-
-/**
- * Regions drawn by their own code, compared by their own tests and by pixels, not here: an empty
- * `tiger-*` host the view leaves to a Mount (`data-first-frame="view"`: the view draws the first frame
- * beside it), and the old mount element (`div[data-mount]`, empty) such a host replaces. Canonical
- * markup (attributes sorted), so the attribute is found wherever it sits in the tag.
- */
-const IMPERATIVE_HOSTS = /<(tiger-[a-z-]+)\b[^>]*\sdata-first-frame="view"[^>]*><\/\1>|<div\b[^>]*\sdata-mount="[^"]*"[^>]*><\/div>/g;
-
-/**
- * A ported page against its golden: the same elements, classes, text and ARIA, apart from what the
- * port changes by design (kit attributes, behaviors.ts wiring, the kit's ids, empty imperative hosts,
- * a host element for the old mount element).
- * Ids are blanked here; `danglingIdrefs` checks the served page's links between them separately.
- */
-/**
- * A region the server fills, in either host: the golden's `div` (the old mount element, `data-mount`)
- * and a port's `tiger-*` host (src/hostTags.ts) hold the same first frame. A host reads as a `div`, and
- * the attributes its filler reads (src/server/hosts.ts) and the old `data-mount` are the region's
- * code's, checked by its tests: the classes, ids, ARIA and the frame inside are still compared.
- */
-const HOST_TAG = /<(\/?)tiger-[a-z-]+\b/g;
-const HOST_INPUT_ATTRIBUTES: ReadonlySet<string> = new Set([
-  "data-mount",
-  "data-toy",
-  "data-id-base",
-  "data-figure",
-  "data-fig",
-  "data-load",
-  "data-caption",
-  "data-controls",
-  "data-plate",
-  "data-stage-label",
-  "data-step",
-  "data-variant",
-]);
-
-export const portedMarkup = (canonical: string): string =>
-  canonical.replace(IMPERATIVE_HOSTS, "").replace(HOST_TAG, (_whole, close: string) => `<${close}div`).replace(START_TAG, (_tag, name: string, attributes: string, selfClosing: string) => {
-    const written = [...attributes.matchAll(ATTRIBUTE)]
-      .map((match) => ({ name: match[1] ?? "", value: match[2] }))
-      .filter((attribute) => !KIT_ATTRIBUTES.has(attribute.name) && !BEHAVIOR_ATTRIBUTES.has(attribute.name) && !HOST_INPUT_ATTRIBUTES.has(attribute.name))
-      .map((attribute) => (ID_ATTRIBUTES.has(attribute.name) ? `${attribute.name}="#"` : attribute.value === undefined ? attribute.name : `${attribute.name}="${attribute.value}"`));
-    return `<${name}${written.map((attribute) => ` ${attribute}`).join("")}${selfClosing}>`;
-  });
-
 /** Every id an ARIA attribute or a label points to that the document does not have. */
 export const danglingIdrefs = (html: string): ReadonlyArray<string> => {
   const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
@@ -210,5 +112,3 @@ export const danglingIdrefs = (html: string): ReadonlyArray<string> => {
   return refs.filter((ref) => ref !== "" && !ids.has(ref));
 };
 
-/** Whether the served page is the placeholder of a page not ported yet (src/components/shell/Placeholder.ts). */
-export const isPlaceholder = (page: string): boolean => /^<section [^>]*class="cell page-placeholder\b/.test(page);

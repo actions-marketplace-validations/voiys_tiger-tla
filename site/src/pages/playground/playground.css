@@ -181,6 +181,10 @@
    served spec under it stays the first frame (and stays selectable). */
 .pg-editor-cm { position: absolute; inset: 0; display: block; }
 .pg-editor-cm:empty { display: none; }
+/* A long line (a comment) wraps (the site sets the editor's content pre-wrap) with a hanging indent, so its
+   continuation never reads as a line of its own at column 0 without a number. CodeMirror measures the rows
+   it draws, so the caret follows. */
+.pg-editor-cm .cm-content .cm-line { padding-left: calc(6px + 2ch); text-indent: -2ch; }
 .pg-editor-hint, .pg-widget-error {
   margin: 0;
   padding: var(--s2) var(--inset);
@@ -219,7 +223,8 @@
   text-align: right;
   user-select: none;
 }
-.pg-static-text { padding-inline: 6px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The editor's hanging indent (below), so the first frame wraps a long line as CodeMirror then does. */
+.pg-static-text { padding-inline: calc(6px + 2ch) 10px; text-indent: -2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 1023px) {
   .pg-static-pre { font-size: 16px; line-height: 24px; }
 }
@@ -265,6 +270,8 @@
 .pg-before-tag { display: inline-grid; justify-items: start; }
 .pg-before-tag > * { grid-area: 1 / 1; }
 .pg-nojs { display: none; }
+/* Every example as a link: for a reader without scripting and a crawler (with scripting, the picker is the list). */
+.pg-all-examples { display: none; }
 .pg-stale { color: var(--ink); max-width: var(--measure); }
 .pg-stale::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: var(--s2); border: 1px solid var(--rule); vertical-align: 1px; }
 .pg-goto { margin-top: var(--s2); }
@@ -512,5 +519,9 @@
   .pg-static-file + .pg-static-file { border-top: 1px solid var(--rule-soft); }
   .pg-static-name { display: block; margin: 0; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--rule-soft); font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--ink); }
   .pg-nojs { display: block; max-width: var(--measure); }
+  .pg-all-examples { display: block; padding: var(--s4) var(--inset); border-top: 1px solid var(--rule); }
+  .pg-all-examples-group { margin: var(--s4) 0 var(--s2); font-size: 16px; line-height: 24px; font-weight: 500; }
+  .pg-all-examples-list { margin: 0; padding-left: var(--s4); max-width: var(--measure); }
+  .pg-all-examples-list li { margin-block: var(--s1); }
   .pg-graph { display: none; }
 }

@@ -13,23 +13,27 @@ import { PresetLoadError, PresetSource } from "../data/PresetSource.ts";
 import { ShareLoadError, ShareNotFound, ShareSource } from "../data/ShareSource.ts";
 import { getShareRecord } from "./share.ts";
 
-const messageOf = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
-
-/** `getShareRecord(env, id)` over `SHARES_KV`. `null` (or an id that cannot be a share's) is `ShareNotFound`; a throw (KV down, a corrupt record) is `ShareLoadError` with its message. */
+/** `getShareRecord(env, id)` over `SHARES_KV`. `null` (or an id that cannot be a share's) is `ShareNotFound`; a throw (KV down, a corrupt record) is `ShareLoadError`: the reader gets its default sentence, the throw is its `cause` and goes to the console. */
 export const shareSourceFromKv = (env: WorkerEnv) =>
   Layer.succeed(ShareSource, {
     get: (id) =>
       Effect.tryPromise({
         try: () => getShareRecord(env, id),
-        catch: (cause) => new ShareLoadError({ id, message: messageOf(cause) }),
+        catch: (cause) => {
+          console.error(`[tiger-tla] the share ${id} could not be loaded:`, cause);
+          return new ShareLoadError({ id, cause });
+        },
       }).pipe(Effect.flatMap((record) => (record === null ? Effect.fail(new ShareNotFound({ id })) : Effect.succeed(record)))),
   });
 
-/** `loadPresetCatalog(env, requestUrl)` (`/presets.js` from `ASSETS`, parsed once per isolate). A missing or malformed asset is `PresetLoadError` with its message. */
+/** `loadPresetCatalog(env, requestUrl)` (`/presets.js` from `ASSETS`, parsed once per isolate). A missing or malformed asset is `PresetLoadError`: the reader gets its default sentence, the throw is its `cause` and goes to the console. */
 export const presetSourceForWorker = (env: WorkerEnv, requestUrl: string) =>
   PresetSource.fromCatalog(
     Effect.tryPromise({
       try: () => loadPresetCatalog(env, requestUrl),
-      catch: (cause) => new PresetLoadError({ message: messageOf(cause) }),
+      catch: (cause) => {
+        console.error("[tiger-tla] the examples could not be loaded:", cause);
+        return new PresetLoadError({ cause });
+      },
     }),
   );

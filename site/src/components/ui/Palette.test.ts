@@ -218,6 +218,9 @@ describe("Palette", () => {
       yield* play.keydown(searchField, "ArrowDown");
       yield* play.expect(option("CLI reference")).toHaveAttribute("data-highlighted", "");
       yield* play.expect(searchField).toHaveAttribute("aria-activedescendant", /./);
+      // The option aria-activedescendant names is the selected one (a11y P2): one true, the rest false.
+      yield* play.expect(option("CLI reference")).toHaveAttribute("aria-selected", "true");
+      yield* play.expect(option("Your first spec")).toHaveAttribute("aria-selected", "false");
       yield* play.keydown(searchField, "Enter", { meta: true });
       yield* play.expect(Locator.text("picked: -; new tab: /docs/reference/cli")).toExist();
       yield* play.expect(searchDialog).toExist();

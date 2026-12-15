@@ -103,7 +103,7 @@ What each part says:
 
 Next to it, create \`LostUpdate.cfg\`. This file tells ttla what to check:
 
-\`\`\`cfg
+\`\`\`cfg title="LostUpdate.cfg"
 INIT Init
 NEXT Next
 INVARIANT NoLostUpdate

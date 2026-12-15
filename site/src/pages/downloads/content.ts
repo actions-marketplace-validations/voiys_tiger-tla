@@ -1,21 +1,21 @@
 /**
- * /downloads as one function over the kit (src/ui/kit.ts): `downloadsContent(k, { installTabs })` is the
- * whole content of `main`. page.ts calls it over Effect UI (`kitFor(h)`, with the `InstallMethodTabs`
- * component); the tests call it over trees (`treeKit`) to read its structure. Every word comes from
- * copy.ts and FACTS.channels; layout classes (`dl-*`) live in downloads.css.
+ * /downloads as one function over the Effect UI kit (`SiteKit`, src/components/ui/kit.ts):
+ * `downloadsContent(k, { installTabs })` is the whole content of `main`. page.ts calls it with
+ * `kitFor(h)` and the `InstallMethodTabs` component. Every word comes from copy.ts and
+ * FACTS.channels; layout classes (`dl-*`) live in downloads.css.
  *
  * Cells: the H1, lead and the install tabs · "Install the command." · "Use it from code." ·
  * "In CI, editors and agents." Each group is a ruled list of the live channels in it, with a lead; a row
  * is the channel's name, its command(s) with a copy button, its plain line, a snippet when it has one,
  * its links out, and for the release archives a table. A pending channel is never rendered.
  */
+import type { Child, Node, SiteKit } from "../../components/ui/kit.ts";
 import { FACTS, fmt, type Channel, type ChannelGroup } from "../../facts.ts";
-import type { Kid, Kit } from "../../ui/kit.ts";
 import { DOWNLOADS, channelAnchor, promptOf } from "./copy.ts";
 import { noteNodesWith, richNodesWith } from "./installTabs.ts";
 
 /** The release archives as a small real table: system, file (each file links to this version's download). */
-const releaseTable = <N extends C, C>(k: Kit<N, C>): N =>
+const releaseTable = <M>(k: SiteKit<M>): Node<M> =>
   k.table({
     caption: DOWNLOADS.releaseTable.caption,
     captionHidden: true,
@@ -26,11 +26,11 @@ const releaseTable = <N extends C, C>(k: Kit<N, C>): N =>
   });
 
 /** The links out, one small line, separated by a dot that is not read. */
-const linksLine = <N extends C, C>(k: Kit<N, C>, channel: Channel): N | null =>
+const linksLine = <M>(k: SiteKit<M>, channel: Channel): Node<M> | null =>
   channel.links.length === 0
     ? null
     : k.small(
-        channel.links.flatMap((entry, index): ReadonlyArray<Kid<C>> => [
+        channel.links.flatMap((entry, index): ReadonlyArray<Child<M>> => [
           index === 0 ? null : k.el("span", { "aria-hidden": "true" }, [" · "]),
           k.link({ href: entry.url, label: entry.label }),
         ]),
@@ -38,7 +38,7 @@ const linksLine = <N extends C, C>(k: Kit<N, C>, channel: Channel): N | null =>
       );
 
 /** One channel's row. */
-const row = <N extends C, C>(k: Kit<N, C>, channel: Channel): ReadonlyArray<Kid<C>> => [
+const row = <M>(k: SiteKit<M>, channel: Channel): ReadonlyArray<Child<M>> => [
   // A sub-label is muted like every other label on the site (POLISH H11).
   k.label([channel.label], { as: "h3", id: channelAnchor(channel.id) }),
   ...channel.commands.map((command) => k.commandRow({ command, prompt: promptOf(channel) })),
@@ -48,7 +48,7 @@ const row = <N extends C, C>(k: Kit<N, C>, channel: Channel): ReadonlyArray<Kid<
   channel.id === "release" ? releaseTable(k) : null,
 ];
 
-const group = <N extends C, C>(k: Kit<N, C>, id: ChannelGroup): N | null => {
+const group = <M>(k: SiteKit<M>, id: ChannelGroup): Node<M> | null => {
   const channels = fmt.liveChannels(id);
   if (channels.length === 0) return null;
   const words = DOWNLOADS.groups[id];
@@ -61,13 +61,13 @@ const group = <N extends C, C>(k: Kit<N, C>, id: ChannelGroup): N | null => {
   ]);
 };
 
-export interface DownloadsContentOptions<C> {
-  /** The install tabs (Effect UI: the `InstallMethodTabs` component; trees: `installTabsTree`). */
-  readonly installTabs: Kid<C>;
+export interface DownloadsContentOptions<M> {
+  /** The install tabs: the `InstallMethodTabs` component. */
+  readonly installTabs: Child<M>;
 }
 
 /** The whole content of `main` on /downloads. */
-export const downloadsContent = <N extends C, C>(k: Kit<N, C>, options: DownloadsContentOptions<C>): N =>
+export const downloadsContent = <M>(k: SiteKit<M>, options: DownloadsContentOptions<M>): Node<M> =>
   k.el("div", { class: "dl" }, [
     k.cell({ as: "section", labelledBy: DOWNLOADS.h1Id, class: "dl-intro" }, [
       k.col(1, 4, [k.heading(1, [DOWNLOADS.h1], { id: DOWNLOADS.h1Id }), k.lead(richNodesWith(k, DOWNLOADS.lead))], { class: "dl-intro-text" }),

@@ -6,13 +6,17 @@
  *                         learn-<chapter>          (closed LEARN_CHAPTER_SLUGS set)
  *                         docs-<quadrant>-<slug>   (must exist in DOCS_CATALOG)
  *   /og/p/<id>.png        a share that exists in SHARES_KV
+ *   /og/preset/<id>.png   a Start here example id, or a synced preset id (loadPresetCatalog)
  *
  * Anything else under /og/ is a plain-text 404.
  *
  * The look is the site's (DESIGN.md): an instrument drawing sheet on paper, ink rules, the wordmark
  * and the favicon's mark in the top bar, the section as a mono label, the page's own title in IBM
  * Plex Sans and code in IBM Plex Mono on the panel ground. Red means violated, so no card has any.
- * Every word comes from the page's copy module or its data; no benchmark numeral on any card.
+ * Every word comes from the page's copy module or its data; no benchmark numeral on any card. A card's
+ * sentence is the page's written short description (the text its head carries), set whole: the type
+ * size follows its length and nothing is cut with "…". A flag (`-store`, `--trace`) is one unbreakable
+ * token, so no line of a card starts or ends inside one.
  *
  * No network, ever: the Plex fonts are bundled inside the Worker (`src/assets/fonts`), and
  * `loadAdditionalAsset` is pinned to a no-op so Satori never fetches fonts or emoji. Every string is
@@ -36,12 +40,16 @@ import {
 } from "../contracts.ts";
 import { QUADRANT_META } from "../pages/docs/catalog.ts";
 import { DOCS_COPY } from "../pages/docs/copy.ts";
-import { DOWNLOADS, DOWNLOADS_PATH, plain } from "../pages/downloads/copy.ts";
+import { DOWNLOADS, DOWNLOADS_PATH } from "../pages/downloads/copy.ts";
 import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
 import { LEARN_CHAPTER_COPY, LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
-import { START_EXAMPLES } from "../pages/playground/examples.ts";
-import { PRIMARY_NAV } from "../layout.ts";
-import { plainText } from "./seo.ts";
+import { LEARN_META_DESCRIPTION } from "../pages/learn/head.ts";
+import { EXAMPLE_PREFIX, PLAYGROUND_SUMMARY, SHARE_SUMMARY } from "../pages/playground/copy.ts";
+import { START_EXAMPLES, startExampleById } from "../pages/playground/examples.ts";
+import { moduleName } from "../pages/playground/model.ts";
+import { loadPresetCatalog } from "../content/agent/presets.ts";
+import { PRIMARY_NAV } from "../components/shell/nav.ts";
+import { plainText } from "../markdown/plainText.ts";
 import { getShareRecord } from "./share.ts";
 
 // ----------------------------------------------------------------------------
@@ -133,40 +141,28 @@ const UNSUPPORTED = /[^\u0020-\u007e\u00a0-\u00ff\u2013\u2014\u2022\u2026]/gu;
 /** Soft hyphens are invisible in text but Satori can draw them; drop them. */
 const SOFT_HYPHEN = /\u00ad/g;
 
-/**
- * Strips control chars, folds Unicode to the bundled glyph set and clamps.
- * Uppercase BEFORE calling this (`ÿ`.toUpperCase() is `Ÿ` U+0178, outside the subset).
- */
-export const toCardText = (value: string, max: number): string => {
+/** Strips control chars and folds Unicode to the bundled glyph set; never shortens. Uppercase BEFORE calling this (`ÿ`.toUpperCase() is `Ÿ` U+0178, outside the subset). */
+const foldCardText = (value: string): string => {
   let text = value.normalize("NFC");
   for (const [pattern, replacement] of ASCII_FOLDS) text = text.replace(pattern, replacement);
-  text = text
+  return text
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
     .replace(SOFT_HYPHEN, "")
     .replace(UNSUPPORTED, "")
     .replace(/\s+/g, " ")
     .trim();
+};
+
+/** `foldCardText`, clamped to `max` with "…" (a label, or a title a reader typed; page text is set whole). */
+export const toCardText = (value: string, max: number): string => {
+  const text = foldCardText(value);
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 };
 
+/** A word that is a flag: it starts with a dash (past any opening quote or bracket) or holds `--`. */
+export const isFlagToken = (word: string): boolean => word.replace(/^["'([]+/, "").startsWith("-") || word.includes("--");
 
 const TITLE_MAX = 90;
-const SUBTITLE_MAX = 110;
-
-/**
- * Clamps a subtitle to SUBTITLE_MAX without cutting a word in half: prefers the
- * last clause boundary (`, ; : .`) in the back half, then the last space.
- */
-export const toCardSubtitle = (value: string): string => {
-  const text = toCardText(value, 10_000);
-  if (text.length <= SUBTITLE_MAX) return text;
-  const head = text.slice(0, SUBTITLE_MAX - 1);
-  let cut = -1;
-  for (const match of head.matchAll(/[,;:.] /g)) cut = match.index;
-  if (cut < SUBTITLE_MAX / 2) cut = head.lastIndexOf(" ");
-  const kept = (cut > 0 ? head.slice(0, cut) : head).replace(/[\s,;:.]+$/, "");
-  return `${kept}…`;
-};
 
 // ----------------------------------------------------------------------------
 // Code preview: adaptive type size, comment-free, never ends on a dangling `X ==`
@@ -397,9 +393,42 @@ const sheet = (children: ReadonlyArray<OgNode>): OgNode =>
     ],
   );
 
-/** Title (sans 400, tight) and its muted lines, set from the top of the body cell. */
-const textCell = (lines: ReadonlyArray<{ readonly text: string; readonly tone: "ink" | "muted"; readonly size: number }>, subtitle: string, width: number): OgNode =>
-  div(
+/** Plex Sans sets about half an em per character; the fit estimates round up a little. */
+const SANS_EM = 0.54;
+/** The gap a space leaves between words that are set as separate boxes (Plex Sans space advance). */
+const SPACE_EM = 0.26;
+const TITLE_LEADING = 1.08;
+const SUBTITLE_LEADING = 1.36;
+const SUBTITLE_GAP = 28;
+/** Subtitle type sizes, largest first: the first that fits under the title is used. */
+const SUBTITLE_SIZES: ReadonlyArray<number> = [27, 25, 23, 21];
+
+const estimateLines = (text: string, size: number, width: number): number => Math.max(1, Math.ceil((text.length * SANS_EM * size) / width));
+
+/**
+ * A run of text as one block. Satori breaks a line after a dash, which splits `-store` and `--trace`,
+ * so a run with a flag in it is laid out word by word (a wrapping row of unbreakable boxes); any other
+ * run is one text node that Satori wraps itself.
+ */
+const textRun = (style: Style, text: string, size: number): OgNode => {
+  const words = text.split(" ");
+  if (!words.some(isFlagToken)) return div({ ...style, display: "block" }, text);
+  return div(
+    { ...style, display: "flex", flexDirection: "row", flexWrap: "wrap" },
+    words.map((word) => div({ display: "flex", whiteSpace: "nowrap", marginRight: `${Math.round(size * SPACE_EM * 100) / 100}px` }, word)),
+  );
+};
+
+/** The largest subtitle size whose estimated lines fit in the cell under the title; the smallest when none does. */
+const subtitleSizeFor = (subtitle: string, roomPx: number, innerWidth: number): number =>
+  SUBTITLE_SIZES.find((size) => estimateLines(subtitle, size, innerWidth) * size * SUBTITLE_LEADING <= roomPx) ?? SUBTITLE_SIZES[SUBTITLE_SIZES.length - 1] ?? 21;
+
+/** Title (sans 400, tight) and its muted lines, set from the top of the body cell; the subtitle's size follows its length. */
+const textCell = (lines: ReadonlyArray<{ readonly text: string; readonly tone: "ink" | "muted"; readonly size: number }>, subtitle: string, width: number): OgNode => {
+  const innerWidth = width - CELL_PAD * 2;
+  const linesHeight = lines.reduce((sum, line) => sum + estimateLines(line.text, line.size, innerWidth) * line.size * TITLE_LEADING, 0);
+  const subtitleSize = subtitle === "" ? 0 : subtitleSizeFor(subtitle, BODY_H - CELL_PAD * 2 - linesHeight - SUBTITLE_GAP, innerWidth);
+  return div(
     {
       display: "flex",
       flexDirection: "column",
@@ -412,31 +441,25 @@ const textCell = (lines: ReadonlyArray<{ readonly text: string; readonly tone: "
     },
     [
       ...lines.map((line) =>
-        div(
+        textRun(
           {
-            display: "block",
             width: "100%",
-            lineClamp: 3,
-            overflow: "hidden",
             fontWeight: 400,
             fontSize: `${line.size}px`,
-            lineHeight: 1.08,
+            lineHeight: TITLE_LEADING,
             letterSpacing: "-0.02em",
             color: line.tone === "ink" ? INK : MUTED,
           },
           line.text,
+          line.size,
         ),
       ),
       ...(subtitle === ""
         ? []
-        : [
-            div(
-              { display: "block", width: "100%", lineClamp: 3, overflow: "hidden", marginTop: "28px", fontWeight: 400, fontSize: "27px", lineHeight: 1.36, color: MUTED },
-              subtitle,
-            ),
-          ]),
+        : [textRun({ width: "100%", marginTop: `${SUBTITLE_GAP}px`, fontWeight: 400, fontSize: `${subtitleSize}px`, lineHeight: SUBTITLE_LEADING, color: MUTED }, subtitle, subtitleSize)]),
     ],
   );
+};
 
 /** TLA+ on the panel ground, a 1px ink rule on its left: no title bar, no line numbers. */
 const codePanel = (lines: ReadonlyArray<string>): OgNode => {
@@ -475,13 +498,11 @@ const codePanel = (lines: ReadonlyArray<string>): OgNode => {
 // ----------------------------------------------------------------------------
 
 const WORDMARK = "tiger-tla";
-/** The playground's share card (the page's own sentence is about editing, not about what was shared). */
-const SHARE_SUBTITLE = "A TLA+ spec shared from the tiger-tla playground.";
 
 /** Title size by length, for the space the card leaves it (with or without a code panel). */
 const titleSize = (title: string, withCode: boolean): number => {
   const n = title.length;
-  if (withCode) return n <= 18 ? 60 : n <= 36 ? 50 : 42;
+  if (withCode) return n <= 18 ? 60 : n <= 36 ? 50 : n <= 60 ? 42 : 34;
   return n <= 24 ? 72 : n <= 44 ? 62 : 52;
 };
 
@@ -494,7 +515,7 @@ const cardElement = (card: OgCardSpec): OgNode => {
       textCell(
         [
           { text: toCardText(card.title, TITLE_MAX), tone: "ink", size: 80 },
-          { text: toCardText(card.subtitle, TITLE_MAX), tone: "muted", size: 80 },
+          { text: foldCardText(card.subtitle), tone: "muted", size: 80 },
         ],
         "",
         FRAME_W - 2,
@@ -502,7 +523,7 @@ const cardElement = (card: OgCardSpec): OgNode => {
     ]);
   }
   const title = toCardText(card.title, TITLE_MAX) || "Untitled";
-  const subtitle = toCardSubtitle(card.subtitle);
+  const subtitle = foldCardText(card.subtitle);
   const code = card.codePreviewLines !== undefined && card.codePreviewLines.length > 0 ? card.codePreviewLines : null;
   const textWidth = code === null ? FRAME_W - 2 : FRAME_W - 2 - CODE_W;
   return sheet([
@@ -572,31 +593,44 @@ const navLabel = (href: string): string => {
 
 const DEFAULT_EXAMPLE = START_EXAMPLES[0];
 
+/**
+ * A spec's own title when the card's fonts can draw it; otherwise the spec's MODULE name (an
+ * identifier, always drawable); with neither, the title as given (the sheet then says "Untitled").
+ */
+const titleOrModule = (title: string, tla: string): string => (toCardText(title, TITLE_MAX) !== "" ? title : (moduleName(tla) ?? title));
+
+/** The one playground card with a title and a code panel: a share and a preset differ only in words. */
+const specCard = (kind: "share" | "playground", card: { readonly eyebrow: string; readonly title: string; readonly subtitle: string }, tla: string): OgCardSpec => {
+  const lines = snippetLines(tla);
+  return { kind, ...card, ...(lines.length > 0 ? { codePreviewLines: lines } : {}) };
+};
+
 export const pageCardFor = (slug: string): PageCard | null => {
   switch (slug) {
     case "home":
       // No section label: the wordmark is in the bar and the title already says what this is.
       return { path: "/", card: { kind: "landing", eyebrow: "", title: CLAIMS.headline, subtitle: CLAIMS.subhead } };
     case "learn":
-      return { path: "/learn", card: { kind: "learn", eyebrow: navLabel("/learn"), title: LEARN_INDEX_COPY.h1, subtitle: LEARN_INDEX_COPY.lead } };
+      return { path: "/learn", card: { kind: "learn", eyebrow: navLabel("/learn"), title: LEARN_INDEX_COPY.h1, subtitle: LEARN_META_DESCRIPTION } };
     case "docs":
       return { path: "/docs", card: { kind: "docs", eyebrow: navLabel("/docs"), title: DOCS_COPY.index.h1, subtitle: DOCS_COPY.index.lead } };
     case "playground": {
       if (DEFAULT_EXAMPLE === undefined) throw new Error("[og] the playground has no Start here example");
+      // The playground's own card; the code is only the editor's first view.
       const lines = snippetLines(DEFAULT_EXAMPLE.buggy.tla);
       return {
         path: "/playground",
         card: {
           kind: "playground",
           eyebrow: navLabel("/playground"),
-          title: DEFAULT_EXAMPLE.title,
-          subtitle: DEFAULT_EXAMPLE.description,
+          title: navLabel("/playground"),
+          subtitle: PLAYGROUND_SUMMARY,
           ...(lines.length > 0 ? { codePreviewLines: lines } : {}),
         },
       };
     }
     case "downloads":
-      return { path: DOWNLOADS_PATH, card: { kind: "downloads", eyebrow: navLabel(DOWNLOADS_PATH), title: DOWNLOADS.h1, subtitle: plain(DOWNLOADS.lead) } };
+      return { path: DOWNLOADS_PATH, card: { kind: "downloads", eyebrow: navLabel(DOWNLOADS_PATH), title: DOWNLOADS.h1, subtitle: DOWNLOADS.metaDescription } };
   }
 
   if (slug.startsWith("learn-")) {
@@ -612,7 +646,7 @@ export const pageCardFor = (slug: string): PageCard | null => {
         kind: "chapter",
         eyebrow: `${navLabel("/learn")} · ${chapter === undefined ? humanizeSlug(known) : LEARN_CHAPTER_COPY.crumbChapter(chapter.index)}`,
         title: chapter?.title ?? humanizeSlug(known),
-        subtitle: chapter === undefined ? "" : plainText(chapter.subtitle),
+        subtitle: chapter === undefined ? "" : plainText(chapter.description),
         ...(lines.length > 0 ? { codePreviewLines: lines } : {}),
       },
     };
@@ -635,17 +669,22 @@ export const pageCardFor = (slug: string): PageCard | null => {
  * never invents a verdict or badge.
  */
 export const shareCardFor = (record: ShareRecord): PageCard => {
-  const lines = snippetLines(record.spec);
   return {
     path: `/p/${record.id}`,
-    card: {
-      kind: "share",
-      eyebrow: navLabel("/playground"),
-      title: record.title,
-      subtitle: SHARE_SUBTITLE,
-      ...(lines.length > 0 ? { codePreviewLines: lines } : {}),
-    },
+    card: specCard("share", { eyebrow: navLabel("/playground"), title: titleOrModule(record.title, record.spec), subtitle: SHARE_SUMMARY }, record.spec),
   };
+};
+
+/** A playground example's card: a Start here example (its title, its buggy spec) or a synced preset (its name, its spec); null for any other id. */
+export const presetCardFor = (id: string, presets: ReadonlyArray<{ readonly id: string; readonly name: string; readonly note: string; readonly tla: string }>): PageCard | null => {
+  const eyebrow = `${navLabel("/playground")} · ${EXAMPLE_PREFIX.replace(/:\s*$/, "")}`;
+  const start = startExampleById(id);
+  if (start !== undefined) {
+    return { path: `/playground?preset=${id}`, card: specCard("playground", { eyebrow, title: titleOrModule(start.title, start.buggy.tla), subtitle: start.description }, start.buggy.tla) };
+  }
+  const preset = presets.find((candidate) => candidate.id === id);
+  if (preset === undefined) return null;
+  return { path: `/playground?preset=${id}`, card: specCard("playground", { eyebrow, title: titleOrModule(preset.name, preset.tla), subtitle: preset.note }, preset.tla) };
 };
 
 // ----------------------------------------------------------------------------
@@ -653,7 +692,7 @@ export const shareCardFor = (record: ShareRecord): PageCard => {
 // ----------------------------------------------------------------------------
 
 const PAGE_CACHE = "public, max-age=3600, s-maxage=86400";
-/** Share content is immutable per id (content-addressed). */
+/** Share content is immutable per id (content-addressed); a preset card takes the same headers. */
 const SHARE_CACHE = "public, max-age=31536000, immutable";
 
 const notFound = (): Response =>
@@ -680,6 +719,16 @@ export const handleOgRequest: HandleOgRequest = async (edge) => {
     if (record === null) return notFound();
     const share = shareCardFor(record);
     return renderCard(share.card, SHARE_CACHE);
+  }
+
+  const presetMatch = /^\/og\/preset\/([A-Za-z0-9_-]{1,64})\.png$/.exec(path);
+  if (presetMatch !== null) {
+    const id = presetMatch[1] ?? "";
+    // A Start here id needs no catalog; any other id is looked up in the synced presets.
+    const preset = presetCardFor(id, startExampleById(id) === undefined ? (await loadPresetCatalog(edge.env, edge.url.href)).presets : []);
+    if (preset === null) return notFound();
+    // A preset changes with a deploy (its URL does not): cached as a page card, not forever as a share.
+    return renderCard(preset.card, PAGE_CACHE);
   }
 
   return notFound();

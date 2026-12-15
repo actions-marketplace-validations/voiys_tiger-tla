@@ -11,13 +11,12 @@ import { Story } from "effect/ui/testing";
 
 import { SPECS } from "../../figures/specs.gen.ts";
 import { AppRoute } from "../../routes.ts";
-import { Announce } from "../../status/Announce.ts";
-import { AwaitNavigationFocus, ClearResult, CopyShareLink, CreateShare, GoStep, GotoLine, MarkFix, PeekChecker, ReadLink, RunCheck, SetPlaying, WatchChecker } from "./commands.ts";
+import { ClearResult, CopyShareLink, CreateShare, PeekChecker, ReadLink, RunCheck, WatchChecker } from "./commands.ts";
 import { DEFAULT_START_ID } from "./model.ts";
 import { Summary } from "./model.ts";
 import { PlaygroundMessage as Msg } from "./messages.ts";
 import { PlaygroundPageNoDeps } from "./PlaygroundPage.ts";
-import { encodeLegacySpec } from "./source.ts";
+import { encodeHashSpec } from "./source.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -43,7 +42,8 @@ const N = {
   Focus: "HtmlCommand.focus",
 } as const;
 
-const begin = (route: AppRoute = BARE) => Story.start(PlaygroundPageNoDeps, { route });
+const begin = (route: AppRoute = BARE) => Story.start(PlaygroundPageNoDeps, { route, origin: "https://tiger-tla.test" }).keepPending("presets");
+/** The page always asks for every example (it serves them as links); a test loads them only when it needs them. */
 type Cursor = ReturnType<typeof begin>;
 
 /** What the Story holds pending, by Command name (oldest first). */
@@ -64,7 +64,7 @@ const silenceOne = (s: Cursor, name: string): Cursor => {
   return s.resolve(entry.command as never, Component.noop as never);
 };
 
-/** The init Commands, answered: a cold checker, and no legacy link on the bare route. */
+/** The init Commands, answered: a cold checker, and no hash link on the bare route. */
 const answerInit = (s: Cursor, warm = false): Cursor => {
   s.resolve(PeekChecker, Msg.PeekedChecker({ warm }));
   if (names(s).includes(N.ReadLink)) s.resolve(ReadLink, Msg.ReadLink({ link: { _tag: "None" } }));
@@ -126,7 +126,7 @@ const checked = (s: Cursor, summary: Summary = violated()): Cursor => {
 const withResult = (route: AppRoute = BARE, summary: Summary = violated()): Cursor => silence(checked(ready(route), summary), [N.Announce]);
 
 describe("PlaygroundPage: init", () => {
-  test("the bare /playground peeks at the checker, watches it and reads the legacy link; the default example waits unchecked", () => {
+  test("the bare /playground peeks at the checker, watches it and reads the hash link; the default example waits unchecked", () => {
     const s = begin();
     s.expectExact(PeekChecker, WatchChecker, ReadLink);
     expect(s.pending.map((entry) => entry.command.args)).toEqual([{}, {}, {}]);
@@ -166,13 +166,13 @@ describe("PlaygroundPage: init", () => {
     s.expectNone();
   });
 
-  test("a legacy #preset= link on the bare route loads that example", () => {
+  test("a #preset= link on the bare route loads that example", () => {
     const s = begin();
     s.resolve(PeekChecker, Msg.PeekedChecker({ warm: false })).resolve(ReadLink, Msg.ReadLink({ link: { _tag: "Preset", id: "lease" } }));
     expect(s.model.source).toEqual({ _tag: "Start", id: "lease" });
   });
 
-  test("a legacy link that cannot be read falls back to the default example with a note", () => {
+  test("a hash link that cannot be read falls back to the default example with a note", () => {
     const s = begin();
     s.resolve(PeekChecker, Msg.PeekedChecker({ warm: false })).resolve(ReadLink, Msg.ReadLink({ link: { _tag: "BadSpec", reason: "it was cut off" } }));
     expect(s.model.source).toEqual({ _tag: "Start", id: DEFAULT_START_ID });
@@ -288,29 +288,33 @@ describe("PlaygroundPage: a check", () => {
     silence(s, [N.Announce]);
   });
 
-  test("a result from an older seq is ignored: only the newest check answers", () => {
+  test("Check while a check runs replaces it: the first run is cut (its worker stops), only the newest answers", () => {
     const s = ready();
     s.send(Msg.ClickedCheck());
-    // The reader presses Check again while the first check is still running.
+    // The reader presses Check again while the first check is still running: RunCheck is `switch`.
     s.keepPending(RunCheck).send(Msg.ClickedCheck());
     expect(s.model.checkSeq).toBe(2);
-    const before = s.model;
-    s.resolve(RunCheck, Msg.CompletedCheck({ seq: 1, summary: violated(), figure: null }));
-    expect(s.model).toEqual(before);
-    expect(s.model.checkPhase).toBe("checking");
+    expect(s.pending.filter((entry) => entry.command.name === N.RunCheck).map((entry) => [entry.status, (entry.command.args as { seq: number }).seq])).toEqual([["running", 2]]);
     s.resolve(RunCheck, Msg.CompletedCheck({ seq: 2, summary: passed(), figure: null }));
     expect(s.model).toMatchObject({ checkPhase: "done", checkSeq: 2 });
     expect(s.model.result?.status).toBe("ok");
     silence(s, [N.Announce]);
   });
 
-  test("FailedCheck with the current seq clears the result and keeps the message; a stale one does nothing", () => {
+  test("a result for an older seq does nothing, whatever delivers it", () => {
     const s = ready();
     s.send(Msg.ClickedCheck());
     s.keepPending(RunCheck).send(Msg.ClickedCheck());
     const before = s.model;
-    s.resolve(RunCheck, Msg.FailedCheck({ seq: 1, message: "old failure" }));
+    s.send(Msg.CompletedCheck({ seq: 1, summary: violated(), figure: null }));
+    s.send(Msg.FailedCheck({ seq: 1, message: "old failure" }));
     expect(s.model).toEqual(before);
+  });
+
+  test("FailedCheck with the current seq clears the result and keeps the message", () => {
+    const s = ready();
+    s.send(Msg.ClickedCheck());
+    s.keepPending(RunCheck).send(Msg.ClickedCheck());
     s.resolve(RunCheck, Msg.FailedCheck({ seq: 2, message: "the checker crashed" }));
     expect(s.model).toMatchObject({ checkPhase: "failed", checkFailure: "the checker crashed", result: null, figure: null, playing: false });
     silence(s, [N.Announce]);
@@ -466,7 +470,7 @@ describe("PlaygroundPage: after a result", () => {
     s.send(Msg.ClickedVersion({ next: "fixed" }));
     expect(names(s)).toEqual([N.ClearResult, N.RunCheck]);
     expect(argsOf(s, N.RunCheck)).toEqual({
-      seq: 2,
+      seq: 3,
       flags: { deadlock: true, symbolic: false, symmetry: false },
       presetId: null,
       title: "Sold twice",
@@ -474,14 +478,14 @@ describe("PlaygroundPage: after a result", () => {
       cfg: SPECS.oversell.fixed.cfg,
       figure: { id: "oversell", kind: "fixed" },
     });
-    expect(s.model).toMatchObject({ variant: "fixed", checkPhase: "checking", checkSeq: 2, result: null, stale: false, edited: false, docs: null, focusResult: true, checkedVariant: "fixed" });
+    expect(s.model).toMatchObject({ variant: "fixed", checkPhase: "checking", checkSeq: 3, result: null, stale: false, edited: false, docs: null, focusResult: true, checkedVariant: "fixed" });
     s.resolve(ClearResult, Component.noop);
   });
 
   test("the fixed version passing marks the definitions the fix changed; Back to the bug checks the buggy files again", () => {
     const s = withResult();
     s.send(Msg.ClickedVersion({ next: "fixed" })).resolve(ClearResult, Component.noop);
-    s.resolve(RunCheck, Msg.CompletedCheck({ seq: 2, summary: passed(), figure: null }));
+    s.resolve(RunCheck, Msg.CompletedCheck({ seq: 3, summary: passed(), figure: null }));
     expect(s.model).toMatchObject({ checkPhase: "done", variant: "fixed", focusResult: false });
     expect(names(s)).toContain(N.Announce);
     expect(names(s)).toContain(N.MarkFix);
@@ -491,7 +495,7 @@ describe("PlaygroundPage: after a result", () => {
     for (const entry of [...s.pending]) s.resolve(entry.command as never, Component.noop as never);
 
     s.send(Msg.ClickedVersion({ next: "buggy" }));
-    expect(argsOf(s, N.RunCheck)).toMatchObject({ seq: 3, presetId: DEFAULT_START_ID, tla: SPECS.oversell.buggy.tla, figure: { id: "oversell", kind: "buggy" } });
+    expect(argsOf(s, N.RunCheck)).toMatchObject({ seq: 5, presetId: DEFAULT_START_ID, tla: SPECS.oversell.buggy.tla, figure: { id: "oversell", kind: "buggy" } });
     expect(s.model.variant).toBe("buggy");
   });
 
@@ -572,18 +576,18 @@ describe("PlaygroundPage: the picker", () => {
     const s = ready();
     s.send(Msg.RequestedPicker({ open: true }));
     expect(s.model).toMatchObject({ pickerOpen: true, pickerQuery: "" });
-    // Opening starts the picker's list query (it has no result in a Story).
+    // The list query is always on (the page serves every example as a link); the picker reads it.
     expect(s.queryInfo.find((query) => query.name === "presets")?.args).toEqual({});
-    s.keepPending("presets").send(Msg.UpdatedPickerQuery({ query: "lea" }));
+    s.send(Msg.UpdatedPickerQuery({ query: "lea" }));
     expect(s.model.pickerQuery).toBe("lea");
     s.send(Msg.RequestedPicker({ open: false }));
     expect(s.model.pickerOpen).toBe(false);
-    expect(s.queryInfo.find((query) => query.name === "presets")?.args).toBeUndefined();
+    expect(s.queryInfo.find((query) => query.name === "presets")?.args).toEqual({});
   });
 
   test("a pick of another example navigates with a Router push and closes the picker", () => {
     const s = ready();
-    s.send(Msg.RequestedPicker({ open: true })).keepPending("presets");
+    s.send(Msg.RequestedPicker({ open: true }));
     s.send(Msg.UpdatedPickerQuery({ query: "retry" }));
     s.send(Msg.PickedExample({ id: "retry" }));
     expect(s.model).toMatchObject({ pickerOpen: false, pickerQuery: "" });
@@ -595,7 +599,7 @@ describe("PlaygroundPage: the picker", () => {
 
   test("from ?preset=lease, a pick of another example pushes its route", () => {
     const s = ready(LEASE);
-    s.send(Msg.RequestedPicker({ open: true })).keepPending("presets");
+    s.send(Msg.RequestedPicker({ open: true }));
     s.send(Msg.PickedExample({ id: "oversell" }));
     expect(argsOf(s, N.RouterPush)).toEqual({ route: AppRoute.Playground({ search: { preset: "oversell" } }) });
     expect(s.model.pickerOpen).toBe(false);
@@ -604,36 +608,31 @@ describe("PlaygroundPage: the picker", () => {
   test("a pick of the example the URL already names reloads it in place, with no navigation", () => {
     const s = withResult(LEASE, decodeSummary({ ...violated(), violatedName: "NoStaleWrite" }));
     s.send(Msg.ChangedSpec({ file: "tla", text: "---- MODULE Mine ----\n====\n" }));
-    s.send(Msg.RequestedPicker({ open: true })).keepPending("presets");
+    s.send(Msg.RequestedPicker({ open: true }));
     s.send(Msg.PickedExample({ id: "lease" }));
     expect(names(s)).toEqual([N.ClearResult]);
     expect(s.model).toMatchObject({ pickerOpen: false, source: { _tag: "Start", id: "lease" }, docs: null, edited: false, result: null, checkPhase: "idle", stale: false });
   });
 
-  test("after a pick navigated, the route coming back puts focus on the example button again", () => {
+  test("after a pick navigated, the route coming back loads the example and moves no focus (it stays in the page)", () => {
     const s = ready();
-    s.send(Msg.RequestedPicker({ open: true })).keepPending("presets");
+    s.send(Msg.RequestedPicker({ open: true }));
     s.send(Msg.PickedExample({ id: "retry" }));
-    expect(s.model.refocusExample).toBe(true);
     silence(s, [N.RouterPush]);
-    s.props({ route: AppRoute.Playground({ search: { preset: "retry" } }) });
-    // The App moves focus to main after a navigation: the page waits for that, then puts it back.
-    expect(names(s)).toEqual([N.ClearResult, "AwaitNavigationFocus"]);
-    expect(s.model).toMatchObject({ refocusExample: false, source: { _tag: "Start", id: "retry" } });
-    silenceOne(s, N.ClearResult);
-    s.resolve(AwaitNavigationFocus, Msg.SettledNavigationFocus());
-    expect(names(s)).toEqual([N.Focus]);
+    s.props({ route: AppRoute.Playground({ search: { preset: "retry" } }), origin: "https://tiger-tla.test" });
+    expect(names(s)).toEqual([N.ClearResult]);
+    expect(s.model).toMatchObject({ source: { _tag: "Start", id: "retry" } });
   });
 
   test("a route change nobody picked moves no focus", () => {
     const s = ready();
-    s.props({ route: LEASE });
+    s.props({ route: LEASE, origin: "https://tiger-tla.test" });
     expect(names(s)).toEqual([N.ClearResult]);
   });
 
   test("the route coming back as a prop change for another example loads it and drops the old result", () => {
     const s = withResult();
-    s.props({ route: LEASE });
+    s.props({ route: LEASE, origin: "https://tiger-tla.test" });
     expect(names(s)).toEqual([N.ClearResult]);
     expect(s.model).toMatchObject({ source: { _tag: "Start", id: "lease" }, result: null, checkPhase: "idle", variant: "buggy" });
     silence(s, [N.ClearResult]);
@@ -737,6 +736,9 @@ describe("PlaygroundPage: share", () => {
     s.resolve(CopyShareLink, Msg.CopiedLink({ ok: false }));
     silenceOne(s, N.RouterPush);
     expect(s.model.share.copy).toBe("failed");
+    // The clipboard said no: the link is focused and selected, so the reader copies it themselves.
+    expect(s.pending.filter((entry) => entry.status === "running").map((entry) => entry.command.name)).toEqual(["HtmlCommand.focus", "HtmlCommand.select"]);
+    silence(s, ["HtmlCommand.focus", "HtmlCommand.select"]);
     s.send(Msg.ClickedCopyLink());
     expect(argsOf(s, N.CopyShareLink)).toEqual({ url: "https://example.test/p/Ab3dEf9hJk" });
   });
@@ -771,7 +773,7 @@ describe("PlaygroundPage: share", () => {
 
 describe("PlaygroundPage: a spec carried in the link (?spec=)", () => {
   const spec = { tla: "---- MODULE Linked ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\n====\n", cfg: "INIT Init\nNEXT Next\n", flags: { deadlock: false, symbolic: true, symmetry: false } };
-  const linked = AppRoute.Playground({ search: { spec: encodeLegacySpec(spec) } });
+  const linked = AppRoute.Playground({ search: { spec: encodeHashSpec(spec) } });
 
   test("opens the spec it carries, with its switches, and reads no hash", () => {
     const s = begin(linked);
@@ -781,7 +783,7 @@ describe("PlaygroundPage: a spec carried in the link (?spec=)", () => {
   });
 
   test("wins over ?preset= when a link has both", () => {
-    const s = begin(AppRoute.Playground({ search: { preset: "lease", spec: encodeLegacySpec(spec) } }));
+    const s = begin(AppRoute.Playground({ search: { preset: "lease", spec: encodeHashSpec(spec) } }));
     expect(s.model.source._tag).toBe("Link");
   });
 
@@ -794,11 +796,119 @@ describe("PlaygroundPage: a spec carried in the link (?spec=)", () => {
 
   test("arriving as a prop change (a lesson's Open in the playground) loads it; the same link again does nothing", () => {
     const s = withResult();
-    s.props({ route: linked });
+    s.props({ route: linked, origin: "https://tiger-tla.test" });
     expect(names(s)).toEqual([N.ClearResult]);
     expect(s.model).toMatchObject({ source: { _tag: "Link" }, result: null });
     silence(s, [N.ClearResult]);
-    s.props({ route: linked });
+    s.props({ route: linked, origin: "https://tiger-tla.test" });
     expect(s.pending).toEqual([]);
+  });
+});
+
+/**
+ * Stopping a check (QA P0: a check that never ends could not be stopped). Modelled in ttla first: one
+ * check per page, a newer check / a pick / a route change / Stop / the page going interrupts the run in
+ * flight (RunCheck is `switch`; the runtime interrupts it; WasmClient stops its worker), and a result for
+ * an older run never lands.
+ */
+describe("PlaygroundPage: stopping a check", () => {
+  const runChecks = (s: Cursor) => s.pending.filter((entry) => entry.command.name === N.RunCheck);
+
+  test("Stop while a check runs interrupts it, says it stopped and puts focus on the result", () => {
+    const s = ready();
+    s.send(Msg.ClickedCheck());
+    expect(runChecks(s)).toHaveLength(1);
+    s.keepPending(RunCheck).send(Msg.ClickedStop());
+    expect(runChecks(s).filter((entry) => entry.status === "running")).toEqual([]);
+    expect(s.model).toMatchObject({ checkPhase: "stopped", result: null, figure: null });
+    expect(names(s)).toEqual(expect.arrayContaining([N.ClearResult, N.Announce, N.Focus]));
+  });
+
+  test("a result for the stopped run never lands", () => {
+    const s = ready();
+    s.send(Msg.ClickedCheck());
+    s.keepPending(RunCheck).send(Msg.ClickedStop());
+    for (const entry of [...s.pending]) if (entry.status === "running" && entry.command.name !== N.RunCheck) s.resolve(entry.command as never, Component.noop as never);
+    const before = s.model;
+    s.send(Msg.CompletedCheck({ seq: 1, summary: violated(), figure: null }));
+    expect(s.model).toEqual(before);
+  });
+
+  test("Stop when nothing runs does nothing", () => {
+    const s = ready();
+    const before = s.model;
+    s.send(Msg.ClickedStop());
+    expect(s.model).toEqual(before);
+    expect(s.pending).toEqual([]);
+  });
+
+  test("Check after a stop runs again", () => {
+    const s = ready();
+    s.send(Msg.ClickedCheck());
+    s.keepPending(RunCheck).send(Msg.ClickedStop());
+    for (const entry of [...s.pending]) if (entry.status === "running" && entry.command.name !== N.RunCheck) s.resolve(entry.command as never, Component.noop as never);
+    s.send(Msg.ClickedCheck());
+    expect(s.model.checkPhase).toBe("checking");
+    expect(runChecks(s).filter((entry) => entry.status === "running")).toHaveLength(1);
+  });
+
+  test("picking another example while a check runs interrupts it", () => {
+    const s = ready();
+    s.send(Msg.ClickedCheck());
+    s.keepPending(RunCheck).send(Msg.RequestedPicker({ open: true }));
+    s.props({ route: LEASE, origin: "https://tiger-tla.test" });
+    expect(runChecks(s).filter((entry) => entry.status === "running")).toEqual([]);
+    expect(s.model).toMatchObject({ checkPhase: "idle", source: { _tag: "Start", id: "lease" } });
+  });
+
+  test("a pick of the example already open, while a check runs, interrupts it and reloads", () => {
+    const s = ready(LEASE);
+    s.send(Msg.ClickedCheck());
+    s.keepPending(RunCheck).send(Msg.RequestedPicker({ open: true }));
+    s.send(Msg.PickedExample({ id: "lease" }));
+    expect(runChecks(s).filter((entry) => entry.status === "running")).toEqual([]);
+    expect(s.model.checkPhase).toBe("idle");
+  });
+});
+
+describe("PlaygroundPage: a share's checker", () => {
+  const SHARE = AppRoute.SharedPlayground({ params: { id: "abcdefghij" } });
+
+  test("is not loaded at init (a share that does not exist never loads one)", () => {
+    const s = begin(SHARE);
+    expect(names(s)).toContain(N.PeekChecker);
+    expect(names(s)).not.toContain(N.WatchChecker);
+  });
+
+  test("loads once the share's editor is on the page", () => {
+    const s = begin(SHARE);
+    s.resolve(PeekChecker, Msg.PeekedChecker({ warm: false }));
+    s.keepPending("share").send(Msg.MountedEditor());
+    expect(names(s)).toEqual([N.WatchChecker]);
+  });
+
+  test("a Start here example's checker loads at init, and its editor mounting asks for nothing more", () => {
+    const s = answerInit(begin());
+    expect(names(s)).toEqual([N.WatchChecker]);
+    s.keepPending(WatchChecker).send(Msg.MountedEditor());
+    expect(names(s)).toEqual([N.WatchChecker]);
+  });
+});
+
+describe("PlaygroundPage: what the tester found", () => {
+  test("Check on an empty spec says the spec is empty and sends nothing", () => {
+    const s = ready();
+    s.send(Msg.ChangedSpec({ file: "tla", text: "   \n" }));
+    s.send(Msg.ClickedCheck());
+    expect(names(s)).not.toContain(N.RunCheck);
+    expect(s.model.checkPhase).toBe("empty");
+    expect(argsOf(s, N.Announce)).toEqual({ text: "The spec is empty." });
+  });
+
+  test("Back to plain /playground shows the first example, as the URL says", () => {
+    const s = ready(LEASE);
+    s.props({ route: BARE, origin: "https://tiger-tla.test" });
+    expect(s.model.source).toEqual({ _tag: "Start", id: DEFAULT_START_ID });
+    expect(names(s)).toContain(N.ClearResult);
   });
 });

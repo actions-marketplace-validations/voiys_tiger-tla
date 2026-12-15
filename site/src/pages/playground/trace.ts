@@ -130,7 +130,14 @@ export const valuePieces = (value: string): ReadonlyArray<string> => value.split
 const statesFound = (n: number): string => `${formatCount(n)} ${n === 1 ? "state" : "states"}`;
 
 /** The text summary above the drawing (the brief's words for a broken rule; the rest not in COPY.md). */
-export const graphSummary = (input: { readonly state: ResultState; readonly distinct: number | null; readonly drawn: boolean; readonly hasPath: boolean }): string => {
+export const graphSummary = (input: {
+  readonly state: ResultState;
+  readonly distinct: number | null;
+  readonly drawn: boolean;
+  readonly hasPath: boolean;
+  /** The run was symbolic: it proves or refutes with a solver and lists no states. */
+  readonly symbolic?: boolean;
+}): string => {
   if (input.drawn && input.distinct !== null) {
     if (input.hasPath) return `${statesFound(input.distinct)} found. The highlighted path is the shortest one that breaks the rule.`;
     if (input.state.kind === "passed" || input.state.kind === "proved") return `${statesFound(input.distinct)} found. None of them breaks a rule.`;
@@ -142,6 +149,9 @@ export const graphSummary = (input: { readonly state: ResultState; readonly dist
     case "checking":
       return GRAPH_BEFORE;
     default:
+      // (not in COPY.md) A symbolic run did check the spec: it just keeps no states to draw.
+      if (input.symbolic === true && (input.state.kind === "passed" || input.state.kind === "proved" || input.state.kind === "violated" || input.state.kind === "deadlock" || input.state.kind === "liveness"))
+        return "Nothing to draw: a symbolic run checks with a solver and lists no states.";
       return "Nothing to draw: the spec was not checked.";
   }
 };

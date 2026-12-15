@@ -22,6 +22,8 @@ import {
   safeJsonForScript,
 } from "../../server/seo.ts";
 import { AGENT_SKILLS_SCHEMA, SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./index.ts";
+import { SKILL_DESCRIPTION } from "./skill.ts";
+import { parseMarkdownPath } from "../../contracts.ts";
 import { CLAIMS, FACTS, fmt } from "../../facts.ts";
 import { CLI_JSON_FIELDS, EXIT_STATUS } from "./facts.ts";
 import { docMarkdown, markdownUrlFor } from "./pages.ts";
@@ -32,8 +34,21 @@ const ALL_EXIT_CODES = [0, 1, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 75, 76, 77
 
 const ORIGIN = "https://tiger-tla.test";
 
+/** A one-example catalog in the shape of the synced `/presets.js`. */
+const PRESET_SOURCE =
+  'export const PRESET_GROUPS = [\n  {"id": "g", "label": "Group G"}\n];\nexport const PRESETS = [\n  {"id": "p", "group": "g", "name": "Preset P", "note": "what p shows", "tla": "---- MODULE P ----\\nVARIABLE x\\n====", "cfg": "INIT Init"}\n];\n';
+const PRESET_CATALOG = parsePresetCatalog(PRESET_SOURCE);
+
 /** Rough BPE estimate: words, numbers and each punctuation/symbol run count as tokens. */
 const tokenEstimate = (text: string): number => (text.match(/[A-Za-z]+|\d+|[^\sA-Za-z\d]/g) ?? []).length;
+
+/** The head's facts as the page wrote them (Effect UI: attributes in its order, `data-eui`, no ` />`). */
+const titleIn = (html: string): string => /<title[^>]*>([^<]*)<\/title>/.exec(html)?.[1] ?? "";
+const tagIn = (html: string, tag: "meta" | "link", key: string, value: string): string | undefined =>
+  [...html.matchAll(new RegExp(`<${tag}\\b[^>]*>`, "g"))].map((match) => match[0]).find((found) => found.includes(`${key}="${value}"`));
+const contentOf = (tag: string | undefined): string | undefined => (tag === undefined ? undefined : /content="([^"]*)"/.exec(tag)?.[1]);
+const jsonLdIn = (html: string): ReadonlyArray<Record<string, unknown>> =>
+  [...html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((match) => JSON.parse(match[1] ?? "") as Record<string, unknown>);
 
 describe("SKILL_MD", () => {
   test("stays under the 3,500-token ceiling by both estimators", () => {
@@ -122,7 +137,7 @@ describe("llms.txt / llms-full.txt", () => {
   });
 
   test("full corpus contains the skill, every chapter and every doc", () => {
-    const text = buildLlmsFullTxt(ORIGIN);
+    const text = buildLlmsFullTxt(ORIGIN, PRESET_CATALOG);
     expect(text).toContain("## 1. Edge-case workflow");
     // No back-to-back H1s: the skill's own `# tiger-tla` is dropped under the part heading.
     expect(text).toContain(`# Agent skill (skill.md)\n\n${CLAIMS.headline} ${CLAIMS.subhead}`);
@@ -131,6 +146,155 @@ describe("llms.txt / llms-full.txt", () => {
     for (const doc of DOCS_CATALOG) expect(text).toContain(`<!-- source: ${ORIGIN}${doc.path} -->`);
     expect(text).toContain(`<!-- source: ${ORIGIN}/downloads -->`);
     for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect(text).toContain(command);
+  });
+});
+
+describe("llms-full.txt is every page", () => {
+  const edgeFor = (path: string): EdgeContext => ({
+    request: new Request(`${ORIGIN}${path}`),
+    url: new URL(`${ORIGIN}${path}`),
+    env: { ASSETS: { fetch: async () => new Response(PRESET_SOURCE) } } as unknown as WorkerEnv,
+    ctx: {} as EdgeContext["ctx"],
+    origin: ORIGIN,
+  });
+
+  test("the learn index, the docs index and the playground are parts, with their mirrors' bodies", async () => {
+    const text = buildLlmsFullTxt(ORIGIN, PRESET_CATALOG);
+    for (const [path, route] of [
+      ["/learn", { _tag: "LearnIndex" }],
+      ["/docs", { _tag: "DocsIndex" }],
+      ["/playground", { _tag: "Playground" }],
+    ] as const) {
+      expect(text).toContain(`<!-- source: ${ORIGIN}${path} -->`);
+      const mirror = await (await handleMarkdownRoute(edgeFor(`${path}.md`), route)).text();
+      const body = mirror.split(/^# [^\n]*\n\n/m)[1] ?? "";
+      // The mirror's body (after its heading and the agent callout) is the part's body.
+      const mirrorBody = body.slice(body.indexOf("\n\n") + 2).trim();
+      expect({ path, body: mirrorBody.length > 100 && text.includes(mirrorBody) }).toEqual({ path, body: true });
+    }
+    expect(text).toContain("Preset P");
+  });
+
+  test("every page /llms.txt links as a mirror is in the corpus", () => {
+    const index = buildLlmsTxt(ORIGIN);
+    const full = buildLlmsFullTxt(ORIGIN, PRESET_CATALOG);
+    for (const [, mirror] of index.matchAll(new RegExp(`\\]\\(${ORIGIN.replace(/[.]/g, "\\.")}(/[^)]*)\\.md\\)`, "g"))) {
+      const page = mirror === "/index" ? "/" : mirror === "/skill" ? "/skill.md" : mirror;
+      expect({ page, part: full.includes(`<!-- source: ${ORIGIN}${page} -->`) }).toEqual({ page, part: true });
+    }
+  });
+
+  test("the Home line names what the home page has", () => {
+    const line = buildLlmsTxt(ORIGIN).split("\n").find((candidate) => candidate.includes(`${ORIGIN}/index.md`)) ?? "";
+    expect(line).not.toMatch(/exit codes/i);
+  });
+});
+
+describe("one skill, one description", () => {
+  test("the discovery index and /skill.md carry the front matter's own sentence", async () => {
+    const index = JSON.parse(await buildAgentSkillsIndex(ORIGIN)) as { skills: ReadonlyArray<{ name: string; description: string }> };
+    const frontMatter = /^---\n([\s\S]*?)\n---\n/.exec(SKILL_MD)?.[1] ?? "";
+    expect(index.skills).toHaveLength(1);
+    expect(index.skills[0]?.description).toBe(/^description: (.+)$/m.exec(frontMatter)?.[1]);
+    expect(index.skills[0]?.description).toBe(SKILL_DESCRIPTION);
+    expect(index.skills[0]?.name).toBe(/^name: (.+)$/m.exec(frontMatter)?.[1]);
+  });
+});
+
+describe("skill.md agrees with the binary's source", () => {
+  test("explain takes a slug (error_codes.zig `lookup_code` matches code or slug); 22 is the conform candidate limit; 1 is a usage or typecheck error", () => {
+    expect(SKILL_MD).toContain("ttla explain <CODE|EXIT|SLUG|--list> [-json]");
+    expect(SKILL_MD).toContain("| 22 | `conform` candidate state limit exceeded (`-limit N`) |");
+    expect(SKILL_MD).not.toMatch(/depth limit/);
+    expect(SKILL_MD).toContain("| 1 | command-line usage error (or `typecheck` type error) |");
+    expect(EXIT_STATUS.find((entry) => entry.code === 1)?.meaning).toContain("`typecheck` type error");
+    expect(EXIT_STATUS.find((entry) => entry.code === 22)?.meaning).not.toMatch(/depth/);
+  });
+});
+
+describe("Markdown mirror paths", () => {
+  test("`/.md` and `/learn/.md` are not mirrors; the real ones are", () => {
+    for (const path of ["/.md", "/learn/.md", "/docs/.md", "/docs/reference/.md", "/downloads/.md"]) expect({ path, route: parseMarkdownPath(path) }).toEqual({ path, route: null });
+    expect(parseMarkdownPath("/learn.md")).toEqual({ _tag: "LearnIndex" });
+    expect(parseMarkdownPath("/docs.md")).toEqual({ _tag: "DocsIndex" });
+    expect(parseMarkdownPath("/index.md")).toEqual({ _tag: "Home" });
+  });
+});
+
+describe("Worker routing", () => {
+  const SHELL_HTML = `<!doctype html><html><head>${SHELL_MARKERS.HEAD_START}<title>x</title>${SHELL_MARKERS.HEAD_END}</head><body><div id="root">${SHELL_MARKERS.ROOT_FALLBACK}</div></body></html>`;
+  // og.ts needs workerd's wasm; the Worker only reaches it under /og/.
+  mock.module("@cf-wasm/og/workerd", () => ({ ImageResponse: { async: async () => new Response(null) } }));
+
+  const request = async (path: string, init: RequestInit = {}): Promise<Response> => {
+    const { default: worker } = await import("../../worker.ts");
+    const env = {
+      ASSETS: { fetch: async (input: Request) => new Response(new URL(input.url).pathname === "/presets.js" ? PRESET_SOURCE : SHELL_HTML) },
+      SHARES_KV: { get: async () => null },
+      SITE_ORIGIN: ORIGIN,
+    } as unknown as WorkerEnv;
+    return worker.fetch(new Request(`${ORIGIN}${path}`, init), env, { waitUntil() {}, passThroughOnException() {} } as unknown as EdgeContext["ctx"]);
+  };
+  const markdown = { headers: { accept: "text/markdown" } };
+
+  test("a missing page: a Markdown 404 when Markdown was asked for, HTML otherwise", async () => {
+    const missing = ["/nope", "/p/missing1234", "/docs/reference/missing", "/learn/99-nope"];
+    for (const path of missing) {
+      const html = await request(path);
+      expect({ path, status: html.status, type: html.headers.get("content-type") }).toEqual({ path, status: 404, type: "text/html; charset=utf-8" });
+      const viaAccept = await request(path, markdown);
+      expect({ path, status: viaAccept.status, type: viaAccept.headers.get("content-type"), vary: viaAccept.headers.get("vary") }).toEqual({
+        path,
+        status: 404,
+        type: "text/markdown; charset=utf-8",
+        vary: "Accept",
+      });
+    }
+    for (const path of ["/nope.md", "/docs/reference/missing.md", "/p/missing1234.md", "/.md", "/learn/.md"]) {
+      const res = await request(path);
+      expect({ path, status: res.status, type: res.headers.get("content-type") }).toEqual({ path, status: 404, type: "text/markdown; charset=utf-8" });
+    }
+  });
+
+  test("a shared playground that exists would not become a 404 for Accept: it has no mirror, so it stays HTML", async () => {
+    const res = await request("/playground", markdown);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+  });
+
+  test("a known docs slug under the wrong quadrant is a 301 to its real path; an unknown slug stays a 404", async () => {
+    for (const [from, to] of [
+      ["/docs/guides/cli", "/docs/reference/cli"],
+      ["/docs/guides/cli.md", "/docs/reference/cli.md"],
+      ["/docs/tutorials/limits?x=1", "/docs/explanation/limits?x=1"],
+    ] as const) {
+      const res = await request(from);
+      expect({ from, status: res.status, location: res.headers.get("location") }).toEqual({ from, status: 301, location: to });
+    }
+    const real = await request("/docs/reference/cli");
+    expect(real.status).toBe(200);
+    expect((await request("/docs/guides/not-a-slug")).status).toBe(404);
+  });
+
+  test("/llms-full.txt carries the learn index, the docs index and the playground", async () => {
+    const text = await (await request("/llms-full.txt")).text();
+    for (const path of ["/learn", "/docs", "/playground"]) expect(text).toContain(`<!-- source: ${ORIGIN}${path} -->`);
+  });
+
+  test("HEAD answers no body and the length a GET would send, never `content-length: 0` on a 200", async () => {
+    for (const path of ["/llms.txt", "/skill.md", "/", "/docs/reference/cli.md"]) {
+      const get = await request(path);
+      const body = new TextEncoder().encode(await get.text());
+      const head = await request(path, { method: "HEAD" });
+      expect({ path, status: head.status, body: head.body, length: head.headers.get("content-length") }).toEqual({
+        path,
+        status: get.status,
+        body: null,
+        length: String(body.byteLength),
+      });
+    }
+    const redirect = await request("/learn/", { method: "HEAD" });
+    expect(redirect.status).toBe(301);
   });
 });
 
@@ -205,24 +369,29 @@ describe("Edge meta", () => {
     const html = injectEdgeMeta(SHELL, meta, ORIGIN);
     expect(html).not.toContain("<img src=x");
     expect(html).not.toContain("<script>alert(1)");
-    expect(html.match(/<\/script>/g)?.length).toBe(3); // JSON-LD, the initial share, the App's state
-    expect(html).toContain('id="tiger-initial-share"');
-    expect(html).toContain("$&amp; $&#39;"); // String.replace patterns stayed literal
-    expect(html).toContain(`<meta property="og:image" content="${ORIGIN}/og/p/abcDEF1234.png" />`);
-    expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
+    expect(html.match(/<\/script>/g)?.length).toBe(2); // JSON-LD, the App's state
+    expect(html).not.toContain("tiger-initial-share");
+    expect(html).toContain("$&amp; $' &lt;/script&gt;"); // String.replace patterns stayed literal (Effect UI leaves ' raw in text)
+    expect(contentOf(tagIn(html, "meta", "property", "og:image"))).toBe(`${ORIGIN}/og/p/abcDEF1234.png`);
+    expect(contentOf(tagIn(html, "meta", "name", "twitter:card"))).toBe("summary_large_image");
     expect(html).not.toContain(SHELL_MARKERS.ROOT_FALLBACK);
-    // The body is the App (server/render.ts); the shared spec's record rides in the head for the playground.
+    // The body is the App (server/render.ts); the shared spec's record rides once, in the App's state.
     expect(html).toMatch(/<div id="app"><!--\[\/App--><div class="site-shell">.*<main id="page-host" class="site-main" tabindex="-1">/s);
     // The hostile title is escaped in the body too, wherever the page shows it.
     expect(html).not.toContain("<img src=x onerror=alert(1)>");
-    const initial = /<script type="application\/json" id="tiger-initial-share">(.*?)<\/script>/s.exec(html)?.[1] ?? "";
-    expect(JSON.parse(initial)).toEqual(share);
+    const states = [...html.matchAll(/<script type="application\/json" id="app-state">(.*?)<\/script>/gs)].map((match) => match[1] ?? "");
+    expect(states).toHaveLength(1);
+    // The record is in the page once, in that state, escaped: its title and spec have no raw `<`.
+    expect(states[0]).not.toMatch(/<\/script|<img|<!--/i);
+    const decoded = JSON.stringify(JSON.parse(states[0] ?? ""));
+    expect(decoded.split(JSON.stringify(share.spec)).length - 1).toBe(1);
+    expect(decoded.split(JSON.stringify(share.title)).length - 1).toBe(1);
   });
 
   test("missing share and unknown doc are 404 + noindex", async () => {
     const missing = await resolveRouteMeta(edgeFor("/p/nonexistent1", null), { _tag: "SharedPlayground", id: "nonexistent1" });
     expect(missing.status).toBe(404);
-    expect(injectEdgeMeta(SHELL, missing, ORIGIN)).toContain('<meta name="robots" content="noindex" />');
+    expect(contentOf(tagIn(injectEdgeMeta(SHELL, missing, ORIGIN), "meta", "name", "robots"))).toBe("noindex");
     const doc = await resolveRouteMeta(edgeFor("/docs/reference/missing", null), { _tag: "DocsArticle", quadrant: "reference", slug: "missing" });
     expect(doc.status).toBe(404);
   });
@@ -230,20 +399,20 @@ describe("Edge meta", () => {
   test("home meta: canonical, markdown alternate, SoftwareApplication, semantic main", async () => {
     const meta: RouteMeta = await resolveRouteMeta(edgeFor("/", null), { _tag: "Home" });
     const html = injectEdgeMeta(SHELL, meta, ORIGIN);
-    expect(html).toContain(`<link rel="canonical" href="${ORIGIN}/" />`);
-    expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}/index.md" />`);
-    expect(meta.jsonLd["@type"]).toBe("SoftwareApplication");
+    expect(tagIn(html, "link", "rel", "canonical")).toContain(`href="${ORIGIN}/"`);
+    expect(tagIn(html, "link", "type", "text/markdown")).toContain(`href="${ORIGIN}/index.md"`);
+    expect(jsonLdIn(html)[0]?.["@type"]).toBe("SoftwareApplication");
     // The headline claim and a link to the receipts; the numbers stay on the benchmarks article.
     // The home page's own tree: its h1 is the headline with the subhead as its muted second line.
-    expect(meta.semanticFallbackHtml).toContain(
+    expect(meta.body).toContain(
       `id="home-title">${CLAIMS.headline.replace("TLA+", '<span class="ui-tlaplus">TLA<sup>+</sup></span>')} <span class="ui-heading-second">${CLAIMS.subhead}</span></h1>`,
     );
-    expect(meta.semanticFallbackHtml).toContain('href="/docs/explanation/benchmarks"');
+    expect(meta.body).toContain('href="/docs/explanation/benchmarks"');
     // Neither the head nor the page carries a benchmark numeral, visually hidden text included
     // (POLISH.md, package H item 8: the chart is described as drawn).
-    const head = `${meta.title} ${meta.description}`;
+    const head = `${titleIn(html)} ${contentOf(tagIn(html, "meta", "name", "description"))}`;
     // Drawings are SVG coordinates, not claims.
-    const page = meta.semanticFallbackHtml.replace(/<svg\b[\s\S]*?<\/svg>/g, "");
+    const page = meta.body.replace(/<svg\b[\s\S]*?<\/svg>/g, "");
     for (const text of [head, page]) {
       expect(text).not.toContain(fmt.arenaDate());
       expect(text).not.toContain(fmt.arenaCpu("ttla"));
@@ -256,16 +425,15 @@ describe("Edge meta", () => {
   test("downloads meta: canonical, markdown alternate, WebPage + breadcrumb, and the page's own tree as the no-JS HTML", async () => {
     const meta: RouteMeta = await resolveRouteMeta(edgeFor("/downloads", null), { _tag: "Downloads" });
     expect(meta.status).toBe(200);
-    expect(meta.title).toBe("Downloads · tiger-tla");
-    expect(meta.ogImagePath).toBe("/og/page/downloads.png");
     const html = injectEdgeMeta(SHELL, meta, ORIGIN);
-    expect(html).toContain(`<link rel="canonical" href="${ORIGIN}/downloads" />`);
-    expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}/downloads.md" />`);
-    expect(meta.jsonLd["@type"]).toBe("WebPage");
-    expect(meta.breadcrumbJsonLd).toBeDefined();
+    expect(titleIn(html)).toBe("Downloads · tiger-tla");
+    expect(contentOf(tagIn(html, "meta", "property", "og:image"))).toBe(`${ORIGIN}/og/page/downloads.png`);
+    expect(tagIn(html, "link", "rel", "canonical")).toContain(`href="${ORIGIN}/downloads"`);
+    expect(tagIn(html, "link", "type", "text/markdown")).toContain(`href="${ORIGIN}/downloads.md"`);
+    expect(jsonLdIn(html).map((block) => block["@type"])).toEqual(["WebPage", "BreadcrumbList"]);
     // The body is the App rendered for the request (server/render.ts): the shell's header, main#page-host
     // and footer around the Effect UI page, then the App's state for hydration.
-    const fallback = meta.semanticFallbackHtml;
+    const fallback = meta.body;
     expect(fallback.startsWith('<div id="app"><!--[/App--><div class="site-shell">')).toBe(true);
     expect(fallback).toContain('<main id="page-host" class="site-main" tabindex="-1">');
     expect(fallback).toContain('<header class="site-header">');
@@ -273,11 +441,10 @@ describe("Edge meta", () => {
     expect(fallback).toContain('aria-current="page"');
     expect(fallback).toContain(">Downloads</h1>");
     for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect(fallback).toContain(command.replace(/&/g, "&amp;"));
-    // The kit's tabs with the neutral tab selected (ids come from the instance path), no behaviors.ts
-    // actions, no legacy host, and the state after the container.
+    // The kit's tabs with the neutral tab selected (ids come from the instance path), no
+    // actions, and the state after the container.
     expect(fallback).toMatch(/<button[^>]* role="tab" id="[^"]*-tab-shell" aria-selected="true"[^>]*>Shell<\/button>/);
     expect(fallback).not.toContain('data-action="copy"');
-    expect(fallback).not.toContain("<tiger-legacy");
     expect(fallback).toMatch(/<\/div><script type="application\/json" id="app-state">\{"\/App":/);
     const markdown = await (await handleMarkdownRoute(edgeFor("/downloads.md", null), { _tag: "Downloads" })).text();
     expect(markdown.startsWith("---\n")).toBe(true);
@@ -288,30 +455,37 @@ describe("Edge meta", () => {
     for (const slug of LEARN_CHAPTER_SLUGS) {
       const meta = await resolveRouteMeta(edgeFor(`/learn/${slug}`, null), { _tag: "LearnChapter", slug });
       expect(meta.status).toBe(200);
-      expect(meta.title.endsWith(" · Learn TLA+ · tiger-tla")).toBe(true);
-      expect(meta.ogImagePath).toBe(`/og/page/learn-${slug}.png`);
+      const html = injectEdgeMeta(SHELL, meta, ORIGIN);
+      expect(titleIn(html).endsWith(" · Learn TLA+ · tiger-tla")).toBe(true);
+      expect(contentOf(tagIn(html, "meta", "property", "og:image"))).toBe(`${ORIGIN}/og/page/learn-${slug}.png`);
     }
   });
 
-  test("a share's static page opens with the playground's own sentence for a share: one copy, imported", async () => {
-    const { SHARE_DESCRIPTION } = await import("../../pages/playground/copy.ts");
-    const source = (await import("node:fs")).readFileSync(new URL("../../server/seo.ts", import.meta.url), "utf8");
-    expect(source).toMatch(/import \{[^}]*\bSHARE_DESCRIPTION\b[^}]*\} from "\.\.\/pages\/playground\/copy\.ts"/);
-    expect(source).not.toContain(`"${SHARE_DESCRIPTION}"`);
+  test("a share's head and its card say one sentence for a share: one copy, imported by both", async () => {
+    const { SHARE_SUMMARY } = await import("../../pages/playground/copy.ts");
+    const fs = await import("node:fs");
+    for (const [file, from] of [["../../pages/playground/head.ts", "\\.\\/copy\\.ts"], ["../../server/og.ts", "\\.\\.\\/pages\\/playground\\/copy\\.ts"]] as const) {
+      const source = fs.readFileSync(new URL(file, import.meta.url), "utf8");
+      expect(source).toMatch(new RegExp(`import \\{[^}]*\\bSHARE_SUMMARY\\b[^}]*\\} from "${from}"`));
+      expect(source).not.toContain(`"${SHARE_SUMMARY}"`);
+    }
   });
 
   test("safeJsonForScript escapes <, >, & and line separators", () => {
     expect(safeJsonForScript({ a: "</script>&\u2028\u2029" })).toBe('{"a":"\\u003c/script\\u003e\\u0026\\u2028\\u2029"}');
   });
 
-  test("unknown ?preset= is never reflected: plain playground title + canonical", async () => {
+  test("unknown ?preset= is never in the head (plain playground title + canonical); the page says it does not exist", async () => {
     const meta = await resolveRouteMeta(edgeWithPresets("/playground?preset=evil-preset"), { _tag: "Playground", presetId: "evil-preset" });
-    expect(meta.title).toBe("Playground · tiger-tla");
+    expect(titleIn(meta.head)).toBe("Playground · tiger-tla");
     expect(meta.canonicalPath).toBe("/playground");
-    expect(meta.semanticFallbackHtml).not.toContain("evil-preset");
+    expect(meta.head).not.toContain("evil-preset");
+    // The page shows the first example under a note that names the id it was asked for (QA: the note was never shown).
+    expect(meta.body).toContain("which does not exist");
     const known = await resolveRouteMeta(edgeWithPresets("/playground?preset=p"), { _tag: "Playground", presetId: "p" });
-    expect(known.title).toBe("P · Playground · tiger-tla");
+    expect(titleIn(known.head)).toBe("P · Playground · tiger-tla");
     expect(known.canonicalPath).toBe("/playground?preset=p");
+    expect(tagIn(known.head, "link", "rel", "canonical")).toContain(`href="${ORIGIN}/playground?preset=p"`);
   });
 
 });
@@ -323,8 +497,10 @@ describe("robots + sitemap", () => {
     expect(robots).toContain(`Sitemap: ${ORIGIN}/sitemap.xml`);
   });
 
-  test("sitemap lists every page and agent file", () => {
-    const xml = renderSitemapXml(ORIGIN);
+  test("sitemap lists every page and agent file, every example under its own canonical, and the first one as /playground only", () => {
+    const xml = renderSitemapXml(ORIGIN, ["last-ticket", "bakery"]);
+    for (const id of ["lease", "retry", "last-ticket", "bakery"]) expect(xml).toContain(`<loc>${ORIGIN}/playground?preset=${id}</loc>`);
+    expect(xml).not.toContain("preset=oversell");
     for (const path of ["/", "/learn", "/docs", "/playground", "/downloads", "/skill.md", "/llms.txt", "/llms-full.txt", ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}`), ...DOCS_CATALOG.map((doc) => doc.path)]) {
       expect(xml).toContain(`<loc>${ORIGIN}${path}</loc>`);
     }
@@ -467,14 +643,16 @@ describe("OG text hygiene", () => {
     expect(words("learn").slice(0, 3)).toEqual(["tiger-tla", "LEARN", LEARN_INDEX_COPY.h1]);
     expect(words("docs").slice(0, 3)).toEqual(["tiger-tla", "DOCS", DOCS_COPY.index.h1]);
     expect(words("downloads").slice(0, 3)).toEqual(["tiger-tla", "DOWNLOADS", DOWNLOADS.h1]);
-    expect(words("playground").slice(0, 3)).toEqual(["tiger-tla", "PLAYGROUND", START_EXAMPLES[0]?.title ?? ""]);
-    for (const slug of ["learn", "docs", "playground", "downloads"]) expect((words(slug)[3] ?? "").length).toBeLessThanOrEqual(110);
+    // The playground's own card (QA: it was the first example's).
+    expect(words("playground").slice(0, 3)).toEqual(["tiger-tla", "PLAYGROUND", "Playground"]);
+    // The sentence is drawn whole (a run with a flag in it is one box per word).
+    for (const slug of ["learn", "docs", "playground", "downloads"]) expect(words(slug).slice(3).join(" ").startsWith(pageCardFor(slug)?.card.subtitle ?? "\0")).toBe(true);
 
     // A docs article: "Docs · <quadrant>", its title, its description as plain text.
     const docsRef = words("docs-reference-cli");
     expect(docsRef.slice(0, 3)).toEqual(["tiger-tla", "DOCS · REFERENCE", "CLI reference"]);
-    expect(docsRef).toHaveLength(4);
-    expect(docsRef[3] ?? "").not.toContain("`");
+    expect(docsRef.slice(3).join(" ")).toBe(pageCardFor("docs-reference-cli")?.card.subtitle ?? "\0");
+    expect(docsRef.slice(3).join(" ")).not.toContain("`");
 
     const share = shareCardFor({
       id: "abcDEF1234",
@@ -574,13 +752,9 @@ describe("AEO & Agent Skills Discovery (#19)", () => {
       origin: ORIGIN,
     };
     const meta = await resolveRouteMeta(edge, { _tag: "DocsArticle", quadrant: "reference", slug: "cli" });
-    expect(meta.breadcrumbJsonLd).toBeDefined();
-    expect(meta.breadcrumbJsonLd?.["@type"]).toBe("BreadcrumbList");
     const shell = `<html><head>${SHELL_MARKERS.HEAD_START}${SHELL_MARKERS.HEAD_END}</head><body><div id="root">${SHELL_MARKERS.ROOT_FALLBACK}</div></body></html>`;
     const html = injectEdgeMeta(shell, meta, ORIGIN);
-    const ldBlocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(
-      (m) => JSON.parse(m[1] ?? "") as Record<string, unknown>,
-    );
+    const ldBlocks = jsonLdIn(html);
     expect(ldBlocks.map((b) => b["@type"])).toEqual(["TechArticle", "BreadcrumbList"]);
     expect(html).toContain(`href="${ORIGIN}/.well-known/agent-skills/index.json"`);
   });

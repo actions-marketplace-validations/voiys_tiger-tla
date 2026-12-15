@@ -10,7 +10,7 @@ import { UiSchema } from "effect/ui";
 import { AppRoute } from "../../routes.ts";
 import { EditorFile, FigureState, FlagNameSchema, FlagsSchema, Summary, Variant } from "./model.ts";
 
-/** What a legacy `#…` link asked for (read in the browser: the server never sees a hash). */
+/** What a `#…` link asked for (read in the browser: the server never sees a hash). */
 export const LinkRead = Schema.Union([
   Schema.TaggedStruct("None", {}),
   Schema.TaggedStruct("Preset", { id: Schema.String }),
@@ -45,6 +45,12 @@ export const PlaygroundMessage = UiSchema.TaggedEnum({
   FailedFigureRun: { message: Schema.String },
   // Checking
   ClickedCheck: {},
+  /** "Try again" after the checker could not start: a fresh worker (WasmClient is not sticky). */
+  ClickedRetryChecker: {},
+  /** The editor's host is on the page: a share's checker loads from here (a missing share never gets one). */
+  MountedEditor: {},
+  /** Stop, while a check runs: the runtime interrupts RunCheck, which stops the worker (WasmClient). */
+  ClickedStop: {},
   PressedCheckKey: {},
   CompletedCheck: { seq: Schema.Number, summary: Summary, figure: Schema.NullOr(FigureState) },
   FailedCheck: { seq: Schema.Number, message: Schema.String },
@@ -73,8 +79,6 @@ export const PlaygroundMessage = UiSchema.TaggedEnum({
   ClickedCopyLink: {},
   CopiedLink: { ok: Schema.Boolean },
   ClickedRetryShare: {},
-  /** After a pick navigated: the App has settled focus (on main), so the page can put it back. */
-  SettledNavigationFocus: {},
   // Layout
   ChangedWidth: { wide: Schema.Boolean },
 });

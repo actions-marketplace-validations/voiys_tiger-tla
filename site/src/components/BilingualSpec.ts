@@ -32,12 +32,13 @@ import { Tabs } from "./ui/Tabs.ts";
 import { highlightLines, type Token } from "../ui/highlight.ts";
 import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
 import { inlineWith } from "../pages/learn/content.ts";
+import { LEARN_CHAPTER_COPY } from "../pages/learn/copy.ts";
 import { ChapterSlug, SpecFlash } from "../pages/learn/schemas.ts";
 
 export const SpecMode = Schema.Literals(["en", "tla"]);
 export type SpecMode = typeof SpecMode.Type;
 
-export const MODE_LABEL: Readonly<Record<SpecMode, string>> = { en: "Plain English", tla: "TLA+" };
+export const MODE_LABEL: Readonly<Record<SpecMode, string>> = LEARN_CHAPTER_COPY.specModes;
 
 
 export const BilingualSpecProps = Schema.Struct({
@@ -187,15 +188,19 @@ export const BilingualSpec = Html.component({
       const tla = h.span.attrs({ class: "bspec-layer bspec-tla", hidden: mode === "tla" ? undefined : "" }).children(...tokenNodes(tokens[index] ?? []));
       const en = englishLayer(line);
       const action = line.actionTag;
+      // A step's first line is a button; without scripting (CSS only) the same words show as plain text.
       const body =
         action !== undefined && leads.has(line.line)
-          ? toolbar
-              .button({ element: h.button, value: action })
-              .attrs({ class: "bspec-act", "data-step": action, "aria-describedby": hintId })
-              .on("focus", BilingualSpecMessage.FocusedStep({ action }))
-              .on("blur", BilingualSpecMessage.BlurredStep({ action }))
-              .children(en, tla)
-          : h.span.attrs({ class: "bspec-code" }).children(en, tla);
+          ? [
+              toolbar
+                .button({ element: h.button, value: action })
+                .attrs({ class: "bspec-act", "data-step": action, "aria-describedby": hintId })
+                .on("focus", BilingualSpecMessage.FocusedStep({ action }))
+                .on("blur", BilingualSpecMessage.BlurredStep({ action }))
+                .children(en, tla),
+              h.span.attrs({ class: "bspec-code bspec-static" }).children(englishLayer(line), h.span.attrs({ class: "bspec-layer bspec-tla", hidden: mode === "tla" ? undefined : "" }).children(...tokenNodes(tokens[index] ?? []))),
+            ]
+          : [h.span.attrs({ class: "bspec-code" }).children(en, tla)];
       const active = sameAction(action, props.activeAction);
       const flashed = props.flash !== null && sameAction(action, props.flash.action) && (line.role === "guard" || line.role === "action_header");
       const item = h.li
@@ -213,7 +218,7 @@ export const BilingualSpec = Html.component({
           "data-flash": flashed ? "true" : undefined,
         })
         .on("pointerenter", BilingualSpecMessage.PointedRow({ action: action ?? null, rule: line.ruleName ?? null }))
-        .children(h.span.attrs({ class: "bspec-ln", "aria-hidden": "true" }).children(String(line.line)), body);
+        .children(h.span.attrs({ class: "bspec-ln", "aria-hidden": "true" }).children(String(line.line)), ...body);
       return action === undefined ? item : item.on("click", BilingualSpecMessage.PressedRow({ action }));
     };
 

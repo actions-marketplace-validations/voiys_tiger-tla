@@ -1,6 +1,6 @@
 /**
- * What a `Mount` calls (inside Effect.acquireRelease; `destroy` is the release), and what
- * host.ts `mountFigureHost` calls on a server-rendered card. `root` is the card rendered by
+ * What the figure's `Mount` calls (attach.ts, inside Effect.acquireRelease; `destroy` is the release) on a
+ * server-rendered card. `root` is the card rendered by
  * `figureCardHtml`; the stage may already hold the posed SVG (no re-parse) or be empty (the art is
  * inserted). The card's own `data-variant` (from static.ts) picks the variant unless `variant` is given.
  */

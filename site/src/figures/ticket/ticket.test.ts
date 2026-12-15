@@ -20,7 +20,7 @@ const read = (name: string): string => readFileSync(join(SPEC, name), "utf8");
 
 /**
  * The drawing's source: build.ts once ticket is registered (then `bun run figures` writes ticket.art.ts and
- * figures:check guards it), draw.ts until host.ts lists the id (ticket.art.ts is written from it by the same
+ * figures:check guards it), draw.ts until registry.ts lists the id (ticket.art.ts is written from it by the same
  * renderArtModule, and the test below guards it).
  */
 const SOURCE = existsSync(join(import.meta.dir, "build.ts")) ? "build.ts" : "draw.ts";

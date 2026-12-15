@@ -11,11 +11,12 @@
  *   their buttons (`data-open` says which are open, from the Model); wider, the buttons are not drawn and
  *   everything is open. A native `details` cannot do that: the server does not know the width.
  * - `live` is false in the served page and the frame it hydrates: the builder is inert until then, and
- *   dropped where scripting is off (`data-requires-js`), as before the port.
+ *   dropped where scripting is off (`data-requires-js`).
  */
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { Collapsible } from "effect/ui/kit";
 
 import { Button } from "../../components/ui/Button.ts";
 import { Checkbox } from "../../components/ui/Checkbox.ts";
@@ -24,7 +25,7 @@ import { kitFor, type Child, type Node, type SiteKit } from "../../components/ui
 import { Tabs } from "../../components/ui/Tabs.ts";
 import { CLI_FLAGS, EXIT_CODES } from "../../content/docs/index.ts";
 import { FACTS } from "../../facts.ts";
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import {
   BUILDER_OPTIONS,
   CHECK_MODES,
@@ -84,8 +85,8 @@ export const BuilderMessage = UiSchema.TaggedEnum({
   ChangedTrace: { value: Schema.String },
   ChangedSimParams: { value: Schema.String },
   ClickedReset: {},
-  ToggledGroup: { group: GroupSchema },
-  ToggledExitCodes: {},
+  ToggledGroup: { group: GroupSchema, open: Schema.Boolean },
+  ToggledExitCodes: { open: Schema.Boolean },
 });
 export type BuilderMessage = typeof BuilderMessage.Type;
 
@@ -138,11 +139,37 @@ const flagLabel = (option: BuilderOption): string =>
   option.kind === "toggle" ? option.flag : option.attached === true ? `${option.flag}${option.argLabel ?? ""}` : `${option.flag} ${option.argLabel ?? ""}`.trimEnd();
 
 /** A fold drawn below 768 only (docs.css): the button names what it holds; `data-open` on the parent says it is open. */
-const foldButton = <M>(h: Html.H<M>, k: SiteKit<M>, text: string, open: boolean, controls: string, message: M): Node<M> =>
-  h.button
-    .attrs({ class: "docs-builder-fold", type: "button", "aria-expanded": open ? "true" : "false", "aria-controls": controls })
-    .on("click", message)
-    .children(k.el("span", {}, [text]), k.el("span", { class: "docs-builder-fold-mark", "aria-hidden": "true" }));
+/**
+ * A fold below 768: the kit's Collapsible. Its panel stays in the page (`keepMounted: "css"`), so docs.css shows it
+ * open from 768 up and folds it below by the root's `data-open` / `data-closed`; the Model owns `open`.
+ */
+const fold = <M>(
+  h: Html.H<M>,
+  k: SiteKit<M>,
+  opts: {
+    readonly key: string;
+    readonly open: boolean;
+    readonly onOpen: (open: boolean) => M;
+    readonly root: Readonly<Record<string, string>>;
+    readonly before?: ReadonlyArray<Child<M>>;
+    readonly label: string;
+    readonly panel: { readonly tag: "ul" | "div"; readonly class: string; readonly id: string };
+    readonly children: ReadonlyArray<Child<M>>;
+  },
+) =>
+  Collapsible(h, {
+    key: opts.key,
+    props: { open: opts.open, keepMounted: "css" },
+    onEmit: { Toggled: ({ open }) => opts.onOpen(open), Settled: () => undefined },
+    view: (collapsible) =>
+      collapsible.root(h.div.attrs(opts.root)).children(
+        ...(opts.before ?? []),
+        collapsible
+          .trigger(h.button.attrs({ class: "docs-builder-fold" }))
+          .children(k.el("span", {}, [opts.label]), k.el("span", { class: "docs-builder-fold-mark", "aria-hidden": "true" })),
+        collapsible.panel(h[opts.panel.tag].attrs({ class: opts.panel.class, id: opts.panel.id }))?.children(...opts.children) ?? null,
+      ),
+  });
 
 /**
  * One option: a checkbox naming the flag in mono (so it reads like the command line) and, for a valued
@@ -198,8 +225,8 @@ export const CommandBuilder = Html.component({
     ChangedTrace: ($, { value }) => $.evolve({ trace: value }),
     ChangedSimParams: ($, { value }) => $.evolve({ simParams: value }),
     ClickedReset: ($) => $.evolve({ ...fromState(INITIAL_BUILDER), groupOpen: {} }),
-    ToggledGroup: ($, { group }) => $.evolve({ groupOpen: { ...$.model.groupOpen, [group]: !isGroupOpen($.model, group, $.model.groupOpen) } }),
-    ToggledExitCodes: ($) => $.evolve({ exitCodesOpen: !$.model.exitCodesOpen }),
+    ToggledGroup: ($, { group, open }) => $.evolve({ groupOpen: { ...$.model.groupOpen, [group]: open } }),
+    ToggledExitCodes: ($, { open }) => $.evolve({ exitCodesOpen: open }),
   },
   view: (h, model) => {
     const k = kitFor(h);
@@ -264,16 +291,17 @@ export const CommandBuilder = Html.component({
       const labelId = `cb-group-${slug}`;
       const listId = `cb-opts-${slug}`;
       const open = isGroupOpen(model, group, model.groupOpen);
-      // A labelled group, not a fieldset: a legend's rendering quirks ate the spacing above it.
-      return k.el("div", { class: "docs-builder-group", role: "group", "aria-labelledby": labelId, ...(open ? { "data-open": "" } : {}) }, [
-        k.el("p", { class: "ui-label docs-builder-group-label", id: labelId }, [C.groups[group]]),
-        foldButton(h, k, C.groupSummary(C.groups[group], options.length), open, listId, BuilderMessage.ToggledGroup({ group })),
-        k.el(
-          "ul",
-          { class: "docs-opts", id: listId },
-          options.map((option) => optionRow(h, k, model, option, issueFor(built.issues, option.key), issueFor(built.hints, option.key))),
-        ),
-      ]);
+      // A labeled group, not a fieldset: a legend's rendering quirks ate the spacing above it.
+      return fold(h, k, {
+        key: `cb-group-${slug}`,
+        open,
+        onOpen: (next) => BuilderMessage.ToggledGroup({ group, open: next }),
+        root: { class: "docs-builder-group", role: "group", "aria-labelledby": labelId },
+        before: [k.el("p", { class: "ui-label docs-builder-group-label", id: labelId }, [C.groups[group]])],
+        label: C.groupSummary(C.groups[group], options.length),
+        panel: { tag: "ul", class: "docs-opts", id: listId },
+        children: options.map((option) => optionRow(h, k, model, option, issueFor(built.issues, option.key), issueFor(built.hints, option.key))),
+      });
     });
 
     const panel: ReadonlyArray<Child<BuilderMessage>> = [
@@ -332,9 +360,14 @@ export const CommandBuilder = Html.component({
           ? k.el("p", {}, inlineMarkdown(k, model.sub === "check" ? C.defaults : sub.blurb))
           : k.points(built.active.map((flag) => ({ lead: [k.code(flag.display)], body: inlineMarkdown(k, flag.summary) }))),
       ]),
-      k.el("div", { class: "docs-builder-exits", ...(model.exitCodesOpen ? { "data-open": "" } : {}) }, [
-        foldButton(h, k, C.allExitCodes(exitRows.length), model.exitCodesOpen, EXIT_TABLE_ID, BuilderMessage.ToggledExitCodes()),
-        k.el("div", { class: "docs-builder-exits-table", id: EXIT_TABLE_ID }, [
+      fold(h, k, {
+        key: "cb-exits",
+        open: model.exitCodesOpen,
+        onOpen: (next) => BuilderMessage.ToggledExitCodes({ open: next }),
+        root: { class: "docs-builder-exits" },
+        label: C.commandExitCodes(exitRows.length),
+        panel: { tag: "div", class: "docs-builder-exits-table", id: EXIT_TABLE_ID },
+        children: [
           k.table({
             caption: C.exitCodes,
             head: [...C.exitHead],
@@ -344,8 +377,8 @@ export const CommandBuilder = Html.component({
             // Stacked on a phone, a row reads without labels: the code is its title, the name is mono, then its meaning.
             stackLabels: false,
           }),
-        ]),
-      ]),
+        ],
+      }),
     ]);
   },
 });

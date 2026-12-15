@@ -5,8 +5,6 @@ import { Html } from "effect/ui/html";
 import { HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { treeKit } from "../../ui/components.ts";
-import { toHtml } from "../../ui/tree.ts";
 import { markupOf, renderView } from "../../../test/support/render.ts";
 import { Input, InputControl, Select } from "./Field.ts";
 
@@ -29,19 +27,23 @@ const Builder = Html.component({ name: "Builder", model: Schema.Struct({ spec: S
 });
 
 describe("Input and Select", () => {
-  test("draw the tree kit's fields: hint, error, mono, disabled", async () => {
+  test("draw the site's fields: hint, error, mono, disabled", async () => {
     const inputs = [
-      { id: "a", label: "Spec", value: "Spec.tla", hint: "The .tla file", mono: true, placeholder: "Spec.tla", autocomplete: "off" },
-      { id: "b", label: "Trace", value: "", error: "Name a trace file.", type: "search" as const },
-      { id: "c", label: "Off", value: "x", disabled: true, required: true },
-    ];
-    for (const opts of inputs) {
+      [{ id: "a", label: "Spec", value: "Spec.tla", hint: "The .tla file", mono: true, placeholder: "Spec.tla", autocomplete: "off" }, '<div class="ui-field"><label class="ui-field-label" for="a">Spec</label><input class="ui-input ui-input--mono" id="a" type="text" placeholder="Spec.tla" autocomplete="off" aria-describedby="a-hint" value="Spec.tla"><p class="ui-field-hint" id="a-hint">The .tla file</p></div>'],
+      [{ id: "b", label: "Trace", value: "", error: "Name a trace file.", type: "search" as const }, '<div class="ui-field ui-field--invalid"><label class="ui-field-label" for="b">Trace</label><input class="ui-input" id="b" type="search" aria-describedby="b-error" aria-invalid="true" value><p class="ui-field-error" id="b-error">Name a trace file.</p></div>'],
+      [{ id: "c", label: "Off", value: "x", disabled: true, required: true }, '<div class="ui-field ui-field--disabled"><label class="ui-field-label" for="c">Off</label><input class="ui-input" id="c" type="text" disabled aria-disabled="true" required value="x"></div>'],
+    ] as const;
+    for (const [opts, expected] of inputs) {
       const html = await renderView((h) => Input(h, { ...opts, onInput: () => undefined as never }));
-      expect(markupOf(html)).toEqual(markupOf(toHtml(treeKit.input(opts))));
+      expect(markupOf(html)).toEqual(markupOf(expected));
     }
     const select = { id: "m", label: "Run mode", value: "simulate", options: MODES, hint: "What ttla does" };
     const html = await renderView((h) => Select(h, { ...select, onChange: () => undefined as never }));
-    expect(markupOf(html)).toEqual(markupOf(toHtml(treeKit.select(select))));
+    expect(markupOf(html)).toEqual(
+      markupOf(
+        '<div class="ui-field"><label class="ui-field-label" for="m">Run mode</label><select class="ui-select" id="m" aria-describedby="m-hint"><option value="check">Check</option><option value="simulate" selected>Simulate</option></select><p class="ui-field-hint" id="m-hint">What ttla does</p></div>',
+      ),
+    );
   });
 
   test("a bare control names itself and carries its own aria", async () => {

@@ -1,5 +1,5 @@
 /**
- * /playground, /playground?preset=<id> and /p/:id, as one Effect UI component (MIGRATION.md section 3).
+ * /playground, /playground?preset=<id> and /p/:id, as one Effect UI component.
  *
  * - The route arrives as a prop. The App keeps one instance for all three URLs (`pageOf`), so a route
  *   inside the page (a picked example, a created share) is a props change: `onPropsChange`.
@@ -13,17 +13,19 @@
  */
 import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { Command, Head, Router } from "effect/ui";
+import { Command, Router } from "effect/ui";
 import { Html, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
-import { Schema } from "effect";
 
+import { NotFound } from "../../components/shell/Shell.ts";
 import { kitFor } from "../../components/ui/kit.ts";
-import { AppRoute } from "../../routes.ts";
+import { pageHead } from "../../head/pageHead.ts";
+import { AppRoute, PageProps } from "../../routes.ts";
 import { Announce } from "../../status/Announce.ts";
-import { AwaitNavigationFocus, ClearResult, CopyShareLink, CreateShare, GoStep, GotoLine, MarkFix, PeekChecker, ReadLink, ResultHeading, ResultPane, RetryShare, RunCheck, SetPlaying, WatchChecker, refocusExample, revealResult } from "./commands.ts";
+import { ClearResult, CopyShareLink, CreateShare, GoStep, GotoLine, MarkFix, PeekChecker, ReadLink, ResultHeading, ResultPane, RetryShare, RunCheck, SetPlaying, WatchChecker, revealResult, selectShareLink } from "./commands.ts";
 import { EMPTY_SPEC } from "./commands.ts";
 import { badLinkNote, widgetFailure } from "./copy.ts";
 import { isStartExampleId, startExampleById } from "./examples.ts";
+import { playgroundHead } from "./head.ts";
 import {
   CLOSED_SHARE,
   DEFAULT_START_ID,
@@ -42,18 +44,17 @@ import {
   shareTitleFor,
   arrivalOf,
   storyOf,
-  titleFor,
   traceViewFor,
   type PlaygroundRoute,
   type Source,
   type SourceData,
 } from "./model.ts";
 import { PlaygroundEvents, PlaygroundMessage as Msg, type PlaygroundMessage } from "./messages.ts";
-import { GetPreset, GetShare, ListPresets, loadedOf, type PresetList } from "./queries.ts";
+import { GetPreset, GetShare, ListPresets, loadedOf, type PresetList, type SharedSpec, type SyncedPreset } from "./queries.ts";
 import { measureShare, shareOverLimit } from "./source.ts";
-import { plainOf, resultCopy } from "./states.ts";
+import { resultCopy } from "./states.ts";
 import { stepAnnouncement } from "./trace.ts";
-import { STEPPER_KEYS, editorPaneView, graphView, namesOf, notesView, resultView, startNames, toolbarView } from "./views.ts";
+import { STEPPER_KEYS, TABLE_KEYS, allExamplesView, editorPaneView, graphView, namesOf, notesView, resultView, startNames, toolbarView } from "./views.ts";
 import { EditorHost, GraphHost, figureHost } from "./hosts.ts";
 import { optionsView, pickerView, shareView } from "./dialogs.ts";
 
@@ -74,8 +75,8 @@ const playgroundRoute = (route: AppRoute): PlaygroundRoute => {
 };
 
 interface Queries {
-  readonly share?: AsyncResult.AsyncResult<{ readonly title: string; readonly tla: string; readonly cfg: string; readonly flags: { readonly deadlock: boolean; readonly symbolic: boolean; readonly symmetry: boolean } }, { readonly _tag: string; readonly message?: string }>;
-  readonly preset?: AsyncResult.AsyncResult<{ readonly name: string; readonly note: string; readonly flags: { readonly deadlock: boolean; readonly symbolic: boolean; readonly symmetry: boolean }; readonly tla: string; readonly cfg: string }, { readonly _tag: string; readonly message?: string }>;
+  readonly share?: AsyncResult.AsyncResult<SharedSpec, { readonly _tag: string; readonly message?: string }>;
+  readonly preset?: AsyncResult.AsyncResult<SyncedPreset, { readonly _tag: string; readonly message?: string }>;
 }
 
 /** The queries' results as the pure functions take them. */
@@ -84,7 +85,7 @@ const dataOf = (queries: Queries): SourceData => ({ share: loadedOf(queries.shar
 /** One drawn graph layer per level, about 150 px each, plus the label allowances of the visualizer's camera. */
 const graphMinWidth = (depth: number | null): number => ((depth ?? 0) > 0 ? (depth ?? 0) * 150 + 160 : 0);
 
-const stepperKeys = { handler: HtmlKeyboard.shortcuts(STEPPER_KEYS) };
+const stepperKeys = { handler: HtmlKeyboard.shortcuts(STEPPER_KEYS), table: HtmlKeyboard.shortcuts(TABLE_KEYS) };
 
 /** The picker's list query as the picker view takes it. */
 const pickerList = (result: AsyncResult.AsyncResult<PresetList, { readonly message: string }> | undefined) =>
@@ -114,6 +115,8 @@ const planCheck = (model: Model, data: SourceData, byReader: boolean): CheckPlan
   if (model.checker === "failed" || model.editor === "failed") return { model, check: null, reveal: false };
   const files = filesOf(model, data);
   if (model.editor !== "ready" || files === null) return { model: { ...model, pendingCheck: true, checkByReader: byReader }, check: null, reveal: false };
+  // An empty spec is said at once, and nothing is sent (the checker would answer with a raw error).
+  if (files.tla.trim() === "") return { model: { ...model, pendingCheck: false, autoCheck: false, checkPhase: "empty", result: null, figure: null, stale: false, playing: false }, check: null, reveal: byReader && !model.wide };
   const seq = model.checkSeq + 1;
   const resolved = resolveSource(model, data);
   const start = model.source._tag === "Start" ? startExampleById(model.source.id) : undefined;
@@ -147,7 +150,14 @@ const planCheck = (model: Model, data: SourceData, byReader: boolean): CheckPlan
 };
 
 /** The Commands a check plan issues. */
-const checkCommands = (plan: CheckPlan) => [...(plan.check === null ? [] : [RunCheck.make(plan.check)]), ...(plan.reveal ? revealResult(true) : [])];
+const checkCommands = (plan: CheckPlan) => [
+  ...(plan.check === null ? [] : [RunCheck.make(plan.check)]),
+  ...(plan.model.checkPhase === "empty" ? announceOf(plan.model) : []),
+  ...(plan.reveal ? revealResult(true) : []),
+];
+
+/** A source change or Stop while a check runs: the runtime interrupts the run (its worker stops, WasmClient). */
+const cancelRun = (model: Model) => (model.checkPhase === "checking" ? [Command.interrupt(RunCheck)] : []);
 
 /** Loads a source into the editors: the last result and the reader's text go. */
 const loadSource = (model: Model, source: Source, notes: ReadonlyArray<string> = []): Model => ({
@@ -172,7 +182,7 @@ const announceOf = (model: Model) => {
 
 export const PlaygroundPageNoDeps = Html.component({
   name: "PlaygroundPage",
-  props: Schema.Struct({ route: AppRoute }),
+  props: PageProps,
   model: Model,
   message: Msg,
   events: PlaygroundEvents,
@@ -184,49 +194,49 @@ export const PlaygroundPageNoDeps = Html.component({
         Option.exists(AsyncResult.error(result), (error) => error._tag === "ShareNotFound") ? Msg.MissedShare({ id: Option.getOrThrow(AsyncResult.error(result)).id }) : undefined,
     },
     preset: { query: GetPreset, args: ({ model }) => (model.source._tag === "Preset" ? { id: model.source.id } : undefined) },
-    presets: { query: ListPresets, args: ({ model }) => (model.pickerOpen ? {} : undefined) },
+    // Always: the picker reads it, and the page serves every example as a link (allExamplesView).
+    presets: { query: ListPresets, args: () => ({}) },
   },
 }).make({
   init: ($) => {
     const route = playgroundRoute($.props.route);
     const model = initialModel(route);
-    // Only the browser has the hash: a legacy `#preset=` / `#spec=` link on a bare /playground.
+    // Only the browser has the hash: a `#preset=` / `#spec=` link on a bare /playground.
     const bare = route._tag === "Playground" && route.search.preset === undefined && route.search.spec === undefined;
-    return $.set(model).run(PeekChecker.make(), WatchChecker.make(), ...(bare ? [ReadLink.make()] : []));
+    // A share's checker waits for its editor (MountedEditor): a share that does not exist never loads one.
+    const watch = model.source._tag === "Share" ? [] : [WatchChecker.make()];
+    return $.set(model).run(PeekChecker.make(), ...watch, ...(bare ? [ReadLink.make()] : []));
   },
   onPropsChange: (props, previous) => (AppRoute.print(props.route) === AppRoute.print(previous.route) ? undefined : Msg.ChangedRoute({ route: props.route })),
   update: {
     ChangedRoute: ($, { route: next }) => {
       const route = playgroundRoute(next);
-      // A pick navigated here: the App put focus on main, it goes back to the example button.
-      const refocus = $.model.refocusExample ? [AwaitNavigationFocus.make()] : [];
-      const model: Model = { ...$.model, refocusExample: false };
+      // Focus stays where it is: a route inside this page leaves it in the page (App.ts `FocusPage`).
+      const model = $.model;
       const data = dataOf($.queries);
       if (route._tag === "SharedPlayground") {
         const id = route.params.id;
         // The share this page just created: keep the editors as they are, and the dialog that shows the link.
-        if (model.lastSharedId === id) return $.set({ ...model, source: { _tag: "Share", id }, edited: false, lastSharedId: null, docs: filesOf(model, data) }).run(...refocus);
-        if (model.source._tag === "Share" && model.source.id === id) return $.set(model).run(...refocus);
-        return $.set({ ...loadSource(model, { _tag: "Share", id }), share: model.share.phase === "done" ? model.share : CLOSED_SHARE }).run(ClearResult.make(), ...refocus);
+        if (model.lastSharedId === id) return $.set({ ...model, source: { _tag: "Share", id }, edited: false, lastSharedId: null, docs: filesOf(model, data) });
+        if (model.source._tag === "Share" && model.source.id === id) return $.set(model);
+        return $.set({ ...loadSource(model, { _tag: "Share", id }), share: model.share.phase === "done" ? model.share : CLOSED_SHARE }).run(ClearResult.make(), ...cancelRun(model));
       }
+      // The page shows what the URL says, Back and Forward included (plain /playground is the first example).
       const { source, notes } = arrivalOf(route);
-      const linked = route.search.preset !== undefined || route.search.spec !== undefined;
-      // Plain /playground after a navigation inside the page: keep what is in the editors.
-      if (!linked) return $.set(model).run(...refocus);
       // The same example or spec, untouched: nothing to load.
-      if (sameSource(model.source, source) && !model.edited) return $.set(model).run(...refocus);
-      return $.set({ ...loadSource(model, source, notes), share: CLOSED_SHARE }).run(ClearResult.make(), ...refocus);
+      if (sameSource(model.source, source) && !model.edited) return $.set(model);
+      return $.set({ ...loadSource(model, source, notes), share: CLOSED_SHARE }).run(ClearResult.make(), ...cancelRun(model));
     },
     ReadLink: ($, { link }) => {
       switch (link._tag) {
         case "None":
           return $.model;
         case "Preset":
-          return $.set(loadSource($.model, isStartExampleId(link.id) ? { _tag: "Start", id: link.id } : { _tag: "Preset", id: link.id }));
+          return $.set(loadSource($.model, isStartExampleId(link.id) ? { _tag: "Start", id: link.id } : { _tag: "Preset", id: link.id })).run(...cancelRun($.model));
         case "Spec":
-          return $.set(loadSource($.model, { _tag: "Link", docs: { tla: link.tla, cfg: link.cfg }, flags: link.flags }));
+          return $.set(loadSource($.model, { _tag: "Link", docs: { tla: link.tla, cfg: link.cfg }, flags: link.flags })).run(...cancelRun($.model));
         case "BadSpec":
-          return $.set(loadSource($.model, { _tag: "Start", id: DEFAULT_START_ID }, [badLinkNote(link.reason)]));
+          return $.set(loadSource($.model, { _tag: "Start", id: DEFAULT_START_ID }, [badLinkNote(link.reason)])).run(...cancelRun($.model));
       }
     },
     MissedShare: ($, { id }) => $.emit(PlaygroundEvents.Missing({ id })),
@@ -277,6 +287,14 @@ export const PlaygroundPageNoDeps = Html.component({
     ChangedScrolls: ($, { scrolls }) => $.evolve({ scrolls }),
     FailedFigureRun: ($) => ($.model.figure === null ? $.model : $.evolve({ figure: { status: "unparsed", id: $.model.figure.id } })),
     FailedWidget: ($, { widget, message }) => $.evolve({ widgetError: widgetFailure(widget, message) }),
+    ClickedRetryChecker: ($) => ($.model.checker === "failed" ? $.set({ ...$.model, checker: "loading", checkerError: "" }).run(WatchChecker.make()) : $.model),
+    MountedEditor: ($) => ($.model.source._tag === "Share" && $.model.checker === "loading" ? $.set($.model).run(WatchChecker.make()) : $.model),
+    ClickedStop: ($) => {
+      if ($.model.checkPhase !== "checking") return $.model;
+      // The run is interrupted (WasmClient stops its worker); the pane says so, and focus goes to its heading.
+      const next: Model = { ...$.model, checkPhase: "stopped", checkSeq: $.model.checkSeq + 1, result: null, figure: null, playing: false };
+      return $.set(next).run(Command.interrupt(RunCheck), ClearResult.make(), ...announceOf(next), ...revealResult(!$.model.wide));
+    },
     ClickedCheck: ($) => {
       const plan = planCheck($.model, dataOf($.queries), true);
       return $.set(plan.model).run(...checkCommands(plan));
@@ -342,9 +360,9 @@ export const PlaygroundPageNoDeps = Html.component({
       const closed: Model = { ...$.model, pickerOpen: false, pickerQuery: "" };
       if (route._tag === "Playground" && route.search.preset === id) {
         const source: Source = isStartExampleId(id) ? { _tag: "Start", id } : { _tag: "Preset", id };
-        return $.set(loadSource(closed, source)).run(ClearResult.make());
+        return $.set(loadSource(closed, source)).run(ClearResult.make(), ...cancelRun(closed));
       }
-      return $.set({ ...closed, refocusExample: true }).run(Router.push(AppRoute, AppRoute.Playground({ search: { preset: id } })).pipe(Command.asNoop));
+      return $.set(closed).run(Router.push(AppRoute, AppRoute.Playground({ search: { preset: id } })).pipe(Command.asNoop));
     },
     ClickedShare: ($) => {
       const model = $.model;
@@ -402,12 +420,14 @@ export const PlaygroundPageNoDeps = Html.component({
     },
     FailedCreateShare: ($, { message }) => $.evolve({ share: { ...$.model.share, phase: "failed", error: message } }),
     ClickedCopyLink: ($) => ($.model.share.url === "" ? $.model : $.run(CopyShareLink.make({ url: $.model.share.url }))),
-    CopiedLink: ($, { ok }) => $.evolve({ share: { ...$.model.share, copy: ok ? "copied" : "failed" } }),
-    SettledNavigationFocus: ($) => $.set($.model).run(refocusExample()),
+    CopiedLink: ($, { ok }) => {
+      const next = $.evolve({ share: { ...$.model.share, copy: ok ? "copied" : "failed" } });
+      return ok ? next : next.run(...selectShareLink());
+    },
     ClickedRetryShare: ($) => ($.model.source._tag === "Share" ? $.set($.model).run(RetryShare.make({ id: $.model.source.id })) : $.model),
     ChangedWidth: ($, { wide }) => $.evolve({ wide }),
   },
-  head: ({ props, queries }) => [Head.title(titleFor(playgroundRoute(props.route), dataOf(queries)))],
+  head: ({ props, queries }) => pageHead(playgroundHead(playgroundRoute(props.route), props.origin, dataOf(queries))),
   subscriptions: () => [
     HtmlSubscription.keySequences([{ key: "Enter", mod: true, whileTyping: true, message: Msg.PressedCheckKey() }]),
     HtmlSubscription.onMediaQuery("(min-width: 1024px)", (wide) => Msg.ChangedWidth({ wide })),
@@ -415,6 +435,8 @@ export const PlaygroundPageNoDeps = Html.component({
   view: (h, model) => {
     const k = kitFor(h);
     const data = dataOf(h.queries);
+    // A share that does not exist is the site's 404 page (its head is the 404's: head.ts), with no editor or checker.
+    if (model.source._tag === "Share" && data.share._tag === "Missing") return NotFound(k, `/p/${model.source.id}`);
     const resolved = resolveSource(model, data);
     const state = resultStateFor(model);
     const result = model.result;
@@ -456,7 +478,8 @@ export const PlaygroundPageNoDeps = Html.component({
           marks: story !== null && story.passed ? "fix" : null,
           files: files === null || names === null ? null : { ...files, names },
           editorReady: model.editor === "ready",
-        }, EditorHost(h, files)),
+        // A share's editor (and so its checker: MountedEditor) comes once its files are in.
+        }, model.source._tag === "Share" && files === null ? null : EditorHost(h, files)),
         resultView(h, k, {
           state,
           stale: model.stale && model.checkPhase === "done",
@@ -471,10 +494,12 @@ export const PlaygroundPageNoDeps = Html.component({
           distinct: done ? result.distinct : null,
           drawn,
           hasPath: drawn && trace !== null,
+          symbolic: done && result.symbolicActive,
           minWidth: drawn ? graphMinWidth(result.depth) : 0,
           scrolls: model.scrolls,
         }, GraphHost(h, drawn ? graphMinWidth(result.depth) : 0)),
       ),
+      allExamplesView(k, pickerList(h.queries.presets)),
       pickerView(h, { open: model.pickerOpen, query: model.pickerQuery, list: pickerList(h.queries.presets), currentId: model.source._tag === "Start" || model.source._tag === "Preset" ? model.source.id : null }),
       shareView(h, model.share),
       // /visualizer.js writes step narration into #live by id. The page speaks its own trace steps (one

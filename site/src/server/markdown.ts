@@ -28,9 +28,7 @@
  *   no Accept, `* /*`, `text/*`                        -> HTML
  */
 import {
-  LEARN_CHAPTER_SLUGS,
   SITE_TITLES,
-  fallbackTitleForRoute,
   markdownPathFor,
   sitePathFor,
   type DocQuadrant,
@@ -40,11 +38,8 @@ import {
 } from "../contracts.ts";
 import { SITE_DESCRIPTION } from "../content/agent/facts.ts";
 import {
-  AGENT_CALLOUT,
-  QUADRANT_TITLES,
   chapterMarkdown,
   chapterTitle,
-  docMarkdown,
   docsIndexPage,
   downloadsMarkdown,
   findChapter,
@@ -56,8 +51,10 @@ import { loadPresetCatalog } from "../content/agent/presets.ts";
 import { DOCS_COPY } from "../pages/docs/copy.ts";
 import { DOWNLOADS } from "../pages/downloads/copy.ts";
 import { LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
-import { LEARN_META_DESCRIPTION, plainText } from "./seo.ts";
+import { LEARN_META_DESCRIPTION } from "../pages/learn/head.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
+import { markdownDocument, yaml } from "../markdown/document.ts";
+import { docTwin } from "../pages/docs/twin.ts";
 
 // ----------------------------------------------------------------------------
 // Accept negotiation
@@ -178,33 +175,6 @@ const markdownResponse = (status: 200 | 404, body: string, origin: string): Resp
     },
   });
 
-/** YAML double-quoted scalar (JSON strings are valid YAML). */
-const yaml = (value: string): string => JSON.stringify(value);
-
-const markdownDocument = (
-  origin: string,
-  route: SiteRoute,
-  fields: { readonly title: string; readonly heading: string; readonly description: string; readonly body: string },
-): string => {
-  const canonical = `${origin}${sitePathFor(route)}`;
-  const mirror = markdownPathFor(route);
-  return [
-    "---",
-    `title: ${yaml(fields.title)}`,
-    `description: ${yaml(fields.description.replace(/\s+/g, " ").trim())}`,
-    `canonical: ${yaml(canonical)}`,
-    ...(mirror === null ? [] : [`markdown: ${yaml(`${origin}${mirror}`)}`]),
-    `llms: ${yaml(`${origin}/llms.txt`)}`,
-    "---",
-    "",
-    `# ${fields.heading}`,
-    "",
-    AGENT_CALLOUT,
-    "",
-    fields.body.trim(),
-    "",
-  ].join("\n");
-};
 
 const notFound = (origin: string, path: string): Response =>
   markdownResponse(
@@ -249,12 +219,14 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
       );
     case "LearnChapter": {
       const chapter = findChapter(route.slug);
+      // The route grammar only accepts the eight slugs; a slug without chapter data is a build bug.
+      if (chapter === undefined) throw new Error(`[markdown] no chapter data for ${route.slug}`);
       return markdownResponse(
         200,
         markdownDocument(origin, route, {
-          title: chapter === undefined ? fallbackTitleForRoute(route) : SITE_TITLES.chapter(chapter.title),
+          title: SITE_TITLES.chapter(chapter.title),
           heading: chapterTitle(route.slug),
-          description: chapter === undefined ? `${chapterTitle(route.slug)} of the Learn TLA+ course.` : `${chapter.subtitle} ${chapter.directAnswerLead}`,
+          description: chapter.description,
           body: chapterMarkdown(origin, route.slug),
         }),
         origin,
@@ -273,12 +245,8 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
       if (doc === undefined) return notFound(origin, markdownPathFor(route) ?? sitePathFor(route));
       return markdownResponse(
         200,
-        markdownDocument(origin, route, {
-          title: SITE_TITLES.doc(doc.title),
-          heading: doc.title,
-          description: `${QUADRANT_TITLES[doc.quadrant]}: ${plainText(doc.description)}`,
-          body: docMarkdown(origin, doc),
-        }),
+        // The same string "Copy page as Markdown" copies (src/pages/docs/twin.ts).
+        docTwin(origin, doc),
         origin,
       );
     }

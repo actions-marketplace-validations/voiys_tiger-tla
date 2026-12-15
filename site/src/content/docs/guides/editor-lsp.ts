@@ -78,7 +78,7 @@ For the 0.10 form, add the \`vim.filetype.add\` block from the 0.11 form, so \`.
       body: md`
 Add to \`~/.config/helix/languages.toml\`:
 
-\`\`\`toml
+\`\`\`toml title="languages.toml"
 [language-server.tiger-tla]
 command = "ttla"
 args = ["lsp"]
@@ -99,7 +99,7 @@ Run \`hx --health tlaplus\` to confirm that Helix found the server.
       body: md`
 Add a custom language server in \`~/.config/zed/settings.json\`, or declare the \`tiger-tla\` server in a local Zed extension:
 
-\`\`\`json
+\`\`\`json title="settings.json"
 {
   "lsp": {
     "tiger-tla": {
@@ -137,7 +137,7 @@ Configure a stdio LSP client to launch the server. That can be \`vscode-language
 
 A minimal \`extension.ts\` using \`vscode-languageclient\`:
 
-\`\`\`ts
+\`\`\`ts title="extension.ts"
 import * as vscode from "vscode";
 import { LanguageClient } from "vscode-languageclient/node";
 

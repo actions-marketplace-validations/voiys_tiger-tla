@@ -1,6 +1,6 @@
 /**
- * The playground's three imperative regions as empty custom-element hosts with their mounts
- * (MIGRATION.md section 5). The server leaves them empty on purpose (`data-first-frame="view"`): the
+ * The playground's three imperative regions as empty custom-element hosts with their mounts. The
+ * server leaves them empty on purpose (`data-first-frame="view"`): the
  * editor's first frame is the spec the view draws beside its host, the graph has nothing to draw before
  * a check, and the figure exists only after one.
  */

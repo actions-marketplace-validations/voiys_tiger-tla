@@ -63,7 +63,7 @@ describe("the Model's Schema, with the real checker", () => {
     expect(states.length).toBeGreaterThan(50);
     for (const state of states) {
       expect(decode(state)).toEqual(state);
-      const model = { ...state, keyboard: true, blankFocused: false, mounted: true, figureNote: null };
+      const model = { ...state, keyboard: true, blankFocused: false, mounted: true, figureNote: null, resumed: 3 };
       expect(fromJson(JSON.parse(JSON.stringify(toJson(model))))).toEqual(model);
     }
   });

@@ -184,7 +184,7 @@ export const replayTrace = (lines: ReadonlyArray<string>, upTo: number, requireA
       };
     }
   }
-  return { verdicts, exitCode: 0, summary: `all ${lines.length} lines are a behaviour of BankATM → exit 0` };
+  return { verdicts, exitCode: 0, summary: `all ${lines.length} lines are a behavior of BankATM → exit 0` };
 };
 
 const L1 = '{"balance": 10, "pc": {"1": "withdraw", "2": "withdraw"}}';
@@ -340,7 +340,7 @@ export const mountTraceConformanceToy = (host: HTMLElement, initialCtx: ToyMount
     log,
     html("div", { class: "toy-buttons" }, stepBtn, runBtn, rewindBtn),
     verdictLine,
-    html("p", { class: "toy-note" }, "This replay runs in JavaScript with the same matching rule and exit codes as ttla conform. Run the command on your machine for real logs."),
+    html("p", { class: "toy-note" }, "These logs come from the fixed program, so each machine's label is withdraw and they are checked against the fixed spec. This replay runs in JavaScript with the same matching rule and exit codes as ttla conform. Run the command on your machine for real logs."),
     ci,
   );
   chrome.root.append(conformPanel);

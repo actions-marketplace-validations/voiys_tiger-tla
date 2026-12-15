@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 const SRC = join(import.meta.dir, "..", "src");
 const IMPORT = /(?:import|export)\s[^"';]*?from\s*["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|import\s*["']([^"']+)["']/g;
 
-const graphFrom = (entry: string): { readonly files: ReadonlySet<string>; readonly packages: ReadonlySet<string> } => {
+const graphFrom = (entry: string, dynamic = true): { readonly files: ReadonlySet<string>; readonly packages: ReadonlySet<string> } => {
   const files = new Set<string>();
   const packages = new Set<string>();
   const queue = [entry];
@@ -22,6 +22,7 @@ const graphFrom = (entry: string): { readonly files: ReadonlySet<string>; readon
     const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     for (const match of code.matchAll(IMPORT)) {
       if (/^(?:import|export)\s+type\s/.test(match[0])) continue;
+      if (!dynamic && match[2] !== undefined) continue;
       const spec = match[1] ?? match[2] ?? match[3] ?? "";
       if (!spec.startsWith(".")) {
         packages.add(spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : (spec.split("/")[0] ?? spec));
@@ -48,4 +49,24 @@ test("the browser reaches no Worker-only module: nothing under src/server, no fi
   expect(files.size).toBeGreaterThan(50);
   const workerOnly = [...files].filter((file) => file.startsWith(join(SRC, "server") + "/") || file === join(SRC, "figures", "fill.ts") || file === join(SRC, "worker.ts"));
   expect(workerOnly.map((file) => file.slice(SRC.length + 1))).toEqual([]);
+});
+
+test("the entry chunk carries the shell alone: no page, no docs content, no Markdown parser, no spec text, no lazy part", () => {
+  // Static imports only: what every page, the 404 included, loads first (scripts/check-sizes.ts holds its size).
+  const { files } = graphFrom(join(SRC, "entry.ts"), false);
+  const rel = [...files].map((file) => file.slice(SRC.length + 1));
+  const heavy = rel.filter(
+    (file) =>
+      file.startsWith("pages/") ||
+      file.startsWith("content/") ||
+      file.startsWith("markdown/") ||
+      file === "figures/specs.gen.ts" ||
+      file === "head/site.ts" ||
+      file === "facts.ts" ||
+      file === "components/shell/Search.ts" ||
+      file === "components/shell/MenuDrawer.ts" ||
+      file === "components/ui/Drawer.ts" ||
+      file === "components/ui/Palette.ts",
+  );
+  expect(heavy).toEqual([]);
 });

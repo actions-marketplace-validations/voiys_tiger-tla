@@ -1,29 +1,37 @@
 /**
- * /downloads, the reference page (MIGRATION.md section 3): an Effect UI component. Its content is
- * `downloadsContent` (content.ts) over the Effect UI kit, with the install tabs as the
- * `InstallMethodTabs` component (the server selects Shell; the browser then selects the visitor's tab).
+ * /downloads: an Effect UI component. Its content is
+ * `downloadsContent` (content.ts) over the Effect UI kit, with the install tabs as a part of their own
+ * (`InstallTabsPart`: the server selects Shell, the browser then the visitor's tab; if its code does not
+ * arrive, its box says so and the page stays).
  */
 import "./downloads.css";
 
-import { Schema } from "effect";
-import { Head } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { Schema } from "effect";
+import { UiSchema } from "effect/ui";
 
+import { ReloadPage, failureFallback } from "../../components/shell/failure.ts";
 import { kitFor } from "../../components/ui/kit.ts";
-import { AppRoute } from "../../routes.ts";
+import { pageHead } from "../../head/pageHead.ts";
+import { PageProps } from "../../routes.ts";
 import { downloadsContent } from "./content.ts";
-import { DOWNLOADS } from "./copy.ts";
-import { InstallMethodTabs } from "./InstallMethodTabs.ts";
+import { downloadsHead } from "./head.ts";
+import { InstallTabsPart } from "./installTabsPart.ts";
 import { NEUTRAL_INSTALL_TAB } from "./installTabs.ts";
+
+const Message = UiSchema.TaggedEnum({ ClickedReload: {} });
 
 export const Page = Html.component({
   name: "DownloadsPage",
-  props: Schema.Struct({ route: AppRoute }),
+  props: PageProps,
   model: Schema.Null,
-  message: Schema.Never,
+  message: Message,
 }).make({
   init: () => null,
-  update: ($) => $.model,
-  head: () => [Head.title(DOWNLOADS.title)],
-  view: (h) => downloadsContent(kitFor(h), { installTabs: InstallMethodTabs(h, { key: "install", props: { initialTab: NEUTRAL_INSTALL_TAB } }) }),
+  update: { ClickedReload: ($) => $.run(ReloadPage.make()) },
+  head: ($) => pageHead(downloadsHead($.props.origin)),
+  view: (h) =>
+    downloadsContent(kitFor(h), {
+      installTabs: InstallTabsPart(h, { key: "install", props: { initialTab: NEUTRAL_INSTALL_TAB }, fallback: failureFallback(h, Message.ClickedReload(), false) }),
+    }),
 });

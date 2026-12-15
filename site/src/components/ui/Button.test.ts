@@ -5,8 +5,6 @@ import { Html } from "effect/ui/html";
 import { HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { treeKit } from "../../ui/components.ts";
-import { toHtml } from "../../ui/tree.ts";
 import { markupOf, renderView } from "../../../test/support/render.ts";
 import { Button } from "./Button.ts";
 
@@ -25,16 +23,16 @@ const Counter = Html.component({
 });
 
 describe("Button", () => {
-  test("draws the tree kit's button: solid, line, text, a TLA+ label, an off button", async () => {
+  test("draws the site's button: solid, line, text, a TLA+ label, an off button", async () => {
     const cases = [
-      [treeKit.button({ label: "Check", variant: "solid" }), (h: Html.H<never>) => Button(h, { variant: "solid", label: "Check", onPress: undefined as never })],
-      [treeKit.button({ label: "Share", variant: "line", class: "pg-share-btn", describedBy: ["why", "what"] }), (h: Html.H<never>) => Button(h, { variant: "line", label: "Share", class: "pg-share-btn", describedBy: ["why", "what"], onPress: undefined as never })],
-      [treeKit.button({ label: "Learn TLA+", variant: "text" }), (h: Html.H<never>) => Button(h, { variant: "text", label: "Learn TLA+", onPress: undefined as never })],
-      [treeKit.button({ label: "Next", variant: "line", disabled: true }), (h: Html.H<never>) => Button(h, { variant: "line", label: "Next", disabled: true, onPress: undefined as never })],
+      ['<button class="ui-btn ui-btn--solid" type="button">Check</button>', (h: Html.H<never>) => Button(h, { variant: "solid", label: "Check", onPress: undefined as never })],
+      ['<button class="ui-btn ui-btn--line pg-share-btn" aria-describedby="why what" type="button">Share</button>', (h: Html.H<never>) => Button(h, { variant: "line", label: "Share", class: "pg-share-btn", describedBy: ["why", "what"], onPress: undefined as never })],
+      ['<button class="ui-btn ui-btn--text" type="button"><span class="ui-btn-label">Learn <span class="ui-tlaplus">TLA<sup>+</sup></span></span></button>', (h: Html.H<never>) => Button(h, { variant: "text", label: "Learn TLA+", onPress: undefined as never })],
+      // The kit marks an off button with `data-disabled` too (test/support/golden.ts).
+      ['<button class="ui-btn ui-btn--line" type="button" aria-disabled="true" data-disabled>Next</button>', (h: Html.H<never>) => Button(h, { variant: "line", label: "Next", disabled: true, onPress: undefined as never })],
     ] as const;
-    for (const [tree, effect] of cases) {
-      // The kit marks an off button with `data-disabled` too (a kit attribute, as in test/support/golden.ts).
-      expect(markupOf(await renderView(effect), ["data-disabled"])).toEqual(markupOf(toHtml(tree)));
+    for (const [expected, effect] of cases) {
+      expect(markupOf(await renderView(effect))).toEqual(markupOf(expected));
     }
   });
 

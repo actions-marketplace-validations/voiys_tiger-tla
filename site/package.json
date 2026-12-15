@@ -5,7 +5,7 @@
   "scripts": {
     "sync-assets": "bun run scripts/sync-assets.ts",
     "dev": "bun run sync-assets && alchemy dev",
-    "build": "bun run sync-assets && vite build",
+    "build": "bun run sync-assets && vite build && bun scripts/check-sizes.ts",
     "typecheck": "tsc --noEmit",
     "plan": "alchemy plan",
     "deploy": "bun run sync-assets && alchemy deploy",

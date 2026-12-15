@@ -1,56 +1,23 @@
 /**
- * `pageHead` against `injectEdgeMeta`, for every route in test/golden/manifest.json: the route's
- * RouteMeta is resolved in-process (the fake ASSETS and SHARES_KV of test/support/golden.ts), a
- * throwaway Effect UI component carries `head: () => pageHead(pageHeadOf(meta, origin))`,
- * `HtmlServer.renderToHtml` folds it into `rendered.head` (escaped tags, one string), and its tags are
- * compared with the head tags the Worker writes between the shell's head markers.
+ * The served head of every route in test/golden/manifest.json against its golden capture: the page's
+ * own head (its `head`, folded by the App's render, server/render.ts) plus the site's two titled
+ * alternates and a share's record (server/seo.ts `injectEdgeMeta`) must be the golden's tags, kind by
+ * kind in the same order. Then `pageHead` itself.
  *
  * Compared as tags, not bytes: each tag is its name, its attributes (sorted; the framework's own
- * `data-eui` marker stripped, which every Effect UI head tag carries; entities decoded, since Effect UI
- * writes `'` and `"` in text raw where the Worker writes `&#39;` and `&quot;`) and its text. A JSON-LD
- * block is compared as parsed JSON (Effect UI writes canonical JSON: keys sorted, only `<` escaped).
- *
- * What stays different, by Effect UI's own vocabulary, is pinned below rather than hidden:
- *  1. `title="llms.txt"` and `title="Agent Skills"` on the two alternate links: `HtmlHead.LinkAttributes`
- *     has no `title` (HtmlHead.d.ts: rel, href, hreflang, type, media, as, sizes, crossorigin,
- *     imagesrcset, imagesizes).
- *  2. Order across kinds: the fold is `title`, `meta[]`, `links[]`, `styles[]`, `jsonLd[]` (HtmlServer
- *     `headTags`, `HtmlHead` interface). The order inside each kind equals the Worker's.
- *  3. The share's embedded record (`script#tiger-initial-share`) is data, not head: it is left out.
- *  4. Bytes: `data-eui` on every tag, no ` />`, canonical JSON, text and attribute escaping.
+ * `data-eui` marker stripped, which every tag a page owns carries; entities decoded, since Effect UI
+ * writes `'` and `"` in text raw), and its text. A JSON-LD block is compared as parsed JSON (Effect UI
+ * writes canonical JSON: keys sorted, only `<` escaped). The site's origin is the same word on both
+ * sides. What the fold does to the order across kinds (title, every meta, every link, every script) is
+ * allowed; the order inside a kind is not.
  */
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import { Head } from "effect/ui";
 import { Html, HtmlHead, HtmlServer } from "effect/ui/html";
 
-import { SHELL_MARKERS, parseSitePath, type EdgeContext, type RouteMeta, type WorkerEnv } from "../contracts.ts";
-import { injectEdgeMeta, resolveRouteMeta } from "../server/seo.ts";
-import { goldenManifest, goldenShare } from "../../test/support/golden.ts";
-import { pageHead, pageHeadOf } from "./pageHead.ts";
-
-const SITE = join(import.meta.dir, "..", "..");
-const ORIGIN = "https://tiger-tla.test";
-const SHELL = readFileSync(join(SITE, "index.html"), "utf8");
-
-const metaOf = async (path: string): Promise<RouteMeta> => {
-  const url = new URL(path, ORIGIN);
-  const share = goldenShare();
-  const env = {
-    ASSETS: {
-      fetch: async (input: Request | string | URL) => {
-        const pathname = new URL(input instanceof Request ? input.url : String(input)).pathname;
-        if (pathname === "/presets.js") return new Response(readFileSync(join(SITE, "public", "presets.js"), "utf8"));
-        return new Response(`[pageHead.test] the page asked ASSETS for ${pathname}`, { status: 500 });
-      },
-    },
-    SHARES_KV: { get: async (key: string) => (key.endsWith(share.id) ? share : null) },
-  } as unknown as WorkerEnv;
-  const edge: EdgeContext = { request: new Request(url, { headers: { accept: "text/html" } }), url, env, ctx: {} as EdgeContext["ctx"], origin: ORIGIN };
-  return resolveRouteMeta(edge, parseSitePath(url.pathname, url.search));
-};
+import { goldenHtml, goldenManifest, serve } from "../../test/support/golden.ts";
+import { pageHead } from "./pageHead.ts";
 
 /** A throwaway root whose head is the entries under test: what a page's component writes. */
 const renderHead = async (entries: ReadonlyArray<HtmlHead.Entry>): Promise<string> => {
@@ -107,29 +74,27 @@ const lineOf = (tag: Tag): string => {
   return `${tag.name} ${attributes} ${text}`.trim();
 };
 
-const WORKER_ONLY_TITLES = ["llms.txt", "Agent Skills"] as const;
-const SHARE_RECORD_ID = "tiger-initial-share";
+/** The site's own origin on either side: the golden's local Worker, and the in-process one. */
+const SITE_ORIGINS = /https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?|https:\/\/tiger-tla\.test/g;
 
-/** The head tags `injectEdgeMeta` writes (between the shell's head markers), without the share's data record and the shell's own tags. */
-const workerHead = (meta: RouteMeta): { readonly tags: ReadonlyArray<Tag>; readonly shareRecord: ReadonlyArray<Tag>; readonly droppedTitles: ReadonlyArray<string> } => {
-  const html = injectEdgeMeta(SHELL, meta, ORIGIN);
-  const start = html.indexOf(SHELL_MARKERS.HEAD_START) + SHELL_MARKERS.HEAD_START.length;
-  const all = tagsOf(html.slice(start, html.indexOf(SHELL_MARKERS.HEAD_END, start)));
-  const shareRecord = all.filter((tag) => attribute(tag, "id") === SHARE_RECORD_ID);
-  const droppedTitles: Array<string> = [];
-  const tags = all
-    .filter((tag) => attribute(tag, "id") !== SHARE_RECORD_ID)
-    .map((tag) => {
-      const title = attribute(tag, "title");
-      if (tag.name !== "link" || title === undefined) return tag;
-      droppedTitles.push(title);
-      return { ...tag, attributes: tag.attributes.filter(([name]) => name !== "title") };
-    });
-  return { tags, shareRecord, droppedTitles };
-};
+/** The head's tags that are the page's (and the site's alternates), not the shell's. */
+const pageTagsOf = (html: string): ReadonlyArray<Tag> =>
+  tagsOf(html.slice(html.indexOf("<head>"), html.indexOf("</head>")).replace(SITE_ORIGINS, "ORIGIN")).filter((tag) => {
+    switch (tag.name) {
+      case "title":
+        return true;
+      case "meta":
+        return ["description", "robots"].includes(attribute(tag, "name") ?? "") || /^twitter:/.test(attribute(tag, "name") ?? "") || /^og:/.test(attribute(tag, "property") ?? "");
+      case "link":
+        return ["canonical", "alternate"].includes(attribute(tag, "rel") ?? "");
+      case "script":
+        return attribute(tag, "type") === "application/ld+json";
+    }
+  });
 
 const KIND_ORDER = ["title", "meta", "link", "script"] as const;
-const byKind = (tags: ReadonlyArray<Tag>): ReadonlyArray<Tag> => KIND_ORDER.flatMap((kind) => tags.filter((tag) => tag.name === kind));
+const kinds = (tags: ReadonlyArray<Tag>): Record<string, ReadonlyArray<string>> =>
+  Object.fromEntries(KIND_ORDER.map((kind) => [kind, tags.filter((tag) => tag.name === kind).map(lineOf)]));
 
 // ----------------------------------------------------------------------------
 // Tests
@@ -137,62 +102,29 @@ const byKind = (tags: ReadonlyArray<Tag>): ReadonlyArray<Tag> => KIND_ORDER.flat
 
 const routes = goldenManifest().routes;
 
-describe("pageHead against injectEdgeMeta, every golden route", () => {
+describe("the served head of every golden route is its golden's", () => {
   test("the manifest has the 33 routes", () => {
     expect(routes.length).toBe(33);
   });
 
   for (const route of routes) {
     test(`${route.name} (${route.path})`, async () => {
-      const meta = await metaOf(route.path);
-      expect(meta.status).toBe(route.status);
-      const input = pageHeadOf(meta, ORIGIN);
-      const served = tagsOf(await renderHead(pageHead(input)));
-      const worker = workerHead(meta);
-
-      // Every Effect UI head tag carries the framework's marker; the Worker's carry none.
-      expect(served.every((tag) => attribute(tag, HtmlHead.marker) !== undefined)).toBe(true);
-      expect(worker.tags.some((tag) => attribute(tag, HtmlHead.marker) !== undefined)).toBe(false);
-
-      // Difference 1: only the two alternates' `title`, and the Worker writes exactly those.
-      expect(worker.droppedTitles).toEqual([...WORKER_ONLY_TITLES]);
-      expect(served.some((tag) => attribute(tag, "title") !== undefined)).toBe(false);
-
-      // Difference 2: the same tags in the same order inside each kind (title, meta, link, JSON-LD).
-      const servedLines = served.map(lineOf);
-      const workerLines = byKind(worker.tags).map(lineOf);
-      expect(servedLines).toEqual(workerLines);
-      // ... and Effect UI itself writes the kinds grouped, in this order.
-      expect(served.map((tag) => tag.name)).toEqual(byKind(served).map((tag) => tag.name));
-      // Same set, whatever the order.
-      expect([...servedLines].sort()).toEqual(worker.tags.map(lineOf).sort());
-
-      // JSON-LD: parsed values equal (key order is Effect UI's canonical one), one block per Worker block.
-      const servedLd = served.filter((tag) => tag.name === "script").map((tag) => JSON.parse(tag.text) as unknown);
-      const workerLd = worker.tags.filter((tag) => tag.name === "script").map((tag) => JSON.parse(tag.text) as unknown);
-      expect(servedLd).toEqual(workerLd);
-      expect(servedLd.length).toBe(meta.breadcrumbJsonLd === undefined ? 1 : 2);
-
-      // Difference 3: the share's record is the Worker's alone, and only on a share.
-      expect(worker.shareRecord.length).toBe(meta.initialShare === undefined ? 0 : 1);
-      expect(served.some((tag) => attribute(tag, "id") === SHARE_RECORD_ID)).toBe(false);
-
-      // 404: noindex and no canonical or og:url, as the Worker writes it.
-      const robots = served.some((tag) => tag.name === "meta" && attribute(tag, "name") === "robots");
-      const canonical = served.some((tag) => tag.name === "link" && attribute(tag, "rel") === "canonical");
-      const ogUrl = served.some((tag) => tag.name === "meta" && attribute(tag, "property") === "og:url");
-      expect([robots, canonical, ogUrl]).toEqual(meta.status === 404 ? [true, false, false] : [false, true, true]);
+      const served = await serve(route.path);
+      expect(served.status).toBe(route.status);
+      const mine = pageTagsOf(served.html);
+      expect(kinds(mine)).toEqual(kinds(pageTagsOf(goldenHtml(route.name))));
+      // The page's own tags carry the framework's marker (the browser's head sync owns them); the site's do not.
+      for (const tag of mine) {
+        const sites = attribute(tag, "title") !== undefined;
+        expect({ tag: lineOf(tag), marked: attribute(tag, HtmlHead.marker) !== undefined }).toEqual({ tag: lineOf(tag), marked: !sites });
+      }
+      // 404: noindex and no canonical or og:url.
+      const robots = mine.some((tag) => tag.name === "meta" && attribute(tag, "name") === "robots");
+      const canonical = mine.some((tag) => tag.name === "link" && attribute(tag, "rel") === "canonical");
+      const ogUrl = mine.some((tag) => tag.name === "meta" && attribute(tag, "property") === "og:url");
+      expect([robots, canonical, ogUrl]).toEqual(route.status === 404 ? [true, false, false] : [false, true, true]);
     });
   }
-
-  test("the routes cover a 404, a share, a markdown alternate and a breadcrumb", async () => {
-    const metas = await Promise.all(routes.map((route) => metaOf(route.path)));
-    expect(metas.some((meta) => meta.status === 404)).toBe(true);
-    expect(metas.some((meta) => meta.initialShare !== undefined)).toBe(true);
-    expect(metas.some((meta) => meta.markdownAlternatePath !== undefined)).toBe(true);
-    expect(metas.some((meta) => meta.breadcrumbJsonLd !== undefined)).toBe(true);
-    expect(metas.some((meta) => meta.markdownAlternatePath === undefined)).toBe(true);
-  });
 });
 
 describe("pageHead", () => {

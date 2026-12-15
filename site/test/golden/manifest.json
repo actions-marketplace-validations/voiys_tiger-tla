@@ -3,200 +3,167 @@
     {
       "name": "home",
       "path": "/",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "downloads",
       "path": "/downloads",
-      "status": 200,
-      "source": "10e8972"
+      "status": 200
     },
     {
       "name": "docs",
       "path": "/docs",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-tutorials-first-spec",
       "path": "/docs/tutorials/first-spec",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-tutorials-ci-verification",
       "path": "/docs/tutorials/ci-verification",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-guides-migrate-from-tlc",
       "path": "/docs/guides/migrate-from-tlc",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-guides-pluscal",
       "path": "/docs/guides/pluscal",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-guides-trace-conformance",
       "path": "/docs/guides/trace-conformance",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-guides-editor-lsp",
       "path": "/docs/guides/editor-lsp",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-guides-large-state-spaces",
       "path": "/docs/guides/large-state-spaces",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-guides-embed-sdk",
       "path": "/docs/guides/embed-sdk",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-reference-cli",
       "path": "/docs/reference/cli",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-reference-tla-syntax",
       "path": "/docs/reference/tla-syntax",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-reference-lsp",
       "path": "/docs/reference/lsp",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-reference-wasm-api",
       "path": "/docs/reference/wasm-api",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-explanation-architecture",
       "path": "/docs/explanation/architecture",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-explanation-benchmarks",
       "path": "/docs/explanation/benchmarks",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-explanation-por-and-symbolic",
       "path": "/docs/explanation/por-and-symbolic",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "docs-explanation-limits",
       "path": "/docs/explanation/limits",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn",
       "path": "/learn",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn-01-states",
       "path": "/learn/01-states",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn-02-nondeterminism",
       "path": "/learn/02-nondeterminism",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn-03-invariants",
       "path": "/learn/03-invariants",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn-04-sets-functions",
       "path": "/learn/04-sets-functions",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn-05-deadlock",
       "path": "/learn/05-deadlock",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn-06-liveness",
       "path": "/learn/06-liveness",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn-07-protocols",
       "path": "/learn/07-protocols",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "learn-08-closing-the-loop",
       "path": "/learn/08-closing-the-loop",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "playground",
       "path": "/playground",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "playground-preset-lease",
       "path": "/playground?preset=lease",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "playground-preset-last-ticket",
       "path": "/playground?preset=last-ticket",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "p-zegttPRAc6",
       "path": "/p/zegttPRAc6",
-      "status": 200,
-      "source": "app"
+      "status": 200
     },
     {
       "name": "not-found",
       "path": "/nonexistent-page",
-      "status": 404,
-      "source": "10e8972"
+      "status": 404
     }
   ]
 }

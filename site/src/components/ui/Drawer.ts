@@ -24,7 +24,7 @@
 import type { Html } from "effect/ui/html";
 import { Drawer as KitDrawer, type DrawerDismissReason } from "effect/ui/kit";
 
-import { cx } from "../../ui/tree.ts";
+import { cx } from "../../ui/cx.ts";
 import type { Child } from "./kit.ts";
 
 /** The kit Drawer's parts, as a body callback receives them. */
@@ -60,6 +60,12 @@ export interface DrawerOptions<M> {
    * shell's drawer, which the Menu button names in `aria-controls` from the first frame.
    */
   readonly keepMounted?: boolean;
+  /**
+   * It finished opening or closing (the kit's `Settled`): once closed, focus has gone back where it
+   * goes, so this is the moment for what waits on the drawer being gone (open the search; send focus
+   * to the page when the Menu button that would take it back is hidden).
+   */
+  readonly onSettled?: (open: boolean) => M | undefined;
 }
 
 export type DrawerBody<M> = ReadonlyArray<Child<M>> | ((drawer: DrawerBodyParts) => ReadonlyArray<Child<M>>);
@@ -78,7 +84,7 @@ export const Drawer = <M>(h: Html.H<M>, opts: DrawerOptions<M>, body: DrawerBody
     onEmit: {
       RequestedOpen: () => opts.onOpenChange(true, "trigger-press"),
       RequestedClose: ({ reason }) => opts.onOpenChange(false, reason),
-      Settled: () => undefined,
+      Settled: ({ open }) => opts.onSettled?.(open),
       Snapped: () => undefined,
     },
     view: (drawer) => {

@@ -5,16 +5,17 @@
  *   (b) every figure's FigureDef reads/poses/describes every state of every trace; every model step poses
  *       only parts and texts the art has; posedSvg works at every step; .art.ts, figures.css and
  *       static.gen.ts are in sync
- *   (c) the card: markup, the page-owner API (static.ts, host.ts), box parity, contrast
+ *   (c) the card: markup, the page-owner API (static.ts, the host filler fill.ts, the step list steps.ts), box parity, contrast
  *   (d) the vendored kit is build-time only, and verbatim
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { toHtml } from "../ui/tree.ts";
 import { figureDirs, FIGURES_DIR, traceDirs, type FigureDir } from "./build/discover.ts";
-import { figureHostTree, figureStepsTree } from "./host.ts";
+import { renderView, stripComments } from "../../test/support/render.ts";
+import { fillFigure } from "./fill.ts";
+import { FigureSteps } from "./steps.ts";
 import { MANIFEST, MANIFEST_IN_TERMS } from "./manifest.gen.ts";
 import { manifestEntryOf, posedCardHtml, reservedCardHtml, viewBoxOf } from "./runtime/card.ts";
 import { FIGURES } from "./registry.ts";
@@ -200,7 +201,7 @@ describe("figures: card chrome", () => {
   });
 });
 
-describe("figures: the page-owner API (static.ts, host.ts)", () => {
+describe("figures: the page-owner API (static.ts, fill.ts, steps.ts)", () => {
   test("every card says its step in words: the last step's sentence, sized by every sentence of both variants", () => {
     for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
       const entry = MANIFEST[id]!;
@@ -212,9 +213,9 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       }
     }
   });
-  test("a page's caption replaces the default variant's in every render (served, eager, lazy); the other variant keeps its own", () => {
+  test("a page's caption replaces the default variant's in every first frame (posed, reserved); the other variant keeps its own", () => {
     const caption = "ttla found these 7 steps. No shorter order breaks the rule.";
-    const renders = [figureHostTree("lease", { caption, target: "edge" }), figureHostTree("lease", { caption, eager: true }), figureHostTree("lease", { caption })].map((node) => toHtml(node));
+    const renders = (["eager", "near"] as const).map((load) => fillFigure({ "data-figure": "lease", "data-load": load, "data-caption": caption }));
     for (const html of renders) {
       expect(html).toContain(`<div class="fig-caption-variant" data-for="default">`);
       expect(html).toContain(`<p>${caption}</p></div>`);
@@ -268,17 +269,13 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       expect(staticCard(id)).not.toContain("fig-label");
     });
   }
-  test("figureHostTree: a keyed div[data-mount=figure:<id>]; edge and eager hold the full card, client the reserved one", () => {
+  test("the host's first frame: an eager host holds the full card, a near one the reserved card", () => {
     for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
-      const edge = figureHostTree(id, { fig: "Fig 1", target: "edge" });
-      expect(edge.attrs.key).toBe(`figure:${id}`);
-      expect(edge.attrs["data-mount"]).toBe(`figure:${id}`);
-      expect(toHtml(edge)).toBe(`<div class="fig-host" data-mount="figure:${id}">${staticCard(id, { fig: "Fig 1" })}</div>`);
-      expect(toHtml(figureHostTree(id, { fig: "Fig 1", eager: true }))).toBe(toHtml(edge));
-      const client = toHtml(figureHostTree(id, { fig: "Fig 1" }));
-      expect(client).toBe(`<div class="fig-host" data-mount="figure:${id}">${reservedCardHtml(id, MANIFEST[id]!, { fig: "Fig 1" })}</div>`);
-      expect(client).toContain("data-reserve");
-      expect(client).not.toContain('<g data-part="');
+      expect(fillFigure({ "data-figure": id, "data-load": "eager", "data-fig": "Fig 1" })).toBe(staticCard(id, { fig: "Fig 1" }));
+      const near = fillFigure({ "data-figure": id, "data-load": "near", "data-fig": "Fig 1" });
+      expect(near).toBe(reservedCardHtml(id, MANIFEST[id]!, { fig: "Fig 1" }));
+      expect(near).toContain("data-reserve");
+      expect(near).not.toContain('<g data-part="');
     }
   });
   test("the reserved card is the full card box for box: same classed elements in the same places, same stage ratio", () => {
@@ -313,25 +310,37 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       else expect(MANIFEST_IN_TERMS.state?.[id]).toEqual(state);
     }
   });
-  test("figureStepsTree: every step of both variants as position and sentence; one markup for edge and client", () => {
+  test("FigureSteps: every step of both variants as position and sentence, each off until the figure is ready", async () => {
+    const steps = async (id: FigureId): Promise<string> =>
+      stripComments(
+        await renderView((h) =>
+          FigureSteps(h, { id, step: MANIFEST[id]!.steps.default.length - 1, variant: "default", open: false, ready: false, onPick: () => undefined as never, onToggle: undefined as never }),
+        ),
+      );
+    const tag = (html: string, pattern: RegExp): ReadonlyArray<string> => [...html.matchAll(pattern)].map((match) => match[0]);
     for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
       const entry = MANIFEST[id]!;
-      const client = toHtml(figureStepsTree(id));
-      const edge = toHtml(figureStepsTree(id, { target: "edge" }));
+      const html = await steps(id);
       const total = entry.steps.default.length + (entry.steps.fixed?.length ?? 0);
-      // The served page is the app's first frame: the same boxes in both, buttons disabled until mounted.
-      expect(edge).toBe(client);
-      expect(client.match(/<button type="button" class="fig-step" data-step="\d+"( aria-current="step")? disabled>/g)?.length).toBe(total);
-      expect(client).toContain(`<ol class="fig-steps-list" data-for="default" aria-labelledby="fig-steps-${id}-summary">`);
-      if (entry.steps.fixed) expect(client).toContain(`<ol class="fig-steps-list" data-for="fixed" aria-labelledby="fig-steps-${id}-summary" hidden>`);
-      expect(client).toContain(`<button type="button" class="fig-steps-toggle fig-js" aria-expanded="false" aria-controls="fig-steps-${id}-body" disabled>`);
-      expect(client).not.toContain("<details");
-      expect(client).not.toMatch(/aria-live|role="status"/);
+      // The served page is the app's first frame: every item in its box, off (but reachable) until the figure mounts.
+      const items = tag(html, /<button [^>]*class="fig-step"[^>]*>/g);
+      expect(items.length).toBe(total);
+      for (const item of items) expect(item).toContain('aria-disabled="true"');
+      const lists = tag(html, /<ol [^>]*>/g);
+      expect(lists[0]).toContain('data-for="default"');
+      expect(lists[0]).toContain(`aria-labelledby="fig-steps-${id}-summary"`);
+      expect(lists[0]).not.toContain("hidden");
+      if (entry.steps.fixed) expect(lists[1]).toMatch(/data-for="fixed"[^>]*hidden|hidden[^>]*data-for="fixed"/);
+      const toggle = tag(html, /<button [^>]*class="fig-steps-toggle fig-js"[^>]*>/g)[0]!;
+      expect(toggle).toContain('aria-expanded="false"');
+      expect(toggle).toContain(`aria-controls="fig-steps-${id}-body"`);
+      expect(html).not.toContain("<details");
+      expect(html).not.toMatch(/aria-live|role="status"/);
     }
-    expect(toHtml(figureStepsTree("lease"))).toContain("<span>All 7 steps</span>");
-    expect(toHtml(figureStepsTree("oversell"))).toContain("<span>All 4 steps</span>");
+    expect(await steps("lease")).toContain("<span>All 7 steps</span>");
+    expect(await steps("oversell")).toContain("<span>All 4 steps</span>");
     // The oracle's two runs have 6 and 7 lines: one summary per variant, the other hidden.
-    expect(toHtml(figureStepsTree("oracle"))).toContain('<span data-for="default">All 6 lines</span><span data-for="fixed" hidden>All 7 lines</span>');
+    expect(await steps("oracle")).toMatch(/<span data-for="default">All 6 lines<\/span><span (data-for="fixed" hidden|hidden data-for="fixed")>All 7 lines<\/span>/);
   });
 });
 

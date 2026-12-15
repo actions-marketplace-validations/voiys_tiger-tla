@@ -14,6 +14,8 @@ export const LESSON_COPY = {
   checking: "Checking",
   pause: "Pause",
   resume: "Play the rest",
+  /** Beside Pause while a run plays: to the end of the run at once. */
+  skip: "Skip to the end",
   retry: "Retry",
   next: "Next chapter",
   /** After "Show the fix": back to the blank. */
@@ -38,8 +40,16 @@ export const LESSON_COPY = {
   noDrawing: "The drawing cannot show this state, so only the values are shown.",
   noDrawingLoad: "The drawing did not load:",
   failed: "ttla could not run.",
-  /** Back or forward brought the lesson back while a check was running: the check did not come with it. */
-  interrupted: "The check stopped when you left this page. Retry runs it again.",
+  /** After "could not read that line", when the checker's parser stopped at a bracket (`MismatchedDelimiter`, src/parser.zig). */
+  brackets: "Check the brackets.",
+  /** Why a check did not run, in plain words, by `WasmClientError` reason (the raw cause goes to the console). */
+  checkerFailed: {
+    boot: "The checker did not load. Check your connection and try again.",
+    crashed: "The checker stopped. Try again.",
+    protocol: "The checker sent an answer this page cannot read. Try again.",
+    disposed: "The check was stopped. Try again.",
+    stopped: "The check was stopped. Try again.",
+  },
   /** Shown when the checker's answer is not the kind the script was written for (a script bug, said out loud). */
   unexpected: (expected: string, got: string): string => `The lesson expected ${expected}, but ttla returned ${got}.`,
   checkingSay: "ttla is trying every order.",

@@ -1,7 +1,7 @@
 /**
  * Chapter 1 toy: a traffic light. A flat line drawing of a signal head (three
  * lenses under visors: red top, yellow middle, green bottom) and a cycle dial
- * whose needle points at the colour showing. The lit lens is filled ink with
+ * whose needle points at the color showing. The lit lens is filled ink with
  * short rays; the others are open circles. Once the checker has run, a lens no
  * situation ever reaches is drawn dashed and marked "never lit".
  *
@@ -25,7 +25,7 @@ export const TRAFFIC_INITIAL: Readonly<Record<string, string>> = { light: '"gree
 /** One plain sentence for a state of the traffic light spec. */
 export const describeTrafficLight = (values: Readonly<Record<string, string>>): string => {
   const light = unquote(values.light);
-  return light === "" ? "The light has no colour yet." : `The light is ${light}.`;
+  return light === "" ? "The light has no color yet." : `The light is ${light}.`;
 };
 
 /** Short node label for the state graph. */
@@ -36,7 +36,7 @@ export const mountTrafficLightToy = (host: HTMLElement, initial: ToyMountContext
   let unwrappedAngle = 0;
   const frame = createToyFrame(host, ctx, {
     viewBox: "51 19 299 248",
-    stageLabel: "A traffic light with a red, a yellow and a green lens, and a dial that points at the colour showing.",
+    stageLabel: "A traffic light with a red, a yellow and a green lens, and a dial that points at the color showing.",
     readoutVars: ["light"],
     initialValues: TRAFFIC_INITIAL,
   });

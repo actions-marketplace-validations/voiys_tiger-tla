@@ -8,9 +8,6 @@ import { Effect, type Scope } from "effect";
 import { HtmlServer } from "effect/ui/html";
 import { Story } from "effect/ui/testing";
 
-import { canonicalMarkup, goldenHtml, portedMarkup, regionsOf } from "../../test/support/golden.ts";
-import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
-import { hasLesson } from "../pages/learn/lesson/lessons.ts";
 import { BilingualSpec, BilingualSpecEvents, BilingualSpecMessage, type BilingualSpecProps } from "./BilingualSpec.ts";
 
 const run = <A>(effect: Effect.Effect<A, never, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
@@ -35,15 +32,6 @@ const render = async (props: BilingualSpecProps): Promise<string> => {
 };
 
 describe("BilingualSpec", () => {
-  test("its first render is the spec on the chapter's golden page (kit attributes and ids aside), for every exercise chapter", async () => {
-    for (const chapter of LEARN_CHAPTERS.filter((entry) => !hasLesson(entry.slug))) {
-      const props = propsOf(chapter.slug);
-      const golden = /<section aria-label="The spec, [^"]*" class="bspec"[^>]*>[\s\S]*?<\/section>/.exec(regionsOf(goldenHtml(`learn-${chapter.slug}`)).page)?.[0];
-      if (golden === undefined) throw new Error(`${chapter.slug}: the golden page has no spec`);
-      expect(portedMarkup(canonicalMarkup(await render(props))), chapter.slug).toBe(portedMarkup(golden));
-    }
-  });
-
   test("highlights are drawn from the chapter's props, and only when true", async () => {
     const html = await render(
       propsOf("05-deadlock", { activeAction: "TakeFirst(0)", hoverAction: "ReleaseBoth", changedVars: ["probe"], flash: { action: "TakeSecond(1)", n: 1 }, staleNotice: "Showing the chapter's spec." }),

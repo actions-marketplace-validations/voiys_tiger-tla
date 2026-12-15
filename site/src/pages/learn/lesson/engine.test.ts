@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { SCRIPT } from "./ch02.ts";
 import { FINAL, isMoving, keyOf, step } from "./engine.ts";
 import { panelView } from "./panel.ts";
+import { LESSON_COPY } from "./script.ts";
 import { Driver, realCheck } from "./testDriver.ts";
 
 /** A driver at the reader's blank (after the sale, Bob's guard and the Bob-first break). */
@@ -87,17 +88,18 @@ describe("a check in flight", () => {
     expectNoStale(d);
   });
 
-  test("the checker fails: the real error, Retry re-runs the same spec, then the lesson goes on", () => {
+  test("the checker fails: plain words (no raw error, no checker box), Retry re-runs the same spec, then the lesson goes on", () => {
     const d = new Driver(SCRIPT).press();
     const first = d.checks.shift();
     if (first === undefined) throw new Error("no check");
-    d.send({ kind: "failed", id: first.id, message: "tiger-tla worker error: failed to load /worker.js", retry: true });
+    // What RunLessonCheck sends for a worker that did not load (commands.ts): the plain sentence, never the raw error.
+    d.send({ kind: "failed", id: first.id, message: LESSON_COPY.checkerFailed.boot, retry: true });
     let view = d.view();
     expect(view.layer).toBe("failed");
-    expect(view.say?.text).toBe("ttla could not run.");
-    expect(view.detail).toBe("tiger-tla worker error: failed to load /worker.js");
+    expect(view.say?.text).toBe("ttla could not run. The checker did not load. Check your connection and try again.");
+    expect(view.detail).toBeNull();
     expect(view.primary).toEqual({ label: "Retry", disabled: false, why: null });
-    expect(view.announce).toBe("ttla could not run. tiger-tla worker error: failed to load /worker.js");
+    expect(view.announce).toBe(view.say?.text ?? "");
     expect(view.secondary).toEqual([]);
     d.press();
     expect(d.asked).toHaveLength(2);
@@ -205,7 +207,8 @@ describe("the rules the model checks", () => {
     expect(d.view().secondary).toEqual([]);
     d.press();
     d.deliver();
-    expect(d.view().secondary).toEqual([]);
+    // While the run plays, only Skip is on offer.
+    expect(d.view().secondary).toEqual([{ id: "skip", label: "Skip to the end" }]);
     d.settle();
     expect(d.view().secondary.map((action) => action.id)).toEqual(["fix"]);
     d.press().settle().press().settle().send({ kind: "draft", text: "tickets > 0" }).press().settle();
@@ -308,3 +311,48 @@ describe("round 2", () => {
   });
 });
 
+
+describe("Skip (LessonEngine.tla `Skip`)", () => {
+  test("jumps the playing run to its end: its words at once, and the timer it was waiting on is stale", () => {
+    const d = new Driver(SCRIPT).press();
+    d.deliver();
+    expect(d.state.shown?.play).toBe("running");
+    const waiting = d.timers.length;
+    d.send({ kind: "skip" });
+    expect(d.state.shown?.play).toBe("done");
+    expect(d.state.shown?.step).toBe((d.state.shown?.run.steps.length ?? 0) - 1);
+    expect(d.state.rest).toBe(true);
+    expect(d.view().say?.text).toBe("ttla found this run. It breaks the rule at step 4: the count is −1.");
+    expect(d.view().secondary.some((action) => action.id === "skip")).toBe(false);
+    // The old timer fires into nothing.
+    const before = d.state;
+    for (let fired = 0; fired < waiting; fired += 1) d.fire();
+    expect(d.state).toEqual(before);
+  });
+
+  test("in Show the fix, skipping each run still tells the whole story to the pass, and Viewed", () => {
+    const d = new Driver(SCRIPT).press().settle().send({ kind: "fix" });
+    for (let round = 0; round < 50 && d.state.beat !== FINAL; round += 1) {
+      if (d.checks.length > 0) d.deliver();
+      else if (d.state.shown?.play === "running") d.send({ kind: "skip" });
+      else d.fire();
+    }
+    d.settle();
+    expect(d.state.beat).toBe(FINAL);
+    expect(d.reports).toEqual(["viewed"]);
+  });
+
+  test("at rest it is not offered and does nothing; while paused it ends the run and unpauses", () => {
+    const d = new Driver(SCRIPT).press().settle();
+    const rest = d.state;
+    d.send({ kind: "skip" });
+    expect(d.state).toBe(rest);
+    const p = new Driver(SCRIPT).press();
+    p.deliver();
+    p.press(); // Pause
+    expect(p.state.paused).toBe(true);
+    p.send({ kind: "skip" });
+    expect(p.state.paused).toBe(false);
+    expect(p.state.shown?.play).toBe("done");
+  });
+});

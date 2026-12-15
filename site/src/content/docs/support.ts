@@ -52,7 +52,19 @@ export interface DocSource {
   readonly relatedPaths?: ReadonlyArray<string>;
 }
 
-const unescapeChunk = (raw: string): string => raw.replace(/\\`/g, "`").replace(/\\\$\{/g, "${");
+/**
+ * A transpiler that writes ASCII only (Bun's, 1.4) also rewrites a template's raw text: "×" arrives as the six
+ * characters `×`, which a raw tag would print. TLA+ never writes such an escape (its backslash operators are
+ * letters: `\in`, `\union`), so an escape that names a non-ASCII character is turned back into it.
+ */
+const nonAsciiEscapes = (raw: string): string =>
+  raw.replace(/\\u\{([0-9A-Fa-f]{1,6})\}|\\u([0-9A-Fa-f]{4})/g, (escape, braced: string | undefined, unit: string | undefined) => {
+    const code = Number.parseInt(braced ?? unit ?? "", 16);
+    if (code < 0x80) return escape;
+    return braced === undefined ? String.fromCharCode(code) : String.fromCodePoint(code);
+  });
+
+const unescapeChunk = (raw: string): string => nonAsciiEscapes(raw).replace(/\\`/g, "`").replace(/\\\$\{/g, "${");
 
 /**
  * Markdown template tag. The text is taken raw, so TLA+ keeps its backslashes

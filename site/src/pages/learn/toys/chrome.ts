@@ -72,7 +72,7 @@ export const createToyChrome = (host: HTMLElement, opts: ToyChromeOptions = {}):
   const tag = html("span", { class: "ui-tag ui-tag--violated toy-tag" });
   tag.hidden = true;
   const sentence = html("span", { class: "toy-sentence" });
-  // One polite region for the toy: the tag word is read with the sentence, so colour is never the only cue.
+  // One polite region for the toy: the tag word is read with the sentence, so color is never the only cue.
   const say = html("p", { class: "toy-say", role: "status", "aria-live": "polite" }, tag, sentence);
   const primarySlot = html("span", { class: "toy-primary" });
   // The lead row sits above the drawing: on a phone its three buttons are on the first screen, and a

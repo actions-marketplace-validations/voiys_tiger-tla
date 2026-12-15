@@ -73,6 +73,7 @@ export const CHAPTER_04: LearnChapterDef = {
   slug: "04-sets-functions",
   title: "Many of the same thing",
   subtitle: "Write a step once for any client, and a rule once for every pair of clients.",
+  description: "Write one step for any client and one rule for every pair, then let the checker find two clients holding the same lock.",
   estimatedMinutes: 18,
   toyName: "A lock handed to two clients at once",
   prerequisites: ["01-states", "02-nondeterminism", "03-invariants"],
@@ -163,7 +164,7 @@ export const CHAPTER_04: LearnChapterDef = {
           cfgDisablesDeadlock(cfg) && "Take CHECK_DEADLOCK FALSE out of the config file. It switches off a test this chapter needs.",
           res.status === "invariant" &&
             `${res.violated_name ?? "A rule"} still breaks. Read the last step of the trace and ask what it should have looked at first.`,
-          !hasCompleteGraph(res) && `${checkerSummary(res)} Fix that, then press Check again.`,
+          !hasCompleteGraph(res) && checkerSummary(res),
           wrongClients !== -1 && "Keep the three clients c1, c2 and c3.",
           (init.length !== 1 || start === undefined || start.holder !== "none" || CLIENT_IDS.some((client) => start.status[client] !== "idle")) &&
             'Keep the start as it was: every client idle and holder "none".',
