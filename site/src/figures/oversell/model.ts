@@ -75,7 +75,7 @@ const SUBJECT: Readonly<Record<Buyer, string>> = { alice: "she", bob: "he" };
 export const WORDS = {
   title: "ONE ITEM, TWO SHOPPERS",
   hint: "ARROW KEYS STEP · SPACE PLAYS",
-  hintTouch: "TAP PLAY TO WATCH IT HAPPEN",
+  hintTouch: "USE THE BUTTONS TO STEP",
   variants: { default: "Use the earlier count", fixed: "Check and take in one step" },
   caption: {
     default: `Both checkouts looked at the stock before either one paid, so both sold the last item. ttla tried every order and found this one in ${STEP_COUNT} steps.`,

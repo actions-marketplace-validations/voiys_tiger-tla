@@ -102,7 +102,7 @@ export const WORDS = {
   /** Keyboard hint (hidden from screen readers in the site's chrome). */
   hint: "ARROW KEYS STEP · SPACE PLAYS",
   /** Hint for touch screens (`(pointer: coarse)`). */
-  hintTouch: "TAP PLAY TO WATCH IT HAPPEN",
+  hintTouch: "USE THE BUTTONS TO STEP",
   variants: { default: "Save every change", fixed: "Reject older tickets" },
   /** Position text, the only counter on the plate: "Start", then "Step {n} of {7}". */
   position: (step: number, total: number) => (step === 0 ? "Start" : `Step ${step} of ${total}`),

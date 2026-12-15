@@ -176,7 +176,7 @@ describe("lease: the card (COPY.md v5, Fig 2 plate)", () => {
     expect(CARD.variants?.fixed?.label).toBe("Reject older tickets");
     expect(CARD.variants?.fixed?.caption).toBe(WORDS.captionFixed);
     expect(CARD.variants?.fixed?.keys).toEqual(["lit cartridge · server 1's save, still on its way", "closed shutter · a save that storage turned away"]);
-    expect(CARD.hintTouch).toBe("TAP PLAY TO WATCH IT HAPPEN");
+    expect(CARD.hintTouch).toBe("USE THE BUTTONS TO STEP");
     expect(CARD.stageLabel).toBe("Late save example, 7 steps. Arrow keys step, Home and End jump to the ends, Space plays.");
     expect(ART.svg).toContain(`aria-label="${CARD.label}"`);
   });

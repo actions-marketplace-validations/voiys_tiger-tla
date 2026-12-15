@@ -167,7 +167,7 @@ describe("figures", () => {
     }
   });
 
-  test("edge: every figure is its full static card, posed at the last step, nothing to press", () => {
+  test("edge: every figure is its full static card, posed at the last step", () => {
     const edge = elements(landingTree({ target: "edge" }));
     const hosts = edge.filter((node) => node.attrs["data-mount"] !== undefined);
     expect(hosts.length).toBe(4);
@@ -175,7 +175,8 @@ describe("figures", () => {
       expect(host.attrs.inner!.html).toContain('<g data-part="');
       expect(host.attrs.inner!.html).not.toContain("data-reserve");
     }
-    expect(edge.filter((node) => node.attrs.class === "fig-steps-host").map((node) => node.attrs.inner!.html.includes("<button"))).toEqual([false]);
+    // The step list is one markup for every target now: its buttons are in the served page, off until the app mounts.
+    expect(edge.filter((node) => node.attrs.class === "fig-steps-host").map((node) => node.attrs.inner!.html.includes("<button"))).toEqual([true]);
   });
 
   test("the step list follows Fig 2: every step of both variants as position and sentence, the last one current", () => {

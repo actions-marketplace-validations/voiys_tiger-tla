@@ -61,7 +61,7 @@ const NAME: Readonly<Record<Buyer, string>> = { alice: "Alice", bob: "Bob" };
 export const WORDS = {
   title: "One ticket, two buyers",
   hint: "ARROW KEYS STEP · SPACE PLAYS",
-  hintTouch: "TAP PLAY TO WATCH IT HAPPEN",
+  hintTouch: "USE THE BUTTONS TO STEP",
   /** Lettered on each reader's name plate (left Alice, right Bob). */
   names: NAME,
   caption: `Both buyers see the ticket before either one buys it, so both buy it and the count ends at ${countText(-1)}. ttla found these ${STEP_COUNT} steps after checking ${STATES_CHECKED} states.`,

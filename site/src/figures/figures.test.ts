@@ -5,19 +5,18 @@
  *   (b) every figure's FigureDef reads/poses/describes every state of every trace; every model step poses
  *       only parts and texts the art has; posedSvg works at every step; .art.ts, figures.css and
  *       static.gen.ts are in sync
- *   (c) the card: markup, the page-owner API (static.ts, host.ts), platePlaceholder parity, contrast
+ *   (c) the card: markup, the page-owner API (static.ts, host.ts), box parity, contrast
  *   (d) the vendored kit is build-time only, and verbatim
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { platePlaceholder } from "../ui/components.ts";
 import { toHtml } from "../ui/tree.ts";
 import { figureDirs, FIGURES_DIR, traceDirs, type FigureDir } from "./build/discover.ts";
 import { figureHostTree, figureStepsTree } from "./host.ts";
 import { MANIFEST } from "./manifest.gen.ts";
-import { manifestEntryOf, reservedCardHtml, viewBoxOf } from "./runtime/card.ts";
+import { manifestEntryOf, posedCardHtml, reservedCardHtml, viewBoxOf } from "./runtime/card.ts";
 import { FIGURES } from "./registry.ts";
 import { CONTROLS, figureCardHtml } from "./runtime/chrome.ts";
 import { posedSvg } from "./runtime/stepper.ts";
@@ -156,7 +155,7 @@ describe("figures: card chrome", () => {
     expect(html).toMatch(/data-control="play" data-playing="false" disabled>Replay<\/button>/);
     expect(html).toContain('data-control="next" aria-label="Next step" aria-disabled="true" disabled');
     expect(html).toContain('data-control="first" aria-label="First step" aria-disabled="false"');
-    expect(html).toContain('<span class="fig-stepcount" data-stepcount>Step 3 of 3</span>');
+    expect(html).toContain('<span class="fig-stepcount fig-stack"><span class="fig-now" data-stepcount>Step 3 of 3</span><span class="fig-size" aria-hidden="true">Step 3 of 3</span></span>');
     expect(html).toContain('<p class="fig-sr" role="status" aria-live="polite" data-status></p>');
     expect(html).toContain('<span class="fig-key-term">term</span> · what it is');
     expect(figureCardHtml({ ...base, readout: "a · b", step: 0, count: 3 })).toContain("data-readout>a\u00a0· b</span>");
@@ -166,7 +165,7 @@ describe("figures: card chrome", () => {
   test("interactive: the stage is a slider from the first byte, spoken `position: sentence`; the one counter is the position", () => {
     const html = figureCardHtml({ ...base, step: 0, count: 3, position: "Start", interactive: true });
     expect(html).toContain('tabindex="0" role="slider" aria-label="L" aria-valuemin="1" aria-valuemax="3" aria-valuenow="1" aria-valuetext="Start: s."');
-    expect(html).toContain('<span class="fig-stepcount" data-stepcount>Start</span>');
+    expect(html).toContain('<span class="fig-stepcount fig-stack"><span class="fig-now" data-stepcount>Start</span><span class="fig-size" aria-hidden="true">Start</span></span>');
     expect(html).toMatch(/data-control="play" data-playing="false">Play<\/button>/);
     expect(html.match(/Step \d+ of/g)).toBeNull();
   });
@@ -175,13 +174,13 @@ describe("figures: card chrome", () => {
     expect(html).toContain('aria-label="Stage words."');
     expect(html).toContain('<span class="fig-hint" aria-hidden="true"><span class="fig-hint-keys">h</span><span class="fig-hint-touch">TAP</span></span>');
   });
-  test("variants: labels, captions and legends per variant; the pressed one is solid; the other caption is hidden", () => {
+  test("variants: one segmented control (aria-pressed, never a solid button); captions and legends per variant", () => {
     const variants = { default: { label: "A", caption: "cap A", keys: ["ka"] }, fixed: { label: "B", caption: "cap B", keys: ["kb"] } };
     const html = figureCardHtml({ ...base, variants, active: "fixed", step: 0, count: 3 });
-    expect(html).toContain('class="ui-btn ui-btn--line fig-btn fig-variant" data-variant="default" aria-pressed="false" disabled>A</button>');
-    expect(html).toContain('class="ui-btn ui-btn--solid fig-btn fig-variant" data-variant="fixed" aria-pressed="true" disabled>B</button>');
-    expect(html).toContain('<ul class="fig-keys" data-for="default" hidden><li>ka</li></ul><p data-for="default" hidden>cap A</p>');
-    expect(html).toContain('<ul class="fig-keys" data-for="fixed"><li>kb</li></ul><p data-for="fixed">cap B</p>');
+    expect(html).toContain('<span class="fig-variants fig-js"><button type="button" class="fig-seg fig-variant" data-variant="default" aria-pressed="false" disabled>A</button><button type="button" class="fig-seg fig-variant" data-variant="fixed" aria-pressed="true" disabled>B</button></span>');
+    expect(html).not.toContain("ui-btn--solid");
+    expect(html).toContain('<div class="fig-caption-variant" data-for="default" hidden><ul class="fig-keys"><li>ka</li></ul><p>cap A</p></div>');
+    expect(html).toContain('<div class="fig-caption-variant" data-for="fixed"><ul class="fig-keys"><li>kb</li></ul><p>cap B</p></div>');
     expect(html).toContain('data-variant="fixed"');
   });
   test("older callers: `variants: { active }` renders the fallback labels and one caption; no fig means no label", () => {
@@ -198,6 +197,39 @@ describe("figures: card chrome", () => {
 });
 
 describe("figures: the page-owner API (static.ts, host.ts)", () => {
+  test("every card says its step in words: the last step's sentence, sized by every sentence of both variants", () => {
+    for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
+      const entry = MANIFEST[id]!;
+      const all = [...new Set([...entry.steps.default, ...(entry.steps.fixed ?? [])].map((step) => step.spoken))];
+      const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      for (const html of [staticFigureCardHtml(id), reservedCardHtml(id, entry)]) {
+        expect(html).toContain(`<p class="fig-say" data-say>${escape(entry.steps.default.at(-1)!.spoken)}</p>`);
+        expect(html.match(/class="fig-say-size"/g)?.length).toBe(all.length);
+      }
+    }
+  });
+  test("a page's caption replaces the default variant's in every render (served, eager, lazy); the other variant keeps its own", () => {
+    const caption = "ttla found these 7 steps. No shorter order breaks the rule.";
+    const renders = [figureHostTree("lease", { caption, target: "edge" }), figureHostTree("lease", { caption, eager: true }), figureHostTree("lease", { caption })].map((node) => toHtml(node));
+    for (const html of renders) {
+      expect(html).toContain(`<div class="fig-caption-variant" data-for="default">`);
+      expect(html).toContain(`<p>${caption}</p></div>`);
+      expect(html).toContain(MANIFEST.lease!.card.variants!.fixed!.caption);
+      expect(html).not.toContain(MANIFEST.lease!.card.variants!.default.caption);
+    }
+  });
+  test("the readout corner and the position hold every value they can take (sizers), so neither moves a row", () => {
+    for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
+      const entry = MANIFEST[id]!;
+      const all = [...entry.steps.default, ...(entry.steps.fixed ?? [])];
+      const html = staticFigureCardHtml(id);
+      const readouts = new Set(all.map((step) => step.readout));
+      const corner = html.slice(html.indexOf('<span class="fig-readout fig-stack">'), html.indexOf("</div>", html.indexOf('<span class="fig-readout fig-stack">')));
+      expect(corner.match(/class="fig-size"/g)?.length ?? 0).toBe(readouts.size);
+      const count = html.slice(html.indexOf('<span class="fig-stepcount fig-stack">'));
+      expect((count.slice(0, count.indexOf("</span></span>") + 14).match(/class="fig-size"/g)?.length ?? 0) + 1).toBeGreaterThan(1);
+    }
+  });
   test("FigureId is exactly the registry", () => {
     expect([...FIGURE_IDS].sort() as string[]).toEqual(Object.keys(FIGURES).sort());
   });
@@ -248,10 +280,10 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
   });
   test("the reserved card is the full card box for box: same classed elements in the same places, same stage ratio", () => {
     for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
-      for (const variant of ["default", "fixed"] as const) {
+      for (const [variant, controls] of [["default", true], ["fixed", true], ["default", false], ["fixed", false]] as const) {
         if (variant === "fixed" && !READY[id]!.models.fixed) continue;
-        const full = staticFigureCardHtml(id, { variant, fig: "Fig 2" });
-        const reserved = reservedCardHtml(id, MANIFEST[id]!, { variant, fig: "Fig 2" });
+        const full = posedCardHtml(id, READY[id]!, { variant, fig: "Fig 2", controls });
+        const reserved = reservedCardHtml(id, MANIFEST[id]!, { variant, fig: "Fig 2", controls });
         const stageOf = (html: string): string => html.slice(html.indexOf("data-stage"), html.indexOf("</div>", html.indexOf("data-stage")));
         expect(full.replace(stageOf(full), "")).toBe(reserved.replace(stageOf(reserved), ""));
         // Inside the stage: the same <div data-stage …> and a root svg.iso-svg with the same viewBox (the drawing's box).
@@ -273,62 +305,26 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       expect(entry).toEqual(manifestEntryOf(parts));
     }
   });
-  test("figureStepsTree: every step of both variants as position and sentence; client items are buttons, edge items text", () => {
+  test("figureStepsTree: every step of both variants as position and sentence; one markup for edge and client", () => {
     for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
       const entry = MANIFEST[id]!;
       const client = toHtml(figureStepsTree(id));
       const edge = toHtml(figureStepsTree(id, { target: "edge" }));
       const total = entry.steps.default.length + (entry.steps.fixed?.length ?? 0);
-      expect(client.match(/<button type="button" class="fig-step" data-step=/g)?.length).toBe(total);
-      expect(edge).not.toContain("<button");
-      expect(edge.match(/<span class="fig-step" data-step=/g)?.length).toBe(total);
+      // The served page is the app's first frame: the same boxes in both, buttons disabled until mounted.
+      expect(edge).toBe(client);
+      expect(client.match(/<button type="button" class="fig-step" data-step="\d+"( aria-current="step")? disabled>/g)?.length).toBe(total);
       expect(client).toContain(`<ol class="fig-steps-list" data-for="default" aria-labelledby="fig-steps-${id}-summary">`);
       if (entry.steps.fixed) expect(client).toContain(`<ol class="fig-steps-list" data-for="fixed" aria-labelledby="fig-steps-${id}-summary" hidden>`);
-      expect(client).toContain("<details class=\"ui-details fig-steps-details\" open>");
+      expect(client).toContain(`<button type="button" class="fig-steps-toggle fig-js" aria-expanded="false" aria-controls="fig-steps-${id}-body" disabled>`);
+      expect(client).not.toContain("<details");
       expect(client).not.toMatch(/aria-live|role="status"/);
     }
     expect(toHtml(figureStepsTree("lease"))).toContain("<span>All 7 steps</span>");
     expect(toHtml(figureStepsTree("oversell"))).toContain("<span>All 4 steps</span>");
     // The oracle's two runs have 6 and 7 lines: one summary per variant, the other hidden.
-    expect(toHtml(figureStepsTree("oracle"))).toContain('<span data-for="default">All 6 steps</span><span data-for="fixed" hidden>All 7 steps</span>');
+    expect(toHtml(figureStepsTree("oracle"))).toContain('<span data-for="default">All 6 lines</span><span data-for="fixed" hidden>All 7 lines</span>');
   });
-});
-
-/** Element paths with classes, `figure.a > div.b > span.c`, in document order (a structural fingerprint). */
-function classPaths(html: string): string[] {
-  const out: string[] = [];
-  const stack: string[] = [];
-  for (const match of html.matchAll(/<(\/?)([a-z][\w-]*)([^>]*?)(\/?)>/g)) {
-    const [, close, tag, attrs, self] = match;
-    if (close) {
-      stack.pop();
-      continue;
-    }
-    const classes = attrs!.match(/ class="([^"]*)"/)?.[1]?.split(/\s+/).filter(Boolean) ?? [];
-    const step = `${tag}${classes.map((name) => `.${name}`).join("")}`;
-    const path = [...stack, step].join(" > ");
-    if (classes.length) out.push(path);
-    if (!self && tag !== "path") stack.push(step);
-  }
-  return out;
-}
-
-describe("figures: the card is platePlaceholder box for box", () => {
-  for (const id of FIGURE_IDS) {
-    test(`${id}: every classed element of the placeholder is in the card at the same place; same stage ratio`, () => {
-      if (!isFigureReady(id)) return;
-      const figure = READY[id]!;
-      const viewBox = figure.art.svg.match(/viewBox="([^"]+)"/)?.[1];
-      expect(viewBox).toBeDefined();
-      const placeholder = toHtml(platePlaceholder({ fig: "Fig 1", title: figure.card.title, viewBox: viewBox!, hint: figure.card.hint, readout: "r", stepText: "Start", caption: figure.card.caption, keys: figure.card.keys }));
-      const card = staticFigureCardHtml(id, { fig: "Fig 1" });
-      const normalise = (path: string): string => path.replace(/\.ui-plate-placeholder/g, "").replace(/\.fig-controls-static/g, "");
-      const cardPaths = new Set(classPaths(card));
-      const missing = classPaths(placeholder).map(normalise).filter((path) => !cardPaths.has(path));
-      expect(missing).toEqual([]);
-      expect(card).toContain(`viewBox="${viewBox}"`);
-    });
-  }
 });
 
 // Contrast (DESIGN 5): every text on the plate, in both themes, from tokens.css and the figures.css ramp.
@@ -416,7 +412,15 @@ describe("figures: contrast on the plate (DESIGN 5)", () => {
     const chrome = FIGURES_CSS.slice(FIGURES_CSS.indexOf("/* ==== 3. CHROME"));
     expect(chrome.match(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/gi)).toBeNull();
   });
-  test("the dark ramp is the same with data-theme and with a dark system", () => {
+  test("dark machines are lit: every face is lighter than the plate, the top lightest, the side shades distinct", () => {
+    const plate = luminance(colour("dark", "--anatomy-card"));
+    const faces = ["--anatomy-shade-0", "--anatomy-shade-1", "--anatomy-shade-2", "--anatomy-shade-3", "--anatomy-face", "--anatomy-top"].map((name) => [name, luminance(colour("dark", name))] as const);
+    for (const [name, value] of faces) expect(value, `${name} vs the plate`).toBeGreaterThan(plate);
+    const values = faces.map(([, value]) => value);
+    expect([...values].sort((a, b) => a - b)).toEqual(values);
+    expect(new Set(values.map((value) => value.toFixed(5))).size).toBe(values.length);
+  });
+    test("the dark ramp is the same with data-theme and with a dark system", () => {
     expect(declarations(FIGURES_CSS, ':root:not([data-theme]) .iso')).toEqual(declarations(FIGURES_CSS, ':root[data-theme="dark"] .iso'));
   });
 });

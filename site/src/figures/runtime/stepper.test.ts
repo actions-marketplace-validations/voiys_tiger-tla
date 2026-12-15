@@ -235,3 +235,27 @@ describe("stepper: mid-tween", () => {
     stepper.destroy();
   });
 });
+
+describe("stepper: the step line says what happened", () => {
+  const sentences = Array.from({ length: MODEL.count }, (_, step) => MODEL.infoAt(step).spoken);
+  test("it follows every step; its sizers hold every sentence; a live model's new sentences join them at the swap", () => {
+    const info = MODEL.infoAt(3);
+    const root = world.render(
+      figureCardHtml({ id: "demo", title: "Demo", hint: "h", caption: "c", keys: [], label: "L", svg: posedSvg(ART, MODEL, 3), readout: info.readout, step: 3, count: 4, spoken: info.spoken, violated: true, sentences }),
+    );
+    const say = (): string => root.querySelector("[data-say]")!.textContent;
+    const sizers = (): string[] => root.querySelectorAll(".fig-say-size").map((node) => node.textContent);
+    expect(say()).toBe("The token is at stop 3.");
+    expect(sizers()).toEqual(sentences);
+    expect(root.querySelectorAll(".fig-say-size").every((node) => node.getAttribute("aria-hidden") === "true")).toBe(true);
+    const stepper = mountStepper(root as unknown as HTMLElement, ART, MODEL);
+    stepper.goTo(1, { instant: true });
+    expect(say()).toBe("The token is at stop 1.");
+    expect(sizers()).toEqual(sentences);
+    const live: StepperModel = { ...MODEL, infoAt: (step) => ({ ...MODEL.infoAt(step), spoken: step === 2 ? "A much longer sentence that a live run can say about stop two." : MODEL.infoAt(step).spoken }) };
+    stepper.setModel(live, { step: 2 });
+    expect(say()).toBe("A much longer sentence that a live run can say about stop two.");
+    expect(sizers()).toEqual([...sentences, "A much longer sentence that a live run can say about stop two."]);
+    stepper.destroy();
+  });
+});

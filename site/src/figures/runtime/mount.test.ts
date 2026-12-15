@@ -18,7 +18,8 @@ afterEach(() => world.uninstall());
 
 const ready = isFigureReady("oversell");
 const figure = READY.oversell;
-const shown = (root: FakeElement, selector: string): string[] => root.querySelectorAll(selector).filter((node) => !node.hidden).map((node) => node.textContent);
+const shown = (root: FakeElement, selector: string): string[] =>
+  root.querySelectorAll(selector).filter((node) => !node.hidden).map((node) => (node.querySelector("p") ?? node).textContent);
 
 describe.if(ready)("mountFigure: variants", () => {
   test("the switch swaps the trace and keeps the reader on the outcome (last step); words and pressed state follow", () => {
@@ -26,7 +27,7 @@ describe.if(ready)("mountFigure: variants", () => {
     const controller = mountFigure(root as unknown as HTMLElement, { art: figure!.art, models: figure!.models });
     const fixed = figure!.models.fixed!;
     expect(controller.variant()).toBe("default");
-    expect(shown(root, "p[data-for]")).toEqual([figure!.card.variants!.default.caption]);
+    expect(shown(root, "div[data-for]")).toEqual([figure!.card.variants!.default.caption]);
     const toFixed = root.querySelector('button[data-variant="fixed"]')!;
     toFixed.focus();
     toFixed.click();
@@ -36,9 +37,9 @@ describe.if(ready)("mountFigure: variants", () => {
     expect(root.hasAttribute("data-violated")).toBe(false);
     expect(root.getAttribute("data-variant")).toBe("fixed");
     expect(toFixed.getAttribute("aria-pressed")).toBe("true");
-    expect(toFixed.getAttribute("class")).toContain("ui-btn--solid");
-    expect(root.querySelector('button[data-variant="default"]')!.getAttribute("class")).toContain("ui-btn--line");
-    expect(shown(root, "p[data-for]")).toEqual([figure!.card.variants!.fixed!.caption]);
+    expect(root.querySelector('button[data-variant="default"]')!.getAttribute("aria-pressed")).toBe("false");
+    expect(root.querySelectorAll(".ui-btn--solid").length).toBe(0);
+    expect(shown(root, "div[data-for]")).toEqual([figure!.card.variants!.fixed!.caption]);
     expect(root.querySelector("[data-status]")!.textContent).toBe(`${fixed.infoAt(fixed.count - 1).position}: ${fixed.infoAt(fixed.count - 1).spoken}`);
     expect(root.querySelector('[data-control="play"]')!.textContent).toBe("Replay");
     controller.destroy();
@@ -168,7 +169,7 @@ describe.if(ready && isFigureReady("lease"))("host.ts: mountFigureHost", () => {
     expect(list.querySelector('ol[data-for="default"]')!.hidden).toBe(true);
     expect(list.querySelector('ol[data-for="fixed"]')!.hidden).toBe(false);
     expect(marked()).toEqual(["fixed:7"]);
-    const summaries = list.querySelector("summary")!.querySelectorAll("span").filter((node) => !node.hidden && node.textContent !== "").map((node) => node.textContent);
+    const summaries = list.querySelector(".fig-steps-toggle")!.querySelectorAll("span").filter((node) => !node.hidden && node.querySelectorAll("span").length === 0 && node.textContent !== "").map((node) => node.textContent);
     expect(summaries).toEqual(["All 7 steps"]);
     expect(root.querySelector("[data-status]")!.textContent).toContain("Step 7 of 7: ");
     root.querySelector('[data-control="first"]')!.click();
@@ -190,20 +191,26 @@ describe.if(ready && isFigureReady("lease"))("host.ts: mountFigureHost", () => {
     handle.destroy();
   });
 
-  test("phones: the list starts collapsed under its summary; elsewhere it stays open", () => {
-    world.phone = true;
+  test("mounting changes nothing about the list's layout: it enables the items and the toggle, which then flips it open and shut", () => {
     world.render(toHtml(figureHostTree("lease", { eager: true })));
     const list = world.render(toHtml(figureStepsTree("lease")));
+    const steps = list.querySelector("[data-figure-steps]")!;
+    const toggle = list.querySelector(".fig-steps-toggle")!;
     const host = world.doc.body.children[0]!;
+    expect(toggle.hasAttribute("disabled")).toBe(true);
+    expect(list.querySelector("button[data-step]")!.hasAttribute("disabled")).toBe(true);
     const handle = mountFigureHost(host as unknown as HTMLElement);
-    expect(list.querySelector("details")!.open).toBe(false);
+    expect(steps.hasAttribute("data-open")).toBe(false);
+    expect(toggle.hasAttribute("disabled")).toBe(false);
+    expect(list.querySelectorAll("button[data-step]").every((node) => !node.hasAttribute("disabled"))).toBe(true);
+    toggle.click();
+    expect(steps.hasAttribute("data-open")).toBe(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    toggle.click();
+    expect(steps.hasAttribute("data-open")).toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     handle.destroy();
-    world.phone = false;
-    const host2 = world.render(toHtml(figureHostTree("oversell", { eager: true })));
-    const list2 = world.render(toHtml(figureStepsTree("oversell")));
-    const handle2 = mountFigureHost(host2 as unknown as HTMLElement);
-    expect(list2.querySelector("details")!.open).toBe(true);
-    handle2.destroy();
+    expect(toggle.hasAttribute("disabled")).toBe(true);
   });
 
   test("a host that is not a figure host fails loudly", () => {
@@ -217,14 +224,87 @@ describe.if(ready && isFigureReady("lease"))("host.ts: mountFigureHost", () => {
 });
 
 describe.if(isFigureReady("oracle"))("host.ts: the summary follows the variant", () => {
-  test("oracle: All 6 steps, then All 7 steps once the run with one charge is shown", () => {
+  test("oracle: All 6 lines, then All 7 lines once the run with one charge is shown", () => {
     const host = world.render(toHtml(figureHostTree("oracle", { eager: true })));
     const list = world.render(toHtml(figureStepsTree("oracle")));
     const handle = mountFigureHost(host as unknown as HTMLElement);
-    const summary = (): string[] => list.querySelector("summary")!.querySelectorAll("span").filter((node) => !node.hidden && node.textContent !== "").map((node) => node.textContent);
-    expect(summary()).toEqual(["All 6 steps"]);
+    const summary = (): string[] => list.querySelector(".fig-steps-toggle")!.querySelectorAll("span").filter((node) => !node.hidden && node.querySelectorAll("span").length === 0 && node.textContent !== "").map((node) => node.textContent);
+    expect(summary()).toEqual(["All 6 lines"]);
     host.querySelector('button[data-variant="fixed"]')!.click();
-    expect(summary()).toEqual(["All 7 steps"]);
+    expect(summary()).toEqual(["All 7 lines"]);
     handle.destroy();
+  });
+});
+
+describe.if(ready && isFigureReady("lease"))("host.ts: a card without controls, driven through the handle (playground, lesson)", () => {
+  test("figureHostTree({ controls: false }): no control row, no switch, no hint; the reserved card is the same box", () => {
+    for (const eager of [true, false]) {
+      const html = toHtml(figureHostTree("oversell", { controls: false, eager }));
+      expect(html).toContain('data-controls="none"');
+      expect(html).not.toContain("fig-controls");
+      expect(html).not.toContain("data-variant=\"fixed\" aria-pressed");
+      expect(html).not.toContain("fig-hint");
+      expect(html).toContain("data-readout");
+      expect(html).toContain('role="status"');
+      expect(html).toContain("fig-says");
+    }
+    expect(toHtml(figureHostTree("oversell", { controls: false, says: false }))).not.toContain("fig-says");
+  });
+
+  test("an eager card: the handle is the controller at once; onStep hears every change; quiet keeps the live region empty", async () => {
+    const host = world.render(toHtml(figureHostTree("oversell", { controls: false, eager: true })));
+    const root = host.querySelector(".fig-root")!;
+    const steps: number[] = [];
+    const handle = mountFigureHost(host as unknown as HTMLElement, { onStep: (step) => steps.push(step), quiet: true });
+    expect(await handle.mounted).toBe(true);
+    expect(handle.controller()).not.toBeNull();
+    expect(handle.count()).toBe(figure!.models.default.count);
+    expect(handle.step()).toBe(figure!.models.default.count - 1);
+    handle.goTo(1, { instant: true });
+    expect(handle.step()).toBe(1);
+    root.querySelector("[data-stage]")!.dispatch("keydown", { key: "ArrowRight" });
+    expect(steps).toEqual([1, 2]);
+    expect(root.querySelector("[data-status]")!.textContent).toBe("");
+    // No switch on the card: the page switches the variant, and the caption follows.
+    handle.setVariant("fixed");
+    expect(handle.variant()).toBe("fixed");
+    expect(shown(root, "div[data-for]")).toEqual([figure!.card.variants!.fixed!.caption]);
+    const model = figure!.models.default;
+    handle.setModel(model, { step: 0 });
+    expect(handle.step()).toBe(0);
+    handle.destroy();
+    handle.destroy();
+    expect(root.hasAttribute("data-mounted")).toBe(false);
+  });
+
+  test("a lazy card: calls before the drawing arrives are held and applied when it mounts", async () => {
+    const host = world.render(toHtml(figureHostTree("lease", { controls: false })));
+    const load = deferred<typeof lease & object>();
+    const handle = mountFigureHost(host as unknown as HTMLElement, { load: () => load.promise });
+    expect(handle.controller()).toBeNull();
+    expect(handle.count()).toBe(lease!.models.default.count);
+    expect(handle.step()).toBe(lease!.models.default.count - 1);
+    handle.setVariant("fixed");
+    handle.setModel(lease!.models.fixed!, { step: 2 });
+    expect(handle.step()).toBe(2);
+    handle.goTo(5);
+    expect(handle.step()).toBe(5);
+    world.intersect(true);
+    load.resolve(lease!);
+    expect(await handle.mounted).toBe(true);
+    expect(handle.controller()).not.toBeNull();
+    expect(handle.variant()).toBe("fixed");
+    expect(handle.step()).toBe(5);
+    expect(host.querySelector("[data-stage]")!.getAttribute("aria-valuenow")).toBe("6");
+    handle.destroy();
+  });
+
+  test("destroyed before the drawing arrives: mounted resolves false", async () => {
+    const host = world.render(toHtml(figureHostTree("lease", { controls: false })));
+    const load = deferred<typeof lease & object>();
+    const handle = mountFigureHost(host as unknown as HTMLElement, { load: () => load.promise });
+    handle.destroy();
+    load.resolve(lease!);
+    expect(await handle.mounted).toBe(false);
   });
 });

@@ -117,7 +117,7 @@ if (LEVELS[1]!.fresh !== 3) throw new Error(`checker: step 2's sentence names th
 export const WORDS = {
   title: "THE SEARCH BEHIND THE LATE SAVE",
   hint: "ARROW KEYS STEP · SPACE PLAYS",
-  hintTouch: "TAP PLAY TO WATCH IT HAPPEN",
+  hintTouch: "USE THE BUTTONS TO STEP",
   /** The plate's one counter: "Start", "After 1 step" ... "After 7 steps", then "Shortest way found". */
   position: (step: number, last: number): string => (step === 0 ? "Start" : step === last ? "Shortest way found" : `After ${step} ${step === 1 ? "step" : "steps"}`),
   readout: (fresh: number, filed: number): string => `${fresh} new · ${filed} on file`,
@@ -146,7 +146,7 @@ export const WORDS = {
     () => `${LEVELS[5]!.fresh} more, among them one where both servers have started saving.`,
     () => `${LEVELS[6]!.fresh} more, among them one where server 2's save is in and server 1's is still on its way.`,
     () => `One of the ${LEVELS[7]!.fresh} new snapshots has ticket 2 saved and then ticket 1, so the rule is broken and the search stops.`,
-    () => `ttla follows the broken snapshot back through one snapshot on each shelf to the start, and those ${BACK} steps are the replay of the late save.`,
+    () => `ttla follows the broken snapshot back to the start, one shelf at a time. Those ${BACK} steps are the replay.`,
   ],
 } as const;
 

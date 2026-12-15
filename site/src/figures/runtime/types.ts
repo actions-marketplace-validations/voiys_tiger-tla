@@ -69,7 +69,7 @@ export interface CardMeta {
   readonly title: string;
   /** Keyboard hint (a corner label; aria-hidden, uppercase), e.g. `ARROW KEYS STEP · SPACE PLAYS`. */
   readonly hint: string;
-  /** The hint at touch widths (`(hover: none), (max-width: 767px)`), e.g. `TAP PLAY TO WATCH IT HAPPEN`. Without it the keyboard hint stays. */
+  /** The hint on touch screens (`(pointer: coarse)`), e.g. `USE THE BUTTONS TO STEP`. Without it the keyboard hint stays. */
   readonly hintTouch?: string;
   /** The default variant's caption: the fallback when `variants` is absent. */
   readonly caption: string;
@@ -88,6 +88,11 @@ export interface CardMeta {
    * figure has a fixed model, the fallback labels "As written" / "With the fix".
    */
   readonly variants?: { readonly default: CardVariant; readonly fixed?: CardVariant };
+  /**
+   * What one stop of the stepper is, for the step list's summary: "steps" ("All 7 steps", the start not
+   * counted) or "lines" ("All 6 lines": a log, every line counted). Default "steps".
+   */
+  readonly stepUnit?: "steps" | "lines";
 }
 
 // ---------------------------------------------------------------------------

@@ -27,7 +27,8 @@ export function mountFigure(root: HTMLElement, options: MountFigureOptions): Fig
   const { art, models } = options;
   const buttons = [...root.querySelectorAll<HTMLButtonElement>("button[data-variant]")];
   if (buttons.length > 0 && !models.fixed) throw new Error("[figure] card renders a variant switch but the figure has no fixed model");
-  if (models.fixed && buttons.length !== 2) throw new Error("[figure] figure has a fixed model but the card has no variant switch (give CardMeta.variants a fixed entry)");
+  // A card without controls (data-controls="none") has no switch: its page calls setVariant.
+  if (models.fixed && buttons.length !== 2 && root.dataset.controls !== "none") throw new Error("[figure] figure has a fixed model but the card has no variant switch (give CardMeta.variants a fixed entry)");
   const declared = root.dataset.variant;
   if (declared !== undefined && !isVariant(declared)) throw new Error(`[figure] card has data-variant="${declared}"`);
   let variant: FigureVariant = options.variant ?? declared ?? "default";
@@ -41,8 +42,6 @@ export function mountFigure(root: HTMLElement, options: MountFigureOptions): Fig
     for (const button of buttons) {
       const pressed = button.dataset.variant === variant;
       button.setAttribute("aria-pressed", String(pressed));
-      button.classList.toggle("ui-btn--solid", pressed);
-      button.classList.toggle("ui-btn--line", !pressed);
     }
     for (const node of texts) node.hidden = node.dataset.for !== variant;
   };

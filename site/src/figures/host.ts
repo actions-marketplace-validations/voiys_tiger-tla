@@ -20,7 +20,7 @@ import { FIGURES } from "./registry.ts";
 import { posedCardHtml, reservedCardHtml, type FigureParts } from "./runtime/card.ts";
 import { figureStepsHtml, stepsSummary } from "./runtime/chrome.ts";
 import { mountFigure, type FigureController } from "./runtime/mount.ts";
-import type { FigureVariant } from "./runtime/types.ts";
+import type { FigureVariant, StepperModel } from "./runtime/types.ts";
 
 export type FigureId = "lease" | "checker" | "oracle" | "oversell" | "ticket";
 export const FIGURE_IDS: ReadonlyArray<FigureId> = ["lease", "checker", "oracle", "oversell", "ticket"];
@@ -50,6 +50,15 @@ export interface FigureHostOptions {
   readonly eager?: boolean;
   /** "edge": the Worker's no-JS HTML, always the full static card (needs static.ts). Default "client". */
   readonly target?: "edge" | "client";
+  /**
+   * false: no control row, no variant switch, no hint; the page drives the figure through the handle
+   * `mountFigureHost` returns (the playground, a lesson). Default true.
+   */
+  readonly controls?: boolean;
+  /** false: no step line under the stage (the page says each step itself, e.g. a lesson). Default true. */
+  readonly says?: boolean;
+  /** The page's caption for this render, in place of the default variant's (the served and mounted card agree). */
+  readonly caption?: string;
 }
 
 const partsFor = (id: FigureId, why: string): FigureParts => {
@@ -62,7 +71,7 @@ const partsFor = (id: FigureId, why: string): FigureParts => {
 export function figureHostTree(id: FigureId, opts: FigureHostOptions = {}): UiElement {
   if (!isFigureReady(id)) throw new Error(`[figure] "${id}" is not ready: its art or model is not in the tree yet (check isFigureReady("${id}") first)`);
   const target = opts.target ?? "client";
-  const card = { ...(opts.variant ? { variant: opts.variant } : {}), ...(opts.fig ? { fig: opts.fig } : {}) };
+  const card = { ...(opts.variant ? { variant: opts.variant } : {}), ...(opts.fig ? { fig: opts.fig } : {}), ...(opts.controls === false ? { controls: false } : {}), ...(opts.says === false ? { says: false } : {}), ...(opts.caption !== undefined ? { caption: opts.caption } : {}) };
   let html: string;
   if (target === "edge") html = posedCardHtml(id, partsFor(id, "the edge card needs the drawing: import src/figures/static.ts first (the Worker does)"), card);
   else if (opts.eager) html = posedCardHtml(id, partsFor(id, `eager needs the drawing in the page's chunk: provideFigure("${id}", { art, card, models }) from the page's own static imports`), card);
@@ -88,12 +97,32 @@ export function figureStepsTree(id: FigureId, opts: FigureStepsOptions = {}): Ui
   const active = opts.variant ?? "default";
   const steps = active === "fixed" ? entry.steps.fixed : entry.steps.default;
   if (!steps) throw new Error(`[figure] figureStepsTree("${id}"): no fixed variant`);
-  const summary = opts.summary ?? { default: stepsSummary(entry.steps.default), ...(entry.steps.fixed ? { fixed: stepsSummary(entry.steps.fixed) } : {}) };
+  const unit = entry.card.stepUnit ?? "steps";
+  const summary = opts.summary ?? { default: stepsSummary(entry.steps.default, unit), ...(entry.steps.fixed ? { fixed: stepsSummary(entry.steps.fixed, unit) } : {}) };
   const html = figureStepsHtml({ id, steps: entry.steps, active, summary, interactive: (opts.target ?? "client") === "client" });
   return el("div", { class: "fig-steps-host", key: `figure-steps:${id}`, inner: trusted(html) });
 }
 
+/**
+ * The figure's controller, available at once. Until a lazy card has mounted (its drawing loads near the
+ * viewport), calls are held and applied when it does (the last model, then the last step, then play), and
+ * `step()` / `count()` answer from what the card shows (or from the model handed over).
+ */
 export interface FigureHostHandle {
+  readonly step: () => number;
+  readonly count: () => number;
+  readonly goTo: (step: number, options?: { readonly instant?: boolean }) => void;
+  /** Swap the model (a live result). Keeps the step when it still exists unless `step` is given. */
+  readonly setModel: (model: StepperModel, options?: { readonly step?: number; readonly instant?: boolean }) => void;
+  readonly variant: () => FigureVariant;
+  readonly setVariant: (variant: FigureVariant) => void;
+  readonly play: () => void;
+  readonly pause: () => void;
+  /** The mounted controller, or null until the drawing is in. */
+  readonly controller: () => FigureController | null;
+  /** Resolves true once mounted, false when destroyed first or when the drawing did not load (said in the stage). */
+  readonly mounted: Promise<boolean>;
+  /** Idempotent: unmounts, stops loading, leaves the card inert. */
   readonly destroy: () => void;
 }
 
@@ -102,6 +131,11 @@ export interface MountFigureHostOptions {
   readonly margin?: number;
   /** Where the drawing and model come from. Default: what was provided, else registry.ts's chunks. */
   readonly load?: (id: FigureId) => Promise<FigureParts>;
+  /** Every step change, whoever made it (the stage's keys, a button, the step list, `goTo`). */
+  readonly onStep?: (step: number) => void;
+  readonly onVariant?: (variant: FigureVariant) => void;
+  /** true: the figure never writes its live region (the page announces steps itself). Default false. */
+  readonly quiet?: boolean;
 }
 
 const loadFromRegistry = async (id: FigureId): Promise<FigureParts> => {
@@ -111,7 +145,6 @@ const loadFromRegistry = async (id: FigureId): Promise<FigureParts> => {
   return { art, card: module.CARD, models: module.MODELS };
 };
 
-const PHONE = "(max-width: 767px)";
 const escapeHtml = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /**
@@ -135,7 +168,15 @@ export function mountFigureHost(host: HTMLElement, options: MountFigureHostOptio
   let observer: IntersectionObserver | null = null;
   let loading = false;
   let destroyed = false;
-  let pendingStep: number | null = null;
+  /** Held until the stepper mounts (a lazy card): the last of each kind wins. */
+  let pendingStep: { readonly step: number; readonly instant: boolean } | null = null;
+  let pendingModel: { readonly model: StepperModel; readonly step?: number; readonly instant: boolean } | null = null;
+  let pendingVariant: FigureVariant | null = null;
+  let pendingPlay = false;
+  let settle: (mounted: boolean) => void = () => undefined;
+  const mounted = new Promise<boolean>((resolve) => {
+    settle = resolve;
+  });
 
   // The step list (figureStepsTree), if the page shows one. It may be rendered after the host: look again later.
   let list: HTMLElement | null = null;
@@ -154,6 +195,13 @@ export function mountFigureHost(host: HTMLElement, options: MountFigureHostOptio
     }
   };
   const onListClick = (event: MouseEvent): void => {
+    const toggle = (event.target as Element | null)?.closest<HTMLElement>(".fig-steps-toggle");
+    if (toggle && list) {
+      const open = !list.hasAttribute("data-open");
+      list.toggleAttribute("data-open", open);
+      toggle.setAttribute("aria-expanded", String(open));
+      return;
+    }
     const item = (event.target as Element | null)?.closest<HTMLElement>("button[data-step]");
     if (!item) return;
     const step = Number(item.dataset.step);
@@ -162,7 +210,7 @@ export function mountFigureHost(host: HTMLElement, options: MountFigureHostOptio
       controller.pause();
       controller.goTo(step);
     } else {
-      pendingStep = step;
+      pendingStep = { step, instant: false };
       load();
     }
   };
@@ -171,30 +219,45 @@ export function mountFigureHost(host: HTMLElement, options: MountFigureHostOptio
     list = doc.querySelector<HTMLElement>(`[data-figure-steps="${id}"]`);
     if (!list) return;
     list.addEventListener("click", onListClick);
-    // Phones: the list starts collapsed under its summary ("All 7 steps"), so the page does not grow a screen.
-    const details = list.querySelector<HTMLDetailsElement>("details");
-    if (details && window.matchMedia(PHONE).matches) details.open = false;
+    // The items and the phone toggle work from now on. Collapsed or open is CSS's call (phones collapsed, the
+    // served page and the mounted one alike); the toggle only flips it.
+    for (const button of list.querySelectorAll<HTMLButtonElement>("button[data-step], .fig-steps-toggle")) button.removeAttribute("disabled");
     if (controller) mark(controller.step());
   };
 
   const start = (parts: FigureParts): void => {
     if (destroyed || controller) return;
-    controller = mountFigure(root, {
+    const mountedController = mountFigure(root, {
       art: parts.art,
       models: parts.models,
-      onStep: (step) => mark(step),
-      onVariant: () => controller && mark(controller.step()),
-      speaksForItself: (focused) => Boolean(list && focused && list.contains(focused)),
+      onStep: (step) => {
+        mark(step);
+        options.onStep?.(step);
+      },
+      onVariant: (variant) => {
+        if (controller) mark(controller.step());
+        options.onVariant?.(variant);
+      },
+      speaksForItself: (focused) => options.quiet === true || Boolean(list && focused && list.contains(focused)),
     });
+    controller = mountedController;
     host.removeAttribute("data-figure-error");
     attachList();
-    mark(controller.step());
-    if (pendingStep !== null) controller.goTo(pendingStep);
+    if (pendingVariant !== null) mountedController.setVariant(pendingVariant);
+    if (pendingModel !== null) mountedController.setModel(pendingModel.model, { ...(pendingModel.step !== undefined ? { step: pendingModel.step } : {}), instant: true });
+    if (pendingStep !== null) mountedController.goTo(pendingStep.step, { instant: pendingStep.instant });
+    if (pendingPlay) mountedController.play();
+    pendingVariant = null;
+    pendingModel = null;
     pendingStep = null;
+    pendingPlay = false;
+    mark(mountedController.step());
+    settle(true);
   };
   const fail = (error: unknown): void => {
     if (destroyed) return;
     loading = false;
+    settle(false);
     host.setAttribute("data-figure-error", "");
     const message = error instanceof Error ? error.message : String(error);
     stage.insertAdjacentHTML(
@@ -230,16 +293,58 @@ export function mountFigureHost(host: HTMLElement, options: MountFigureHostOptio
   attachList();
   if (!list) requestAnimationFrame(attachList);
 
+  // What the card shows before the stepper is there: its variant, and the model handed over or the manifest's steps.
+  const shownVariant = (): FigureVariant => pendingVariant ?? (root.dataset.variant === "fixed" ? "fixed" : "default");
+  const shownCount = (): number => {
+    if (pendingModel) return pendingModel.model.count;
+    const entry = MANIFEST[id];
+    const steps = shownVariant() === "fixed" ? entry?.steps.fixed : entry?.steps.default;
+    if (!steps) throw new Error(`[figure] ${id}: no steps for the ${shownVariant()} variant in manifest.gen.ts`);
+    return steps.length;
+  };
   return {
+    step: () => controller?.step() ?? pendingStep?.step ?? pendingModel?.step ?? shownCount() - 1,
+    count: () => controller?.count() ?? shownCount(),
+    goTo: (step, goOptions) => {
+      if (controller) controller.goTo(step, goOptions);
+      else pendingStep = { step, instant: goOptions?.instant ?? true };
+    },
+    setModel: (model, modelOptions) => {
+      if (controller) controller.setModel(model, modelOptions);
+      else {
+        pendingModel = { model, ...(modelOptions?.step !== undefined ? { step: modelOptions.step } : {}), instant: true };
+        pendingStep = null;
+      }
+    },
+    variant: () => controller?.variant() ?? shownVariant(),
+    setVariant: (variant) => {
+      if (controller) controller.setVariant(variant);
+      else {
+        if (variant === "fixed" && !MANIFEST[id]?.steps.fixed) throw new Error(`[figure] ${id}: setVariant("fixed"), but the figure has no fixed variant`);
+        pendingVariant = variant;
+      }
+    },
+    play: () => {
+      if (controller) controller.play();
+      else pendingPlay = true;
+    },
+    pause: () => {
+      if (controller) controller.pause();
+      else pendingPlay = false;
+    },
+    controller: () => controller,
+    mounted,
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
       observer?.disconnect();
       observer = null;
       list?.removeEventListener("click", onListClick);
+      for (const button of list?.querySelectorAll<HTMLButtonElement>("button[data-step], .fig-steps-toggle") ?? []) button.setAttribute("disabled", "");
       list = null;
       controller?.destroy();
       controller = null;
+      settle(false);
     },
   };
 }

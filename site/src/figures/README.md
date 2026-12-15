@@ -33,10 +33,9 @@ A folder with only `spec/` (retry, cache, crash) is traced and checked but needs
   prefix), `violated`, and `position`: the plate's ONE counter in COPY's words ("Start", "Step 3 of 7",
   "After 2 steps", "Line 5 of 7", "Shortest way found"). The card shows it and speaks
   `position + ": " + spoken`. Give every step a position or none (none: legacy "Step n of N" from 1).
-- `CardMeta` = `title`, `hint` (keyboard), `hintTouch` (shown on touch screens: `(pointer: coarse)`),
-  `label` (the drawing's aria-label, as on the art's `<svg>`), `stageLabel` (the stepper's aria-label),
-  `variants: { default: { label, caption, keys }, fixed?: {…} }` (switch labels, caption and legend per
-  variant), and `caption`/`keys` (the default variant's words: the fallback for cards without `variants`).
+- `CardMeta` = `title`, `hint` (keyboard), `hintTouch` (`(pointer: coarse)`), `label` (the drawing's aria-label,
+  as on the art's `<svg>`), `stageLabel`, `variants: { default: { label, caption, keys }, fixed?: {…} }`
+  (switch label, caption, legend per variant), `caption`/`keys` (fallback without `variants`), `stepUnit?`.
   No `fig`: the page numbers figures (`Fig 1`). Legend items are `term · what it shows` (term set in mono).
 - `MODELS.default = modelFromTrace(FIGURE, TRACES.buggy)`; `MODELS.fixed` (optional, with
   `CARD.variants.fixed`) turns on the switch, usually `modelFromTrace(FIGURE, TRACES["fixed-witness"])`.
@@ -47,9 +46,8 @@ A folder with only `spec/` (retry, cache, crash) is traced and checked but needs
 
 ## Live results (the playground, Learn)
 `modelFromLive(FIGURE, "buggy" | "fixed", wasmResult, { spec })` builds the model from a real WASM result
-(`traceFromLive` gives the Trace: id `<id>.<kind>-live`, `isLiveTrace(trace)` tells canned from live; a
-violation on either spec is a real counterexample). A run that passed has no path: it throws, so show the
-pass instead. Then `controller.setModel(model, { step: model.count - 1 })` on a mounted card.
+(`traceFromLive`: id `<id>.<kind>-live`; `isLiveTrace` tells canned from live; a violation on either spec is a
+real counterexample). A passed run has no path: it throws: show the pass. Then `fig.setModel(model, { step: model.count - 1 })`.
 
 ## Specs and traces
 - `spec/<kind>.cfg` runs `spec/<kind>.tla`, or the prefix before the last `-` (`fixed-witness.cfg` runs
@@ -77,17 +75,19 @@ registry line and the id to `FIGURE_IDS` (host.ts), then `bun run traces && bun 
 ## The plate (runtime/chrome.ts, figures.css; DESIGN 3 "Plate", 3a "Figures")
 - Markup comes only from `figureCardHtml` (via `posedCardHtml`, or `reservedCardHtml` whose stage is an empty
   `svg[data-reserve]` with the drawing's viewBox); the two are identical outside the stage (tested).
-- Panel fill, 1px ink frame, radius 0. Four mono corner labels: Fig n · title (top), hint · readout (bottom);
-  below 480 they stack in pairs and the readout wraps. Controls row: First, Previous, Play/Pause/Replay,
-  Next, Last (`ui-btn ui-btn--line`, the site's focus ring), the position, the variant pair (`aria-pressed`,
-  the pressed one `ui-btn--solid`). Legend and caption under the plate, per variant.
-- Opens on the LAST step (first paint, no-JS, previews). Play from the last step starts again from the first;
-  at the end Play stops and reads "Replay". `setVariant` lands on the last step of the other trace. Nothing
-  moves until the reader asks. Tween 520 ms cubic in-out; reduced motion and offscreen: instant.
+- Panel fill, 1px ink frame, radius 0. Four corners in one dialect (mono 12/16, uppercase, 0.06em, muted; the
+  readout in ink): Fig n · title, hint · readout; below 480 they stack. Under them the step's sentence
+  (`.fig-says`, body size, ink). Controls: First, Previous, Play/Pause/Replay, Next, Last (`ui-btn--line`; off:
+  soft rule, faint icon), the position, then the variant switch: one segmented control (`.fig-seg`,
+  `aria-pressed`; pressed = panel-2 fill and a 2px ink bar). Legend and caption under the plate, per variant.
+- Boxes hold their largest value (sentence, readout, position: hidden sizers in one grid cell; both variants'
+  captions share one cell), so stepping moves nothing. `controls: false` drops hint, controls and switch.
+- Opens on the LAST step. Play from there starts at the first; at the end it reads "Replay". `setVariant` lands on
+  the other trace's last step. Nothing moves until asked. Tween 520 ms cubic in-out; reduced motion: instant.
 - The focused stage (role=slider) speaks its own value text; the polite live region is written only when the
   step changes while focus is elsewhere (a button, Play). Keys: ← → ↑ ↓ PageUp/Down step, Home/End, Space plays.
-- Inert until mounted: the stage is not focusable, the controls are `disabled`, the hint is hidden (box kept),
-  so mounting moves nothing; inside `.edge-fallback` (the Worker's no-JS page) the controls collapse.
+- Inert until mounted (stage not focusable, controls `disabled`, hint hidden, boxes kept): mounting moves nothing.
+  Under `@media (scripting: none)` the controls collapse and the step list opens.
 - Tones: `figures.css` TOKENS derive the whole ramp from `--panel --paper --ink` per theme (no typed colour;
   the dark block is mirrored for `:root:not([data-theme])`). Red fills are `--signal-fill` with the ink
   outline kept, red digits `--signal`, green `--pass`. Contrast of every plate text is tested in both themes.
@@ -99,17 +99,18 @@ provideFigure("oversell", { art, card: CARD, models: MODELS });        // only f
 figureHostTree("oversell", { fig: "Fig 1", eager: true })             // drawing in the card (and the chunk)
 figureHostTree("lease", { fig: "Fig 2" })                             // every word; the drawing's box reserved
 figureHostTree("lease", { fig: "Fig 2", target: "edge" })             // the Worker: full card (import static.ts)
-figureStepsTree("lease", { target })                                  // the step list that follows the figure
-// client Mount: acquireRelease(sync(() => mountFigureHost(host)), (m) => sync(() => m.destroy()))
+figureHostTree("lease", { controls: false, says: false, caption })   // driven by the page; its own caption
+figureStepsTree("lease")                                              // the step list that follows the figure
+// client Mount: acquireRelease(sync(() => mountFigureHost(host, { onStep })), (fig) => sync(() => fig.destroy()))
 ```
 - Browser code never imports static.ts (it ships every drawing). A lazy host's card renders from manifest.gen.ts;
   `mountFigureHost` loads the drawing and model (registry.ts chunks) when the host is within 600 px of the
-  viewport, swaps the reserve for the drawing (no layout shift) and mounts. A failed load shows "The drawing did
-  not load: {error}. Reload the page to try again." and a Reload button in the stage. `destroy()` is idempotent.
-- `figureStepsTree`: every step as position and sentence, both variants (the other hidden), the last one
-  `aria-current="step"`; client items are buttons that jump the figure, edge items are text. `mountFigureHost`
-  finds `[data-figure-steps="<id>"]` on the page, follows steps, play and the variant, keeps the live region quiet
-  while focus is in the list, and collapses it under "All {n} steps" at `(max-width: 767px)`.
+  viewport, swaps the reserve for the drawing (no layout shift) and mounts; a failed load shows its error and a
+  Reload button. The handle works at once: `step`/`count` answer from the manifest, and `goTo`, `setModel`,
+  `setVariant`, `play` before a lazy mount are held and applied at mount. `destroy()` is idempotent.
+- `figureStepsTree`: every step (position and sentence, both variants), `disabled` buttons until mounted, one
+  markup for every target; the host follows the figure and keeps the live region quiet while focus is in it.
+  Below 768 a toggle folds it under "All {n} steps" (`CardMeta.stepUnit: "lines"`: "All {n} lines"; no start).
 - Not ready (art or model missing): absent from static.gen.ts and manifest.gen.ts, so `isFigureReady(id)` is false.
 
 ## Drawing rules (the runtime only translates, toggles and writes text)

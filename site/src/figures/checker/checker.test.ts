@@ -56,7 +56,7 @@ describe("checker: the windows agree with the trace", () => {
     expect(ART.svg).toContain(`aria-label="${CARD.label}"`);
     expect(CARD.stageLabel).toBe(`Search for the late save, ${STEPS} frames. Arrow keys step, Home and End jump to the ends, Space plays.`);
     expect(CARD.fig).toBeUndefined();
-    expect(CARD.hintTouch).toBe("TAP PLAY TO WATCH IT HAPPEN");
+    expect(CARD.hintTouch).toBe("USE THE BUTTONS TO STEP");
     expect(CARD.keys).toHaveLength(3);
   });
 

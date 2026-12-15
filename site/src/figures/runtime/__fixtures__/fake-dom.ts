@@ -30,6 +30,19 @@ export class FakeElement {
   private readonly listeners = new Map<string, Set<Listener>>();
   readonly dataset: Record<string, string | undefined>;
 
+  get ownerDocument(): FakeDocument {
+    return this.doc;
+  }
+  get parentElement(): FakeElement | null {
+    return this.parent;
+  }
+  set className(value: string) {
+    this.setAttribute("class", value);
+  }
+  get className(): string {
+    return this.getAttribute("class") ?? "";
+  }
+
   constructor(
     tagName: string,
     readonly doc: FakeDocument,
@@ -267,6 +280,9 @@ export class FakeDocument {
   readonly body: FakeElement = new FakeElement("body", this);
   querySelector<T = FakeElement>(selector: string): T | null {
     return this.body.querySelector<T>(selector);
+  }
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
   }
 }
 

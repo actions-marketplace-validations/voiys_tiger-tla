@@ -10,12 +10,14 @@
  *       div.fig-stage   the posed SVG, or svg[data-reserve] (same viewBox, empty) until the drawing loads;
  *                       becomes role=slider tabindex=0 when mounted (data-label)
  *       div.fig-foot    span.fig-hint (aria-hidden; keys / touch; shown once mounted) · span.fig-readout
+ *       div.fig-says    what happened at this step, in words (p[data-say]), over every sentence of the figure
+ *                       laid out invisibly in the same grid cell: the box is as tall as the longest one
  *       div.fig-controls
  *         span.fig-buttons.fig-js   First, Previous, Play|Pause|Replay, Next, Last (ui-btn--line)
  *         span.fig-stepcount        the ONE counter: StepInfo.position ("Start", "Step 3 of 7")
- *         span.fig-variants.fig-js  the variant pair (aria-pressed; the pressed one ui-btn--solid)
+ *         span.fig-variants.fig-js  the variant pair: one segmented control, aria-pressed on each half
  *       p.fig-sr        role=status aria-live=polite, empty at load
- *     figcaption.fig-caption   ul.fig-keys + p per variant (data-for; the other variant hidden)
+ *     figcaption.fig-caption   ul.fig-keys + p, per variant in div[data-for] sharing one cell (the other invisible)
  *
  * Until the stepper mounts, the controls are `disabled` (visible, unfocusable) and the hint is hidden
  * (box kept), so mounting moves nothing; where scripting is off (`@media (scripting: none)`) they collapse.
@@ -42,6 +44,25 @@ export const positionText = (info: Pick<StepInfo, "position">, step: number, cou
 /** What the stage's aria-valuetext and the live region say at a step. */
 export const spokenText = (info: Pick<StepInfo, "position" | "spoken">, step: number, count: number): string =>
   info.position !== undefined ? `${info.position}: ${info.spoken}` : `Step ${step + 1} of ${count}. ${info.spoken}`;
+
+/**
+ * The step line: the current sentence, over every sentence of the figure laid out in the same grid cell
+ * but invisible (and hidden from assistive tech), so the box holds the longest at any width.
+ */
+const saysHtml = (current: string, sentences: ReadonlyArray<string>): string =>
+  `<div class="fig-says"><p class="fig-say" data-say>${escape(current)}</p>` +
+  [...new Set(sentences)].map((sentence) => `<p class="fig-say-size" aria-hidden="true">${escape(sentence)}</p>`).join("") +
+  `</div>`;
+
+/**
+ * A value that changes per step, sized to every value it can take: the current one (`data-<name>`, what the
+ * stepper writes) over the others laid out in the same grid cell, invisible and hidden from assistive tech.
+ */
+const stackHtml = (className: string, name: string, current: string, all: ReadonlyArray<string> = []): string =>
+  `<span class="${className} fig-stack"><span class="fig-now" data-${name}>${escape(current)}</span>` +
+  // Every value is a sizer, the current one too: the stepper rewrites the current one, the sizers stay.
+  [...new Set([current, ...all])].map((text) => `<span class="fig-size" aria-hidden="true">${escape(text)}</span>`).join("") +
+  `</span>`;
 
 /** The readout as shown: a no-break space before each ` · ` so a wrapped line never starts with the separator. */
 export const readoutText = (readout: string): string => readout.replace(/ · /g, "\u00a0· ");
@@ -75,6 +96,21 @@ export interface FigureCardOptions extends Omit<CardMeta, "variants"> {
   readonly variants?: CardMeta["variants"] | { readonly active: FigureVariant };
   /** Which variant the card shows (default "default"). */
   readonly active?: FigureVariant;
+  /**
+   * false: no control row, no variant switch and no hint: the page drives the figure through the
+   * controller (host.ts `mountFigureHost`), e.g. the playground and a lesson. Default true.
+   */
+  readonly controls?: boolean;
+  /**
+   * Every sentence the card can show (both variants): the step line under the stage is sized to the
+   * longest, so stepping and switching move nothing. Absent: no step line (older callers).
+   */
+  readonly sentences?: ReadonlyArray<string>;
+  /**
+   * Every readout and position text the card can show: the readout corner and the position are sized to
+   * the widest (and tallest), so a value that wraps on one step does not move the row on the next.
+   */
+  readonly sizes?: { readonly readouts?: ReadonlyArray<string>; readonly positions?: ReadonlyArray<string> };
 }
 
 const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -151,36 +187,42 @@ export function figureCardHtml(o: FigureCardOptions): string {
     ? `<span class="fig-hint" aria-hidden="true"><span class="fig-hint-keys">${escape(o.hint)}</span><span class="fig-hint-touch">${escape(o.hintTouch)}</span></span>`
     : `<span class="fig-hint" aria-hidden="true">${escape(o.hint)}</span>`;
   const inert = !o.interactive;
+  const controls = o.controls ?? true;
   const buttons =
     `<span class="fig-buttons fig-js">${iconButton("first", first, inert)}${iconButton("prev", first, inert)}` +
     `<button type="button" class="ui-btn ui-btn--line fig-btn fig-play" data-control="play" data-playing="false"${inertAttr(inert)}>${playText(false, o.step, o.count)}</button>` +
     `${iconButton("next", last, inert)}${iconButton("last", last, inert)}</span>`;
-  const switcher = variants.switchable
+  const switcher = variants.switchable && controls
     ? `<span class="fig-variants fig-js">` +
       (["default", "fixed"] as const)
         .map(
           (which) =>
-            `<button type="button" class="ui-btn ${which === active ? "ui-btn--solid" : "ui-btn--line"} fig-btn fig-variant" data-variant="${which}" aria-pressed="${which === active}"${inertAttr(inert)}>${escape(variants.words[which].label)}</button>`,
+            `<button type="button" class="fig-seg fig-variant" data-variant="${which}" aria-pressed="${which === active}"${inertAttr(inert)}>${escape(variants.words[which].label)}</button>`,
         )
         .join("") +
       `</span>`
     : "";
+  // Per variant: legend and caption in one block; both blocks share one grid cell (figures.css), the other
+  // variant's invisible, so switching moves nothing below the plate.
   const caption = variants.separate
     ? (["default", "fixed"] as const)
-        .map((which) => {
-          const extra = ` data-for="${which}"${which === active ? "" : " hidden"}`;
-          return legend(variants.words[which].keys, extra) + `<p${extra}>${escape(variants.words[which].caption)}</p>`;
-        })
+        .map(
+          (which) =>
+            `<div class="fig-caption-variant" data-for="${which}"${which === active ? "" : " hidden"}>` +
+            legend(variants.words[which].keys, "") +
+            `<p>${escape(variants.words[which].caption)}</p></div>`,
+        )
         .join("")
     : legend(variants.words.default.keys, "") + `<p>${escape(variants.words.default.caption)}</p>`;
 
   return (
-    `<figure class="iso fig-root" data-figure="${escape(o.id)}" data-variant="${active}"${o.violated ? " data-violated" : ""}>` +
+    `<figure class="iso fig-root" data-figure="${escape(o.id)}" data-variant="${active}"${controls ? "" : ' data-controls="none"'}${o.violated ? " data-violated" : ""}>` +
     `<div class="iso-plate fig-plate">` +
     `<div class="fig-head">${o.fig ? `<span class="fig-label">${escape(o.fig)}</span>` : ""}<span class="fig-title">${escape(o.title)}</span></div>` +
     `<div class="fig-stage" data-stage data-label="${escape(stageLabel)}"${stageAttrs}>${o.svg}</div>` +
-    `<div class="fig-foot">${hint}<span class="fig-readout" data-readout>${escape(readoutText(o.readout))}</span></div>` +
-    `<div class="fig-controls">${buttons}<span class="fig-stepcount" data-stepcount>${escape(positionText(info, o.step, o.count))}</span>${switcher}</div>` +
+    `<div class="fig-foot">${controls ? hint : ""}${stackHtml("fig-readout", "readout", readoutText(o.readout), (o.sizes?.readouts ?? []).map(readoutText))}</div>` +
+    (o.sentences ? saysHtml(o.spoken, o.sentences) : "") +
+    (controls ? `<div class="fig-controls">${buttons}${stackHtml("fig-stepcount", "stepcount", positionText(info, o.step, o.count), o.sizes?.positions)}${switcher}</div>` : "") +
     `<p class="fig-sr" role="status" aria-live="polite" data-status></p>` +
     `</div>` +
     `<figcaption class="fig-caption">${caption}</figcaption>` +
@@ -204,28 +246,29 @@ export interface FigureStepsOptions {
   readonly active?: FigureVariant;
   /** The `details` summary, shown at phone widths where the list starts collapsed ("All 7 steps"); per variant when they differ. */
   readonly summary: string | { readonly default: string; readonly fixed?: string };
-  /** false (the Worker's no-JS page): plain items. true: each item is a button that jumps the figure there. */
-  readonly interactive: boolean;
+  /** Kept for older callers: every render has the same markup (buttons, disabled until mounted). */
+  readonly interactive?: boolean;
 }
 
 /**
- * `div.fig-steps[data-figure-steps]` > `details.ui-details[open]` > one `ol` per variant (the other
- * hidden). The current step (the last, as the card opens) carries `aria-current="step"`. Not a live
- * region: the figure speaks for itself, the list only follows it.
+ * `div.fig-steps[data-figure-steps]` > a toggle (phones) and one `ol` per variant (the other hidden). The
+ * current step (the last, as the card opens) carries `aria-current="step"`. Not a live region: the figure
+ * speaks for itself, the list only follows it.
  */
 export function figureStepsHtml(o: FigureStepsOptions): string {
   const active = o.active ?? "default";
   if (active === "fixed" && !o.steps.fixed) throw new Error(`figureStepsHtml(${o.id}): active "fixed" but there are no fixed steps`);
   const summaryId = `fig-steps-${o.id}-summary`;
+  const bodyId = `fig-steps-${o.id}-body`;
+  // Items are buttons in every render, disabled until mountFigureHost wires the list: the served page is the
+  // app's first frame, so both must have the same boxes (`interactive` only says whether they will work).
   const list = (which: FigureVariant, steps: ReadonlyArray<StepWords>): string => {
     if (steps.length === 0) throw new Error(`figureStepsHtml(${o.id}): ${which} has no steps`);
     const items = steps
       .map((step, index) => {
         const current = index === steps.length - 1 ? ' aria-current="step"' : "";
         const body = `${step.position !== undefined ? `<span class="fig-step-at">${escape(step.position)}</span><span class="fig-step-sep">: </span>` : ""}<span class="fig-step-text">${escape(step.spoken)}</span>`;
-        return o.interactive
-          ? `<li><button type="button" class="fig-step" data-step="${index}"${current}>${body}</button></li>`
-          : `<li><span class="fig-step" data-step="${index}"${current}>${body}</span></li>`;
+        return `<li><button type="button" class="fig-step" data-step="${index}"${current} disabled>${body}</button></li>`;
       })
       .join("");
     const hidden = which === active ? "" : " hidden";
@@ -236,14 +279,20 @@ export function figureStepsHtml(o: FigureStepsOptions): string {
     summaries.fixed === undefined || summaries.fixed === summaries.default
       ? `<span>${escape(summaries.default)}</span>`
       : (["default", "fixed"] as const).map((which) => `<span data-for="${which}"${which === active ? "" : " hidden"}>${escape(summaries[which]!)}</span>`).join("");
+  // Phones: the list sits collapsed under its toggle (CSS decides, so the served page and the mounted one agree);
+  // wider: the toggle is not shown and the list is open; without script: always open, no toggle.
   return (
     `<div class="fig-steps" data-figure-steps="${escape(o.id)}" data-variant="${active}">` +
-    `<details class="ui-details fig-steps-details" open>` +
-    `<summary class="ui-details-summary" id="${summaryId}">${summaryText}<span class="ui-details-mark" aria-hidden="true"></span></summary>` +
-    `<div class="ui-details-body">${list("default", o.steps.default)}${o.steps.fixed ? list("fixed", o.steps.fixed) : ""}</div>` +
-    `</details></div>`
+    `<button type="button" class="fig-steps-toggle fig-js" aria-expanded="false" aria-controls="${bodyId}" disabled>` +
+    `<span id="${summaryId}">${summaryText}</span><span class="fig-steps-mark" aria-hidden="true"></span></button>` +
+    `<div class="fig-steps-body" id="${bodyId}">${list("default", o.steps.default)}${o.steps.fixed ? list("fixed", o.steps.fixed) : ""}</div>` +
+    `</div>`
   );
 }
 
-/** "All {n} steps" (the lead's words): n counts the steps after "Start", as the captions do ("these 7 steps"). */
-export const stepsSummary = (steps: ReadonlyArray<StepWords>): string => `All ${steps[0]?.position === "Start" ? steps.length - 1 : steps.length} steps`;
+/**
+ * The step list's summary in the figure's own unit: "All 7 steps" counts the steps after "Start" (never the
+ * start), as the captions do; "All 6 lines" counts every line of a log.
+ */
+export const stepsSummary = (steps: ReadonlyArray<StepWords>, unit: "steps" | "lines" = "steps"): string =>
+  unit === "lines" ? `All ${steps.length} lines` : `All ${steps[0]?.position === "Start" ? steps.length - 1 : steps.length} steps`;

@@ -68,7 +68,7 @@ const pinsUp = (k: number): string => `${k} ${k === 1 ? "pin" : "pins"} up`;
 export const WORDS = {
   title: "ONE PAYMENT, CHECKED LINE BY LINE",
   hint: "ARROW KEYS STEP · SPACE PLAYS",
-  hintTouch: "TAP PLAY TO WATCH IT HAPPEN",
+  hintTouch: "USE THE BUTTONS TO STEP",
   variants: { default: "A run with two charges", fixed: "A run with one charge" },
   /** The position text, the only counter on the plate: "Line {n} of {7}" (the log's length, in both runs). */
   position: (line: number, lines: number): string => `Line ${line} of ${lines}`,
@@ -262,6 +262,7 @@ export const CARD: CardMeta = {
   keys: WORDS.keys,
   label: WORDS.drawing,
   stageLabel: WORDS.stepper(RUNS.diverging.log.length),
+  stepUnit: "lines",
   variants: {
     default: { label: WORDS.variants.default, caption: CAPTION_DEFAULT, keys: WORDS.keys },
     fixed: { label: WORDS.variants.fixed, caption: CAPTION_FIXED, keys: WORDS.keys },

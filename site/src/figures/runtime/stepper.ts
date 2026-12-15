@@ -95,9 +95,13 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   const stage = required<HTMLElement>(root, "[data-stage]");
   const readout = required<HTMLElement>(root, "[data-readout]");
   const status = required<HTMLElement>(root, "[data-status]");
-  const stepCount = required<HTMLElement>(root, "[data-stepcount]");
+  /** The position text lives in the control row: a card without controls (data-controls="none") has none. */
+  const stepCount = root.querySelector<HTMLElement>("[data-stepcount]");
+  if (!stepCount && root.dataset.controls !== "none") throw new Error("[figure] card is missing [data-stepcount] (render it with figureCardHtml)");
   const control = (name: string): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>(`[data-control="${name}"]`);
   const playButton = control("play");
+  /** The step line (chrome.ts saysHtml): the current sentence; its sizers keep the box. Optional. */
+  const say = root.querySelector<HTMLElement>("[data-say]");
   const stageLabel = stage.dataset.label ?? stage.getAttribute("aria-label");
   if (!stageLabel) throw new Error("[figure] the stage has no data-label (render the card with figureCardHtml)");
 
@@ -177,11 +181,35 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     }
     const info = model.infoAt(step);
     readout.textContent = readoutText(info.readout);
-    stepCount.textContent = positionText(info, step, model.count);
+    if (say && say.textContent !== info.spoken) say.textContent = info.spoken;
+    if (stepCount) stepCount.textContent = positionText(info, step, model.count);
     root.toggleAttribute("data-violated", info.violated);
     writeAria(step);
   };
   /** The focused slider announces its own value text; anything else (a button, Play) needs the live region. */
+  /**
+   * A model the card was not rendered with (a live result) may say longer sentences, readouts or positions:
+   * add them to the sizers now, so a box changes (if at all) when the model is swapped, never on a step.
+   */
+  const addSizers = (box: Element | null | undefined, className: string, tag: string, texts: Iterable<string>): void => {
+    if (!box) return;
+    const known = new Set([...box.children].filter((node) => node.classList.contains(className)).map((node) => node.textContent));
+    for (const text of texts) {
+      if (known.has(text)) continue;
+      known.add(text);
+      const sizer = (root.ownerDocument ?? document).createElement(tag);
+      sizer.className = className;
+      sizer.setAttribute("aria-hidden", "true");
+      sizer.textContent = text;
+      box.append(sizer);
+    }
+  };
+  const sizeSaysFor = (next: StepperModel): void => {
+    const infos = Array.from({ length: next.count }, (_, step) => next.infoAt(step));
+    addSizers(say?.parentElement, "fig-say-size", "p", infos.map((info) => info.spoken));
+    if (readout.parentElement?.classList.contains("fig-stack")) addSizers(readout.parentElement, "fig-size", "span", infos.map((info) => readoutText(info.readout)));
+    if (stepCount?.parentElement?.classList.contains("fig-stack")) addSizers(stepCount.parentElement, "fig-size", "span", infos.map((info, step) => positionText(info, step, next.count)));
+  };
   const announce = (step: number): void => {
     const doc = root.ownerDocument ?? document;
     if (doc.activeElement === stage || options.speaksForItself?.(doc.activeElement)) return;
@@ -306,6 +334,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   stage.addEventListener("keydown", onKey);
   root.addEventListener("click", onClick);
   observer.observe(stage);
+  sizeSaysFor(model);
   land(current);
   root.setAttribute("data-mounted", "");
 
@@ -320,6 +349,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     setModel: (next, { step, instant = true } = {}) => {
       pause();
       model = next;
+      sizeSaysFor(next);
       const target = clamp(step ?? current);
       from = shown;
       current = target;
