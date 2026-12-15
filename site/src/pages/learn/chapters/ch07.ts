@@ -26,210 +26,210 @@ const CONSISTENT_BODY =
 const CFG = 'CONSTANT RMs = {"rm1", "rm2", "rm3"}\nINIT Init\nNEXT Next\nINVARIANT Consistent\nCHECK_DEADLOCK FALSE\n';
 
 const before: ReadonlyArray<SpecRow> = [
-  ["header", "---- MODULE TwoPhaseCommit ----", "Model: TwoPhaseCommit"],
-  ["constant", "CONSTANT RMs", "Setting: RMs (set of resource manager nodes)", { vars: ["RMs"] }],
+  ["header", "---- MODULE TwoPhaseCommit ----", "This file is called TwoPhaseCommit."],
+  ["constant", "CONSTANT RMs", "RMs is the set of databases. The config file fills it in.", { vars: ["RMs"] }],
   [
     "variables",
     "VARIABLES rmState, tmState, prepared, msgs",
-    "State tracked: rmState, tmState, prepared, msgs",
+    "Four things can change: rmState, tmState, prepared and msgs.",
     { vars: ["rmState", "tmState", "prepared", "msgs"] },
   ],
   BLANK,
-  ["init", "Init ==", "Start state:", { action: "Init" }],
+  ["init", "Init ==", "At the start:", { action: "Init" }],
   [
     "init",
     '  /\\ rmState = [r \\in RMs |-> "working"]',
-    '  • rmState starts as "working" for every node r',
+    "  every database is working.",
     { action: "Init", vars: ["rmState"] },
   ],
-  ["init", '  /\\ tmState = "init"', '  • coordinator tmState starts as "init"', { action: "Init", vars: ["tmState"] }],
-  ["init", "  /\\ prepared = {}", "  • prepared vote set starts empty ({})", { action: "Init", vars: ["prepared"] }],
-  ["init", "  /\\ msgs = {}", "  • network message bag msgs starts empty ({})", { action: "Init", vars: ["msgs"] }],
+  ["init", '  /\\ tmState = "init"', '  tmState is "init": the coordinator has not decided.', { action: "Init", vars: ["tmState"] }],
+  ["init", "  /\\ prepared = {}", "  prepared is empty: the coordinator has no promises yet.", { action: "Init", vars: ["prepared"] }],
+  ["init", "  /\\ msgs = {}", "  msgs is empty: no message has been sent.", { action: "Init", vars: ["msgs"] }],
   BLANK,
-  ["action_header", "Prepare(r) ==", 'Step "Prepare(r)":', { action: "Prepare" }],
-  ["guard", '  /\\ rmState[r] = "working"', '  • only if rmState[r] is "working"', { action: "Prepare", vars: ["rmState"] }],
+  ["action_header", "Prepare(r) ==", "The step Prepare, for a database r:", { action: "Prepare" }],
+  ["guard", '  /\\ rmState[r] = "working"', "  r has to be working.", { action: "Prepare", vars: ["rmState"] }],
   [
     "update",
     "  /\\ rmState' = [rmState EXCEPT ![r] = \"prepared\"]",
-    '  • next rmState[r] = "prepared" (others stay same)',
+    "  Afterwards r is prepared. The other databases are as they were.",
     { action: "Prepare", vars: ["rmState"] },
   ],
   [
     "update",
     '  /\\ msgs\' = msgs \\cup {[type |-> "prepared", rm |-> r]}',
-    '  • next msgs adds {type: "prepared", rm: r}',
+    '  Afterwards msgs also holds a "prepared" message from r.',
     { action: "Prepare", vars: ["msgs"] },
   ],
   [
     "frame",
     "  /\\ UNCHANGED <<tmState, prepared>>",
-    "  • keep tmState and prepared unchanged",
+    "  tmState and prepared stay unchanged.",
     { action: "Prepare", vars: ["tmState", "prepared"] },
   ],
   BLANK,
-  ["action_header", "CrashAbort(r) ==", 'Step "CrashAbort(r)" (fault injection):', { action: "CrashAbort" }],
+  ["action_header", "CrashAbort(r) ==", "The step CrashAbort, for a database r that fails:", { action: "CrashAbort" }],
   [
     "guard",
     '  /\\ rmState[r] = "working"',
-    '  • only if rmState[r] is "working"',
+    "  r has to be working.",
     { action: "CrashAbort", vars: ["rmState"] },
   ],
   [
     "update",
     "  /\\ rmState' = [rmState EXCEPT ![r] = \"aborted\"]",
-    '  • next rmState[r] = "aborted" (node gives up)',
+    "  Afterwards r is aborted. The other databases are as they were.",
     { action: "CrashAbort", vars: ["rmState"] },
   ],
   [
     "frame",
     "  /\\ UNCHANGED <<tmState, prepared, msgs>>",
-    "  • keep tmState, prepared, and msgs unchanged",
+    "  tmState, prepared and msgs stay unchanged.",
     { action: "CrashAbort", vars: ["tmState", "prepared", "msgs"] },
   ],
   BLANK,
-  ["action_header", "ReceivePrepared(r) ==", 'Step "ReceivePrepared(r)":', { action: "ReceivePrepared" }],
+  ["action_header", "ReceivePrepared(r) ==", "The step ReceivePrepared, for a database r:", { action: "ReceivePrepared" }],
   [
     "guard",
     '  /\\ tmState = "init"',
-    '  • only if tmState is "init"',
+    '  tmState has to be "init".',
     { action: "ReceivePrepared", vars: ["tmState"] },
   ],
   [
     "guard",
     '  /\\ [type |-> "prepared", rm |-> r] \\in msgs',
-    "  • only if prepared vote from r is in msgs",
+    '  A "prepared" message from r has to be in msgs.',
     { action: "ReceivePrepared", vars: ["msgs"] },
   ],
   [
     "update",
     "  /\\ prepared' = prepared \\cup {r}",
-    "  • next prepared adds r",
+    "  Afterwards prepared also holds r.",
     { action: "ReceivePrepared", vars: ["prepared"] },
   ],
   [
     "frame",
     "  /\\ UNCHANGED <<rmState, tmState, msgs>>",
-    "  • keep rmState, tmState, and msgs unchanged",
+    "  rmState, tmState and msgs stay unchanged.",
     { action: "ReceivePrepared", vars: ["rmState", "tmState", "msgs"] },
   ],
   BLANK,
-  ["action_header", "Commit ==", 'Step "Commit" (coordinator decision):', { action: "Commit" }],
-  ["guard", '  /\\ tmState = "init"', '  • only if tmState is "init"', { action: "Commit", vars: ["tmState"] }],
+  ["action_header", "Commit ==", "The step Commit, taken by the coordinator:", { action: "Commit" }],
+  ["guard", '  /\\ tmState = "init"', '  tmState has to be "init".', { action: "Commit", vars: ["tmState"] }],
 ];
 
 const starterCommitGuard: SpecRow = [
   "guard",
   "  /\\ prepared # {}",
-  "  • only if prepared is non-empty (BUG: doesn't wait for all!)",
+  "  prepared must not be empty: one promise is enough.",
   { action: "Commit", vars: ["prepared"] },
 ];
 
 const fixedCommitGuard: SpecRow = [
   "guard",
   "  /\\ prepared = RMs",
-  "  • only if every node in RMs is in prepared",
+  "  prepared has to hold every database in RMs.",
   { action: "Commit", vars: ["prepared"] },
 ];
 
 const after: ReadonlyArray<SpecRow> = [
-  ["update", '  /\\ tmState\' = "committed"', '  • next tmState = "committed"', { action: "Commit", vars: ["tmState"] }],
+  ["update", '  /\\ tmState\' = "committed"', '  Afterwards tmState is "committed".', { action: "Commit", vars: ["tmState"] }],
   [
     "update",
     '  /\\ msgs\' = msgs \\cup {[type |-> "commit"]}',
-    '  • next msgs broadcasts {type: "commit"}',
+    '  Afterwards msgs also holds a "commit" message, meant for every database.',
     { action: "Commit", vars: ["msgs"] },
   ],
   [
     "frame",
     "  /\\ UNCHANGED <<rmState, prepared>>",
-    "  • keep rmState and prepared unchanged",
+    "  rmState and prepared stay unchanged.",
     { action: "Commit", vars: ["rmState", "prepared"] },
   ],
   BLANK,
-  ["action_header", "Abort ==", 'Step "Abort" (coordinator decision):', { action: "Abort" }],
-  ["guard", '  /\\ tmState = "init"', '  • only if tmState is "init"', { action: "Abort", vars: ["tmState"] }],
-  ["update", '  /\\ tmState\' = "aborted"', '  • next tmState = "aborted"', { action: "Abort", vars: ["tmState"] }],
+  ["action_header", "Abort ==", "The step Abort, taken by the coordinator:", { action: "Abort" }],
+  ["guard", '  /\\ tmState = "init"', '  tmState has to be "init".', { action: "Abort", vars: ["tmState"] }],
+  ["update", '  /\\ tmState\' = "aborted"', '  Afterwards tmState is "aborted".', { action: "Abort", vars: ["tmState"] }],
   [
     "update",
     '  /\\ msgs\' = msgs \\cup {[type |-> "abort"]}',
-    '  • next msgs broadcasts {type: "abort"}',
+    '  Afterwards msgs also holds an "abort" message, meant for every database.',
     { action: "Abort", vars: ["msgs"] },
   ],
   [
     "frame",
     "  /\\ UNCHANGED <<rmState, prepared>>",
-    "  • keep rmState and prepared unchanged",
+    "  rmState and prepared stay unchanged.",
     { action: "Abort", vars: ["rmState", "prepared"] },
   ],
   BLANK,
-  ["action_header", "ReceiveDecision(r) ==", 'Step "ReceiveDecision(r)":', { action: "ReceiveDecision" }],
+  ["action_header", "ReceiveDecision(r) ==", "The step ReceiveDecision, for a database r:", { action: "ReceiveDecision" }],
   [
     "guard",
     '  \\/ /\\ [type |-> "commit"] \\in msgs',
-    "  • either: commit broadcast is in msgs",
+    '  Either a "commit" message is in msgs,',
     { action: "ReceiveDecision", vars: ["msgs"] },
   ],
   [
     "update",
     "     /\\ rmState' = [rmState EXCEPT ![r] = \"committed\"]",
-    '    and next rmState[r] = "committed"',
+    "    and afterwards r is committed,",
     { action: "ReceiveDecision", vars: ["rmState"] },
   ],
   [
     "frame",
     "     /\\ UNCHANGED <<tmState, prepared, msgs>>",
-    "    and keep tmState, prepared, msgs unchanged",
+    "    and tmState, prepared and msgs stay unchanged.",
     { action: "ReceiveDecision", vars: ["tmState", "prepared", "msgs"] },
   ],
   [
     "guard",
     '  \\/ /\\ [type |-> "abort"] \\in msgs',
-    "  • or: abort broadcast is in msgs",
+    '  Or an "abort" message is in msgs,',
     { action: "ReceiveDecision", vars: ["msgs"] },
   ],
   [
     "guard",
     '     /\\ rmState[r] # "committed"',
-    '    and only if rmState[r] is not "committed"',
+    "    and r is not committed,",
     { action: "ReceiveDecision", vars: ["rmState"] },
   ],
   [
     "update",
     "     /\\ rmState' = [rmState EXCEPT ![r] = \"aborted\"]",
-    '    and next rmState[r] = "aborted"',
+    "    and afterwards r is aborted,",
     { action: "ReceiveDecision", vars: ["rmState"] },
   ],
   [
     "frame",
     "     /\\ UNCHANGED <<tmState, prepared, msgs>>",
-    "    and keep tmState, prepared, msgs unchanged",
+    "    and tmState, prepared and msgs stay unchanged.",
     { action: "ReceiveDecision", vars: ["tmState", "prepared", "msgs"] },
   ],
   BLANK,
-  ["next", "Next ==", "Allowed steps:"],
-  ["next", "  \\/ Commit \\/ Abort", "  • Commit, or Abort"],
+  ["next", "Next ==", "Every step is one of these:"],
+  ["next", "  \\/ Commit \\/ Abort", "  Commit or Abort,"],
   [
     "next",
     "  \\/ \\E r \\in RMs : Prepare(r) \\/ CrashAbort(r) \\/ ReceivePrepared(r) \\/ ReceiveDecision(r)",
-    "  • or pick any r in RMs: Prepare, CrashAbort, ReceivePrepared, ReceiveDecision",
+    "  or Prepare, CrashAbort, ReceivePrepared or ReceiveDecision for some database r in RMs.",
   ],
   BLANK,
-  ["invariant", "Consistent ==", 'Safety rule "Consistent":', { rule: "Consistent" }],
+  ["invariant", "Consistent ==", "The rule Consistent says:", { rule: "Consistent" }],
   [
     "invariant",
     '  \\A r1, r2 \\in RMs : ~(rmState[r1] = "committed" /\\ rmState[r2] = "aborted")',
-    "  for every pair r1, r2: never one committed while another aborted",
+    "  for any two databases r1 and r2: r1 is not committed while r2 is aborted.",
     { rule: "Consistent", vars: ["rmState"] },
   ],
-  ["footer", "====", "End of model"],
+  ["footer", "====", "End of the file."],
 ];
 
 export const TPC_STARTER_SPEC = defineSpec(
   {
     id: "ch07-two-phase-commit-starter",
     moduleName: "TwoPhaseCommit",
-    title: "Two-Phase Commit (premature commit)",
-    summary: "The coordinator commits as soon as one node has prepared, so another node can abort: split brain.",
+    title: "TwoPhaseCommit.tla",
+    summary: "The coordinator commits after one promise, so one database can save while another gives up.",
     cfg: CFG,
     checkOptions: { deadlock: false },
   },
@@ -240,8 +240,8 @@ export const TPC_FIXED_SPEC = defineSpec(
   {
     id: "ch07-two-phase-commit-fixed",
     moduleName: "TwoPhaseCommit",
-    title: "Two-Phase Commit (unanimous prepare)",
-    summary: "The coordinator commits only once every resource manager has prepared, so all nodes agree.",
+    title: "TwoPhaseCommit.tla (fixed)",
+    summary: "The coordinator commits only when every database has promised, so all of them end the same way.",
     cfg: CFG,
     checkOptions: { deadlock: false },
   },
@@ -251,10 +251,10 @@ export const TPC_FIXED_SPEC = defineSpec(
 export const CHAPTER_07: LearnChapterDef = {
   index: 7,
   slug: "07-protocols",
-  title: "Real-World Protocols: Two-Phase Commit",
-  subtitle: "One coordinator, three databases, an unreliable network, and a single rule: all commit or none do.",
+  title: "All or nothing",
+  subtitle: "Messages that arrive late or never, a database that gives up, and one rule: all of them save or none do.",
   estimatedMinutes: 20,
-  toyName: "Coordinator + 3 Resource Managers",
+  toyName: "Three databases that must all agree",
   prerequisites: [
     "01-states",
     "02-nondeterminism",
@@ -264,91 +264,100 @@ export const CHAPTER_07: LearnChapterDef = {
     "06-liveness",
   ],
   conceptsIntroduced: [
-    "Records [type |-> ..., rm |-> ...]",
-    "Message bags (msgs \\cup {...})",
-    "Empty set {}",
-    "# (not equal)",
-    "~ (not)",
-    "Fault injection (CrashAbort)",
-    "Distributed agreement invariant",
-    "Quorum intersection (Paxos intuition)",
+    "[type |-> \"commit\"] is a record: named values kept together",
+    "{} is the empty set",
+    "# means not equal",
+    "~ means not",
+    "a set of messages that only grows stands in for a network",
+    "a failure is written as one more step",
   ],
   directAnswerLead:
-    "Two-phase commit makes several resource managers agree to commit or abort a transaction together. The coordinator collects prepared votes, then broadcasts one decision. Modelled in TLA+ with a message bag and a crash action, tiger-tla checks the agreement invariant across every interleaving and fault. Committing before all nodes have prepared lets one node commit while another aborts.",
+    "One change has to be saved in three databases: in all of them or in none. The coordinator, the program in charge, tells them to save as soon as one database says it is ready, so one can save while another gives up.",
   narrativeSections: [
     {
-      heading: "The protocol in one paragraph",
+      heading: "The plan",
       paragraphs: [
-        "A transaction touches three databases, the resource managers rm1, rm2 and rm3. Phase one: each resource manager either prepares (promises it can commit and sends a prepared vote) or gives up and aborts. Phase two: the coordinator, also called the transaction manager, reads the votes and broadcasts a single decision, commit or abort. Every resource manager then applies that decision.",
-        "The safety rule is all-or-nothing. Consistent says no two resource managers r1, r2 may ever be committed and aborted at the same time: \\A r1, r2 \\in RMs : ~(rmState[r1] = \"committed\" /\\ rmState[r2] = \"aborted\"). The ~ is logical not.",
+        "The three databases are rm1, rm2 and rm3. RM is short for resource manager, the usual name for a database that takes part in a plan like this. Each one starts out \"working\".",
+        "A database then does one of two things. It prepares: it promises it can save the change, and sends a message saying so. Or it gives up, which the spec calls \"aborted\".",
+        "The coordinator collects the promises and sends one decision to everybody: commit, which means save for good, or abort, which means throw the change away. The plan is called two-phase commit: first the promises, then the decision. tmState is where the coordinator keeps its decision (TM is short for transaction manager, another name for the coordinator).",
+        "The rule is Consistent, on lines 54 and 55. ~ means not. So it reads: for any two databases r1 and r2, it is not true that r1 is committed and r2 is aborted. In short, no database saves the change while another has thrown it away.",
       ],
     },
     {
-      heading: "Messages as records in a bag",
+      heading: "Messages",
       paragraphs: [
-        "Messages are records: [type |-> \"prepared\", rm |-> r] is a record with two fields, read back with the same field names. The network is a set msgs that starts empty ({}) and only grows: sending is msgs' = msgs \\cup {m}. Nothing is ever removed.",
-        "That one choice models a hostile network for free. Because receive actions only check that a message is in msgs, the scheduler from Chapter 2 can deliver messages late, in any order, more than once, or never. You do not write a lossy network; you just never promise delivery.",
+        "A message is a record: a few named values kept together, like a dict in Python or an object in JavaScript. [type |-> \"prepared\", rm |-> r] has two of them, type and rm.",
+        "msgs is the set of every message sent so far. It starts empty, which is written {}. Sending adds a message: msgs' = msgs \\cup {m}. Nothing is ever taken out.",
+        "A step that receives a message only asks whether the message is in msgs. Nothing says when a step happens, so it may happen at once, much later, more than once or never. That gives you a network that delays, repeats and loses messages, and you did not have to write one.",
       ],
       callout: {
         kind: "tip",
-        text: "A grow-only message bag is the standard TLA+ idiom for networks that lose, duplicate and reorder messages.",
+        text: "A set of messages that only grows is the usual way to describe a network in TLA+.",
       },
     },
     {
-      heading: "Injecting faults",
+      heading: "A failure is one more step",
       paragraphs: [
-        "CrashAbort(r) is a fault written as an ordinary action: a working resource manager can give up at any moment. The checker treats it like every other step, so every crash at every possible moment is explored. In the toy, the red CrashAbort buttons fire exactly this action.",
-        "The bug sits on line 30. Commit only requires prepared # {} (# is not-equal): one prepared vote is enough. So rm1 prepares, the coordinator receives that vote, rm2 crashes, the coordinator commits, rm1 receives the commit. Now rm1 is committed and rm2 is aborted. tiger-tla finds this split brain at depth 6.",
+        "CrashAbort(r) says a database that is still working may give up at any moment. It is an ordinary step. The checker tries it at every point where it is possible, in every order with everything else.",
       ],
-      callout: {
-        kind: "pitfall",
-        text: "Deadlock checking is off here (CHECK_DEADLOCK FALSE) on purpose: once the decision is delivered the protocol is done, and that final state is success, not a deadlock.",
-      },
     },
     {
-      heading: "From 2PC to Paxos",
+      heading: "Run it",
       paragraphs: [
-        "The fix requires prepared = RMs: wait for a vote from every node before committing. The checker then explores 288 states and finds no split brain. But unanimity has a cost: if the coordinator itself stops after collecting the votes, prepared resource managers can only wait, because nobody else knows the decision.",
-        "Paxos-style commit protocols replace \"every node\" with \"a majority\". Any two majorities of the same group share at least one member, so two conflicting decisions can never both be accepted. That overlap, Q1 ∩ Q2 ≠ {}, does the job that unanimity does here, while tolerating crashed nodes.",
+        "Press Check. Consistent breaks after five steps. rm1 prepares. The coordinator receives the promise and commits. rm1 receives the decision and commits. Then rm2, which never promised anything, gives up.",
+        "Now rm1 is committed and rm2 is aborted. One saved the change and one threw it away.",
+        "Line 30 is the reason. Commit needs prepared # {}. # means not equal, so the condition is that the set of promises is not empty. One promise is enough.",
       ],
       callout: {
         kind: "note",
-        text: "The playground's paxos-voting preset models single-decree Paxos voting with exactly this quorum-intersection argument.",
+        text: "This config file has CHECK_DEADLOCK FALSE, and here that is right. Once the decision has reached everybody the job is finished, and a finished job is not a stuck one (chapter 5).",
+      },
+    },
+    {
+      heading: "What waiting for everyone costs",
+      paragraphs: [
+        "After your fix the checker reaches 288 states, and Consistent holds in every one of them.",
+        "The fix has a price. If the coordinator stops after it has collected the promises, the databases that promised can only wait, because nobody else knows the decision.",
+        "Other plans ask for more than half of the group where this one asks for everybody. Any two groups that are each more than half share at least one member, so two opposite decisions cannot both win. Paxos is the best-known plan built on that idea.",
+      ],
+      callout: {
+        kind: "note",
+        text: "The playground has a small Paxos example called paxos-voting.",
       },
     },
   ],
   prediction: {
     prompt:
-      "In the starter spec, Commit only requires prepared # {} (at least one RM prepared). If rm1 prepares and rm2 crashes (CrashAbort), what breaks?",
+      "rm1 has prepared and the coordinator has received its promise. rm2 and rm3 are still working. What can happen now?",
     options: [
       {
         id: "a",
-        label: "The coordinator blocks forever.",
+        label: "Nothing yet. The coordinator has to wait for rm2 and rm3.",
         correct: false,
         explanation:
-          "Once the coordinator has received rm1's vote, prepared = {\"rm1\"}, which is not {}, so Commit is enabled and fires.",
+          "That is what it should do, but line 30 does not say so. Commit needs prepared to be non-empty, and prepared already holds rm1.",
       },
       {
         id: "b",
-        label: "rm1 commits while rm2 is already aborted: a split-brain transaction violating Consistent.",
+        label: "The coordinator commits, rm1 commits, and rm2 gives up.",
         correct: true,
         explanation:
-          "Right. The commit broadcast reaches rm1, which becomes \"committed\" while rm2 stays \"aborted\". tiger-tla reports Consistent violated with exit code 12.",
+          "One promise is enough for Commit on line 30. rm1 receives the decision and commits. rm2 is still working, so CrashAbort can happen for it. One database is committed and one is aborted, and Consistent breaks.",
       },
       {
         id: "c",
-        label: "Nothing: rm2 will receive the commit and recover.",
+        label: "The coordinator commits and all three databases commit, so no harm is done.",
         correct: false,
         explanation:
-          "Receiving the commit could flip rm2 later, but the invariant is checked in every state, and the state where rm1 is committed and rm2 still aborted is reachable first.",
+          "That run exists too, but nothing forces it. A database that is still working can give up at any moment, and the checker tries that as well. One bad run is enough to break the rule.",
       },
     ],
   },
   starterSpec: TPC_STARTER_SPEC,
   fixedSpec: TPC_FIXED_SPEC,
   challenge: {
-    goal: "Fix Commit on line 30 so the coordinator waits until every resource manager has prepared.",
-    hint: "Replace prepared # {} with prepared = RMs.",
+    goal: "Make it impossible for one database to commit while another has aborted. Leave the rule Consistent and the step CrashAbort as they are.",
+    hint: "Line 30 is what the coordinator needs before it commits. Compare prepared, the set of promises it has, with RMs, the set of all databases.",
     solutionTla: specSource(TPC_FIXED_SPEC),
     solutionCfg: CFG,
     verify: (res, tla, cfg) => {
@@ -357,7 +366,7 @@ export const CHAPTER_07: LearnChapterDef = {
       if (res.status === "invariant") {
         return {
           passed: false,
-          feedback: `Split brain: ${res.violated_name ?? "Consistent"} violated (exit 12). Commit must wait until every RM has prepared (prepared = RMs).`,
+          feedback: `One database committed while another aborted: ${res.violated_name ?? "Consistent"} still breaks. Look at what Commit needs on line 30.`,
         };
       }
       const src = stripTlaComments(tla);
@@ -365,21 +374,21 @@ export const CHAPTER_07: LearnChapterDef = {
       if (consistent === null || !CONSISTENT_BODY.test(consistent) || !cfgHas(cfg, "INVARIANT", "Consistent")) {
         return {
           passed: false,
-          feedback: "Keep the Consistent invariant exactly as written (and checked in the .cfg): fix Commit, not the safety rule.",
+          feedback: "Leave Consistent as it was, in the spec and in the config file. Changing the rule hides the bug. Change what Commit needs.",
         };
       }
       if (res.status !== "ok" || res.exit_code !== 0) {
-        return { passed: false, feedback: `Checker returned ${res.status} (exit ${res.exit_code}).` };
+        return { passed: false, feedback: `The checker stopped with ${res.status} (exit code ${res.exit_code}).` };
       }
       const passed = res.distinct === 288;
       const unanimous = UNANIMOUS.test(definitionBody(src, "Commit") ?? "");
       return {
         passed,
         feedback: passed
-          ? "All-or-nothing verified across all 288 reachable cluster states and every crash interleaving!"
+          ? "All three databases now end the same way. Consistent holds in all 288 states the checker reached, whenever a database gives up and whatever order the messages arrive in."
           : unanimous
-            ? `Commit waits for every RM, but the model reaches ${res.distinct ?? "?"} states instead of 288. Change only the Commit guard; keep every other action (including CrashAbort).`
-            : `No split brain, but the model reaches ${res.distinct ?? "?"} states instead of 288. Replace prepared # {} with prepared = RMs and leave the rest alone.`,
+            ? `Commit now waits for every database, but the checker reached ${res.distinct ?? "?"} states where this example should have 288. Change only the condition on line 30 and keep every other step, CrashAbort included.`
+            : `Consistent holds, but the checker reached ${res.distinct ?? "?"} states where this example should have 288. Something other than line 30 changed. Put the other steps back, then make Commit wait for a promise from every database.`,
       };
     },
   },

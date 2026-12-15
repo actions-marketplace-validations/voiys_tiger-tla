@@ -20,82 +20,98 @@ const head = (id: string, title: string, summary: string): SpecHead => ({
 });
 
 const rows = (line9: SpecRow): ReadonlyArray<SpecRow> => [
-  ["header", r`---- MODULE TrafficLight ----`, r`Model: TrafficLight`],
-  ["comment", r`\* A single road signal should cycle green -> yellow -> red -> green.`, r`// A single road signal should cycle green -> yellow -> red -> green.`],
-  ["variables", r`VARIABLES light`, r`State tracked: light`, { vars: ["light"] }],
+  ["header", r`---- MODULE TrafficLight ----`, r`This file is called TrafficLight.`],
+  ["comment", r`\* A single road signal should cycle green -> yellow -> red -> green.`, r`Note: one traffic light. It should go green, yellow, red, then green again.`],
+  ["variables", r`VARIABLES light`, r`One thing can change: light.`, { vars: ["light"] }],
   ["blank", "", ""],
-  ["init", r`Init ==`, r`Start state:`, { action: "Init", vars: ["light"] }],
-  ["init", r`  light = "green"`, r`  • light starts as "green"`, { action: "Init", vars: ["light"] }],
+  ["init", r`Init ==`, r`At the start:`, { action: "Init", vars: ["light"] }],
+  ["init", r`  light = "green"`, r`  The light is green.`, { action: "Init", vars: ["light"] }],
   ["blank", "", ""],
-  ["action_header", r`Next ==`, r`Allowed step (Next):`, { action: "Next" }],
+  ["action_header", r`Next ==`, r`In one step:`, { action: "Next" }],
   line9,
-  ["update", r`  ELSE IF light = "yellow" THEN light' = "red"`, r`  • else if light is "yellow", next light = "red"`, { action: "Next", vars: ["light"] }],
-  ["update", r`  ELSE light' = "green"`, r`  • otherwise, next light = "green"`, { action: "Next", vars: ["light"] }],
-  ["footer", r`====`, r`End of model`],
+  ["update", r`  ELSE IF light = "yellow" THEN light' = "red"`, r`  If not, and the light is yellow, it turns red.`, { action: "Next", vars: ["light"] }],
+  ["update", r`  ELSE light' = "green"`, r`  Otherwise it turns green.`, { action: "Next", vars: ["light"] }],
+  ["footer", r`====`, r`End of the file.`],
 ];
 
 const starterSpec = defineSpec(
-  head("ch01-traffic-light-starter", "TrafficLight.tla", "A signal whose Next relation skips yellow entirely."),
-  rows(["update", r`  IF light = "green" THEN light' = "red"`, r`  • if light is "green", next light = "red"`, { action: "Next", vars: ["light"] }]),
+  head("ch01-traffic-light-starter", "TrafficLight.tla", "A traffic light whose step from green goes straight to red."),
+  rows(["update", r`  IF light = "green" THEN light' = "red"`, r`  If the light is green, it turns red.`, { action: "Next", vars: ["light"] }]),
 );
 
 const fixedSpec = defineSpec(
-  head("ch01-traffic-light-fixed", "TrafficLight.tla (fixed)", "A full green → yellow → red → green cycle."),
-  rows(["update", r`  IF light = "green" THEN light' = "yellow"`, r`  • if light is "green", next light = "yellow"`, { action: "Next", vars: ["light"] }]),
+  head("ch01-traffic-light-fixed", "TrafficLight.tla (fixed)", "Green, then yellow, then red, then green again."),
+  rows(["update", r`  IF light = "green" THEN light' = "yellow"`, r`  If the light is green, it turns yellow.`, { action: "Next", vars: ["light"] }]),
 );
 
 export const CHAPTER_01: LearnChapterDef = {
   index: 1,
   slug: "01-states",
-  title: "States & Transitions",
-  subtitle: "A spec is a set of snapshots and the rule for moving between them.",
+  title: "Snapshots and steps",
+  subtitle: "Write down what can change, how it starts and what one step does.",
   estimatedMinutes: 12,
-  toyName: "Traffic Light Signal",
+  toyName: "A traffic light that skips yellow",
   prerequisites: [],
-  conceptsIntroduced: ["MODULE … ====", "VARIABLES", "Init", "= (equality)", "priming x'", "Next", "IF / THEN / ELSE"],
+  conceptsIntroduced: [
+    "VARIABLES names the things that can change",
+    "Init says how they start",
+    "Next says what one step may do",
+    "light' is the value after the step",
+    "IF / THEN / ELSE picks between cases",
+  ],
   directAnswerLead:
-    "A TLA+ specification describes a system as a sequence of states. Init says which states you may start in, and Next relates each state to the states that may follow it. A primed variable like light' is the value in the next state, so Next is a constraint between two snapshots rather than an assignment.",
+    "A traffic light has three lamps: green, yellow and red. In this example the step that leaves green goes straight to red, so yellow never lights.",
   narrativeSections: [
+    {
+      heading: "What is on this page",
+      paragraphs: [
+        "The example on this page is written in TLA+, a small language for saying what each part of a system may do in one step. It opens already filled in. You do not paste your own code into it. You describe the part you want to check, here a traffic light, in 12 lines. The timers and the wiring are left out, because the only question is which colour follows which.",
+        "A file like this is called a spec: a short file that lists the steps and the rules. A checker called ttla reads it and follows every step the spec allows. It runs in this page, so there is nothing to install.",
+        "Every line of the spec has a plain English version. Read those first.",
+      ],
+    },
     {
       heading: "A state is one snapshot",
       paragraphs: [
-        "A state assigns a value to every variable the module declares. TrafficLight declares one variable, light, so each state is just its color: light = \"green\", light = \"yellow\" or light = \"red\".",
-        "Init is a formula that is true of the starting states. Here only one state satisfies it: light = \"green\".",
+        "Line 3, VARIABLES light, names the things that can change. Here there is one: light.",
+        "A snapshot of every value at one moment is called a state. With one value, a state is the colour of the light: green, yellow or red.",
+        "Init says how things start. Lines 5 and 6 say the light starts green.",
       ],
     },
     {
-      heading: "Next relates now to next",
+      heading: "Next describes one step",
       paragraphs: [
-        "Next is a formula over two states at once. Unprimed light is the color now; primed light' is the color in the very next state. A step from s to t is allowed exactly when Next is true with light read from s and light' read from t.",
-        "tiger-tla starts from every Init state and keeps applying Next until no new states appear. Every state it reaches is a state your system can really be in.",
+        "Next says what one step may do: given the colour now, what the colour is after the step. Plain light is the colour now. light' with a mark after it (say \"light prime\") is the colour after the step.",
+        "So line 9 reads: if the light is green now, it is red after the step. IF, THEN and ELSE pick between cases, the way if and else do in code you have written.",
       ],
       callout: {
         kind: "pitfall",
-        text: "light' = \"red\" is not an assignment. It says the next snapshot has light equal to \"red\". Read = as equality everywhere in TLA+, including after a prime.",
+        text: "light' = \"red\" does not store a value the way = does in Python or JavaScript. It states a fact about the next state: after this step, light equals \"red\". In TLA+, = always means equals.",
       },
     },
     {
-      heading: "The bug: yellow is unreachable",
+      heading: "Check it and count the states",
       paragraphs: [
-        "Line 9 sends green straight to red. Yellow is mentioned on line 10, but no reachable state ever has light = \"yellow\", so that branch never fires. The checker reports only 2 distinct states instead of 3.",
-        "Fix the green branch so the full green → yellow → red → green cycle appears in the state graph.",
+        "Press Check. The checker starts from Init and follows Next until no new state turns up. It reports no error, and 2 states.",
+        "A light with three lamps should have 3. The checker never reached yellow, because line 9 sends green straight to red. Line 10, the only line about a yellow light, never gets used.",
+        "No error does not mean the light is right. You have not given the checker a rule to test yet, so all it can do is report what it reached. Rules start in chapter 2.",
       ],
-      callout: { kind: "tip", text: "Click the Next line in the spec (or pull the lever on the signal) to step through the reachable states one at a time." },
+      callout: { kind: "tip", text: "Step through the example one step at a time and watch which lamps come on." },
     },
   ],
   prediction: {
-    prompt: "In the starter spec, the signal starts on \"green\". If you press Tick once, which color lights up?",
+    prompt: "The light starts green. After one step, which lamp is on?",
     options: [
-      { id: "yellow", label: "\"yellow\"", correct: false, explanation: "Look at line 9: \"green\" jumps straight to \"red\", skipping yellow." },
-      { id: "red", label: "\"red\"", correct: true, explanation: "Correct. That's the bug you're about to fix." },
-      { id: "green", label: "\"green\"", correct: false, explanation: "The first IF branch triggers because light = \"green\", so the color has to change." },
+      { id: "yellow", label: "Yellow", correct: false, explanation: "That is what a real light does, but it is not what this spec says. Line 9 says green is followed by red." },
+      { id: "red", label: "Red", correct: true, explanation: "Line 9 says that when the light is green, it is red after the step. Yellow is skipped, and that is the bug in this chapter." },
+      { id: "green", label: "Green", correct: false, explanation: "Line 9 applies when the light is green, and it says the light is red after the step. So the colour changes." },
     ],
   },
   starterSpec,
   fixedSpec,
   challenge: {
-    goal: "Fix Next so \"green\" transitions to \"yellow\" instead of skipping straight to \"red\", creating a full 3-state cycle (green → yellow → red → green).",
-    hint: "Only line 9 needs to change: which color should follow green?",
+    goal: "Make the light go green, yellow, red and back to green, so the checker reaches all 3 colours.",
+    hint: "One line says what follows green. Look at line 9.",
     solutionTla: specTla(fixedSpec),
     solutionCfg: CFG,
     verify: (res) => {
@@ -108,14 +124,14 @@ export const CHAPTER_01: LearnChapterDef = {
       const cycle = ["green → yellow", "yellow → red", "red → green"];
       return verdict(
         [
-          !hasCompleteGraph(res) && `${checkerSummary(res)} Fix the spec, then press Check again.`,
-          (init.length !== 1 || light(init[0]) !== "green") && 'The signal must start on "green", and only there.',
+          !hasCompleteGraph(res) && `${checkerSummary(res)} Fix that, then press Check again.`,
+          (init.length !== 1 || light(init[0]) !== "green") && "The light has to start green, and only green. Look at Init.",
           (reach.size !== 3 || colors.size !== 3 || !["green", "yellow", "red"].every((color) => colors.has(color))) &&
-            `Exactly green, yellow and red should be reachable. The checker reached ${reach.size} state${reach.size === 1 ? "" : "s"}: ${[...colors].join(", ") || "none"}.`,
+            `The checker should reach green, yellow and red, and nothing else. It reached ${reach.size} state${reach.size === 1 ? "" : "s"}: ${[...colors].join(", ") || "none"}.`,
           (steps.size !== 3 || !cycle.every((step) => steps.has(step))) &&
-            `Next should cycle green → yellow → red → green and nothing else. Found: ${[...steps].join(", ") || "no steps"}.`,
+            `The steps should be green → yellow, yellow → red and red → green, and no others. The checker found: ${[...steps].join(", ") || "no steps"}.`,
         ],
-        "Verified: the signal cycles green → yellow → red → green through all 3 states.",
+        "The light now goes green → yellow → red → green, and the checker reaches all 3 colours.",
       );
     },
   },

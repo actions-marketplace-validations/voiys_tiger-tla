@@ -232,7 +232,6 @@ const PENDING: ReadonlyArray<string> = [
   "src/pages/docs/index.ts",
   // Found by this guard outside the facts task's ownership (2026-12-15):
   "src/pages/docs/cliBuilder.ts",
-  "src/pages/learn/chapters/ch08.ts",
   "src/pages/learn/toys/ch08-conform.ts",
   "src/wasm/client.ts",
 ];

@@ -3,7 +3,8 @@
  * Specs transcribed verbatim from refs/motion-and-curriculum-blueprint.md §4.
  * Module scope is DOM-free (the Edge Worker imports it via chapters/index.ts).
  */
-import { SITE_VERSION, type LearnChapterDef } from "../../../contracts.ts";
+import type { LearnChapterDef } from "../../../contracts.ts";
+import { FACTS } from "../../../facts.ts";
 import { mountTraceConformanceToy } from "../toys/ch08-conform.ts";
 import {
   BLANK,
@@ -19,58 +20,58 @@ import {
 const CFG = "SPECIFICATION Spec\nINVARIANT NoOverdraft\nCHECK_DEADLOCK FALSE\n";
 
 const head: ReadonlyArray<SpecRow> = [
-  ["header", "---- MODULE BankATM ----", "Model: BankATM (PlusCal)"],
-  ["extends", "EXTENDS Integers", "Uses: whole numbers (Integers)"],
+  ["header", "---- MODULE BankATM ----", "This file is called BankATM."],
+  ["extends", "EXTENDS Integers", "Bring in whole numbers and the arithmetic on them."],
   BLANK,
-  ["pluscal", "(* --algorithm BankATM {", 'Begin PlusCal algorithm "BankATM":'],
-  ["variables", "  variable balance = 10;", "  Shared state: balance starts at 10", { vars: ["balance"] }],
-  ["pluscal", "  process (ATM \\in {1, 2})", "  Run two concurrent processes: ATM 1 and ATM 2", { action: "ATM" }],
-  ["variables", "  variable amt = 7;", "  Each ATM holds local amt = 7", { vars: ["amt"] }],
-  ["pluscal", "  {", "  Steps for each ATM:"],
+  ["pluscal", "(* --algorithm BankATM {", "The PlusCal part starts here. It is called BankATM."],
+  ["variables", "  variable balance = 10;", "  The account, balance, starts at 10.", { vars: ["balance"] }],
+  ["pluscal", "  process (ATM \\in {1, 2})", "  Run the code below twice: as cash machine 1 and as cash machine 2.", { action: "ATM" }],
+  ["variables", "  variable amt = 7;", "  Each machine has its own amt, which is 7.", { vars: ["amt"] }],
+  ["pluscal", "  {", "  Each machine does this:"],
 ];
 
 const starterSteps: ReadonlyArray<SpecRow> = [
-  ["action_header", "    check:", '    Atomic step "check":', { action: "check" }],
-  ["guard", "      if (balance >= amt) {", "      • if balance >= amt:", { action: "check", vars: ["balance", "amt"] }],
+  ["action_header", "    check:", "    A step called check:", { action: "check" }],
+  ["guard", "      if (balance >= amt) {", "      If balance is at least amt,", { action: "check", vars: ["balance", "amt"] }],
   [
     "update",
     "        deduct: balance := balance - amt;",
-    '        Atomic step "deduct" (YIELD!): next balance = balance - amt',
+    "        then, in a new step called deduct, take amt off balance.",
     { action: "deduct", vars: ["balance"] },
   ],
 ];
 
 const fixedSteps: ReadonlyArray<SpecRow> = [
-  ["action_header", "    withdraw:", '    Atomic step "withdraw":', { action: "withdraw" }],
-  ["guard", "      if (balance >= amt) {", "      • if balance >= amt:", { action: "withdraw", vars: ["balance", "amt"] }],
+  ["action_header", "    withdraw:", "    A step called withdraw:", { action: "withdraw" }],
+  ["guard", "      if (balance >= amt) {", "      If balance is at least amt,", { action: "withdraw", vars: ["balance", "amt"] }],
   [
     "update",
     "        balance := balance - amt;",
-    "        • next balance = balance - amt (same atomic step!)",
+    "        then, in the same step, take amt off balance.",
     { action: "withdraw", vars: ["balance"] },
   ],
 ];
 
 const tail: ReadonlyArray<SpecRow> = [
-  ["pluscal", "      }", "      end if"],
-  ["pluscal", "  }", "  end process"],
-  ["pluscal", "} *)", "End PlusCal algorithm (auto-translated by ttla pcal)"],
+  ["pluscal", "      }", "      That is the end of the if."],
+  ["pluscal", "  }", "  That is all a machine does."],
+  ["pluscal", "} *)", "The PlusCal part ends here. ttla translates it to TLA+."],
   BLANK,
   [
     "invariant",
     "NoOverdraft == balance >= 0",
-    'Safety rule "NoOverdraft": balance >= 0 must always hold',
+    "The rule NoOverdraft says: balance is 0 or more.",
     { rule: "NoOverdraft", vars: ["balance"] },
   ],
-  ["footer", "====", "End of model"],
+  ["footer", "====", "End of the file."],
 ];
 
 export const ATM_STARTER_SPEC = defineSpec(
   {
     id: "ch08-bank-atm-starter",
     moduleName: "BankATM",
-    title: "Bank ATM in PlusCal (check, then yield, then deduct)",
-    summary: "The deduct: label is a yield point, so both ATMs can pass the balance check before either deducts.",
+    title: "BankATM.tla",
+    summary: "Each cash machine checks the balance in one step and takes the money in the next, so both can pass the check before either takes anything.",
     cfg: CFG,
     checkOptions: { deadlock: false },
   },
@@ -81,8 +82,8 @@ export const ATM_FIXED_SPEC = defineSpec(
   {
     id: "ch08-bank-atm-fixed",
     moduleName: "BankATM",
-    title: "Bank ATM in PlusCal (one atomic withdraw)",
-    summary: "One withdraw: label makes check and deduct a single atomic step, so the balance never goes negative.",
+    title: "BankATM.tla (fixed)",
+    summary: "Checking the balance and taking the money are one step, so the balance never goes below 0.",
     cfg: CFG,
     checkOptions: { deadlock: false },
   },
@@ -92,10 +93,10 @@ export const ATM_FIXED_SPEC = defineSpec(
 export const CHAPTER_08: LearnChapterDef = {
   index: 8,
   slug: "08-closing-the-loop",
-  title: "Closing the Loop: PlusCal, Traces & CI",
-  subtitle: "Write the algorithm like code, check it like math, then hold production logs to the same model.",
+  title: "Back to your code",
+  subtitle: "Write the steps so they look like code, then check a log from the real program against them.",
   estimatedMinutes: 22,
-  toyName: "NDJSON Trace Conformance Stepper",
+  toyName: "Two cash machines, one account",
   prerequisites: [
     "01-states",
     "02-nondeterminism",
@@ -106,94 +107,95 @@ export const CHAPTER_08: LearnChapterDef = {
     "07-protocols",
   ],
   conceptsIntroduced: [
-    "PlusCal (* --algorithm ... *)",
-    "Labels = atomic steps",
-    "process",
-    ":= (assignment)",
-    "ttla pcal",
-    "Trace conformance (ttla conform, --trace)",
-    "NDJSON traces",
-    "Exit codes 20 / 21 / 22 / 23",
-    "--prove",
-    "--por",
-    `CI (voiys/tiger-tla@v${SITE_VERSION})`,
+    "PlusCal writes the steps so they look like code",
+    "a label marks where one step ends and the next begins",
+    ":= sets a value",
+    "process runs the same code more than once",
+    "ttla conform checks a recorded run against the spec",
   ],
   directAnswerLead:
-    "PlusCal lets you write a concurrent algorithm as imperative code inside a TLA+ comment; ttla pcal translates it to TLA+, where every label becomes one atomic step. ttla conform (or --trace) then checks that NDJSON logs from the real system are behaviours of that model, exiting 20 on divergence. Run both in CI so the model and the code stay in step.",
+    "Two cash machines each take 7 from an account that holds 10. Each one checks the balance and then takes the money, and the other machine can act between those two things, so the account ends at -4.",
   narrativeSections: [
     {
-      heading: "PlusCal: the same model, written like code",
+      heading: "The same steps, written like code",
       paragraphs: [
-        "Everything so far was plain TLA+: Init, Next, guards and primed variables. PlusCal is an algorithm language that compiles to exactly that. It lives inside a comment, (* --algorithm BankATM { ... } *), declares shared variables, and runs one or more processes. process (ATM \\in {1, 2}) starts two copies of the same code, each with its own local amt.",
-        "Statements look imperative: balance := balance - amt is an assignment, and if (...) { ... } is a branch. ttla pcal BankATM.tla writes the translation into the file between BEGIN TRANSLATION and END TRANSLATION: an Init, one action per label, a Next that picks any process, and a Spec. The Learn studio does the same translation in the browser before every check.",
+        "Everything so far was plain TLA+: Init, Next, conditions and primes. This example is written in PlusCal, a way to write the same steps so they look like ordinary code. ttla translates it to TLA+ before it checks anything.",
+        "The PlusCal sits inside a comment, from (* --algorithm BankATM { on line 4 to } *) on line 14. variable balance = 10 is the account. process (ATM \\in {1, 2}) runs the code below it twice, as machine 1 and machine 2, and each has its own amt of 7.",
+        ":= sets a value, the way = does in Python or JavaScript. if works the way you expect.",
+        "This page translates the PlusCal each time you press Check. On your own machine the command is ttla pcal BankATM.tla.",
       ],
     },
     {
-      heading: "Labels are where other processes can cut in",
+      heading: "A label is where the other machine can cut in",
       paragraphs: [
-        "A label such as check: marks the start of an atomic step. Everything up to the next label runs as one TLA+ action, so another process can only run between labels. In the starter algorithm, check: tests balance >= amt and deduct: subtracts. That second label is a yield point: ATM 1 checks, ATM 2 checks, both see 10 >= 7, then both deduct and balance becomes -4.",
-        "This is the same check-then-act race as the last ticket in Chapter 2, now hidden inside ordinary-looking code. NoOverdraft fails at depth 5 with exit code 12. Removing the deduct: label and naming the whole block withdraw: makes the check and the deduct one atomic step; the model shrinks to 4 states and the invariant holds.",
+        "check: on line 9 and deduct: on line 11 are labels. Everything from one label to the next is one step. Between two labels, the other machine may take a step of its own.",
+        "Press Check. NoOverdraft breaks. Machine 1 checks and sees 10, which is at least 7. Machine 2 checks and sees 10 as well. Then both deduct, and the balance is -4.",
+        "This is the last ticket from chapter 2 again: checking and acting are two steps, and somebody gets in between. Written as code it is harder to spot, which is a good reason to check it.",
       ],
       callout: {
         kind: "pitfall",
-        text: "Fewer labels means bigger atomic steps. That is only a valid fix if the real code makes the check and the update atomic too, with a lock or a transaction.",
+        text: "Putting the check and the deduct into one step fixes the spec. It is an honest fix only if the real code also does both in one go, with a lock or a database transaction. Otherwise the spec describes a program you did not write.",
       },
     },
     {
-      heading: "Holding production to the model",
+      heading: "Does the real program do what the spec says?",
       paragraphs: [
-        "A verified model only helps if the shipped code behaves like it. ttla conform BankATM.tla trace.ndjson reads a log of the real system, one JSON object per line (NDJSON), each holding observed variable values such as {\"balance\": 3, \"pc\": {\"1\": \"Done\", \"2\": \"withdraw\"}}. Variables a line leaves out are unconstrained. The checker keeps every model state consistent with the log so far; if no step of the model matches the next line, the trace diverged.",
-        "The exit codes are specific. 20 means the trace diverged from the spec. 21 means the NDJSON trace could not be parsed. 22 means conform hit its state or depth limit. 23 means a coverage gate failed (--require-all-actions, --require-all-fields or --max-stutters, used with --trace). An INVARIANT broken along a matched trace still reports 12.",
+        "A passing check tells you about the spec. To learn something about the real program, record what it does and compare the two.",
+        "ttla conform BankATM.tla trace.ndjson reads a log with one line for each thing that happened (.ndjson is the usual ending for such a file). Every line is a JSON object holding the values the program saw, such as {\"balance\": 3, \"pc\": {\"1\": \"Done\", \"2\": \"Done\"}}. pc is the name PlusCal gives to the label each process has reached, and Done means it has finished.",
+        "The checker goes through the log line by line and asks whether the spec allows a step from the line before to this one. If a line shows something the spec does not allow, it stops there and tells you which line. A value that a line leaves out may be anything.",
+        "Try the logs in the example: one that fits the spec, and one in which the balance reaches -4.",
       ],
       callout: {
         kind: "note",
-        text: "The browser build of tiger-tla ships the model checker and the PlusCal translator, not conform. The toy replays traces with a JavaScript port of conform's matching rule; its exit codes match what the native CLI returns for the same files.",
+        text: "The checker in this page can check specs and translate PlusCal. The conform command itself runs on your own machine. The logs in this page are replayed by a small JavaScript copy of the same matching rule, and it gives the same results for these files.",
       },
     },
     {
-      heading: "Proofs, reductions, and CI",
+      heading: "Keeping it checked",
       paragraphs: [
-        "Two more flags finish the loop. --prove checks that an invariant is inductive: Init implies it, and any Next step from a state satisfying it keeps it true. When that holds, it holds for every reachable state without enumerating them. --por turns on certified partial-order reduction, which skips equivalent interleavings of independent steps during the search.",
-        `Put it all in CI with the voiys/tiger-tla@v${SITE_VERSION} GitHub Action: translate PlusCal, model check, and replay a recorded trace on every pull request. A change that breaks the algorithm fails with 12, 11 or 13; a change that makes the code drift from the model fails conform with 20.`,
+        "conform ends with a number a script can read (its exit code). 0 means the spec allows the recorded run. 20 means the log did something the spec does not allow. 21 means the log is missing or a line could not be read. 22 means the log leaves out so much that too many states fit it. 12 still means a rule broke. A stricter way to run the same check, ttla --trace with --require-all-fields, ends with 23 when a line leaves out a value.",
+        "The command at the end of this chapter does three things. It translates the PlusCal. It checks a log. Then it runs the checker with two options: --prove tries to show that a rule holds in every state by reasoning about one step at a time, without visiting the states, and --por skips orders that differ only in steps that cannot affect each other.",
+        `Teams run these commands automatically each time the code changes. The usual name for that is CI. On GitHub there is a ready-made step for it: ${FACTS.install.actionUses}. A change that breaks the spec fails the check, and a change that makes the program drift away from the spec fails conform.`,
+        "That is the whole loop. Describe the part you care about. State the rule. Let the checker try every order. Fix the step. Then hold the real program to the description.",
       ],
       callout: {
         kind: "tip",
-        text: "Record traces from integration tests rather than only from production: you get deterministic NDJSON files you can replay in CI on every commit.",
+        text: "Record logs from your tests as well as from the live program. A test gives you the same file every time, so you can check it on every change.",
       },
     },
   ],
   prediction: {
     prompt:
-      "In PlusCal, two statements separated by a label (check: then deduct:) allow another process to interleave between them. What happens if you remove the deduct: label?",
+      "Machine 1 has checked the balance and has not taken the money yet. The balance still shows 10. What can machine 2 do now?",
     options: [
       {
         id: "a",
-        label: "PlusCal refuses to compile.",
+        label: "Nothing. It has to wait until machine 1 has finished.",
         correct: false,
         explanation:
-          "Labels only mark where atomic steps begin. Removing deduct: is valid PlusCal; the check and the deduct just merge into one step.",
+          "It would have to wait if the check and the deduct were one step. Here deduct: is a label of its own, so a step ends right before it and machine 2 may go next.",
       },
       {
         id: "b",
-        label: "The balance check and balance := balance - amt run atomically in a single TLA+ transition, eliminating the overdraft.",
+        label: "Check the balance, see 10, and go on to take 7 as well.",
         correct: true,
         explanation:
-          "Right. With no yield point between them, no other ATM can run after the check and before the deduct, so the second ATM sees balance 3 and skips. NoOverdraft holds in all 4 reachable states.",
+          "The label deduct: ends the step after the check. Machine 2 can run its own check before machine 1 deducts, and it still sees 10. Both take 7 and the balance ends at -4.",
       },
       {
         id: "c",
-        label: "Both ATMs now deduct at once, making the overdraft worse.",
+        label: "Take its 7 at the same moment as machine 1.",
         correct: false,
         explanation:
-          "Processes still take turns: each atomic step belongs to one process. Bigger steps mean fewer interleavings, not simultaneous ones.",
+          "Steps in a spec never happen at the same moment. They happen one after another, in some order. The trouble here is the order: both checks come before both deducts.",
       },
     ],
   },
   starterSpec: ATM_STARTER_SPEC,
   fixedSpec: ATM_FIXED_SPEC,
   challenge: {
-    goal: "Remove the deduct: yield point so checking and deducting run as one atomic withdraw: step, keeping NoOverdraft (balance >= 0) true across all interleavings.",
-    hint: "Rename check: to withdraw: and drop the deduct: label so line 11 is just balance := balance - amt;",
+    goal: "Make it impossible for the balance to go below 0. Leave the rule NoOverdraft, the starting balance of 10 and the amount of 7 as they are.",
+    hint: "Line 11 starts with the label deduct:, and a label is where the other machine can cut in. Think about what happens if the check and the deduct sit under one label.",
     solutionTla: specSource(ATM_FIXED_SPEC),
     solutionCfg: CFG,
     verify: (res, tla, cfg) => {
@@ -202,16 +204,16 @@ export const CHAPTER_08: LearnChapterDef = {
       if (res.status === "invariant") {
         return {
           passed: false,
-          feedback: `Overdraft: ${res.violated_name ?? "NoOverdraft"} violated (exit 12). Remove the deduct: label so the check and the deduct run as one atomic step.`,
+          feedback: `The balance still goes below 0: ${res.violated_name ?? "NoOverdraft"} breaks. Read the trace and find where the other machine gets in between the check and the deduct.`,
         };
       }
       const { algorithm, outside } = splitPlusCal(tla);
       if (algorithm === null) {
-        return { passed: false, feedback: "Keep the model in PlusCal: the (* --algorithm BankATM { ... } *) block is missing." };
+        return { passed: false, feedback: "Keep the example in PlusCal. The (* --algorithm BankATM { ... } *) block is missing." };
       }
       const invariant = definitionBody(outside, "NoOverdraft");
       if (invariant === null || !/^(?:balance\s*>=\s*0|0\s*<=\s*balance)$/.test(invariant) || !cfgHas(cfg, "INVARIANT", "NoOverdraft")) {
-        return { passed: false, feedback: "Keep NoOverdraft == balance >= 0 (and INVARIANT NoOverdraft in the .cfg): fix the algorithm, not the rule." };
+        return { passed: false, feedback: "Leave NoOverdraft == balance >= 0 as it was, and keep INVARIANT NoOverdraft in the config file. Changing the rule hides the bug. Change the steps." };
       }
       const intact =
         /\bbalance\s*=\s*10\s*;/.test(algorithm) &&
@@ -220,18 +222,18 @@ export const CHAPTER_08: LearnChapterDef = {
       if (!intact) {
         return {
           passed: false,
-          feedback: "Keep balance = 10, amt = 7 and balance := balance - amt: only the labels should change.",
+          feedback: "Keep balance = 10, amt = 7 and balance := balance - amt. Only the labels should change.",
         };
       }
       if (res.status !== "ok" || res.exit_code !== 0) {
-        return { passed: false, feedback: `Checker returned ${res.status} (exit ${res.exit_code}).` };
+        return { passed: false, feedback: `The checker stopped with ${res.status} (exit code ${res.exit_code}).` };
       }
       const passed = res.distinct === 4;
       return {
         passed,
         feedback: passed
-          ? "PlusCal translated and verified: NoOverdraft holds in all 4 reachable states."
-          : `No overdraft, but the model reaches ${res.distinct ?? "?"} states instead of 4. Use one withdraw: label with no label between the if and the deduct.`,
+          ? "The balance can no longer go below 0. NoOverdraft holds in all 4 states the checker reached."
+          : `The balance stays at 0 or above, but the checker reached ${res.distinct ?? "?"} states where this example should have 4. Put the check and the deduct under one label, with no label between them.`,
       };
     },
   },
