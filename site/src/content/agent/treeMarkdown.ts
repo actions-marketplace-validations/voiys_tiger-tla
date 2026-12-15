@@ -10,6 +10,8 @@
  * agent cannot look at a drawing. Commands and code blocks become fenced blocks; tables become GFM.
  */
 import { MANIFEST } from "../../figures/manifest.gen.ts";
+import { manifestOf, type FigureId } from "../../figures/parts.ts";
+import type { FigureTerms } from "../../figures/runtime/terms.ts";
 import type { UiElement, UiNode } from "../../ui/tree.ts";
 
 export interface TreeMarkdownOptions {
@@ -46,9 +48,10 @@ const sentenceCase = (value: string): string => {
  * A figure as text: its label and title, its caption, then every step of its default run as a
  * numbered sentence (the manifest is generated from the figure's own model).
  */
-export const figureMarkdown = (id: string, fig: string | null): string => {
-  const entry = MANIFEST[id];
-  if (entry === undefined) throw new Error(`[markdown] figure "${id}" has no manifest entry`);
+export const figureMarkdown = (id: string, fig: string | null, terms: FigureTerms = "snapshot"): string => {
+  if (!(id in MANIFEST)) throw new Error(`[markdown] figure "${id}" has no manifest entry`);
+  // The words the page itself uses for the figure (docs say "state", home "snapshot": src/figures/parts.ts).
+  const entry = manifestOf(id as FigureId, terms);
   const head = `${fig === null ? "" : `${fig} · `}${sentenceCase(entry.card.title)}.`;
   return [
     `**${head}** ${entry.card.caption}`,

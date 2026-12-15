@@ -8,9 +8,11 @@
     <meta name="theme-color" content="#fcfbf8" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#121110" media="(prefers-color-scheme: dark)" />
     <script>
-      // Before first paint: the stored choice wins, else the system setting. Keeps one theme-color.
+      // Before first paint: the stored choice wins, then the one the Worker rendered (the toggle's cookie,
+      // on <html data-theme>), else the system setting. Keeps one theme-color.
       (() => {
         const root = document.documentElement;
+        const served = root.dataset.theme;
         let saved = null;
         try {
           saved = localStorage.getItem("tiger-tla-theme");
@@ -18,7 +20,7 @@
           console.warn("[tiger-tla] cannot read the stored theme:", error);
         }
         const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-        const theme = saved === "light" || saved === "dark" ? saved : system;
+        const theme = saved === "light" || saved === "dark" ? saved : served === "light" || served === "dark" ? served : system;
         root.dataset.theme = theme;
         // The search shortcut for this platform (tokens.css :root[data-keys]), so the first frame shows the right one.
         const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";

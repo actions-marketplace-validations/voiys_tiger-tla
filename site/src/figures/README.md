@@ -12,8 +12,10 @@ src/figures/
   runtime/__fixtures__/demo/   THE SKELETON: copy it. Never registered. fake-dom.ts: the runtime tests' DOM
   figures.css          1. TOKENS (the tone ramp, from site tokens) · 2. KIT (generated) · 3. CHROME (the plate)
   registry.ts          one line per figure (every folder with a build.ts): id -> lazy art + module
-  host.ts              page API: figureHostTree, figureStepsTree, mountFigureHost, provideFigure, isFigureReady
-  manifest.gen.ts      GENERATED: each ready figure's viewBox and every word (card + steps); no drawing, no model
+  parts.ts             FIGURE_IDS, isFigureReady, provideFigure, the lazy loaders · hostArgs.ts the host's args
+  frame.ts fill.ts     the host's first frame (fill.ts: the Worker's filler) · attach.ts what the mount runs
+  steps.ts             FigureSteps (the step list view) · host.ts: DEAD (playground/tree.ts, docs/tree.ts read it)
+  manifest.gen.ts      GENERATED: viewBox and every word (card + steps), default terms + MANIFEST_IN_TERMS; no art
   static.ts            the Worker's and previews' entry: provides every ready drawing (static.gen.ts, GENERATED)
   specs.gen.ts         GENERATED: every spec file's text, for pages and the playground
   <id>/
@@ -45,9 +47,9 @@ A folder with only `spec/` (retry, cache, crash) is traced and checked but needs
 - `infoOf` picks its words from `trace.id`: `<id>.<kind>` for canned traces, `<id>.<kind>-live` for live ones.
 
 ## Live results (the playground, Learn)
-`modelFromLive(FIGURE, "buggy" | "fixed", wasmResult, { spec })` builds the model from a real WASM result
-(`traceFromLive`: id `<id>.<kind>-live`; `isLiveTrace` tells canned from live; a violation on either spec is a
-real counterexample). A passed run has no path: it throws: show the pass. Then `fig.setModel(model, { step: model.count - 1 })`.
+`traceFromLive(figure, "buggy" | "fixed", wasmResult, { spec })` is a real run's Trace (id `<id>.<kind>-live`; a
+violation on either spec is a real counterexample; a passed run has no path: it throws, show the pass). The page
+hands it to FigureHost as `live` (data), and the mount builds the model (`modelFromTrace`).
 
 ## Specs and traces
 - `spec/<kind>.cfg` runs `spec/<kind>.tla`, or the prefix before the last `-` (`fixed-witness.cfg` runs
@@ -66,11 +68,11 @@ bun run figures                 # specs.gen.ts, build.ts -> <id>.art.ts, the KIT
 bun run figures:check           # all of it and the traces, without writing: exit 1 on drift
 bun test src/figures            # contract, runtime (fake DOM), contrast, API tests; bun run typecheck
 bun scripts/build-figures.ts --preview <id> [--fig "Fig 1"] [--width 600] [--ground paper|panel] [--out dir]
-#   -> /tmp/site-visual-review/figures/<id>/preview-{light,dark}.html (host + step list, mounted by host.ts) and
-#      preview-nojs-{light,dark}.html (target "edge"), on the LAST step, with the real tokens.css and fonts
+#   -> /tmp/site-visual-review/figures/<id>/preview-{light,dark}.html (the served frame, attached) and
+#      preview-nojs-{light,dark}.html (no script), on the LAST step, with the real tokens.css and fonts
 ```
 New figure: copy `runtime/__fixtures__/demo` to `src/figures/<id>`, drop its generated files, fix the imports, add the
-registry line and the id to `FIGURE_IDS` (host.ts), then `bun run traces && bun run figures && bun test src/figures`.
+registry line and the id to `FIGURE_IDS` (parts.ts), then `bun run traces && bun run figures && bun test src/figures`.
 
 ## The plate (runtime/chrome.ts, figures.css; DESIGN 3 "Plate", 3a "Figures")
 - Markup comes only from `figureCardHtml` (via `posedCardHtml`, or `reservedCardHtml` whose stage is an empty
@@ -92,26 +94,24 @@ registry line and the id to `FIGURE_IDS` (host.ts), then `bun run traces && bun 
   the dark block is mirrored for `:root:not([data-theme])`). Red fills are `--signal-fill` with the ink
   outline kept, red digits `--signal`, green `--pass`. Contrast of every plate text is tested in both themes.
 
-## Putting a figure on a page (host.ts)
+## Putting a figure on a page (src/components/ui/FigureHost.ts; MIGRATION.md section 5)
 ```ts
-import { figureHostTree, figureStepsTree, isFigureReady, mountFigureHost, provideFigure } from "../../figures/host.ts";
-provideFigure("oversell", { art, card: CARD, models: MODELS });        // only for a figure in the first paint
-figureHostTree("oversell", { fig: "Fig 1", eager: true })             // drawing in the card (and the chunk)
-figureHostTree("lease", { fig: "Fig 2" })                             // every word; the drawing's box reserved
-figureHostTree("lease", { fig: "Fig 2", target: "edge" })             // the Worker: full card (import static.ts)
-figureHostTree("lease", { controls: false, says: false, caption })   // driven by the page; its own caption
-figureStepsTree("lease")                                              // the step list that follows the figure
-// client Mount: acquireRelease(sync(() => mountFigureHost(host, { onStep })), (fig) => sync(() => fig.destroy()))
+FigureHost(h, { id: "oversell", fig: "Fig 1", load: "eager" })                    // home Fig 1 (provideFigure in the chunk)
+FigureHost(h, { id: "lease", fig: "Fig 2", load: "near", caption: HOME.leaseCaption }) // home Figs 2-4
+FigureHost(h, { id: "oracle", fig: "Fig 1", load: "near", terms: "state", step: m.step, variant: m.variant }, on) // docs
+FigureSteps(h, { id: "oracle", step: m.step, variant: m.variant, open: m.open, ready: m.ready, onPick, onToggle })
+FigureHost(h, { id, load: "none", controls: false, live: m.trace, step: m.step }, onFigure)   // playground
+FigureHost(h, { id: "ticket", load: "eager", plate: false, stageLabel, step: m.step, live: m.run }, onDrawing) // lesson
 ```
-- Browser code never imports static.ts (it ships every drawing). A lazy host's card renders from manifest.gen.ts;
-  `mountFigureHost` loads the drawing and model (registry.ts chunks) when the host is within 600 px of the
-  viewport, swaps the reserve for the drawing (no layout shift) and mounts; a failed load shows its error and a
-  Reload button. The handle works at once: `step`/`count` answer from the manifest, and `goTo`, `setModel`,
-  `setVariant`, `play` before a lazy mount are held and applied at mount. `destroy()` is idempotent.
-- `figureStepsTree`: every step (position and sentence, both variants), `disabled` buttons until mounted, one
-  markup for every target; the host follows the figure and keeps the live region quiet while focus is in it.
-  Below 768 a toggle folds it under "All {n} steps" (`CardMeta.stepUnit: "lines"`: "All {n} lines"; no start).
-- Not ready (art or model missing): absent from static.gen.ts and manifest.gen.ts, so `isFigureReady(id)` is false.
+- An empty `tiger-figure`, args as `data-*`; fill.ts serves the first frame (`eager` posed, `near` reserved, loaded
+  within 600 px; `none` empty). `AttachFigure` attaches to those nodes or writes the same frame (client navigation,
+  `none`), never changing the host's size; a failed load shows its error and a Reload button.
+- The page drives it with args (`step`, `variant`, `live`; other changes throw: key a new host). It reports `Ready`,
+  `Stepped {step, by}`, `Landed {step}`, `ChangedVariant {variant, step}`, `Failed {reason}`; `on` maps them.
+- `controls: false`: no hint, controls, switch, legend or canned caption (only `caption`). `plate: false`: the
+  drawing alone, the stage still a slider, no live region. Browser code never imports static.ts or fill.ts.
+- `terms`: home says "snapshot" (default), docs and learn "state". A figure writes the word once as a slot
+  (`{{snapshot}}`, runtime/terms.ts); card, stepper, step list and manifest say it in the host's set (checker only).
 
 ## Drawing rules (the runtime only translates, toggles and writes text)
 - Moving parts: `part(id, svg, { className })` drawn at REST; poses translate them. No rotation: design LINEAR

@@ -7,8 +7,21 @@
  *
  * DOM-free and CSS-free: tests and the Worker import it.
  */
-import { code, withTlaPlus } from "../../ui/components.ts";
-import type { Child } from "../../ui/tree.ts";
+/**
+ * A paragraph, renderer-neutral: plain text (where "TLA+" is set with the raised plus when drawn) and
+ * inline code (identifiers). `richWith(k, text)` draws it with any kit.
+ */
+export type RichPiece = string | { readonly code: string };
+export type RichText = ReadonlyArray<RichPiece>;
+
+const code = (value: string): RichPiece => ({ code: value });
+
+/** Draws a paragraph with a kit: inline code as `k.code`, "TLA+" with the raised plus. */
+export const richWith = <C>(k: { readonly code: (value: string) => C; readonly withTlaPlus: (value: string, opts?: { readonly plain?: boolean }) => ReadonlyArray<C | string> }, text: RichText): ReadonlyArray<C | string> =>
+  text.flatMap((piece) => (typeof piece === "string" ? k.withTlaPlus(piece, { plain: true }) : [k.code(piece.code)]));
+
+/** The paragraph as plain text (announcements, tests). */
+export const plainOf = (text: RichText): string => text.map((piece) => (typeof piece === "string" ? piece : piece.code)).join("");
 
 // ---------------------------------------------------------------------------------------------
 // Inputs
@@ -76,7 +89,7 @@ export interface ResultCopy {
   readonly tag: string;
   readonly tone: TagTone;
   /** One paragraph; inline `code` for identifiers. */
-  readonly text: ReadonlyArray<Child>;
+  readonly text: RichText;
   /** What the polite live region says when this state arrives; null for states that need no announcement. */
   readonly announce: string | null;
 }
@@ -168,7 +181,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
       return {
         tag: "NOT CHECKED",
         tone: "default",
-        text: withTlaPlus("Press Check to run the spec in the editor, a TLA+ file that lists steps and rules. Edit it or paste your own. The checker runs in this tab.", { plain: true }),
+        text: ["Press Check to run the spec in the editor, a TLA+ file that lists steps and rules. Edit it or paste your own. The checker runs in this tab."],
         announce: null,
       };
     case "loading":

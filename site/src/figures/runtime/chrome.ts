@@ -97,8 +97,9 @@ export interface FigureCardOptions extends Omit<CardMeta, "variants"> {
   /** Which variant the card shows (default "default"). */
   readonly active?: FigureVariant;
   /**
-   * false: no control row, no variant switch and no hint: the page drives the figure through the
-   * controller (host.ts `mountFigureHost`), e.g. the playground and a lesson. Default true.
+   * false: no control row, no variant switch and no hint: the page drives the figure (the playground).
+   * Default true. Such a card has no canned caption or legend either (card.ts passes none): a figcaption is
+   * drawn only when `caption` or `keys` say something.
    */
   readonly controls?: boolean;
   /**
@@ -213,7 +214,9 @@ export function figureCardHtml(o: FigureCardOptions): string {
             `<p>${escape(variants.words[which].caption)}</p></div>`,
         )
         .join("")
-    : legend(variants.words.default.keys, "") + `<p>${escape(variants.words.default.caption)}</p>`;
+    : variants.words.default.caption === "" && variants.words.default.keys.length === 0
+      ? ""
+      : legend(variants.words.default.keys, "") + (variants.words.default.caption === "" ? "" : `<p>${escape(variants.words.default.caption)}</p>`);
 
   return (
     `<figure class="iso fig-root" data-figure="${escape(o.id)}" data-variant="${active}"${controls ? "" : ' data-controls="none"'}${o.violated ? " data-violated" : ""}>` +
@@ -225,8 +228,30 @@ export function figureCardHtml(o: FigureCardOptions): string {
     (controls ? `<div class="fig-controls">${buttons}${stackHtml("fig-stepcount", "stepcount", positionText(info, o.step, o.count), o.sizes?.positions)}${switcher}</div>` : "") +
     `<p class="fig-sr" role="status" aria-live="polite" data-status></p>` +
     `</div>` +
-    `<figcaption class="fig-caption">${caption}</figcaption>` +
+    (caption === "" ? "" : `<figcaption class="fig-caption">${caption}</figcaption>`) +
     `</figure>`
+  );
+}
+
+export interface FigureStageOptions {
+  readonly id: string;
+  /** The art posed at a step, or the reserved box (`reserveSvg`). Trusted markup from build time. */
+  readonly svg: string;
+  /** The stage slider's name, the page's words (a lesson's drawing is not the card's run). */
+  readonly stageLabel: string;
+  readonly violated: boolean;
+}
+
+/**
+ * The drawing alone (`plate: false`): no head, readout, step line, controls, caption, legend or live region.
+ * The page says every step itself; the stage is still the stepper's slider once mounted (`data-plate="none"`).
+ */
+export function figureStageHtml(o: FigureStageOptions): string {
+  if (o.stageLabel.trim() === "") throw new Error(`figureStageHtml(${o.id}): a bare stage needs the page's stageLabel`);
+  return (
+    `<div class="iso fig-root fig-root--stage" data-figure="${escape(o.id)}" data-plate="none"${o.violated ? " data-violated" : ""}>` +
+    `<div class="fig-stage" data-stage data-label="${escape(o.stageLabel)}">${o.svg}</div>` +
+    `</div>`
   );
 }
 

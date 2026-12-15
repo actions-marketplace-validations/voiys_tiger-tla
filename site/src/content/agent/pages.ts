@@ -11,11 +11,11 @@ import { LEARN_CHAPTERS } from "../../pages/learn/chapters/index.ts";
 import { LEARN_INDEX_COPY } from "../../pages/learn/copy.ts";
 import { FACTS, fmt, type Channel } from "../../facts.ts";
 import { articleBodyMarkdown } from "../../pages/docs/articleFigures.ts";
-import { docsIndexTree } from "../../pages/docs/tree.ts";
+import { docsIndexMarkdown as docsIndexPageMarkdown } from "../../pages/docs/indexMarkdown.ts";
 import { DOWNLOADS, plain, type Rich } from "../../pages/downloads/copy.ts";
-import { landingTree } from "../../pages/landing/tree.ts";
+import { homeMarkdown as homePageMarkdown } from "../../pages/landing/markdown.ts";
 import { START_EXAMPLES } from "../../pages/playground/examples.ts";
-import { playgroundTree } from "../../pages/playground/tree.ts";
+import { playgroundIntroMarkdown } from "../../pages/playground/markdown.ts";
 import type { PresetCatalog } from "./presets.ts";
 import { figureMarkdown, treeMarkdown } from "./treeMarkdown.ts";
 
@@ -69,13 +69,8 @@ const chapterList = (origin: string): string =>
 const linkFor = (origin: string, page: string) => (href: string): string =>
   href.startsWith("#") ? markdownUrlFor(origin, `${page}${href}`) : href.startsWith("/") ? markdownUrlFor(origin, href) : href;
 
-/** The home page's own words (its tree, src/pages/landing/tree.ts): its H1 as `title`, the rest as `body`. */
-export const homePage = (origin: string): { readonly title: string; readonly body: string } => {
-  // The tree the Worker serves (server/seo.ts); its figures become their words (treeMarkdown).
-  const { title, body } = treeMarkdown(landingTree({ target: "client" }), { link: linkFor(origin, "/") });
-  if (title === null) throw new Error("[markdown] the home page's tree has no h1");
-  return { title, body };
-};
+/** The home page's own words (src/pages/landing/markdown.ts): its H1 as `title`, the rest as `body`. */
+export const homePage = (origin: string): { readonly title: string; readonly body: string } => homePageMarkdown(linkFor(origin, "/"));
 
 export const homeMarkdown = (origin: string): string => homePage(origin).body;
 
@@ -148,12 +143,8 @@ export const chapterMarkdown = (origin: string, slug: string): string => {
   ].join("\n");
 };
 
-/** /docs as its page shows it (src/pages/docs/tree.ts): the lead and the catalog table, links to the mirrors. */
-export const docsIndexPage = (origin: string): { readonly title: string; readonly body: string } => {
-  const { title, body } = treeMarkdown(docsIndexTree(), { link: linkFor(origin, "/docs") });
-  if (title === null) throw new Error("[markdown] the docs index tree has no h1");
-  return { title, body };
-};
+/** /docs as its page shows it (src/pages/docs/indexMarkdown.ts): the lead and the catalog table, links to the mirrors. */
+export const docsIndexPage = (origin: string): { readonly title: string; readonly body: string } => docsIndexPageMarkdown(linkFor(origin, "/docs"));
 
 export const docsIndexMarkdown = (origin: string): string => docsIndexPage(origin).body;
 
@@ -177,7 +168,7 @@ export const markdownUrlFor = (origin: string, path: string): string => {
  * place); a figure is its label, title, caption and step sentences, from the figures manifest.
  */
 export const docMarkdown = (origin: string, doc: DocArticle): string => {
-  const body = articleBodyMarkdown(doc, (figure) => figureMarkdown(figure.figure, null).replace(/^\*\*([^*]+)\*\* /, "$1 "));
+  const body = articleBodyMarkdown(doc, (figure) => figureMarkdown(figure.figure, null, "state").replace(/^\*\*([^*]+)\*\* /, "$1 "));
   const related = (doc.relatedPaths ?? []).filter((path) => path.startsWith("/") && !path.startsWith("//"));
   return [
     `**${doc.directAnswer}**`,
@@ -190,7 +181,7 @@ export const docMarkdown = (origin: string, doc: DocArticle): string => {
 /** The playground as its page opens (the first Start here example and its files), then every example it can open. */
 export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): string =>
   [
-    treeMarkdown(playgroundTree(START_EXAMPLES[0] ?? (() => { throw new Error("[markdown] the playground has no Start here example"); })()), { link: linkFor(origin, "/playground") }).body,
+    playgroundIntroMarkdown(),
     "",
     "## Start here",
     "",

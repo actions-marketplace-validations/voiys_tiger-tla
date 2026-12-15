@@ -15,15 +15,19 @@ import { join, relative, sep } from "node:path";
 import { toHtml } from "../ui/tree.ts";
 import { figureDirs, FIGURES_DIR, traceDirs, type FigureDir } from "./build/discover.ts";
 import { figureHostTree, figureStepsTree } from "./host.ts";
-import { MANIFEST } from "./manifest.gen.ts";
+import { MANIFEST, MANIFEST_IN_TERMS } from "./manifest.gen.ts";
 import { manifestEntryOf, posedCardHtml, reservedCardHtml, viewBoxOf } from "./runtime/card.ts";
 import { FIGURES } from "./registry.ts";
 import { CONTROLS, figureCardHtml } from "./runtime/chrome.ts";
 import { posedSvg } from "./runtime/stepper.ts";
 import { isLiveTrace, liveTraceId, modelFromLive, modelFromTrace, traceFromLive } from "./runtime/trace.ts";
 import type { CardMeta, FigureArt, FigureDef, FigureModels, StepperModel, Trace } from "./runtime/types.ts";
-import { FIGURE_IDS, isFigureReady, staticFigureCardHtml, type FigureId } from "./static.ts";
+import { FIGURE_IDS, isFigureReady, type FigureId } from "./static.ts";
 import { READY } from "./static.gen.ts";
+import type { PosedCardOptions } from "./runtime/card.ts";
+
+/** The full static card of a ready figure, posed at the last step (what the Worker's filler serves for `eager`). */
+const staticCard = (id: FigureId, options: PosedCardOptions = {}): string => posedCardHtml(id, READY[id]!, options);
 import { check, renderTraceModule, runFigureSpecs } from "../../scripts/build-traces.ts";
 import { readyFigureIds, renderStaticModule, STATIC_PATH } from "../../scripts/build-figures.ts";
 
@@ -202,7 +206,7 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       const entry = MANIFEST[id]!;
       const all = [...new Set([...entry.steps.default, ...(entry.steps.fixed ?? [])].map((step) => step.spoken))];
       const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-      for (const html of [staticFigureCardHtml(id), reservedCardHtml(id, entry)]) {
+      for (const html of [staticCard(id), reservedCardHtml(id, entry)]) {
         expect(html).toContain(`<p class="fig-say" data-say>${escape(entry.steps.default.at(-1)!.spoken)}</p>`);
         expect(html.match(/class="fig-say-size"/g)?.length).toBe(all.length);
       }
@@ -222,7 +226,7 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
     for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
       const entry = MANIFEST[id]!;
       const all = [...entry.steps.default, ...(entry.steps.fixed ?? [])];
-      const html = staticFigureCardHtml(id);
+      const html = staticCard(id);
       const readouts = new Set(all.map((step) => step.readout));
       const corner = html.slice(html.indexOf('<span class="fig-readout fig-stack">'), html.indexOf("</div>", html.indexOf('<span class="fig-readout fig-stack">')));
       expect(corner.match(/class="fig-size"/g)?.length ?? 0).toBe(readouts.size);
@@ -237,8 +241,7 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
     for (const id of FIGURE_IDS) {
       const ready = isFigureReady(id);
       expect(ready).toBe(READY[id] !== undefined);
-      if (ready) expect(() => staticFigureCardHtml(id)).not.toThrow();
-      else expect(() => staticFigureCardHtml(id)).toThrow(/not ready/);
+      if (ready) expect(() => staticCard(id)).not.toThrow();
     }
     expect(Object.keys(READY).sort()).toEqual(readyFigureIds());
   });
@@ -249,10 +252,10 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       for (const variant of ["default", "fixed"] as const) {
         const model = variant === "fixed" ? figure.models.fixed : figure.models.default;
         if (!model) {
-          expect(() => staticFigureCardHtml(id, { variant })).toThrow(/no fixed model/);
+          expect(() => staticCard(id, { variant })).toThrow(/no fixed model/);
           continue;
         }
-        const html = staticFigureCardHtml(id, { variant, fig: "Fig 7" });
+        const html = staticCard(id, { variant, fig: "Fig 7" });
         const last = model.count - 1;
         const info = model.infoAt(last);
         expect(html).toContain(posedSvg(figure.art, model, last));
@@ -262,7 +265,7 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
         expect(html).toMatch(/>Replay<\/button>/);
         if (info.position !== undefined) expect(html).toContain(`data-stepcount>${info.position.replace(/&/g, "&amp;")}</span>`);
       }
-      expect(staticFigureCardHtml(id)).not.toContain("fig-label");
+      expect(staticCard(id)).not.toContain("fig-label");
     });
   }
   test("figureHostTree: a keyed div[data-mount=figure:<id>]; edge and eager hold the full card, client the reserved one", () => {
@@ -270,7 +273,7 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       const edge = figureHostTree(id, { fig: "Fig 1", target: "edge" });
       expect(edge.attrs.key).toBe(`figure:${id}`);
       expect(edge.attrs["data-mount"]).toBe(`figure:${id}`);
-      expect(toHtml(edge)).toBe(`<div class="fig-host" data-mount="figure:${id}">${staticFigureCardHtml(id, { fig: "Fig 1" })}</div>`);
+      expect(toHtml(edge)).toBe(`<div class="fig-host" data-mount="figure:${id}">${staticCard(id, { fig: "Fig 1" })}</div>`);
       expect(toHtml(figureHostTree(id, { fig: "Fig 1", eager: true }))).toBe(toHtml(edge));
       const client = toHtml(figureHostTree(id, { fig: "Fig 1" }));
       expect(client).toBe(`<div class="fig-host" data-mount="figure:${id}">${reservedCardHtml(id, MANIFEST[id]!, { fig: "Fig 1" })}</div>`);
@@ -280,7 +283,8 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
   });
   test("the reserved card is the full card box for box: same classed elements in the same places, same stage ratio", () => {
     for (const id of FIGURE_IDS.filter((candidate) => isFigureReady(candidate))) {
-      for (const [variant, controls] of [["default", true], ["fixed", true], ["default", false], ["fixed", false]] as const) {
+      // A card without controls shows one model (the page's run is passed as the default).
+      for (const [variant, controls] of [["default", true], ["fixed", true], ["default", false]] as const) {
         if (variant === "fixed" && !READY[id]!.models.fixed) continue;
         const full = posedCardHtml(id, READY[id]!, { variant, fig: "Fig 2", controls });
         const reserved = reservedCardHtml(id, MANIFEST[id]!, { variant, fig: "Fig 2", controls });
@@ -303,6 +307,10 @@ describe("figures: the page-owner API (static.ts, host.ts)", () => {
       const [, , aw, ah] = viewBoxOf(parts.art).split(" ").map(Number);
       expect(w! / h!).toBe(aw! / ah!);
       expect(entry).toEqual(manifestEntryOf(parts));
+      // In another word set: only a figure whose words have a term slot is there, said in that set.
+      const state = manifestEntryOf(parts, "state");
+      if (JSON.stringify(state) === JSON.stringify(entry)) expect(MANIFEST_IN_TERMS.state?.[id]).toBeUndefined();
+      else expect(MANIFEST_IN_TERMS.state?.[id]).toEqual(state);
     }
   });
   test("figureStepsTree: every step of both variants as position and sentence; one markup for edge and client", () => {

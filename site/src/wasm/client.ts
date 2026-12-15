@@ -91,6 +91,11 @@ class WasmEngine {
     return !this.terminated && this.failure === null;
   }
 
+  get state(): WasmEngineState {
+    if (!this.alive) return "failed";
+    return this.isReady ? "ready" : "booting";
+  }
+
   whenReady(): Promise<{ readonly bytes: number }> {
     return this.readyPromise;
   }
@@ -179,6 +184,16 @@ class WasmEngine {
     console.error(`[tiger-tla] wasm ${error.reason}: ${error.message}`);
     this.rejectReady(error);
     this.rejectAll(error);
+    // After the rejections: a listener that drops its lease must not beat the pending promises' own reasons.
+    queueMicrotask(() => {
+      for (const listener of [...failureListeners]) {
+        try {
+          listener(error);
+        } catch (cause) {
+          console.error("[tiger-tla] failure listener threw:", cause);
+        }
+      }
+    });
   }
 
   private rejectAll(error: WasmClientError): void {
@@ -187,6 +202,11 @@ class WasmEngine {
     for (const entry of entries) entry.reject(error);
   }
 }
+
+/** idle: no worker yet · booting: loading the wasm · ready: loaded · failed: boot failure, crash or bad message (sticky until reset). */
+export type WasmEngineState = "idle" | "booting" | "ready" | "failed";
+
+const failureListeners = new Set<(error: WasmClientError) => void>();
 
 let engine: WasmEngine | null = null;
 
@@ -210,6 +230,24 @@ const rootClient: WasmClient = {
     engine?.terminate();
     engine = null;
   },
+};
+
+/** The shared worker's state. Never starts a worker. */
+export const peekWasmEngine = (): WasmEngineState => (engine === null ? "idle" : engine.state);
+
+/** Drops the shared worker if it FAILED (a healthy one is left alone), so the next call boots a fresh one. */
+export const resetFailedWasmEngine = (): void => {
+  if (engine === null || engine.alive) return;
+  engine.terminate();
+  engine = null;
+};
+
+/** Calls `listener` (after the pending promises have rejected) whenever the shared worker fails. Returns an unsubscribe. */
+export const onWasmEngineFailure = (listener: (error: WasmClientError) => void): (() => void) => {
+  failureListeners.add(listener);
+  return () => {
+    failureListeners.delete(listener);
+  };
 };
 
 /** The process-wide singleton client (lazy: no worker is spawned until first use). */
@@ -276,7 +314,7 @@ export const leaseWasmClient = (): WasmClient => {
   };
 };
 
-/** Effect wrapper for Foldkit Commands: `yield* checkSpec(ctx.wasm, req)`. */
+/** Effect wrapper for a check: `yield* checkSpec(client, req)` (the WasmClient service replaces it, kit round 1). */
 export const checkSpec = (client: WasmClient, req: WasmCheckRequest): Effect.Effect<WasmCheckResult, WasmClientError> =>
   Effect.tryPromise({ try: () => client.check(req), catch: toWasmClientError });
 

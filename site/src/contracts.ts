@@ -2,7 +2,7 @@
  * FROZEN shared contracts for the tiger-tla site (owned by P-01).
  *
  * Sections 1–8 are the exact interfaces from DESIGN_SPEC.md §3.3. Section 9
- * adds the shared route grammar (used by BOTH the Edge Worker and the Foldkit
+ * adds the shared route grammar (used by BOTH the Edge Worker and the old
  * client router so they can never disagree) and section 10 the Edge module
  * signatures that src/worker.ts dispatches to. Wave 3 workers consume these
  * types; they never edit this file.
@@ -276,6 +276,8 @@ export interface RouteMeta {
    * static shell, `toHtml(edgeShellTree(route, [tree]))` (server/seo.ts `edgePageHtml`).
    */
   readonly semanticFallbackHtml: string;
+  /** The reader's chosen theme (the toggle's cookie, src/data/ChosenTheme.ts): written on `<html data-theme>`. */
+  readonly theme?: ThemeMode;
   /** Optional embedded initial ShareRecord for /p/:id */
   readonly initialShare?: ShareRecord;
 }
@@ -368,26 +370,6 @@ export type SiteRoute =
 
 export type ThemeMode = "light" | "dark";
 
-export interface PageContext {
-  readonly route: SiteRoute;
-  readonly theme: ThemeMode;
-  readonly wasm: WasmClient;
-  readonly navigate: (href: string) => void;
-  readonly setTheme: (theme: ThemeMode) => void;
-  readonly openSearch: () => void;
-  readonly onThemeChange: (listener: (theme: ThemeMode) => void) => () => void;
-}
-
-export interface PageMountHandle {
-  readonly updateRoute?: (route: SiteRoute) => void;
-  readonly dispose: () => void;
-}
-
-export interface PageView {
-  readonly id: "landing" | "learn" | "docs" | "playground" | "downloads";
-  readonly mount: (container: HTMLElement, ctx: PageContext) => PageMountHandle;
-}
-
 // ============================================================================
 // 8. Cloudflare Worker Environment Bindings
 // ============================================================================
@@ -408,7 +390,7 @@ export interface WorkerEnv {
 }
 
 // ============================================================================
-// 9. Shared Route Grammar (Edge Worker + Foldkit client router)
+// 9. Shared Route Grammar (Edge Worker; the App routes with src/routes.ts)
 // ============================================================================
 
 /** Re-exported from the canonical facts module (src/facts.ts). */
@@ -427,6 +409,30 @@ export const LEARN_CHAPTER_SLUGS: ReadonlyArray<LearnChapterSlug> = [
 ];
 
 export const DOC_QUADRANTS: ReadonlyArray<DocQuadrant> = ["tutorials", "guides", "reference", "explanation"];
+
+/**
+ * The sixteen docs articles' slugs, unique across the quadrants: the route grammar's (src/routes.ts), so a
+ * mistyped slug is a 404 route. Listed here, not read from DOCS_CATALOG, so the routes do not pull every
+ * article's text into the browser's first chunk; src/routes.test.ts holds the two equal.
+ */
+export const DOC_SLUGS = [
+  "first-spec",
+  "ci-verification",
+  "migrate-from-tlc",
+  "pluscal",
+  "trace-conformance",
+  "editor-lsp",
+  "large-state-spaces",
+  "embed-sdk",
+  "cli",
+  "tla-syntax",
+  "lsp",
+  "wasm-api",
+  "architecture",
+  "benchmarks",
+  "por-and-symbolic",
+  "limits",
+] as const;
 
 export const isLearnChapterSlug = (value: string): value is LearnChapterSlug =>
   (LEARN_CHAPTER_SLUGS as ReadonlyArray<string>).includes(value);
@@ -453,7 +459,7 @@ const readPresetParam = (search: string | undefined): string | undefined => {
 
 /**
  * Parses an HTML page path into a SiteRoute. Pure and DOM-free: the Edge Worker
- * uses it for meta/status decisions and the Foldkit router uses it for client
+ * uses it for meta/status decisions and the old client router used it for client
  * navigation, so both always agree. Learn slugs are validated against the
  * closed chapter set; doc slugs are only shape-checked (DOCS_CATALOG decides
  * existence). Anything else, including `*.md` mirrors, is NotFound.
@@ -552,8 +558,8 @@ export const parseMarkdownPath = (pathname: string): SiteRoute | null => {
   }
 };
 
-/** Which PageView owns a route (null = rendered by the shell itself, i.e. NotFound). */
-export const pageIdForRoute = (route: SiteRoute): PageView["id"] | null => {
+/** Which page owns a route (null = rendered by the shell itself, i.e. NotFound). */
+export const pageIdForRoute = (route: SiteRoute): "landing" | "learn" | "docs" | "playground" | "downloads" | null => {
   switch (route._tag) {
     case "Home":
       return "landing";
@@ -622,36 +628,12 @@ export type HandleMarkdownRoute = (edge: EdgeContext, route: SiteRoute) => Promi
 export type BuildAgentText = (origin: string) => string;
 
 // ============================================================================
-// 11. Client module contracts (src/router.ts -> P-04b)
+// 11. Titles
 // ============================================================================
-
-/** P-04b `src/pages/docs/index.ts`: opens the global ⌘K palette (docs, chapters, all presets). */
-export type OpenGlobalSearch = (ctx: PageContext) => void;
-
-/**
- * CustomEvents on the document from mounted pages to the App (src/App.ts reads
- * them with `HtmlSubscription.onCustomEvent`, which listens on the document, so
- * one dispatched on `window` never arrives). Pages normally go through
- * PageContext (`navigate`, `setTheme`, `openSearch`), which dispatches these;
- * `setPageTitle` below is the one helper with no PageContext method.
- */
-export const SITE_EVENTS = {
-  NAVIGATE: "tiger:navigate",
-  SET_THEME: "tiger:set-theme",
-  OPEN_SEARCH: "tiger:open-search",
-  SET_TITLE: "tiger:set-title",
-} as const;
-
-export interface SiteEventMap {
-  readonly "tiger:navigate": CustomEvent<{ readonly href: string }>;
-  readonly "tiger:set-theme": CustomEvent<{ readonly theme: ThemeMode }>;
-  readonly "tiger:open-search": CustomEvent<null>;
-  readonly "tiger:set-title": CustomEvent<{ readonly title: string; readonly path: string }>;
-}
 
 /**
  * The ONE place `<title>` text is built. The Edge (P-06 resolveRouteMeta) and
- * the client (router fallback + pages calling setPageTitle) both use it, so a
+ * the client (the App's fallback title, and each page's head) both use it, so a
  * cold load and a client navigation to the same URL show the same title.
  * Data-backed routes pass the human title of what they show (chapter, doc,
  * preset, share); `fallbackTitleForRoute` covers the no-data case.
@@ -711,20 +693,6 @@ export const fallbackTitleForRoute = (route: SiteRoute): string => {
     case "NotFound":
       return SITE_TITLES.notFound;
   }
-};
-
-/**
- * Refines `document.title` for the page on screen. The Edge already sets the
- * precise title on a full load; after client navigation the router shows
- * `fallbackTitleForRoute` until the page calls this. Pass the complete title,
- * built with SITE_TITLES so it matches the Edge's. Ignored when the user has
- * navigated away from `window.location.pathname` by the time it arrives.
- * Never set `document.title` directly: Foldkit re-applies the router's title.
- */
-export const setPageTitle = (title: string): void => {
-  document.dispatchEvent(
-    new CustomEvent(SITE_EVENTS.SET_TITLE, { detail: { title, path: window.location.pathname } }),
-  );
 };
 
 /**

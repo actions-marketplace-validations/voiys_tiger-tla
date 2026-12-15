@@ -112,7 +112,8 @@ if (LEVELS[1]!.fresh !== 3) throw new Error(`checker: step 2's sentence names th
 
 /**
  * Every user-visible string (COPY.md v5, "Fig 3 plate: `checker`"). Numbers are filled in from SEARCH.
- * The figure label ("Fig 3") belongs to the page that shows the figure, so it is not here.
+ * The figure label ("Fig 3") belongs to the page that shows the figure, so it is not here. The one word
+ * home and docs say differently is a slot, `{{snapshot}}` (runtime/terms.ts): home "snapshot", docs "state".
  */
 export const WORDS = {
   title: "THE SEARCH BEHIND THE LATE SAVE",
@@ -123,30 +124,30 @@ export const WORDS = {
   readout: (fresh: number, filed: number): string => `${fresh} new · ${filed} on file`,
   readoutLast: (back: number): string => `an older save got through · ${back} steps back to the start`,
   caption: (failLevel: number, back: number): string =>
-    `Each card is one snapshot of the two servers in the late save. The top shelf is the start, and each shelf below it is one more step. ` +
+    `Each card is one {{snapshot}} of the two servers in the late save. The top shelf is the start, and each shelf below it is one more step. ` +
     `The first bad save is on shelf ${failLevel}, which is ${back} steps from the start.`,
   keys: [
-    "number on a shelf · how many new snapshots are on it",
+    "number on a shelf · how many new {{snapshots}} are on it",
     "bin · steps that led somewhere already on file",
     "lit line · the way from the start to the bad save",
   ],
   /** aria-label of the drawing (build.ts puts it on the <svg>). */
   drawing: (shelves: number, failLevel: number): string =>
     `A filing cabinet with ${shelves} shelves, one for each round of the search, and a bin for repeats. ` +
-    `It shows the search for the late save filling one shelf at a time until a snapshot on shelf ${failLevel} breaks the rule.`,
+    `It shows the search for the late save filling one shelf at a time until a {{snapshot}} on shelf ${failLevel} breaks the rule.`,
   /** aria-label of the stepper stage. */
   stepper: (frames: number): string => `Search for the late save, ${frames} frames. Arrow keys step, Home and End jump to the ends, Space plays.`,
   /** One sentence per step (COPY "Step sentences" 1..9); the runtime speaks "{position}: {sentence}". */
   steps: [
-    () => "The starting snapshot goes on the top shelf: no tickets, nothing saved.",
+    () => "The starting {{snapshot}} goes on the top shelf: no tickets, nothing saved.",
     () => "Only three things can happen first: time passes, server 1 gets a ticket, or server 2 does.",
-    () => `From each of those, ttla tries every next step and files the ${LEVELS[2]!.fresh} snapshots it has not seen before.`,
+    () => `From each of those, ttla tries every next step and files the ${LEVELS[2]!.fresh} {{snapshots}} it has not seen before.`,
     () => `${LEVELS[3]!.fresh} more are new, and anything already on file goes in the bin.`,
-    () => `${LEVELS[4]!.fresh} more, and every snapshot so far follows the rule.`,
+    () => `${LEVELS[4]!.fresh} more, and every {{snapshot}} so far follows the rule.`,
     () => `${LEVELS[5]!.fresh} more, among them one where both servers have started saving.`,
     () => `${LEVELS[6]!.fresh} more, among them one where server 2's save is in and server 1's is still on its way.`,
-    () => `One of the ${LEVELS[7]!.fresh} new snapshots has ticket 2 saved and then ticket 1, so the rule is broken and the search stops.`,
-    () => `ttla follows the broken snapshot back to the start, one shelf at a time. Those ${BACK} steps are the replay.`,
+    () => `One of the ${LEVELS[7]!.fresh} new {{snapshots}} has ticket 2 saved and then ticket 1, so the rule is broken and the search stops.`,
+    () => `ttla follows the broken {{snapshot}} back to the start, one shelf at a time. Those ${BACK} steps are the replay.`,
   ],
 } as const;
 

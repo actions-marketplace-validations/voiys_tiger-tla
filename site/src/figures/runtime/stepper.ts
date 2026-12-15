@@ -13,7 +13,8 @@
  * value text); reduced motion and offscreen are instant.
  */
 import { playText, positionText, readoutText, spokenText } from "./chrome.ts";
-import type { FigureArt, Point3, Pose, StepperModel } from "./types.ts";
+import { DEFAULT_TERMS, inTerms, type FigureTerms } from "./terms.ts";
+import type { FigureArt, Point3, Pose, StepInfo, StepperModel } from "./types.ts";
 
 export interface StepperOptions {
   /** Step to open on. Default: the last step (the violation is visible without a click). */
@@ -22,12 +23,20 @@ export interface StepperOptions {
   readonly playMs?: number;
   /** Transition length between neighbouring steps, ms. */
   readonly tweenMs?: number;
+  /** A step was asked for (a key, a button, Play, `goTo`, `setModel`): fires at once, before the parts move. */
   readonly onStep?: (step: number) => void;
+  /**
+   * The drawing came to rest on `step`: the tween ended, or the move was instant (reduced motion, offscreen,
+   * `instant`). A move interrupted by another never lands; the later one does. Not called for the first frame.
+   */
+  readonly onLanded?: (step: number) => void;
   /**
    * True when the focused element already says the step (a step list item the reader just pressed):
    * then the live region stays quiet, as it does for the focused stage.
    */
   readonly speaksForItself?: (focused: Element | null) => boolean;
+  /** The word set the step words are said in (runtime/terms.ts). Default "snapshot". */
+  readonly terms?: FigureTerms;
 }
 
 export interface StepperController {
@@ -93,11 +102,16 @@ function required<T extends Element>(root: Element, selector: string): T {
 
 export function mountStepper(root: HTMLElement, art: FigureArt, initial: StepperModel, options: StepperOptions = {}): StepperController {
   const stage = required<HTMLElement>(root, "[data-stage]");
-  const readout = required<HTMLElement>(root, "[data-readout]");
-  const status = required<HTMLElement>(root, "[data-status]");
+  /**
+   * A bare stage (chrome.ts figureStageHtml, `data-plate="none"`) has no readout, counter or live region: the
+   * page says each step itself. A card must have them.
+   */
+  const bare = root.dataset.plate === "none";
+  const readout = bare ? root.querySelector<HTMLElement>("[data-readout]") : required<HTMLElement>(root, "[data-readout]");
+  const status = bare ? root.querySelector<HTMLElement>("[data-status]") : required<HTMLElement>(root, "[data-status]");
   /** The position text lives in the control row: a card without controls (data-controls="none") has none. */
   const stepCount = root.querySelector<HTMLElement>("[data-stepcount]");
-  if (!stepCount && root.dataset.controls !== "none") throw new Error("[figure] card is missing [data-stepcount] (render it with figureCardHtml)");
+  if (!stepCount && root.dataset.controls !== "none" && !bare) throw new Error("[figure] card is missing [data-stepcount] (render it with figureCardHtml)");
   const control = (name: string): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>(`[data-control="${name}"]`);
   const playButton = control("play");
   /** The step line (chrome.ts saysHtml): the current sentence; its sizers keep the box. Optional. */
@@ -113,6 +127,12 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   const texts = new Map<string, SVGTextElement>();
   for (const node of stage.querySelectorAll<SVGTextElement>("text[data-text]")) texts.set(node.dataset.text!, node);
 
+  // Every step word goes through the card's terms: no path writes a slot.
+  const terms = options.terms ?? DEFAULT_TERMS;
+  const wordsAt = (of: StepperModel, step: number): StepInfo => {
+    const info = of.infoAt(step);
+    return { ...info, readout: inTerms(info.readout, terms), spoken: inTerms(info.spoken, terms), ...(info.position !== undefined ? { position: inTerms(info.position, terms) } : {}) };
+  };
   const still = window.matchMedia(STILL);
   const tweenMs = options.tweenMs ?? 520;
   const playMs = options.playMs ?? 1400;
@@ -163,7 +183,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     stage.setAttribute("aria-valuemin", "1");
     stage.setAttribute("aria-valuemax", String(model.count));
     stage.setAttribute("aria-valuenow", String(step + 1));
-    stage.setAttribute("aria-valuetext", spokenText(model.infoAt(step), step, model.count));
+    stage.setAttribute("aria-valuetext", spokenText(wordsAt(model, step), step, model.count));
     setDisabled("first", step === 0);
     setDisabled("prev", step === 0);
     setDisabled("next", step === lastStep());
@@ -179,8 +199,8 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
       const value = pose.text[id];
       if (value !== undefined && node.textContent !== value) node.textContent = value;
     }
-    const info = model.infoAt(step);
-    readout.textContent = readoutText(info.readout);
+    const info = wordsAt(model, step);
+    if (readout) readout.textContent = readoutText(info.readout);
     if (say && say.textContent !== info.spoken) say.textContent = info.spoken;
     if (stepCount) stepCount.textContent = positionText(info, step, model.count);
     root.toggleAttribute("data-violated", info.violated);
@@ -205,19 +225,19 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     }
   };
   const sizeSaysFor = (next: StepperModel): void => {
-    const infos = Array.from({ length: next.count }, (_, step) => next.infoAt(step));
+    const infos = Array.from({ length: next.count }, (_, step) => wordsAt(next, step));
     addSizers(say?.parentElement, "fig-say-size", "p", infos.map((info) => info.spoken));
-    if (readout.parentElement?.classList.contains("fig-stack")) addSizers(readout.parentElement, "fig-size", "span", infos.map((info) => readoutText(info.readout)));
+    if (readout?.parentElement?.classList.contains("fig-stack")) addSizers(readout.parentElement, "fig-size", "span", infos.map((info) => readoutText(info.readout)));
     if (stepCount?.parentElement?.classList.contains("fig-stack")) addSizers(stepCount.parentElement, "fig-size", "span", infos.map((info, step) => positionText(info, step, next.count)));
   };
   const announce = (step: number): void => {
     const doc = root.ownerDocument ?? document;
-    if (doc.activeElement === stage || options.speaksForItself?.(doc.activeElement)) return;
-    status.textContent = spokenText(model.infoAt(step), step, model.count);
+    if (!status || doc.activeElement === stage || options.speaksForItself?.(doc.activeElement)) return;
+    status.textContent = spokenText(wordsAt(model, step), step, model.count);
   };
 
   /** Draw `step` at rest now: stops any tween, so nothing can replay toward it later. */
-  const land = (step: number): void => {
+  const land = (step: number, { first = false } = {}): void => {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
     tweening = false;
@@ -226,6 +246,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     from = shown;
     writeMove(shown);
     writeDiscrete(step);
+    if (!first) options.onLanded?.(step);
   };
   const tick = (now: number): void => {
     frame = 0;
@@ -251,6 +272,8 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     from = shown;
     current = next;
     started = -1;
+    // Asked for first, landed after (at once when the move is instant).
+    options.onStep?.(next);
     if (instant || still.matches || !visible) land(next);
     else {
       tweening = true;
@@ -258,7 +281,6 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
       kick();
     }
     announce(next);
-    options.onStep?.(next);
   };
 
   const pause = (): void => {
@@ -335,7 +357,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   root.addEventListener("click", onClick);
   observer.observe(stage);
   sizeSaysFor(model);
-  land(current);
+  land(current, { first: true });
   root.setAttribute("data-mounted", "");
 
   return {
@@ -354,6 +376,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
       from = shown;
       current = target;
       started = -1;
+      options.onStep?.(target);
       if (instant || still.matches || !visible) land(target);
       else {
         tweening = true;
@@ -361,7 +384,6 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
         kick();
       }
       announce(target);
-      options.onStep?.(target);
     },
     destroy: () => {
       if (destroyed) return;

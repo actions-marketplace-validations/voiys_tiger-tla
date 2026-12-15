@@ -1,6 +1,6 @@
 /**
- * The golden pages (test/golden, captured by scripts/golden/capture.ts from the baseline Worker) and the
- * same routes served in-process by this branch, cut into the regions a page owner compares.
+ * The golden pages (test/golden, captured by scripts/golden/capture.ts from a running Worker) and the
+ * same routes served in-process by this branch, cut into the regions a test compares.
  *
  *   const golden = regionsOf(goldenHtml("docs-reference-cli"));
  *   const served = regionsOf((await serve("/docs/reference/cli")).html);
@@ -9,7 +9,7 @@
  * Regions: `head` (what the Worker writes into the head: title, meta, canonical, alternates, JSON-LD),
  * `header`, `page` (inside main#page-host) and `footer`. Both sides drop what is not the page's own:
  * build asset tags (hashed in the golden, source paths here), HTML comments (Effect UI's hydration
- * markers), the origin, and the `<tiger-legacy>` host a page not yet ported sits in.
+ * markers), and the origin.
  *
  * Markup is compared as HTML, not as bytes: each tag's attributes are sorted (the tree and Effect UI
  * write them in different orders) and `name=""` is the bare `name` (Effect UI writes a boolean attribute
@@ -31,17 +31,26 @@ export interface GoldenRoute {
   readonly name: string;
   readonly path: string;
   readonly status: 200 | 404;
+  /** `app`: a snapshot of this app's own render (the regression check); a commit: a capture of the old site, until the route's owner reports parity. */
+  readonly source: string;
 }
 
-export const goldenManifest = (): { readonly commit: string; readonly routes: ReadonlyArray<GoldenRoute> } =>
-  JSON.parse(readFileSync(join(GOLDEN_DIR, "manifest.json"), "utf8")) as { readonly commit: string; readonly routes: ReadonlyArray<GoldenRoute> };
+export const goldenManifest = (): { readonly routes: ReadonlyArray<GoldenRoute> } =>
+  JSON.parse(readFileSync(join(GOLDEN_DIR, "manifest.json"), "utf8")) as { readonly routes: ReadonlyArray<GoldenRoute> };
+
+/** Where a route's golden came from: `app` (a snapshot of this app, checked by test/pages.test.ts) or the old site's commit. */
+export const goldenSource = (name: string): string => {
+  const route = goldenManifest().routes.find((entry) => entry.name === name);
+  if (route === undefined) throw new Error(`[golden] no route named ${name} in test/golden/manifest.json`);
+  return route.source;
+};
 
 export const goldenShare = (): ShareRecord => JSON.parse(readFileSync(join(GOLDEN_DIR, "share.json"), "utf8")) as ShareRecord;
 
 export const goldenHtml = (name: string): string => readFileSync(join(GOLDEN_DIR, `${name}.html`), "utf8");
 
 /** The route served by this branch's Worker code, in-process: the page shell (index.html) with the route's meta and body. */
-export const serve = async (path: string): Promise<{ readonly status: number; readonly html: string }> => {
+export const serve = async (path: string, headers: Readonly<Record<string, string>> = {}): Promise<{ readonly status: number; readonly html: string }> => {
   const url = new URL(path, ORIGIN);
   const share = goldenShare();
   const env = {
@@ -54,7 +63,7 @@ export const serve = async (path: string): Promise<{ readonly status: number; re
     },
     SHARES_KV: { get: async (key: string) => (key.endsWith(share.id) ? share : null) },
   } as unknown as WorkerEnv;
-  const edge: EdgeContext = { request: new Request(url, { headers: { accept: "text/html" } }), url, env, ctx: {} as EdgeContext["ctx"], origin: ORIGIN };
+  const edge: EdgeContext = { request: new Request(url, { headers: { accept: "text/html", ...headers } }), url, env, ctx: {} as EdgeContext["ctx"], origin: ORIGIN };
   const meta = await resolveRouteMeta(edge, parseSitePath(url.pathname, url.search));
   return { status: meta.status, html: injectEdgeMeta(readFileSync(join(SITE, "index.html"), "utf8"), meta, ORIGIN) };
 };
@@ -114,18 +123,12 @@ const headOf = (html: string): string =>
     .filter((line) => line !== "")
     .join("\n");
 
-/** A page not ported yet is served inside its host; the host is the App's, the markup inside is the page's. */
-const unhost = (page: string): string => {
-  const hosted = /^<tiger-legacy data-page="[a-z]+">([\s\S]*)<\/tiger-legacy>$/.exec(page);
-  return hosted === null ? page : (hosted[1] ?? "");
-};
-
 export const regionsOf = (html: string): Regions => {
   const body = canonicalMarkup(between(html, /<body>/, "</body>", "body"));
   return {
     head: headOf(html),
     header: outer(body, /<header class="site-header">/, "</header>", "site header"),
-    page: unhost(between(body, /<main [^>]*id="page-host"[^>]*>/, "</main>", "main#page-host")),
+    page: between(body, /<main [^>]*id="page-host"[^>]*>/, "</main>", "main#page-host"),
     footer: outer(body, /<footer class="site-footer">/, "</footer>", "site footer"),
   };
 };
@@ -145,6 +148,8 @@ export const KIT_ATTRIBUTES: ReadonlySet<string> = new Set([
   "data-disabled",
   "data-starting-style",
   "data-ending-style",
+  // kit Toolbar's button part (the learn spec's step buttons).
+  "data-focusable",
 ]);
 
 /** behaviors.ts wiring the tree carries; a ported page's controls are its components instead. */
@@ -154,15 +159,46 @@ const BEHAVIOR_ATTRIBUTES: ReadonlySet<string> = new Set(["data-action", "data-a
 const ID_ATTRIBUTES: ReadonlySet<string> = new Set(["id", "for", "aria-controls", "aria-labelledby", "aria-describedby", "aria-owns", "aria-activedescendant"]);
 
 /**
- * A ported page against its golden: the same elements, classes, text and ARIA, apart from what the
- * port changes by design (kit attributes, behaviors.ts wiring, the kit's ids). Ids are blanked here;
- * `danglingIdrefs` checks the served page's links between them separately.
+ * Regions drawn by their own code, compared by their own tests and by pixels, not here: an empty
+ * `tiger-*` host the view leaves to a Mount (`data-first-frame="view"`: the view draws the first frame
+ * beside it), and the old mount element (`div[data-mount]`, empty) such a host replaces. Canonical
+ * markup (attributes sorted), so the attribute is found wherever it sits in the tag.
  */
+const IMPERATIVE_HOSTS = /<(tiger-[a-z-]+)\b[^>]*\sdata-first-frame="view"[^>]*><\/\1>|<div\b[^>]*\sdata-mount="[^"]*"[^>]*><\/div>/g;
+
+/**
+ * A ported page against its golden: the same elements, classes, text and ARIA, apart from what the
+ * port changes by design (kit attributes, behaviors.ts wiring, the kit's ids, empty imperative hosts,
+ * a host element for the old mount element).
+ * Ids are blanked here; `danglingIdrefs` checks the served page's links between them separately.
+ */
+/**
+ * A region the server fills, in either host: the golden's `div` (the old mount element, `data-mount`)
+ * and a port's `tiger-*` host (src/hostTags.ts) hold the same first frame. A host reads as a `div`, and
+ * the attributes its filler reads (src/server/hosts.ts) and the old `data-mount` are the region's
+ * code's, checked by its tests: the classes, ids, ARIA and the frame inside are still compared.
+ */
+const HOST_TAG = /<(\/?)tiger-[a-z-]+\b/g;
+const HOST_INPUT_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "data-mount",
+  "data-toy",
+  "data-id-base",
+  "data-figure",
+  "data-fig",
+  "data-load",
+  "data-caption",
+  "data-controls",
+  "data-plate",
+  "data-stage-label",
+  "data-step",
+  "data-variant",
+]);
+
 export const portedMarkup = (canonical: string): string =>
-  canonical.replace(START_TAG, (_tag, name: string, attributes: string, selfClosing: string) => {
+  canonical.replace(IMPERATIVE_HOSTS, "").replace(HOST_TAG, (_whole, close: string) => `<${close}div`).replace(START_TAG, (_tag, name: string, attributes: string, selfClosing: string) => {
     const written = [...attributes.matchAll(ATTRIBUTE)]
       .map((match) => ({ name: match[1] ?? "", value: match[2] }))
-      .filter((attribute) => !KIT_ATTRIBUTES.has(attribute.name) && !BEHAVIOR_ATTRIBUTES.has(attribute.name))
+      .filter((attribute) => !KIT_ATTRIBUTES.has(attribute.name) && !BEHAVIOR_ATTRIBUTES.has(attribute.name) && !HOST_INPUT_ATTRIBUTES.has(attribute.name))
       .map((attribute) => (ID_ATTRIBUTES.has(attribute.name) ? `${attribute.name}="#"` : attribute.value === undefined ? attribute.name : `${attribute.name}="${attribute.value}"`));
     return `<${name}${written.map((attribute) => ` ${attribute}`).join("")}${selfClosing}>`;
   });
@@ -174,5 +210,5 @@ export const danglingIdrefs = (html: string): ReadonlyArray<string> => {
   return refs.filter((ref) => ref !== "" && !ids.has(ref));
 };
 
-/** Whether the served page is a page not ported yet (its markup is the golden's, exactly). */
-export const isHosted = (html: string): boolean => /<main [^>]*id="page-host"[^>]*>(?:<!--[\s\S]*?-->)*<tiger-legacy data-page=/.test(html);
+/** Whether the served page is the placeholder of a page not ported yet (src/components/shell/Placeholder.ts). */
+export const isPlaceholder = (page: string): boolean => /^<section [^>]*class="cell page-placeholder\b/.test(page);

@@ -374,13 +374,6 @@ components:
     backgroundColor: "{colors.light.block}"
     textColor: "{colors.light.on-block}"
     typography: "{typography.display-mono}"
-  page-loading:
-    textColor: "{colors.light.muted}"
-    typography: "{typography.body}"
-  page-error-detail:
-    backgroundColor: "{colors.light.panel}"
-    textColor: "{colors.light.ink}"
-    padding: "{spacing.s3}"
   skip-link:
     backgroundColor: "{colors.light.ink}"
     textColor: "{colors.light.on-ink}"
@@ -907,8 +900,8 @@ leaves the header for the drawer.
 **Targets.** Every interactive target is at least `target`: 24px at desktop, 44px below 1024. The
 kit draws controls at 44px everywhere anyway.
 
-**The served page is the first frame.** The Worker renders each route's real markup from the same
-trees the app mounts (`toHtml` and `toFoldkit` of one tree), so with scripting on, the served
+**The served page is the first frame.** The Worker renders each route by rendering the App itself
+(`src/server/render.ts`), the same views the browser hydrates, so with scripting on, the served
 markup is the app's first frame and must already have its final layout: every control in its
 place (inert until mount), every box its final size. No layout may differ between the Worker's
 markup and the mounted app. Nothing keys on `.edge-fallback`; a variant for readers without
@@ -981,12 +974,17 @@ no figure uses them.
 
 ## Components
 
-Every component is a function in `src/ui/components.ts` (see `src/ui/README.md`) or the shell in
-`src/layout.ts`, styled once in `src/tokens.css`; the figure plate is `src/figures/runtime/chrome.ts`
-styled by `src/figures/figures.css`. Pages compose them and never restyle a `ui-*` class (a page
-class may add layout only). States everywhere: hover is `panel` (or `panel-2` on a panel), focus is
-a 2px `focus` outline at 2px offset (3px on links, -2px inside filled rows, `on-ink` on the ink
-block), disabled is faint content with a solid soft rule, never removed and never dashed.
+Every component is an Effect UI view in `src/components/ui/` (see its README). `kitFor(h)`
+(`kit.ts`, the shared `makeKit` of `src/ui/kit.ts` over Effect UI's `h`) draws the static parts;
+each interactive part is a module of its own over `effect/ui/kit`: `Button`, `Tabs`, `Checkbox`,
+`Input` and `Select` (`Field.ts`), `CopyButton`, `Dialog`, `Palette`, `Drawer`, `FigureHost` and
+`TrackOverflow`. The shell (header, drawer, search, footer, 404) is `src/components/shell/`, its
+link tables `src/layout.ts`. All of it is styled once in `src/tokens.css`; the figure plate is
+`src/figures/runtime/chrome.ts` in a `FigureHost`, styled by `src/figures/figures.css`. Pages
+compose them and never restyle a `ui-*` class (a page class may add layout only). States everywhere:
+hover is `panel` (or `panel-2` on a panel), focus is a 2px `focus` outline at 2px offset (3px on
+links, -2px inside filled rows, `on-ink` on the ink block), disabled is faint content with a solid
+soft rule, never removed and never dashed.
 
 - **Cell, cell row, col, flow, stack, actions** (`cell`, `rule-frame`): the frame and its rhythm.
   Use a cell per idea; never nest cells. Put text in a `flow` or a `col`.
@@ -996,22 +994,28 @@ block), disabled is faint content with a solid soft rule, never removed and neve
 - **Header** (`header`, `wordmark`, `nav-link`, `search-button`, `icon-button`): wordmark, Learn,
   Docs, Playground, Downloads, then Search (with its key hint), the theme toggle and GitHub. The
   current page carries a 2px ink underline and `aria-current`; hover a 1px ink underline. Below
-  1024: wordmark, Docs, Playground and Menu (`menu-button`), which opens the drawer.
-- **Drawer** (`drawer`, `drawer-link`): a full-screen modal dialog below 1024 with the same frame;
-  links are 56px rows between soft rules; the current one carries a 2px ink bar.
-- **Search dialog** (`search-dialog`): 640px, 1px ink frame on a paper backdrop; the active
-  option is panel with an ink bar; matches are a `mark`.
+  1024: wordmark, Docs, Playground and Menu (`menu-button`), which opens the drawer. `Shell.ts`.
+- **Drawer** (`drawer`, `drawer-link`): `Drawer`, a full-screen modal dialog below 1024 with the
+  same frame; links are 56px rows between soft rules; the current one carries a 2px ink bar.
+- **Search** (`search-dialog`, `search-option-active`): `Palette` in its search layout
+  (`src/components/shell/Search.ts`): 640px, 1px ink frame on a paper backdrop; the field is the
+  head row, then the filters, the count and the list; the active option is panel with an ink bar;
+  matches are a `mark`.
+- **Dialog**: `Dialog` (and `Palette` in its titled layout, for a picker): a 640px paper frame in a
+  1px ink frame, from the top over a paper backdrop; a 56px head row with the title and Close above
+  a rule; the frame scrolls, never the page. Below 640 it is a sheet over the whole screen.
 - **Footer** (`footer`, `footer-bar`): three link groups under a Label each, then a 64px bar with
   the version line in mono small. Two columns below 1024, one below 360.
-- **Buttons** (`button-solid`, `button-line`, `button-text`): 44px, 20px inline padding, square.
-  One solid button per screen; line for the second action; text (an underlined ink word, no box)
-  for quiet page actions. Not for toggles (a segmented control or a tab is). Hover: solid to
-  `ink-hover`, line to `panel`, text underline to ink. Disabled: faint label, soft rule.
+- **Buttons** (`button-solid`, `button-line`, `button-text`): `Button` with its `variant`. 44px,
+  20px inline padding, square. One solid button per screen; line for the second action; text (an
+  underlined ink word, no box) for quiet page actions. Not for toggles (a segmented control or a tab
+  is). Hover: solid to `ink-hover`, line to `panel`, text underline to ink. Disabled: faint label,
+  soft rule, and still a tab stop (`aria-disabled`).
 - **Link** (`link`): ink with a 1px `faint` underline at 3px offset; hover turns the underline ink.
   External links get a drawn arrow and a hidden "(external)".
 - **Command row** (`command-row`, `command-prompt`, `copy-button`): a panel row in a 1px ink frame,
   48px min, a `$` (or `PS>`) prompt that is not copied, the command in code type, and a separate
-  44px copy button. Commands wrap between arguments, and inside an argument only after a `/`;
+  44px `CopyButton`. Commands wrap between arguments, and inside an argument only after a `/`;
   never an ellipsis. Not for output (use a terminal block).
 - **Code block** (`code-block`, `code-bar`, `code-line-*`, `code-flag`, `syntax-*`): panel in a 1px
   ink frame, a 32px bar (44px below 1024) with the file name and the copy button, closed by a soft
@@ -1033,22 +1037,24 @@ block), disabled is faint content with a solid soft rule, never removed and neve
   fill. The only place besides single words where red or green appear.
 - **Text roles**: `heading`, `lead`, `small`, `label`, `prose`, inline `code`, `kbd`, `mark`.
 - **Form controls** (`input`, `select`, `checkbox`, `radio`, `range-*`, `details-summary`, `tab`):
-  44px, 1px `rule` frame (never `rule-soft`), paper ground, hover panel. A field always has a
-  visible label (`field-label`), an optional hint (`field-hint`) and an error sentence; invalid adds
-  a signal border. Checkbox and radio are square; the radio's mark is a square dot. The range is a
-  1px track with a 16px square thumb. Details is a 44px summary between soft rules with a drawn
-  plus. Tabs are a ruled strip; the selected tab carries a 2px ink bar and `aria-selected`;
-  `equalHeight` keeps every panel as tall as the tallest. Without JavaScript the tab row hides and
-  every panel shows under its title.
+  44px, 1px `rule` frame (never `rule-soft`), paper ground, hover panel. `Input`, `Select` and
+  `Checkbox` are native controls the Model drives. A field always has a visible label
+  (`field-label`), an optional hint (`field-hint`) and an error sentence; invalid adds a signal
+  border. Checkbox and radio are square; the radio's mark is a square dot. The range is a 1px track
+  with a 16px square thumb. Details is a 44px summary between soft rules with a drawn plus. `Tabs`
+  are a ruled strip; the selected tab carries a 2px ink bar and `aria-selected`; `equalHeight` keeps
+  every panel as tall as the tallest. Without JavaScript the tab row hides and every panel shows
+  under its title.
 - **Figure plate** (`figure-plate`, `figure-corner`, `figure-readout`, `figure-says`,
-  `figure-caption`, `figure-segment`, `figure-step`): a panel plate in a 1px ink frame with four
-  Label corners (Fig n, title, hint, readout in ink), the stage, the sentence for the current step
-  in body ink, then a controls row (transport, one counter, a segmented variant switch whose
-  pressed half is panel 2 with a 2px ink bar) above a soft rule, and the caption and legend as
-  real text. Red only for the violation (`figure-violation`), green only for a pass. No words in
-  the drawing. Not for decoration: a figure is a machine driven by a real trace.
-- **Copy button, skip link, live region, sr-only**: the copy button is 44px (32 in a desktop code
-  bar) and announces into the shared status region; the skip link is the first tab stop.
+  `figure-caption`, `figure-segment`, `figure-step`): drawn in a `FigureHost` (`tiger-figure`),
+  which the Worker serves already holding the plate's first frame. A panel plate in a 1px ink frame
+  with four Label corners (Fig n, title, hint, readout in ink), the stage, the sentence for the
+  current step in body ink, then a controls row (transport, one counter, a segmented variant switch
+  whose pressed half is panel 2 with a 2px ink bar) above a soft rule, and the caption and legend as
+  real text. Red only for the violation (`figure-violation`), green only for a pass. No words in the
+  drawing. Not for decoration: a figure is a machine driven by a real trace.
+- **Copy button, skip link, live region, sr-only**: `CopyButton` is 44px (32 in a desktop code bar)
+  and announces into the shared status region; the skip link is the first tab stop.
 - **Deprecated:** `platePlaceholder` (no page uses it).
 
 ## Page sections
@@ -1061,8 +1067,8 @@ The recurring blocks a page is assembled from. A new page is built from these, n
   the order is label, H1, lead, button, figure, then the rest. Other pages' heroes are a single
   cell: label, H1, lead.
 - **Figure cell.** Copy in 5 columns and a plate in 7 (or the reverse), in one cell or a cell row;
-  the step list (`figureStepsTree`) may follow the plate where the page has room. Below 1024 the
-  first point comes before the plate.
+  the step list (`FigureSteps`, `src/figures/steps.ts`) may follow the plate where the page has
+  room. Below 1024 the first point comes before the plate.
 - **Explain cell.** Two columns: points or prose on one side (5 columns), the artifact on the other
   (7): a tabbed pair of files, a terminal block, a code block with its line marked. Below 1024 the
   words come first.

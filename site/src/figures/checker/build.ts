@@ -5,6 +5,7 @@
  * Everything is drawn at REST (lift at shelf 1, flags down, ram up); MODELS poses it.
  */
 import { artOf, benchBase, k, part, textSlot } from "../build/helpers.ts";
+import { DEFAULT_TERMS, inTerms } from "../runtime/terms.ts";
 import type { FigureArt } from "../runtime/types.ts";
 import { CHAIN_PLACE, LEVELS, PITCH, RISE, SHELVES, STROKE, WORDS } from "./model.ts";
 
@@ -423,7 +424,7 @@ export default function build(): FigureArt {
   out.push(L([7, 5, 6].map((len, i) => k.lineOnTop([LABEL.x + 2, LABEL.y + 2.4 + i * 2.2], [LABEL.x + 2 + len, LABEL.y + 2.4 + i * 2.2], 0.8, P)).join(""), { tone: "lo", free: true }));
   out.push(D([at([LABEL.x + LABEL.w - 1.8, LABEL.y + 2, 0.8]), at([LABEL.x + LABEL.w - 1.8, LABEL.y + LABEL.d - 2, 0.8])], { size: 0.42 }));
 
-  const svg = k.figureSvg({ width: W, height: H, label: WORDS.drawing(SHELVES, LEVELS[SHELVES - 1]!.level), body: out.join("") });
+  const svg = k.figureSvg({ width: W, height: H, label: inTerms(WORDS.drawing(SHELVES, LEVELS[SHELVES - 1]!.level), DEFAULT_TERMS), body: out.join("") });
   return artOf(svg, P);
 }
 

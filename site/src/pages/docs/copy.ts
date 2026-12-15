@@ -1,5 +1,5 @@
 /**
- * Every visible word of the docs chrome (COPY.md "Docs index", "Shell"). DOM-free: the Foldkit
+ * Every visible word of the docs chrome (COPY.md "Docs index", "Shell"). DOM-free: the docs
  * page and the Worker's no-JS HTML both render from here, so no string is typed twice.
  * Strings marked "(not in COPY.md)" were written for this page and are listed in the handover
  * report for the copy owner.

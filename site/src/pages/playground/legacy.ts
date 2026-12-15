@@ -2,43 +2,15 @@
  * Typed loaders for the reused zero-dependency workbench modules in
  * site/public (copied verbatim from docs/ by scripts/sync-assets.ts):
  *
- *   /presets.js        ES module: DEFAULT_PRESET_ID, PRESET_GROUPS, PRESETS, findPreset
  *   /bus.js            ES module: createBus()
  *   /visualizer.js     ES module: createVisualizer(), modelFromWasmResult()
  *   /editor.bundle.js  classic script: window.TigerTlaEditor.createPlaygroundWorkspace()
  *
  * They are fetched at runtime (never bundled), so every module's shape is
  * checked on load and a mismatch fails loudly with the file name instead of
- * surfacing later as `undefined is not a function`.
+ * surfacing later as `undefined is not a function`. (/presets.js is `PresetSource`'s, src/data.)
  */
 import type { WasmCheckResult } from "../../contracts.ts";
-
-// ---------------------------------------------------------------------------
-// Presets
-// ---------------------------------------------------------------------------
-
-export interface Preset {
-  readonly id: string;
-  readonly group: string;
-  readonly name: string;
-  readonly note: string;
-  readonly deadlock: boolean;
-  readonly symbolic: boolean;
-  readonly symmetry: boolean;
-  readonly tla: string;
-  readonly cfg: string;
-}
-
-export interface PresetGroup {
-  readonly id: string;
-  readonly label: string;
-}
-
-export interface PresetCatalog {
-  readonly defaultPresetId: string;
-  readonly groups: ReadonlyArray<PresetGroup>;
-  readonly presets: ReadonlyArray<Preset>;
-}
 
 // ---------------------------------------------------------------------------
 // Selection bus (docs/bus.js)
@@ -211,45 +183,9 @@ const importPublic = async (path: string): Promise<Record<string, unknown>> => {
   }
 };
 
-const isPreset = (value: unknown): value is Preset =>
-  isRecord(value) &&
-  typeof value.id === "string" &&
-  typeof value.group === "string" &&
-  typeof value.name === "string" &&
-  typeof value.note === "string" &&
-  typeof value.deadlock === "boolean" &&
-  typeof value.symbolic === "boolean" &&
-  typeof value.symmetry === "boolean" &&
-  typeof value.tla === "string" &&
-  typeof value.cfg === "string";
-
-const isPresetGroup = (value: unknown): value is PresetGroup =>
-  isRecord(value) && typeof value.id === "string" && typeof value.label === "string";
-
-export const PRESETS_URL = "/presets.js";
 export const BUS_URL = "/bus.js";
 export const VISUALIZER_URL = "/visualizer.js";
 export const EDITOR_BUNDLE_URL = "/editor.bundle.js";
-
-/** Validates a `/presets.js` namespace. Exported for tests (they feed docs/presets.js). */
-export const toPresetCatalog = (mod: Record<string, unknown>): PresetCatalog => {
-  const { DEFAULT_PRESET_ID, PRESET_GROUPS, PRESETS } = mod;
-  if (!Array.isArray(PRESETS) || !PRESETS.every(isPreset)) {
-    throw new LegacyAssetError(PRESETS_URL, "PRESETS is not an array of { id, group, name, note, deadlock, symbolic, symmetry, tla, cfg }");
-  }
-  if (!Array.isArray(PRESET_GROUPS) || !PRESET_GROUPS.every(isPresetGroup)) {
-    throw new LegacyAssetError(PRESETS_URL, "PRESET_GROUPS is not an array of { id, label }");
-  }
-  if (typeof DEFAULT_PRESET_ID !== "string" || !PRESETS.some((preset) => preset.id === DEFAULT_PRESET_ID)) {
-    throw new LegacyAssetError(PRESETS_URL, "DEFAULT_PRESET_ID does not name a preset");
-  }
-  const groupIds = new Set(PRESET_GROUPS.map((group) => group.id));
-  const orphan = PRESETS.find((preset) => !groupIds.has(preset.group));
-  if (orphan !== undefined) throw new LegacyAssetError(PRESETS_URL, `preset ${orphan.id} names unknown group ${orphan.group}`);
-  return { defaultPresetId: DEFAULT_PRESET_ID, groups: PRESET_GROUPS, presets: PRESETS };
-};
-
-export const loadPresetCatalog = async (): Promise<PresetCatalog> => toPresetCatalog(await importPublic(PRESETS_URL));
 
 export const loadBusModule = async (): Promise<{ readonly createBus: () => Bus }> => {
   const mod = await importPublic(BUS_URL);

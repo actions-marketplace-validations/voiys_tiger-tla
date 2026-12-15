@@ -7,7 +7,7 @@
  * A press writes the clipboard (`WriteClipboard`, a service, so a test provides its own) and shows
  * "Copied." in the tip and the live region for 2 s. When the clipboard refuses, the text next to the
  * button is selected and the tip says to press ⌘C / Ctrl+C, for 4 s. Each press counts: a timer from
- * an earlier press never clears a newer tip. Strings: COPY.md "Copy buttons" (behaviors.ts constants).
+ * an earlier press never clears a newer tip. Strings: COPY.md "Copy buttons".
  *
  * The text to select is found from the pressed button itself (a ref, which resolves within the
  * instance that issued the Command): two buttons with one label, one of them hidden, never select
@@ -19,9 +19,15 @@ import { Html } from "effect/ui/html";
 import { Button } from "effect/ui/kit";
 
 import { Announce } from "../../status/Announce.ts";
-import { COPIED_MESSAGE, manualCopyHint } from "../../ui/behaviors.ts";
+import { Clipboard } from "../../ui/Clipboard.ts";
+import { isApplePlatform } from "../../ui/platform.ts";
 import { cx } from "../../ui/tree.ts";
 import { kitFor } from "./kit.ts";
+
+/** COPY.md "Copy buttons": the tip after a copy, and the sentence when the clipboard refuses (this platform's keys). */
+export const COPIED_MESSAGE = "Copied.";
+export const manualCopyHint = (): string =>
+  isApplePlatform() ? "Not copied. The text is selected: press ⌘C." : "Not copied. The text is selected: press Ctrl+C.";
 
 /** How long the tip stays: "Copied." 2 s, the manual-copy sentence twice as long (it asks for a key press). */
 export const TIP_MS = { done: 2000, manual: 4000 } as const;
@@ -36,29 +42,25 @@ export const CopyMessage = UiSchema.TaggedEnum({
   ElapsedCopyTip: { press: Schema.Number },
 });
 
-/** The clipboard, behind a service. The browser layer uses `navigator.clipboard.writeText`. */
+/** The copy as a Command service over `Clipboard` (src/ui/Clipboard.ts), so a story resolves it by hand. */
 export class WriteClipboard extends Command.Service<WriteClipboard>()("tiger/ui/WriteClipboard", {
   args: { press: Schema.Number, text: Schema.String },
   success: CopyMessage,
 }) {
   static readonly layer = this.toLayer(
-    Effect.succeed(({ press, text }: { readonly press: number; readonly text: string }) =>
-      Effect.tryPromise(() => {
-        const clipboard = navigator.clipboard as Clipboard | undefined;
-        if (clipboard === undefined || typeof clipboard.writeText !== "function") {
-          return Promise.reject(new Error("navigator.clipboard is unavailable (insecure context or old browser)"));
-        }
-        return clipboard.writeText(text);
-      }).pipe(
-        Effect.match({
-          onSuccess: () => CopyMessage.SucceededCopy({ press }),
-          onFailure: (error) => {
-            console.warn("[ui] clipboard write failed; selecting the text for a manual copy:", error);
-            return CopyMessage.FailedCopy({ press, hint: manualCopyHint() });
-          },
-        }),
-      ),
-    ),
+    Effect.gen(function* () {
+      const clipboard = yield* Clipboard;
+      return ({ press, text }: { readonly press: number; readonly text: string }) =>
+        clipboard.writeText(text).pipe(
+          Effect.match({
+            onSuccess: () => CopyMessage.SucceededCopy({ press }),
+            onFailure: (error) => {
+              console.warn(`[ui] clipboard write failed (${error.reason}); selecting the text for a manual copy`);
+              return CopyMessage.FailedCopy({ press, hint: manualCopyHint() });
+            },
+          }),
+        );
+    }),
   );
 }
 
@@ -137,4 +139,4 @@ const CopyButtonNoDeps = Html.component({
   },
 });
 
-export const CopyButton = CopyButtonNoDeps.pipe(Component.provide(Layer.mergeAll(WriteClipboard.layer, Announce.layer)));
+export const CopyButton = CopyButtonNoDeps.pipe(Component.provide(Layer.mergeAll(WriteClipboard.layer.pipe(Layer.provide(Clipboard.layer)), Announce.layer)));

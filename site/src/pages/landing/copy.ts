@@ -1,5 +1,5 @@
 /**
- * Every word on the home page (COPY.md v5, "Home"), DOM-free, so the Foldkit view and the Worker's
+ * Every word on the home page (COPY.md v5, "Home"), DOM-free, so the page view and the Worker's
  * no-JS HTML render the same text from one place (DESIGN.md 6). Values in COPY.md braces come from
  * src/facts.ts, a generated trace module or src/figures/specs.gen.ts, never typed here.
  *

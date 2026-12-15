@@ -1,19 +1,20 @@
 /**
  * Every page URL of the site as one Effect UI route union (`effect/ui` Route): the parser and printer
  * the Worker, the browser router and every link share. Same grammar as `parseSitePath` in contracts.ts
- * (routes.test.ts holds them equal until the Foldkit router is gone).
+ * (the Worker still reads `parseSitePath` for a route's status).
  *
  *   AppRoute.parse("/learn/01-states")      // Option.some({ _tag: "LearnChapter", params: { slug: "01-states" }, ... })
  *   AppRoute.Downloads.href()               // "/downloads"
  *   AppRoute.match(route, { Downloads: (route) => ..., ... })
  *
  * A param that fails its Schema makes the URL fall through to `NotFound` (a real 404): an unknown
- * chapter, a quadrant outside the four, a share id of the wrong shape.
+ * chapter, a quadrant outside the four, a docs slug outside the sixteen, a share id of the wrong shape.
+ * A known slug under the wrong quadrant (`/docs/guides/cli`) still parses: the docs page answers it.
  */
 import { Schema } from "effect";
 import { Route } from "effect/ui";
 
-import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, SHARE_LIMITS, type SiteRoute } from "./contracts.ts";
+import { DOC_QUADRANTS, DOC_SLUGS, LEARN_CHAPTER_SLUGS, SHARE_LIMITS, type SiteRoute } from "./contracts.ts";
 
 const [firstChapter, ...otherChapters] = LEARN_CHAPTER_SLUGS;
 if (firstChapter === undefined) throw new Error("[routes] LEARN_CHAPTER_SLUGS is empty");
@@ -22,7 +23,7 @@ if (firstQuadrant === undefined) throw new Error("[routes] DOC_QUADRANTS is empt
 
 const ChapterSlug = Schema.Literals([firstChapter, ...otherChapters]);
 const Quadrant = Schema.Literals([firstQuadrant, ...otherQuadrants]);
-const DocSlug = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/));
+const DocSlug = Schema.Literals(DOC_SLUGS);
 const ShareId = Schema.String.check(Schema.isPattern(SHARE_LIMITS.ID_PATTERN));
 const PresetId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/));
 
@@ -32,7 +33,8 @@ export const AppRoute = Route.union({
   LearnChapter: Route.make("/learn/:slug", { params: { slug: ChapterSlug } }),
   DocsIndex: Route.make("/docs"),
   DocsArticle: Route.make("/docs/:quadrant/:slug", { params: { quadrant: Quadrant, slug: DocSlug } }),
-  Playground: Route.make("/playground", { search: { preset: Schema.optional(PresetId) } }),
+  // `spec`: a spec carried in the link (base64url, source.ts `encodeLegacySpec`), as the lessons' "Open in the playground".
+  Playground: Route.make("/playground", { search: { preset: Schema.optional(PresetId), spec: Schema.optional(Schema.String) } }),
   SharedPlayground: Route.make("/p/:id", { params: { id: ShareId } }),
   Downloads: Route.make("/downloads"),
   NotFound: Route.make("/*"),
@@ -62,6 +64,13 @@ export const toSiteRoute = (route: AppRoute): SiteRoute => {
       return { _tag: "NotFound", path: `/${route.params["*"]}` };
   }
 };
+
+/**
+ * What the App gives every page: the route (the page follows it with `onPropsChange`) and the site's
+ * origin for its head's absolute URLs (src/data/SiteOrigin.ts). A page declares `props: PageProps`.
+ */
+export const PageProps = Schema.Struct({ route: AppRoute, origin: Schema.String });
+export type PageProps = typeof PageProps.Type;
 
 /** The page a route belongs to: the App keys the page by it (MIGRATION.md section 1). */
 export type PageOf = "home" | "learn" | "docs" | "playground" | "downloads" | "not-found";

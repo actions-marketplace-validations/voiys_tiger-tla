@@ -113,3 +113,22 @@ export const fileNames = (spec: SpecFile): { readonly tla: string; readonly cfg:
   tla: `${spec.module}.tla`,
   cfg: `${spec.module}.cfg`,
 });
+
+/** An example as the served page and the Worker's meta show it: its words and the files the editor opens. */
+export interface StaticExample {
+  readonly title: string;
+  readonly description: string;
+  /** The MODULE name: the files are `<module>.tla` and `<module>.cfg`. */
+  readonly module: string;
+  readonly tla: string;
+  readonly cfg: string;
+}
+
+/** A Start here example as the first frame shows it: the version with the bug. */
+export const staticExampleOf = (example: StartExample): StaticExample => ({
+  title: example.title,
+  description: example.description,
+  module: example.buggy.module,
+  tla: example.buggy.tla,
+  cfg: example.buggy.cfg,
+});

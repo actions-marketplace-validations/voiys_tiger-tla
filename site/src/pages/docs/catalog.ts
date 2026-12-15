@@ -3,7 +3,7 @@
  * DOM-free so it is unit-testable and safe to share with the search index.
  */
 import { DOC_QUADRANTS, type DocEntry, type DocQuadrant } from "../../contracts.ts";
-import { countWords } from "../../ui/markdown.ts";
+import { countWords } from "../../markdown/plainText.ts";
 
 export interface QuadrantMeta {
   readonly quadrant: DocQuadrant;

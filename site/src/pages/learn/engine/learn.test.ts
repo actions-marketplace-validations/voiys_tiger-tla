@@ -84,7 +84,7 @@ beforeAll(async () => {
     CHAPTERS = (await import("../chapters/part1.ts")).CHAPTERS_PART1;
     specTla = (await import("./spec.ts")).specTla;
     await import("../chapters/index.ts");
-    // The Edge Worker may import the static renderer: module scope must stay DOM-free.
+    // The Worker imports the spec component: module scope must stay DOM-free.
     await import("../../../components/BilingualSpec.ts");
     await import("./verify.ts");
   } finally {
@@ -305,17 +305,6 @@ describe("engine", () => {
     expect(walk?.steps.map((step) => step.action)).toEqual([null, "AliceChecks", "BobChecks", "AliceBuys", "BobBuys"]);
     const last = walk?.steps[walk.steps.length - 1]?.state ?? -1;
     expect(parseStateText(result.states_text?.[last] ?? "").tickets).toBe("-1");
-  });
-
-  test("renderBilingualSpecHtml is escaped and keeps both layers on every row", async () => {
-    const { renderBilingualSpecHtml } = await import("../../../components/BilingualSpec.ts");
-    for (const chapter of CHAPTERS) {
-      const markup = renderBilingualSpecHtml(chapter.starterSpec, "en");
-      expect(markup).not.toContain("<<");
-      expect((markup.match(/class="bspec-row"/g) ?? []).length).toBe(chapter.starterSpec.lines.length);
-      expect((markup.match(/bspec-layer bspec-tla/g) ?? []).length).toBe(chapter.starterSpec.lines.length);
-      expect((markup.match(/bspec-layer bspec-en/g) ?? []).length).toBe(chapter.starterSpec.lines.length);
-    }
   });
 
   test("stepSpring clamps deltaMs to 32ms and snaps under reduced motion", async () => {

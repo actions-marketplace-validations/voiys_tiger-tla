@@ -8,25 +8,20 @@
  * list render into detached elements that never enter the document, so the
  * page shows one counter and one set of controls.
  *
- * The Foldkit program owns every piece of UI state; the Studio only owns the
+ * The page owns every piece of UI state; the Studio only owns the
  * third-party widgets and reports what happens inside them through `emit`
- * (wired to the program's inbound Port). Hosts arrive through Foldkit Mounts
+ * (wired to the page). Hosts arrive through Mounts
  * (`attachWorkspace` / `attachVisualizer`) and may arrive before the assets
  * have loaded; the Studio builds each widget as soon as both are present.
  *
- * Wasm: `ctx.wasm` is a page lease on the shared worker. The Studio talks LSP
- * through it and never terminates the worker; the router releases the lease
- * after the page's `dispose()`.
+ * LSP: `lsp` is the page's `WasmClient` service seen through the editor's
+ * callback shape (studioService.ts builds it); the checker itself is the
+ * page's Commands' (they hand each result to `showResult`).
  */
-import type { WasmCheckResult, WasmClient } from "../../contracts.ts";
-import { isFigureId, isFigureReady, mountFigureHost, type FigureHostHandle } from "../../figures/host.ts";
-import { FIGURES } from "../../figures/registry.ts";
-import { modelFromLive, type CheckResult as FigureCheckResult } from "../../figures/runtime/trace.ts";
-import type { StepperModel } from "../../figures/runtime/types.ts";
+import type { WasmCheckResult } from "../../contracts.ts";
 import {
   loadBusModule,
   loadEditorBundle,
-  loadPresetCatalog,
   loadVisualizerModule,
   type Bus,
   type EditorViewLike,
@@ -35,31 +30,28 @@ import {
   type LspDiagnostic,
   type LspTransport,
   type PlaygroundWorkspace,
-  type PresetCatalog,
   type TigerTlaEditor,
   type VisualizerModule,
 } from "./legacy.ts";
-import { PG_IDS, columnOrder } from "./tree.ts";
+import { columnOrder } from "./trace.ts";
 
 export type EditorFile = "tla" | "cfg";
 
 export type StudioEvent =
-  | { readonly _tag: "Edited" }
+  /** The reader changed a file (a programmatic load is never reported). */
+  | { readonly _tag: "Edited"; readonly file: EditorFile; readonly text: string }
+  /** CodeMirror is in its host. */
+  | { readonly _tag: "EditorReady" }
+  /** The editor's assets did not load: the page cannot be used. */
+  | { readonly _tag: "EditorFailed"; readonly message: string }
+  /** The drawing is wider than its region (its zoom buttons hide then). */
+  | { readonly _tag: "Scrolls"; readonly scrolls: boolean }
   | { readonly _tag: "Diagnostics"; readonly file: EditorFile; readonly errors: number; readonly warnings: number }
   | { readonly _tag: "Playback"; readonly playing: boolean; readonly speed: number; readonly canPlay: boolean }
   /** The bus moved to another trace step; `source` says who moved it (the page's own moves are "shell"). */
   | { readonly _tag: "Step"; readonly index: number; readonly source: string }
   | { readonly _tag: "Shortcut"; readonly play: boolean }
   | { readonly _tag: "WidgetFailed"; readonly widget: "editor" | "graph" | "lsp" | "figure"; readonly message: string };
-
-/**
- * The figure a Start here example can show beside its trace: `shown` (the page renders its host, the
- * live trace is pushed into it once mounted), or `unparsed` when the reader's edit changed the states
- * so the figure's own `read` no longer understands them.
- */
-export type FigureSummary =
-  | { readonly status: "shown"; readonly id: string }
-  | { readonly status: "unparsed"; readonly id: string };
 
 export interface TraceSummary {
   readonly vars: ReadonlyArray<string>;
@@ -93,7 +85,6 @@ export interface ResultSummary {
 }
 
 interface Assets {
-  readonly catalog: PresetCatalog;
   readonly bus: Bus;
   readonly visualizer: VisualizerModule;
   readonly editor: TigerTlaEditor;
@@ -102,7 +93,7 @@ interface Assets {
 const DIAGNOSTICS_THROTTLE_MS = 120;
 
 /** id of the visible line under the editor that says how Tab behaves in it. */
-export const EDITOR_HINT_ID = PG_IDS.editorHint;
+export const EDITOR_HINT_ID = "pg-editor-hint";
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -128,8 +119,17 @@ const keepWindowStill = (view: EditorViewLike): void => {
   };
 };
 
+/** The language server as the editor's workspace takes it (callbacks over the `WasmClient` service). */
+export interface StudioLsp {
+  /** Resolves once the checker is loaded (starts it); rejects with why it could not load. */
+  readonly ready: () => Promise<void>;
+  readonly send: (message: string) => void;
+  /** Adds a listener for the server's messages; returns its unsubscribe. */
+  readonly onMessage: (listener: (message: string) => void) => () => void;
+}
+
 export class Studio {
-  private readonly wasm: WasmClient;
+  private readonly lsp: StudioLsp;
   private readonly emit: (event: StudioEvent) => void;
   private assets: Promise<Assets> | null = null;
   private loaded: Assets | null = null;
@@ -137,8 +137,6 @@ export class Studio {
 
   private docs = { tla: "", cfg: "" };
   private suppressChange = 0;
-  /** True once an edit has been reported since the last `setDocs` / `markClean`. */
-  private dirty = false;
 
   private workspaceHost: HTMLElement | null = null;
   private workspace: PlaygroundWorkspace | null = null;
@@ -148,59 +146,57 @@ export class Studio {
   private visualizer: { readonly destroy: () => void } | null = null;
   private labelObserver: MutationObserver | null = null;
 
-  /** The live model for the figure of the latest result, and the figure mounted from it. */
-  private liveFigure: { readonly id: string; readonly model: StepperModel } | null = null;
-  private figure: { readonly id: string; readonly handle: FigureHostHandle } | null = null;
   private lastLiveStep: LiveStepPayload | null = null;
   /** After the fixed version passes: the definitions the fix changed, shown in place of the start state's `Init`. */
   private fixMarks: LiveStepPayload | null = null;
   private busUnsubscribe: (() => void) | null = null;
+  private scrolls = false;
 
   private readonly diagnostics = new Map<EditorFile, { errors: number; warnings: number }>();
   private readonly diagnosticsTimers = new Map<EditorFile, ReturnType<typeof setTimeout>>();
   private readonly pendingDiagnostics = new Map<EditorFile, ReadonlyArray<LspDiagnostic>>();
 
-  constructor(wasm: WasmClient, emit: (event: StudioEvent) => void) {
-    this.wasm = wasm;
+  /** The editors' text: the workspace's once it is in, else what was last set. */
+  currentDocs(): { readonly tla: string; readonly cfg: string } {
+    const workspace = this.workspace;
+    return workspace === null ? { ...this.docs } : { tla: workspace.getTla(), cfg: workspace.getCfg() };
+  }
+
+  constructor(lsp: StudioLsp, emit: (event: StudioEvent) => void) {
+    this.lsp = lsp;
     this.emit = (event) => {
       if (!this.disposed) emit(event);
     };
   }
 
-  /** Loads presets, bus, visualizer and editor bundle in parallel (idempotent). */
-  boot(): Promise<PresetCatalog> {
+  /** Loads the bus, the visualizer and the editor bundle in parallel (idempotent). */
+  boot(): Promise<void> {
     if (this.assets === null) {
-      this.assets = Promise.all([loadPresetCatalog(), loadBusModule(), loadVisualizerModule(), loadEditorBundle()]).then(
-        ([catalog, busModule, visualizer, editor]) => {
-          const assets: Assets = { catalog, bus: busModule.createBus(), visualizer, editor };
-          this.loaded = assets;
-          if (!this.disposed) {
-            this.wireBus(assets.bus);
-            this.buildWorkspace();
-            this.buildVisualizer();
-          }
-          return assets;
-        },
-      );
-      // Mounts may be waiting on this; the Foldkit command reports the failure.
-      this.assets.catch(() => undefined);
+      this.assets = Promise.all([loadBusModule(), loadVisualizerModule(), loadEditorBundle()]).then(([busModule, visualizer, editor]) => {
+        const assets: Assets = { bus: busModule.createBus(), visualizer, editor };
+        this.loaded = assets;
+        if (!this.disposed) {
+          this.wireBus(assets.bus);
+          this.buildWorkspace();
+          this.buildVisualizer();
+        }
+        return assets;
+      });
+      this.assets.catch((error: unknown) => {
+        console.error("[tiger-tla] the playground's editor assets did not load:", error);
+        this.emit({ _tag: "EditorFailed", message: messageOf(error) });
+      });
     }
-    return this.assets.then((assets) => assets.catalog);
+    return this.assets.then(() => undefined);
   }
 
   // -------------------------------------------------------------------------
   // Documents
   // -------------------------------------------------------------------------
 
-  getDocs(): { readonly tla: string; readonly cfg: string } {
-    const workspace = this.workspace;
-    return workspace === null ? { ...this.docs } : { tla: workspace.getTla(), cfg: workspace.getCfg() };
-  }
-
   /** Programmatic load (preset, share, legacy link): never counts as a user edit. */
   setDocs(tla: string, cfg: string): void {
     this.docs = { tla, cfg };
-    this.dirty = false;
     this.lastLiveStep = null;
     this.fixMarks = null;
     const workspace = this.workspace;
@@ -211,20 +207,6 @@ export class Studio {
     } finally {
       this.suppressChange -= 1;
     }
-  }
-
-  /**
-   * The page took a snapshot of the docs (a check started, a share was posted):
-   * the next keystroke must report `Edited` again so the result goes stale.
-   */
-  markClean(): void {
-    this.dirty = false;
-  }
-
-  focusEditor(file: EditorFile): void {
-    const workspace = this.workspace;
-    if (workspace === null) return;
-    (file === "tla" ? workspace.tlaView : workspace.cfgView).focus();
   }
 
   /** Deferred one frame so a tab switch in the same update has painted first. */
@@ -247,10 +229,10 @@ export class Studio {
     view.focus();
   }
 
-  private onEditorChange(): void {
-    if (this.suppressChange > 0 || this.dirty) return;
-    this.dirty = true;
-    this.emit({ _tag: "Edited" });
+  private onEditorChange(file: EditorFile): void {
+    const workspace = this.workspace;
+    if (this.suppressChange > 0 || workspace === null) return;
+    this.emit({ _tag: "Edited", file, text: file === "tla" ? workspace.getTla() : workspace.getCfg() });
   }
 
   // -------------------------------------------------------------------------
@@ -304,8 +286,8 @@ export class Studio {
         cfgParent: cfgHost,
         initialTla: this.docs.tla,
         initialCfg: this.docs.cfg,
-        onTlaChange: () => this.onEditorChange(),
-        onCfgChange: () => this.onEditorChange(),
+        onTlaChange: () => this.onEditorChange("tla"),
+        onCfgChange: () => this.onEditorChange("cfg"),
         onRunCheck: () => this.emit({ _tag: "Shortcut", play: false }),
         onRunCheckPlay: () => this.emit({ _tag: "Shortcut", play: true }),
         onHoverAction: (name) => this.loaded?.bus.highlightAction(name, "editor"),
@@ -314,7 +296,7 @@ export class Studio {
     } catch (error) {
       host.replaceChildren();
       console.error("[tiger-tla] playground editor failed to start:", error);
-      this.emit({ _tag: "WidgetFailed", widget: "editor", message: messageOf(error) });
+      this.emit({ _tag: "EditorFailed", message: messageOf(error) });
       return;
     }
     keepWindowStill(workspace.tlaView);
@@ -328,18 +310,19 @@ export class Studio {
     const shown = this.liveHighlight(this.lastLiveStep);
     if (shown !== null) workspace.setLiveHighlight(shown);
     this.connectLsp(workspace);
+    this.emit({ _tag: "EditorReady" });
   }
 
   /** Connects once the wasm is up: the bundle's LSP `initialize` times out after 5 s. */
   private connectLsp(workspace: PlaygroundWorkspace): void {
-    this.wasm.whenReady().then(
+    this.lsp.ready().then(
       () => {
         if (this.disposed || this.workspace !== workspace) return;
         const transport: LspTransport = {
-          send: (message) => this.wasm.sendLsp(message),
+          send: (message) => this.lsp.send(message),
           subscribe: (handler) => {
             this.lspUnsubscribers.get(handler)?.();
-            this.lspUnsubscribers.set(handler, this.wasm.onLspMessage(handler));
+            this.lspUnsubscribers.set(handler, this.lsp.onMessage(handler));
           },
           unsubscribe: (handler) => {
             this.lspUnsubscribers.get(handler)?.();
@@ -437,8 +420,6 @@ export class Studio {
       if (changed.includes("activeStep") && state.model?.trace) {
         this.emit({ _tag: "Step", index: state.activeStep, source });
         this.followStep();
-        const figure = this.figure;
-        if (figure !== null && source !== "figure" && figure.handle.step() !== state.activeStep) figure.handle.goTo(state.activeStep);
       }
       if (!changed.includes("playing") && !changed.includes("playSpeed") && !changed.includes("model")) return;
       const next = { playing: state.playing, speed: state.playSpeed, canPlay: canPlay(state.model) };
@@ -487,8 +468,12 @@ export class Studio {
       const region = host.closest<HTMLElement>(".pg-graph-scroll");
       if (region === null) return;
       const scrolls = region.scrollWidth > region.clientWidth + 1;
-      // The zoom buttons sit at the drawing's far edge: only offered when the drawing fits its region.
-      region.toggleAttribute("data-scrolls", scrolls);
+      // The zoom buttons sit at the drawing's far edge: only offered when the drawing fits its region
+      // (the page writes `data-scrolls` on the region from this).
+      if (scrolls !== this.scrolls) {
+        this.scrolls = scrolls;
+        this.emit({ _tag: "Scrolls", scrolls });
+      }
       const node = host.querySelector<SVGGraphicsElement>(".viz-node.is-selected");
       if (node === null || !scrolls) return;
       const box = node.getBoundingClientRect();
@@ -504,64 +489,6 @@ export class Studio {
     if (bus === undefined) return;
     bus.setPlaying(false, "shell");
     bus.setActiveStep(index, "page");
-  }
-
-  // -------------------------------------------------------------------------
-  // Figure (a Start here example with a finished figure)
-  // -------------------------------------------------------------------------
-
-  /**
-   * Builds the figure's model from a live result. Loads the figure's module on first use (the playground
-   * never carries a figure it does not show). Returns null when `id` has no ready figure.
-   */
-  async prepareFigure(id: string, kind: "buggy" | "fixed", result: WasmCheckResult): Promise<FigureSummary | null> {
-    if (!isFigureId(id) || !isFigureReady(id)) return null;
-    const entry = FIGURES[id];
-    if (entry === undefined) throw new Error(`playground: figure ${id} is ready but not registered`);
-    const module = await entry.module();
-    if (module.FIGURE === undefined) throw new Error(`playground: figure ${id} has no FIGURE to read a live trace with`);
-    let model: StepperModel;
-    try {
-      model = modelFromLive(module.FIGURE, kind, result as unknown as FigureCheckResult);
-    } catch (error) {
-      // Expected after an edit that changes the variables: the page says so in place of the figure.
-      this.liveFigure = null;
-      console.info(`[tiger-tla] the ${id} figure cannot read this trace: ${messageOf(error)}`);
-      return { status: "unparsed", id };
-    }
-    this.liveFigure = { id, model };
-    const mounted = this.figure;
-    if (mounted !== null && mounted.id === id) mounted.handle.setModel(model, { step: this.activeStep(), instant: true });
-    return { status: "shown", id };
-  }
-
-  /**
-   * Mounts the figure in its host (tree.ts: `figureHostTree(id, { controls: false })`): the page's trace
-   * stepper drives it through the handle, and a step taken on the drawing itself (its keys) moves the bus.
-   * The handle holds the live model until the drawing has loaded.
-   */
-  attachFigure(host: Element): void {
-    if (!(host instanceof HTMLElement)) throw new Error("playground: figure host must be an HTMLElement");
-    const id = (host.dataset.mount ?? "").replace(/^figure:/, "");
-    this.detachFigure();
-    const handle = mountFigureHost(host, {
-      onStep: (step) => {
-        const bus = this.loaded?.bus;
-        if (bus !== undefined && bus.get().activeStep !== step) bus.setActiveStep(step, "figure");
-      },
-    });
-    this.figure = { id, handle };
-    const live = this.liveFigure;
-    if (live !== null && live.id === id) handle.setModel(live.model, { step: this.activeStep(), instant: true });
-    handle.mounted.then((ok) => {
-      if (!ok && this.figure?.handle === handle) this.emit({ _tag: "WidgetFailed", widget: "figure", message: "the drawing did not load" });
-    });
-  }
-
-  detachFigure(): void {
-    const figure = this.figure;
-    this.figure = null;
-    figure?.handle.destroy();
   }
 
   /** Rows in the current trace (the start counts), 0 without one. */
@@ -616,7 +543,6 @@ export class Studio {
 
   dispose(): void {
     if (this.disposed) return;
-    this.detachFigure();
     this.detachVisualizer();
     this.detachWorkspace();
     this.disposed = true;

@@ -12,7 +12,7 @@
  * DOM-free, no runtime imports (articles import its types only), so the Worker can read it too.
  */
 import type { DocArticle } from "../../content/docs/index.ts";
-import type { FigureId } from "../../figures/host.ts";
+import type { FigureId } from "../../figures/parts.ts";
 import type { Lang } from "../../ui/highlight.ts";
 
 /** Words around a figure: Markdown text, or a code block drawn with the kit (line numbers and marks). */

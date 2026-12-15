@@ -4,9 +4,9 @@
  * after. Browser-only functions; the App calls them from Commands.
  *
  *   readTheme()                   // { theme, chosen } as the document has it
- *   applyTheme("dark", true)      // data-theme, one theme-color meta, the stored choice, `tiger:theme-changed`
+ *   applyTheme("dark", true)      // data-theme, one theme-color meta, the stored choice and its cookie, `tiger:theme-changed`
  *
- * Legacy Foldkit pages listen for `THEME_CHANGED` (their PageContext.onThemeChange).
+ * Code outside the App that follows the theme listens for `THEME_CHANGED`.
  */
 import { THEME_STORAGE_KEY, type ThemeMode } from "../contracts.ts";
 
@@ -56,6 +56,8 @@ export const applyTheme = (theme: ThemeMode, persist: boolean): void => {
     } catch (error) {
       console.warn("[theme] theme applied but not persisted (localStorage unavailable):", error);
     }
+    // The Worker reads the choice from this cookie, so the next page is served in it (src/data/ChosenTheme.ts).
+    document.cookie = `${THEME_STORAGE_KEY}=${theme}; Path=/; Max-Age=31536000; SameSite=Lax`;
   }
   if (changed) window.dispatchEvent(new CustomEvent(THEME_CHANGED, { detail: { theme } }));
 };

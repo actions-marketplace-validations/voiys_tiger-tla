@@ -17,7 +17,7 @@ import { parseSitePath } from "../../contracts.ts";
 import { DOCS_CATALOG } from "../../content/docs/index.ts";
 import { downloadsMarkdown } from "../../content/agent/pages.ts";
 import { FACTS, fmt, type ChannelId, type VisitorOs } from "../../facts.ts";
-import { renderAppHtml } from "../../server/render.ts";
+import { NO_SHARES_OR_PRESETS, renderAppHtml } from "../../server/render.ts";
 import { treeKit } from "../../ui/components.ts";
 import { textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
 import { SPECS } from "../../figures/specs.gen.ts";
@@ -200,13 +200,13 @@ describe("install tabs", () => {
 
   test("the Worker's page selects the neutral tab (Shell); the visitor's comes in the browser", async () => {
     expect(NEUTRAL_INSTALL_TAB).toBe("shell");
-    const served = await renderAppHtml("/downloads");
+    const served = await renderAppHtml("/downloads", NO_SHARES_OR_PRESETS);
     expect([...served.matchAll(/role="tab" id="[^"]*" aria-selected="true"[^>]*>([^<]+)</g)].map((m) => m[1])).toEqual(["Shell"]);
     expect(selectedOf(client)).toEqual(["Homebrew"]);
   });
 
   test("the served page is the Effect UI page: kit tabs, copy buttons as components, no behaviors.ts actions", async () => {
-    const served = await renderAppHtml("/downloads");
+    const served = await renderAppHtml("/downloads", NO_SHARES_OR_PRESETS);
     expect(served).not.toContain("data-action=");
     const copies = [...served.matchAll(/<button class="ui-copy" aria-label="[^"]+" type="button">/g)].length;
     expect(copies).toBe([...HTML.matchAll(/class="ui-copy"/g)].length);

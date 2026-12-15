@@ -295,69 +295,9 @@ a.docs-pager-cell:hover .docs-pager-title { text-decoration-line: underline; tex
 .docs-builder-issues > ul { margin: var(--s1) 0 0; padding: 0; list-style: none; }
 
 /* ============================================================================================ */
-/* ⌘K search dialog: layout of the markup in search.ts. tokens.css section 8 draws its frame,     */
-/* type and states (.search-modal-root, .sm-*); the field's focus ring is its own outline.       */
+/* ⌘K result row (SearchResult.ts `SearchResultRow`): the Palette draws the option around it.     */
 /* ============================================================================================ */
 
-html:has(dialog.docs-search[open]) { overflow: hidden; }
-.docs-search[open] { display: flex; }
-.docs-search-panel { display: flex; flex-direction: column; width: 100%; min-height: 0; max-height: inherit; }
-.docs-search-head { display: flex; align-items: center; gap: 12px; padding-left: var(--s3); }
-.docs-search-glyph { flex: none; }
-.docs-search-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 55px;
-  margin: 0;
-  padding: 0 var(--s2);
-  border: 0;
-  border-radius: 0;
-  appearance: none;
-}
-.docs-search-input::-webkit-search-cancel-button { display: none; }
-.docs-search-close {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  min-width: 56px;
-  min-height: 55px;
-  padding: 0 var(--s3);
-  border: 0;
-  background: transparent;
-}
-.docs-search-close:hover { background: var(--panel); }
-.docs-search-close:focus-visible { outline-offset: -2px; }
-.docs-search-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
-  padding: 12px var(--s3);
-  border-bottom: 1px solid var(--rule-soft);
-}
-.docs-search-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s2);
-  min-height: 32px;
-  padding: 0 12px;
-}
-.docs-search-pill:focus-visible { outline-offset: 2px; }
-.docs-search-status { margin: 0; padding: var(--s2) var(--s3); }
-.docs-search-list {
-  flex: 1 1 auto;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-top: 1px solid var(--rule);
-}
-.docs-search-group { padding: var(--s4) var(--s3) var(--s2); }
-.docs-search-option { border-left: 2px solid transparent; }
-.docs-search-option + .docs-search-option,
-.docs-search-group + .docs-search-option { border-top: 1px solid var(--rule-soft); }
-.docs-search-option { cursor: pointer; }
 .docs-search-link {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -370,20 +310,6 @@ html:has(dialog.docs-search[open]) { overflow: hidden; }
 .docs-search-text { display: grid; gap: 2px; min-width: 0; }
 .docs-search-title { overflow-wrap: anywhere; }
 .docs-search-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.docs-search-empty { display: grid; gap: var(--s3); padding: var(--s5) var(--s3); overflow-wrap: anywhere; border-top: 1px solid var(--rule); }
-.docs-search-empty[hidden] { display: none; }
-.docs-search-foot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2) var(--s4);
-  margin: 0;
-  padding: var(--s2) var(--s3);
-  border-top: 1px solid var(--rule-soft);
-}
-@media (max-width: 1023px) {
-  .docs-search-pill { min-height: 44px; }
-  .docs-search-foot { display: none; }
-}
 @media (max-width: 479px) {
   .docs-search-link { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
 }

@@ -5,8 +5,7 @@ import { Component } from "effect/ui";
 import { Story } from "effect/ui/testing";
 
 import { Announce } from "../../status/Announce.ts";
-import { COPIED_MESSAGE } from "../../ui/behaviors.ts";
-import { CopyButton, CopyMessage, CopyTarget, SelectCopyText, TIP_MS, WaitBeforeHidingTip, WriteClipboard } from "./CopyButton.ts";
+import { COPIED_MESSAGE, CopyButton, CopyMessage, CopyTarget, SelectCopyText, TIP_MS, WaitBeforeHidingTip, WriteClipboard } from "./CopyButton.ts";
 
 const props = { text: "brew install voiys/tap/tiger-tla", label: "Copy command: brew install voiys/tap/tiger-tla" };
 const run = <A>(effect: Effect.Effect<A, never, import("effect").Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));

@@ -38,6 +38,8 @@ export const LESSON_COPY = {
   noDrawing: "The drawing cannot show this state, so only the values are shown.",
   noDrawingLoad: "The drawing did not load:",
   failed: "ttla could not run.",
+  /** Back or forward brought the lesson back while a check was running: the check did not come with it. */
+  interrupted: "The check stopped when you left this page. Retry runs it again.",
   /** Shown when the checker's answer is not the kind the script was written for (a script bug, said out loud). */
   unexpected: (expected: string, got: string): string => `The lesson expected ${expected}, but ttla returned ${got}.`,
   checkingSay: "ttla is trying every order.",

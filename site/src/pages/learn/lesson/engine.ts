@@ -6,12 +6,12 @@
  * the engine is waiting for, "Let Bob buy first" replays only a counterexample of the spec in force, and
  * every state has a way forward (a button, a check that will answer, or a timer).
  *
- * Effects are requests to the outside (mount.ts): run these checks, wake me in `ms` with this token,
+ * Effects are requests to the outside (Lesson.ts turns each into a Command or an event): run these checks, wake me in `ms` with this token,
  * report progress, navigate, put focus back on the primary button. What is announced is the view's
  * sentence (panel.ts), so it is written once per change from one place.
  */
 import type { WasmCheckRequest, WasmCheckResult } from "../../../contracts.ts";
-import type { LessonProgress } from "./static.ts";
+import type { LessonProgress } from "./lessons.ts";
 import { COUNTEREXAMPLE_STATUSES, counterexampleOf, exampleIn, sharedPrefix, type Run } from "./runs.ts";
 import { LESSON_COPY, graphResult, type Beat, type LessonScript, type Outcome } from "./script.ts";
 import { hasLineBreak, insertLine, withoutInvariants } from "./specEdit.ts";

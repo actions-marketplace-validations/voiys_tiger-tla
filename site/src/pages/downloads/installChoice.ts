@@ -48,7 +48,7 @@ export const initialInstallTab = (): ChannelId => {
 
 /**
  * Records a click on an install tab (keyboard selection clicks the tab too, behaviors.ts) as the
- * reader's choice. Listens on `root` (the document: a page container is replaced by Foldkit on boot).
+ * reader's choice. Listens on `root` (the document).
  */
 export const watchInstallChoice = (root: Document | HTMLElement): (() => void) => {
   const onClick = (event: Event): void => {

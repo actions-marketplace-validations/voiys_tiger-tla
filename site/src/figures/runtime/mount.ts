@@ -1,5 +1,5 @@
 /**
- * What a Foldkit `Mount` calls (inside Effect.acquireRelease; `destroy` is the release), and what
+ * What a `Mount` calls (inside Effect.acquireRelease; `destroy` is the release), and what
  * host.ts `mountFigureHost` calls on a server-rendered card. `root` is the card rendered by
  * `figureCardHtml`; the stage may already hold the posed SVG (no re-parse) or be empty (the art is
  * inserted). The card's own `data-variant` (from static.ts) picks the variant unless `variant` is given.
@@ -12,7 +12,8 @@ export interface MountFigureOptions extends StepperOptions {
   readonly models: FigureModels;
   /** Which variant to show first. Default: the card's `data-variant`, else "default". */
   readonly variant?: FigureVariant;
-  readonly onVariant?: (variant: FigureVariant) => void;
+  /** The variant switched; `step` is where the figure lands (the new run's last). Called before the move's onStep. */
+  readonly onVariant?: (variant: FigureVariant, step: number) => void;
 }
 
 export interface FigureController extends StepperController {
@@ -27,8 +28,9 @@ export function mountFigure(root: HTMLElement, options: MountFigureOptions): Fig
   const { art, models } = options;
   const buttons = [...root.querySelectorAll<HTMLButtonElement>("button[data-variant]")];
   if (buttons.length > 0 && !models.fixed) throw new Error("[figure] card renders a variant switch but the figure has no fixed model");
-  // A card without controls (data-controls="none") has no switch: its page calls setVariant.
-  if (models.fixed && buttons.length !== 2 && root.dataset.controls !== "none") throw new Error("[figure] figure has a fixed model but the card has no variant switch (give CardMeta.variants a fixed entry)");
+  // A card without controls (data-controls="none") or a bare stage (data-plate="none") has no switch: its page
+  // sets the variant.
+  if (models.fixed && buttons.length !== 2 && root.dataset.controls !== "none" && root.dataset.plate !== "none") throw new Error("[figure] figure has a fixed model but the card has no variant switch (give CardMeta.variants a fixed entry)");
   const declared = root.dataset.variant;
   if (declared !== undefined && !isVariant(declared)) throw new Error(`[figure] card has data-variant="${declared}"`);
   let variant: FigureVariant = options.variant ?? declared ?? "default";
@@ -56,9 +58,10 @@ export function mountFigure(root: HTMLElement, options: MountFigureOptions): Fig
     variant = next;
     sync();
     const model = modelFor(variant);
+    // Told first, so a page that holds the step and the variant never pairs the new step with the old run.
+    options.onVariant?.(variant, model.count - 1);
     // Each variant is its own trace: show its outcome, as the card does at first paint.
     stepper.setModel(model, { step: model.count - 1, instant: true });
-    options.onVariant?.(variant);
   };
   const onClick = (event: MouseEvent): void => {
     const button = (event.target as Element | null)?.closest<HTMLElement>("button[data-variant]");

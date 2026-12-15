@@ -1,5 +1,5 @@
 /**
- * The UI kit as trees (tree.ts), for the Worker's `toHtml` and the Foldkit pages until they are ported:
+ * The UI kit as trees (tree.ts), for the Worker's `toHtml` and the tree modules until they are ported:
  * `makeKit` (kit.ts) over the tree renderer, plus the two parts only trees have (the `data-action` copy
  * button behaviors.ts wires, and the behaviors.ts tabs). Effect UI pages use src/components/ui instead
  * (MIGRATION.md section 4). Every class used here is defined once in src/tokens.css.
@@ -66,7 +66,7 @@ export interface TabItem {
 /**
  * Tabs: `role="tablist"`, arrow keys / Home / End move and select (behaviors.ts), the selected tab
  * carries a 2px ink bar and `aria-selected`. Without `action` the switching is done by behaviors.ts
- * (static content); with `action` each tab click is a Foldkit action and the page owns `selected`.
+ * (static content); with `action` each tab click is a declared action and the page owns `selected`.
  */
 export const tabs = (opts: {
   readonly id: string;

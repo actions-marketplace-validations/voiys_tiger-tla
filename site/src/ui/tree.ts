@@ -1,8 +1,8 @@
 /**
- * A tiny DOM-free node model: the one markup source for the browser (through
- * `toFoldkit`, see foldkit.ts) and the Worker's no-JS HTML (through `toHtml`).
+ * A tiny DOM-free node model, rendered to a string by `toHtml`: what the Worker's Markdown mirrors and
+ * the tree modules still being ported draw with, and the attribute checks the Effect UI kit reuses.
  *
- * Safe to import from the Worker: no DOM, no CSS, no Foldkit at module scope.
+ * Safe to import from the Worker: no DOM, no CSS at module scope.
  *
  *   el("a", { href: "/docs", class: "ui-link" }, ["Docs"])
  *   toHtml(node)  // '<a class="ui-link" href="/docs">Docs</a>'
@@ -34,10 +34,10 @@ export type Tag = HtmlTag | VoidTag | SvgTag;
 
 export const SVG_TAGS: ReadonlySet<Tag> = new Set<Tag>(["svg", "g", "path", "rect", "line", "polyline", "circle"]);
 
-/** An action handled by `behaviors.ts` (delegation) or by the Foldkit caller's `onAction`. */
+/** A declared action (`data-action`): written by the tree kit, handled by nothing since the move. */
 export type Action = readonly [name: string, arg: string];
 
-/** Actions wired by behaviors.ts through document-level delegation (work in Foldkit and Worker markup alike). */
+/** The actions the old document-level delegation wired; the tree kit still names them. */
 export const BEHAVIOR_ACTIONS: ReadonlySet<string> = new Set(["copy", "tab"]);
 
 /** Trusted markup (figure SVG from build time). Only `trusted()` makes one. */
@@ -93,17 +93,17 @@ export interface Attrs {
   readonly inert?: boolean;
   readonly [aria: `aria-${string}`]: string | undefined;
   readonly [data: `data-${string}`]: string | undefined;
-  /** Keyed element (Foldkit `h.keyed`). Never rendered as an attribute. */
+  /** Keyed element (the Effect UI kit's `key`). Never rendered as an attribute. */
   readonly key?: string;
   /**
-   * Declared interaction. `click` renders as `data-action` + `data-action-arg` (behaviors.ts or the
-   * Foldkit caller handles it). `input` / `change` name an action whose argument is the control's value;
-   * they exist only in Foldkit renders (nothing in the HTML).
+   * Declared interaction. `click` renders as `data-action` + `data-action-arg`. `input` / `change` name an
+   * action whose argument is the control's value (nothing in the HTML). The Effect UI kit refuses all of
+   * them: its controls are components.
    */
   readonly on?: { readonly click?: Action; readonly input?: string; readonly change?: string };
   /** Inline custom properties only (`--name`), e.g. `{ "--lines": "30" }`. */
   readonly vars?: Readonly<Record<`--${string}`, string>>;
-  /** Trusted inner markup instead of children (opaque to Foldkit's differ). */
+  /** Trusted inner markup instead of children (string renders only; the Effect UI kit refuses it). */
   readonly inner?: TrustedHtml;
   // SVG presentation attributes (only valid on SVG tags).
   readonly viewBox?: string;
@@ -228,7 +228,7 @@ export const cx = (...parts: ReadonlyArray<string | false | null | undefined>): 
   parts.filter((part): part is string => typeof part === "string" && part !== "").join(" ");
 
 // ---------------------------------------------------------------------------------------------
-// Attribute resolution shared by toHtml and toFoldkit (one order, one meaning)
+// Attribute resolution shared by toHtml and the Effect UI kit (one order, one meaning)
 // ---------------------------------------------------------------------------------------------
 
 /** A resolved attribute: what the element carries in the DOM, in render order. */

@@ -3,10 +3,12 @@
  * One toolbar band (Playground, the example and its sentence, Check, Share, Options), then ruled panes:
  * editor and result side by side over a full-width state graph from 1024 up, stacked below.
  * Every text in the column starts at the cell inset (--inset), the same left edge as the header.
- * The page the Worker serves is this layout's first frame (tree.ts playgroundTree): what only applies
- * without JavaScript is under `@media (scripting: none)` at the end, and nowhere else.
- * The graph's insides are themed in visualizer-overrides.css, the editor's below.
+ * The page the Worker serves is this layout's first frame (views.ts, the same view the app runs): what
+ * only applies without JavaScript is under `@media (scripting: none)` at the end, and nowhere else.
+ * The graph's insides are themed in visualizer-overrides.css (imported here: entry.ts imports this
+ * file only), the editor's below.
  */
+@import "./visualizer-overrides.css";
 
 .pg {
   --pg-pad: var(--inset);
@@ -70,6 +72,8 @@
   font-weight: 500;
   text-align: left;
 }
+/* The kit Button puts a markup label in one span: its parts stay the button's flex items. */
+.pg-example-btn > .ui-btn-label { display: contents; }
 .pg-example-btn:hover { background: var(--panel); }
 /* Off while the editor loads: drawn like the kit's off controls (a solid soft rule, faint content). */
 .pg-example-btn[aria-disabled="true"] { border-color: var(--rule-soft); color: var(--faint); cursor: not-allowed; }
@@ -171,8 +175,12 @@
   color: var(--ink);
 }
 .pg-editor-host { position: relative; height: var(--pg-editor-h); min-height: 0; background: var(--panel); }
-.pg-editor-host[data-tab="tla"] > [data-file="cfg"],
-.pg-editor-host[data-tab="cfg"] > [data-file="tla"] { display: none; }
+.pg-editor-host[data-tab="tla"] [data-file="cfg"],
+.pg-editor-host[data-tab="cfg"] [data-file="tla"] { display: none; }
+/* The editor's host (tiger-editor) covers the box once CodeMirror is in; empty, it is not there, so the
+   served spec under it stays the first frame (and stays selectable). */
+.pg-editor-cm { position: absolute; inset: 0; display: block; }
+.pg-editor-cm:empty { display: none; }
 .pg-editor-hint, .pg-widget-error {
   margin: 0;
   padding: var(--s2) var(--inset);
@@ -414,9 +422,9 @@
 }
 .pg-graph-host > .pg-slot-graph { position: absolute; inset: 0; }
 
-/* --- dialogs (Foldkit Dom.showDialog: modal, focus in, Escape closes, focus returns) ------------- */
+/* --- dialogs (modal: focus in, Escape closes, focus returns) ------------------------------------ */
 
-/* Just under Foldkit's dialog layer (BASE_DIALOG_Z_INDEX 2147483600), as the search dialog's backdrop. */
+/* Just under the old dialog layer (z-index 2147483600), as the search dialog's backdrop. */
 .pg-backdrop { position: fixed; inset: 0; z-index: 2147483599; background: color-mix(in srgb, var(--paper) 80%, transparent); }
 
 .pg-dialog {

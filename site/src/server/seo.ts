@@ -1,34 +1,13 @@
 /**
  * The Worker's HTML for every route, plus its head (title, description, canonical, Open Graph,
  * Twitter, JSON-LD), robots.txt and sitemap.xml. Exports (contracts.ts §10): resolveRouteMeta,
- * injectEdgeMeta, renderRobotsTxt, renderSitemapXml, plus edgePageHtml, escapeHtml, safeJsonForScript.
+ * injectEdgeMeta, renderRobotsTxt, renderSitemapXml, plus escapeHtml, safeJsonForScript.
  *
- * One renderer. Every route's `<div id="root">` content is the page's own ui tree, the same module
- * the browser renders, inside the static shell: `edgePageHtml(route, tree)` =
- * `toHtml(edgeShellTree(route, [tree]))`. So the first paint is the page, a crawler or an agent reads
- * the page, and there is one source of words per page. The trees and where they come from:
- *
- *   /                      landingTree({ target: "client" })          src/pages/landing/tree.ts (see below)
- *   /docs                  docsIndexTree()                            src/pages/docs/tree.ts
- *   /docs/:q/:slug         docsArticleTree(article)                   src/pages/docs/tree.ts (unknown slug: 404)
- *   /learn                 learnIndexTree(LEARN_CHAPTERS)             src/pages/learn/tree.ts
- *   /learn/:slug           learnChapterTree(chapter, { interactive: false })
- *   /playground[?preset=]  playgroundTree(example)                    src/pages/playground/tree.ts
- *   /p/:id                 playgroundTree(the share as a static example) (missing share: 404)
- *   /downloads             downloadsTree({ target: "edge" })          src/pages/downloads/tree.ts
- *   anything else          notFoundTree(path), HTTP 404               src/layout.ts
- *
- * The home page is served as the browser's own first render (`target: "client"`): Fig 1 posed with
- * its drawing, Figs 2 to 4 as their reserved boxes holding every word (the drawings load near the
- * viewport), the install tabs on Shell. That is 199 KB of HTML (33 KB gzipped) where the full static
- * cards of all four figures were 724 KB (130 KB), and the app's first render then changes nothing.
- * Docs articles show their figures as full static cards (docsArticleTree without `interactive`), so
- * this module imports src/figures/static.ts (every ready drawing; never from browser code). Titles
- * come only from SITE_TITLES and the pages' own copy modules; meta descriptions carry no benchmark
- * numerals.
+ * The body of every page is the App rendered for the route's canonical path (server/render.ts); this
+ * module decides the status (a missing share or docs slug is a 404) and writes the head, until the
+ * pages own their heads. Titles come only from SITE_TITLES and the pages' own copy modules; meta
+ * descriptions carry no benchmark numerals.
  */
-import "../figures/static.ts";
-
 import {
   DOC_QUADRANTS,
   GITHUB_REPO_URL,
@@ -52,18 +31,19 @@ import { SITE_DESCRIPTION } from "../content/agent/facts.ts";
 import { loadPresetCatalog, type PresetSummary } from "../content/agent/presets.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
 import { FACTS } from "../facts.ts";
-import { edgeShellTree, notFoundTree } from "../layout.ts";
 import { DOCS_COPY } from "../pages/docs/copy.ts";
-import { docsArticleTree, docsIndexTree, docsTitle } from "../pages/docs/tree.ts";
+import { docsTitle } from "../pages/docs/outline.ts";
 import { DOWNLOADS, DOWNLOADS_PATH } from "../pages/downloads/copy.ts";
-import { landingTree } from "../pages/landing/tree.ts";
 import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
 import { LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
-import { learnChapterTree, learnIndexTree } from "../pages/learn/tree.ts";
 import { START_EXAMPLES, startExampleById, type StartExample } from "../pages/playground/examples.ts";
-import { SHARE_DESCRIPTION, playgroundTree, staticExampleOf, type StaticExample } from "../pages/playground/tree.ts";
-import { inlineText, parseInline } from "../ui/markdown.ts";
-import { toHtml, type UiNode } from "../ui/tree.ts";
+import { SHARE_DESCRIPTION } from "../pages/playground/copy.ts";
+import { staticExampleOf, type StaticExample } from "../pages/playground/examples.ts";
+import { plainText } from "../markdown/plainText.ts";
+import { Layer } from "effect";
+import { presetSourceForWorker, shareSourceFromKv } from "./dataSources.ts";
+import { ChosenTheme, themeFromCookie } from "../data/ChosenTheme.ts";
+import { SiteOrigin } from "../data/SiteOrigin.ts";
 import { renderAppHtml } from "./render.ts";
 import { getShareRecord } from "./share.ts";
 
@@ -107,8 +87,8 @@ const metaDescription = (text: string, max = 160): string => {
 export const LEARN_META_DESCRIPTION =
   "Eight chapters, each a small system with a bug in it. You fix the faulty step and check the same rule again. The checker runs in the page: nothing to install.";
 
-/** Plain text of inline Markdown (`code`, **strong**, [links](…)): what a description or a card can carry. */
-export const plainText = (markdown: string): string => inlineText(parseInline(markdown));
+/** Plain text of inline Markdown (`code`, **strong**, [links](…)): what a description or a card can carry (src/markdown/plainText.ts). */
+export { plainText };
 
 /** "Learn TLA+ in eight chapters." -> "Learn TLA+ in eight chapters" (a name, not a sentence). */
 const plainHeading = (text: string): string => text.replace(/\.$/, "");
@@ -129,17 +109,6 @@ const findDoc = (quadrant: DocQuadrant, slug: string) => DOCS_CATALOG.find((doc)
 const docsInOrder = (quadrant: DocQuadrant) =>
   DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).slice().sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
 
-
-// ----------------------------------------------------------------------------
-// One renderer: the page's tree inside the static shell
-// ----------------------------------------------------------------------------
-
-/**
- * The no-JS page for a route: the same tree the client renders (its edge form), inside the static
- * shell (skip link, header, `main#page-host`, footer), serialised by `toHtml`.
- */
-export const edgePageHtml = (route: SiteRoute, main: UiNode | ReadonlyArray<UiNode>): string =>
-  toHtml(edgeShellTree(route, Array.isArray(main) ? (main as ReadonlyArray<UiNode>) : [main as UiNode]));
 
 /** What the playground shows for a `?preset=` id: a Start here example, a synced preset, or the default example. */
 export const playgroundExampleFor = (presetId: string | undefined, presets: ReadonlyArray<PresetSummary>): { readonly shown: StartExample | StaticExample; readonly known: boolean } => {
@@ -228,17 +197,15 @@ const webApplication = (origin: string, name: string, path: string, extra: Reado
 // ----------------------------------------------------------------------------
 
 /** A real 404: the shell's own 404 page, noindex. */
-const notFoundMeta = (origin: string, path: string): RouteMeta => ({
+const notFoundMeta = (origin: string, path: string): MetaFields => ({
   status: 404,
   canonicalPath: path,
   title: SITE_TITLES.notFound,
-  // The 404 page's own sentence (src/layout.ts notFoundTree).
+  // The 404 page's own sentence (src/layout.ts notFoundWith).
   description: `There is no page at ${path}.`,
   ogType: "website",
   ogImagePath: "/og/page/home.png",
   jsonLd: { "@context": SCHEMA, "@type": "WebPage", name: SITE_TITLES.notFound, url: `${origin}${path}` },
-  // The page body comes from the App (resolveRouteMeta); this is the legacy markup it may host.
-  semanticFallbackHtml: toHtml(notFoundTree(path)),
 });
 
 const breadcrumbList = (origin: string, items: ReadonlyArray<readonly [name: string, path: string]>) => ({
@@ -253,37 +220,33 @@ const breadcrumbList = (origin: string, items: ReadonlyArray<readonly [name: str
 });
 
 type PageFields = Pick<RouteMeta, "title" | "description" | "ogImagePath" | "jsonLd"> &
-  Partial<Pick<RouteMeta, "ogType" | "initialShare" | "canonicalPath" | "breadcrumbJsonLd">> & {
-    /** The page's tree; rendered inside the static shell for this route. */
-    readonly main: UiNode | ReadonlyArray<UiNode>;
-  };
+  Partial<Pick<RouteMeta, "ogType" | "initialShare" | "canonicalPath" | "breadcrumbJsonLd">>;
 
-const pageMeta = (route: SiteRoute, fields: PageFields): RouteMeta => {
+/** A route's meta: everything but its body, which the App renders (resolveRouteMeta). */
+type MetaFields = Omit<RouteMeta, "semanticFallbackHtml">;
+
+const pageMeta = (route: SiteRoute, fields: PageFields): MetaFields => {
   const markdownPath = markdownPathFor(route);
-  const { main, ...meta } = fields;
+  const meta = fields;
   return {
     status: 200,
     canonicalPath: sitePathFor(route),
     ogType: "website",
     ...meta,
     description: metaDescription(fields.description),
-    // The page body comes from the App (resolveRouteMeta); this is the legacy markup it may host.
-    semanticFallbackHtml: toHtml(Array.isArray(main) ? (main as ReadonlyArray<UiNode>) : [main as UiNode]),
     ...(markdownPath === null ? {} : { markdownAlternatePath: markdownPath }),
   };
 };
 
-/**
- * The meta of a route (status, head fields) and its page body: the App rendered for this request
- * (server/render.ts). STAGE 1: a page that is still Foldkit's is hosted in the App, filled with the
- * markup its tree renders here.
- */
+/** The meta of a route (status, head fields) and its page body: the App rendered for this request (server/render.ts). */
 export const resolveRouteMeta: ResolveRouteMeta = async (edge, route) => {
   const meta = await resolveMetaFields(edge, route);
-  return { ...meta, semanticFallbackHtml: await renderAppHtml(meta.canonicalPath, { legacyMainHtml: meta.semanticFallbackHtml }) };
+  // The reader's chosen theme (the toggle's cookie): the page is rendered in it, `<html data-theme>` too.
+  const theme = themeFromCookie(edge.request.headers.get("cookie"));
+  return { ...meta, ...(theme === null ? {} : { theme }), semanticFallbackHtml: await renderAppHtml(meta.canonicalPath, Layer.mergeAll(shareSourceFromKv(edge.env), presetSourceForWorker(edge.env, edge.request.url), SiteOrigin.at(edge.origin), ChosenTheme.at(theme))) };
 };
 
-const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
+const resolveMetaFields = async (edge: Parameters<ResolveRouteMeta>[0], route: Parameters<ResolveRouteMeta>[1]): Promise<MetaFields> => {
   const { origin } = edge;
   switch (route._tag) {
     case "Home":
@@ -292,7 +255,6 @@ const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
         description: SITE_DESCRIPTION,
         ogImagePath: "/og/page/home.png",
         jsonLd: softwareApplication(origin),
-        main: landingTree({ target: "client" }),
       });
     case "LearnIndex":
       return pageMeta(route, {
@@ -304,7 +266,6 @@ const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
           ["tiger-tla", "/"],
           ["Learn TLA+", "/learn"],
         ]),
-        main: learnIndexTree(LEARN_CHAPTERS),
       });
     case "LearnChapter": {
       const chapter = findChapter(route.slug);
@@ -335,7 +296,6 @@ const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
           ["Learn TLA+", "/learn"],
           [chapterLabel(chapter), path],
         ]),
-        main: learnChapterTree(chapter, { chapters: LEARN_CHAPTERS, interactive: false }),
       });
     }
     case "DocsIndex":
@@ -355,7 +315,6 @@ const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
           ["tiger-tla", "/"],
           ["Docs", "/docs"],
         ]),
-        main: docsIndexTree(),
       });
     case "DocsArticle": {
       const doc = findDoc(route.quadrant, route.slug);
@@ -385,7 +344,6 @@ const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
           ["Docs", "/docs"],
           [doc.title, doc.path],
         ]),
-        main: docsArticleTree(doc),
       });
     }
     case "Playground": {
@@ -403,7 +361,6 @@ const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
           ["tiger-tla", "/"],
           ["Playground", "/playground"],
         ]),
-        main: playgroundTree(shown),
       });
     }
     case "SharedPlayground": {
@@ -423,7 +380,6 @@ const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
             url: `${origin}${sitePathFor(route)}`,
           },
         }),
-        main: playgroundTree(shown),
         initialShare: record,
       });
     }
@@ -446,7 +402,6 @@ const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
           ["Downloads", DOWNLOADS_PATH],
         ]),
         // The page is Effect UI (src/pages/downloads/page.ts): nothing legacy to host.
-        main: [],
       });
     case "NotFound":
       return notFoundMeta(origin, route.path);
@@ -503,6 +458,10 @@ export const injectEdgeMeta: InjectEdgeMeta = (shellHtml, meta, origin) => {
       : [`<script type="application/json" id="tiger-initial-share">${safeJsonForScript(meta.initialShare)}</script>`]),
   ].join("\n    ");
 
+  // The reader's chosen theme on the root element, so the first paint is in it (index.html's script keeps it).
+  const themed = meta.theme === undefined ? shellHtml : shellHtml.replace(/<html lang="en">/, `<html lang="en" data-theme="${meta.theme}">`);
+  if (meta.theme !== undefined && themed === shellHtml) throw new Error('[seo] the shell has no <html lang="en"> to carry the chosen theme');
+  shellHtml = themed;
   const headStart = requireMarker(shellHtml, SHELL_MARKERS.HEAD_START) + SHELL_MARKERS.HEAD_START.length;
   const headEnd = requireMarker(shellHtml, SHELL_MARKERS.HEAD_END, headStart);
   const withHead = `${shellHtml.slice(0, headStart)}\n    ${head}\n    ${shellHtml.slice(headEnd)}`;

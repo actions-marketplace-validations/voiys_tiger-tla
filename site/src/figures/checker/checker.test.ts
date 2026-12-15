@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { spokenText } from "../runtime/chrome.ts";
 import { posedSvg } from "../runtime/stepper.ts";
+import { DEFAULT_TERMS, hasTermSlots, inTerms } from "../runtime/terms.ts";
 import { SEARCH, TRACES } from "../lease/trace.gen.ts";
 import { ART } from "./checker.art.ts";
 import { BACK, CARD, CHAIN_PLACE, MODELS, RISE, SHELVES, START, STEPS, WORDS } from "./model.ts";
@@ -52,8 +53,22 @@ describe("checker: the windows agree with the trace", () => {
     expect(CARD.caption).not.toContain(totals.levelCounts.join(", "));
   });
 
+  test("one word, two registers: the slot is in the caption, the drawing's label, one legend key and five steps", () => {
+    const steps = Array.from({ length: STEPS }, (_, step) => MODELS.default.infoAt(step).spoken);
+    const slotted = [CARD.caption, CARD.label, ...CARD.keys, CARD.stageLabel ?? "", ...steps].filter(hasTermSlots);
+    expect(slotted).toHaveLength(8);
+    for (const text of slotted) {
+      expect(inTerms(text, "snapshot")).toMatch(/\bsnapshots?\b/);
+      expect(inTerms(text, "state")).toMatch(/\bstates?\b/);
+      expect(inTerms(text, "state")).not.toMatch(/snapshot/i);
+    }
+    expect(inTerms(steps[0]!, "state")).toBe("The starting state goes on the top shelf: no tickets, nothing saved.");
+    expect(inTerms(CARD.keys[0]!, "state")).toBe("number on a shelf · how many new states are on it");
+  });
+
   test("card words: the drawing label is the art's, the stepper has its own, the page numbers the figure", () => {
-    expect(ART.svg).toContain(`aria-label="${CARD.label}"`);
+    // The art is built with its label in the default terms (home's "snapshot").
+    expect(ART.svg).toContain(`aria-label="${inTerms(CARD.label, DEFAULT_TERMS)}"`);
     expect(CARD.stageLabel).toBe(`Search for the late save, ${STEPS} frames. Arrow keys step, Home and End jump to the ends, Space plays.`);
     expect(CARD.fig).toBeUndefined();
     expect(CARD.hintTouch).toBe("USE THE BUTTONS TO STEP");

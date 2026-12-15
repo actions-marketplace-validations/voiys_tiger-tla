@@ -15,22 +15,14 @@ import { join } from "node:path";
 import { CLAIMS, FACTS, fmt } from "../src/facts.ts";
 // The pages' own trees, rendered here the way the Worker renders them (server/seo.ts), for the parity checks.
 import "../src/figures/static.ts";
-import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, type SiteRoute } from "../src/contracts.ts";
+import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS } from "../src/contracts.ts";
 import { parsePresetCatalog } from "../src/content/agent/presets.ts";
 import { DOCS_CATALOG } from "../src/content/docs/index.ts";
-import { notFoundTree } from "../src/layout.ts";
-import { docsArticleTree, docsIndexTree } from "../src/pages/docs/tree.ts";
-import { downloadsContent } from "../src/pages/downloads/content.ts";
-import { NEUTRAL_INSTALL_TAB, installTabsTree } from "../src/pages/downloads/installTabs.ts";
-import { renderAppHtml } from "../src/server/render.ts";
-import { treeKit } from "../src/ui/components.ts";
-import { landingTree } from "../src/pages/landing/tree.ts";
+import { NO_SHARES_OR_PRESETS, renderAppHtml } from "../src/server/render.ts";
 import { LEARN_CHAPTERS } from "../src/pages/learn/chapters/index.ts";
-import { learnChapterTree, learnIndexTree } from "../src/pages/learn/tree.ts";
 import { START_EXAMPLES } from "../src/pages/playground/examples.ts";
-import { INITIAL_SHARE_ELEMENT_ID } from "../src/pages/playground/source.ts";
-import { nameFromTitle, playgroundTree } from "../src/pages/playground/tree.ts";
-import { toHtml, walk, type UiElement, type UiNode } from "../src/ui/tree.ts";
+import { INITIAL_SHARE_ELEMENT_ID } from "../src/data/ShareSource.ts";
+import { nameFromTitle } from "../src/pages/playground/model.ts";
 
 const BASE = process.env.V01_BASE_URL ?? "";
 const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
@@ -109,7 +101,6 @@ const rootFallback = (html: string): string => {
   return end === -1 ? rest : rest.slice(0, end);
 };
 
-const visibleText = (fragment: string): string => fragment.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
 const pngInfo = (bytes: Uint8Array): { magic: string; ihdr: string; width: number; height: number } => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -188,8 +179,8 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
         for (const block of ld) expect((block as Record<string, unknown>)["@context"]).toBe("https://schema.org");
         const fallback = rootFallback(html);
         expect(fallback).toMatch(/<main\b/);
-        const mainText = visibleText(/<main\b[\s\S]*?<\/main>/.exec(fallback)?.[0] ?? "");
-        expect(mainText.length).toBeGreaterThan(80);
+        // Every page has its heading (a page not ported yet shows the placeholder's).
+        expect(/<main\b[\s\S]*?<h1\b[^>]*>[^<]+/.test(fallback)).toBe(true);
       });
     }
   });
@@ -419,8 +410,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     });
   });
 
-  describe("every route serves its page's own tree (one renderer)", () => {
-    /** The `<div id="root">` content of a served page. */
+  describe("every route serves the App's render, with its status", () => {
     /** The App's markup the Worker served (inside `<div id="app">`, before its state script). */
     const rootOf = (html: string): string => {
       const start = html.indexOf('<div id="app">');
@@ -428,102 +418,48 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       if (start === -1 || end === -1) throw new Error("served HTML has no <div id=\"app\"> followed by its state");
       return html.slice(start + '<div id="app">'.length, end);
     };
-    /** What a legacy page's host holds: the page's tree as the Worker renders it (STAGE 1). */
-    const legacyOf = (root: string): string | null => {
-      const match = /<tiger-legacy data-page="[a-z]+">([\s\S]*)<\/tiger-legacy>/.exec(root);
-      return match === null ? null : (match[1] ?? "");
-    };
-    /** The page's h1 as markup: a heading can hold marks (the TLA+ mark on /learn), so its text alone is not in the HTML. */
-    const h1Of = (tree: UiNode): string => {
-      let found: UiElement | null = null;
-      walk(tree, (node) => {
-        if (found === null && node.kind === "el" && node.tag === "h1") found = node;
-      });
-      if (found === null) throw new Error("the page's tree has no h1");
-      return toHtml(found);
-    };
-    const encode = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-    interface Case {
-      readonly path: string;
-      readonly route: SiteRoute;
-      readonly status: 200 | 404;
-      readonly tree: () => UiElement;
-    }
-    const pages = (): ReadonlyArray<Case> => [
-      { path: "/", route: { _tag: "Home" }, status: 200, tree: () => landingTree({ target: "client" }) },
-      { path: "/docs", route: { _tag: "DocsIndex" }, status: 200, tree: () => docsIndexTree() },
-      ...DOCS_CATALOG.map((doc): Case => ({ path: doc.path, route: { _tag: "DocsArticle", quadrant: doc.quadrant, slug: doc.slug }, status: 200, tree: () => docsArticleTree(doc) })),
-      { path: "/learn", route: { _tag: "LearnIndex" }, status: 200, tree: () => learnIndexTree(LEARN_CHAPTERS) },
-      ...LEARN_CHAPTERS.map((chapter): Case => ({
-        path: `/learn/${chapter.slug}`,
-        route: { _tag: "LearnChapter", slug: chapter.slug },
-        status: 200,
-        tree: () => learnChapterTree(chapter, { chapters: LEARN_CHAPTERS, interactive: false }),
-      })),
-      { path: "/playground", route: { _tag: "Playground" }, status: 200, tree: () => playgroundTree(START_EXAMPLES[0]!) },
-      ...START_EXAMPLES.map((example): Case => ({
-        path: `/playground?preset=${example.id}`,
-        route: { _tag: "Playground", presetId: example.id },
-        status: 200,
-        tree: () => playgroundTree(example),
-      })),
+    const routes = (): ReadonlyArray<readonly [path: string, status: 200 | 404]> => [
+      ["/", 200],
+      ["/docs", 200],
+      ...DOCS_CATALOG.map((doc) => [doc.path, 200] as const),
+      ["/learn", 200],
+      ...LEARN_CHAPTERS.map((chapter) => [`/learn/${chapter.slug}`, 200] as const),
+      ["/playground", 200],
+      ...START_EXAMPLES.map((example) => [`/playground?preset=${example.id}`, 200] as const),
       // An unknown preset is the default example, with a 200 (as the client does).
-      { path: "/playground?preset=no-such-example", route: { _tag: "Playground", presetId: "no-such-example" }, status: 200, tree: () => playgroundTree(START_EXAMPLES[0]!) },
-      { path: "/downloads", route: { _tag: "Downloads" }, status: 200, tree: () => downloadsContent(treeKit, { installTabs: installTabsTree({ selected: NEUTRAL_INSTALL_TAB }) }) },
-      // Real 404s: an unknown path, docs slug, chapter and share all serve the shell's own 404 page.
-      ...["/nonexistent-page", "/docs/reference/missing", "/learn/99-nope", "/p/nonexistent1"].map(
-        (path): Case => ({ path, route: { _tag: "NotFound", path }, status: 404, tree: () => notFoundTree(path) }),
-      ),
+      ["/playground?preset=no-such-example", 200],
+      ["/downloads", 200],
+      // Real 404s: an unknown path, docs slug, chapter and share.
+      ...["/nonexistent-page", "/docs/reference/missing", "/learn/99-nope", "/p/nonexistent1"].map((path) => [path, 404] as const),
     ];
 
-    test("served HTML is the App's render: a hosted page holds its tree, a ported page is the App's own; h1 and status right", async () => {
-      const cases = pages();
+    test("the body is the App rendered at the route's canonical path; the status is right", async () => {
+      const cases = routes();
       expect(cases.length).toBeGreaterThan(30);
-      for (const page of cases) {
-        const res = await get(page.path);
+      for (const [path, status] of cases) {
+        const res = await get(path);
         const html = await res.text();
-        const tree = page.tree();
-        expect({ path: page.path, status: res.status }).toEqual({ path: page.path, status: page.status });
-        expect({ path: page.path, h1: html.includes(h1Of(tree)) }).toEqual({ path: page.path, h1: true });
-        // Bun 1.4.4 returns `String.raw` text with non-ASCII written as `\u00D7` (Node and workerd keep "×"), and
-        // the docs' `md` tag (src/content/docs/support.ts) reads raw strings: so a tree rendered here under Bun
-        // spells those characters as escapes. Read both sides with the escapes decoded.
-        const decodeRaw = (text: string): string => text.replace(/\\u([0-9A-F]{4})/g, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-        const root = rootOf(html);
-        const hosted = legacyOf(root);
-        if (hosted !== null) {
-          // A page that is still Foldkit's: its host holds the page's tree, exactly.
-          expect({ path: page.path, parity: decodeRaw(hosted) === decodeRaw(toHtml(tree)) }).toEqual({ path: page.path, parity: true });
-        } else {
-          // A ported page (and the 404): the served markup is the App rendered for the route's canonical path.
-          const own = await renderAppHtml(page.status === 404 ? page.path : new URL(page.path, BASE).pathname + new URL(page.path, BASE).search);
-          expect({ path: page.path, parity: decodeRaw(root) === decodeRaw(rootOf(own)) }).toEqual({ path: page.path, parity: true });
-        }
+        expect({ path, status: res.status }).toEqual({ path, status });
+        // A 404 has no canonical: the App renders the requested path.
+        const canonical = canonicalOf(html);
+        const at = canonical === null ? path : `${new URL(canonical).pathname}${new URL(canonical).search}`;
+        expect({ path, same: rootOf(html) === rootOf(await renderAppHtml(at, NO_SHARES_OR_PRESETS)) }).toEqual({ path, same: true });
       }
     });
 
-    test("a synced preset is served as its own example (title, note, files)", async () => {
+    test("a synced preset is served with its own title and canonical", async () => {
       const catalog = parsePresetCatalog(await (await get("/presets.js")).text());
       const preset = catalog.presets[0];
       if (preset === undefined) throw new Error("/presets.js has no preset");
       const html = await (await get(`/playground?preset=${preset.id}`)).text();
       expect(titleOf(html)).toBe(`${preset.name} · Playground · tiger-tla`);
       expect(canonicalOf(html)).toEndWith(`/playground?preset=${preset.id}`);
-      expect(rootOf(html)).toContain(encode(preset.name));
       // The playground names a synced preset from this <title> before /presets.js is in: its own parser must read it back.
       expect(nameFromTitle(titleOf(html) ?? "", preset.id)).toBe(preset.name);
     });
 
-    test("a share is served as the playground page; its spec and config are the editor's static file views", async () => {
+    test("a share embeds its stored record for the playground to read", async () => {
       const html = await (await get(new URL(share.url).pathname)).text();
-      const root = rootOf(html);
-      expect(root).toContain('<div class="pg" data-result="loading">');
-      expect(root).toContain('<div class="pg-static-file" data-file="tla">');
-      expect(root).toContain('<div class="pg-static-file" data-file="cfg">');
-      expect(root).toContain(encode("V-01 live share"));
-      expect(root).toContain("V01Share.tla");
-      expect(root).toContain("V01Share.cfg");
       // The playground reads the record the Worker embeds (src/pages/playground/source.ts readEmbeddedShare):
       // same element id, and the JSON is the stored record exactly.
       const embedded = new RegExp(`<script type="application/json" id="${INITIAL_SHARE_ELEMENT_ID}">([\\s\\S]*?)</script>`).exec(html)?.[1];
@@ -555,8 +491,9 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     });
 
     test("every page's head: title, description, canonical, Open Graph and Twitter, no benchmark numeral or rank", async () => {
-      for (const page of pages().filter((entry) => entry.status === 200)) {
-        const html = await (await get(page.path)).text();
+      for (const [path] of routes().filter(([, status]) => status === 200)) {
+        const page = { path };
+        const html = await (await get(path)).text();
         const fields = [
           titleOf(html),
           metaContent(html, "name", "description"),

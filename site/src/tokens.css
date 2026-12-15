@@ -3,7 +3,7 @@
  *
  *  0. Fonts               6. Form controls
  *  1. Tokens              7. Shell (header, drawer, footer, 404, loading, error)
- *  2. Base                8. Search dialog (⌘K)
+ *  2. Base                8. Dialogs (Dialog, Palette: ⌘K, Drawer)
  *  3. Type roles          9. Edge fallback (the Worker's no-JS HTML)
  *  4. Frame and rhythm   10. CodeMirror + visualizer bridge
  *  5. Components         11. Motion, print
@@ -474,18 +474,12 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 /* #app holds the App the Worker rendered and the browser hydrates; flow-root keeps a child's top
    margin inside it, so the body never starts 16px down. */
 #app { display: flow-root; }
-/* A page that is not ported yet lives in a <tiger-legacy> host (src/components/legacy): it takes the
-   place a page takes in main, a column that fills it. */
-tiger-legacy { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
-/* Its page sits in a slot the host removes whole on a restart; the slot draws no box of its own. */
-tiger-legacy > .page-slot { display: contents; }
 /* A figure host (src/figures) is a block, as the div.fig-host it replaces: a custom element is inline. */
 tiger-figure { display: block; }
 /* Main always fills the first screen below the header, mounted or not, loading or empty, so the
    footer never starts on screen and then leaves (100vh, not dvh: a phone's toolbar never moves it).
    +1px: the footer's rule overlaps main by 1px, and its top edge must start below the screen too. */
 .site-main { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; min-height: calc(100vh - var(--header-h) + 1px); }
-.site-main > .page-slot { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
 
 /* A cell: closed on top by an ink rule (overlapping the rule above by 1px, so rules never double),
    inset padding, and a 12-column grid whose gaps are centred on the same lines as row splits. */
@@ -1460,6 +1454,10 @@ tiger-figure { display: block; }
   overflow-y: auto;
 }
 .site-drawer::backdrop { background: var(--paper); }
+/* The kit's Drawer (src/components/ui/Drawer.ts): the sheet above is its popup (a div in the top
+   layer); a swipe towards its edge moves it before it closes. The backdrop is the sheet's paper. */
+.site-drawer-backdrop { position: fixed; inset: 0; background: var(--paper); }
+.site-drawer[role="dialog"] { transform: translateX(var(--drawer-swipe-movement-x, 0px)); }
 .site-drawer-frame {
   max-width: var(--frame-max);
   min-height: 100%;
@@ -1569,57 +1567,157 @@ tiger-figure { display: block; }
 .site-not-found-links { display: flex; flex-wrap: wrap; gap: 0 var(--s5); margin: 0; padding: 0; list-style: none; }
 .site-not-found-links a { display: inline-flex; align-items: center; min-height: 44px; font-size: 18px; line-height: 28px; }
 
-/* --- route loading and error panels -------------------------------------------------------- */
-.page-loading { color: var(--muted); }
-.page-error-detail {
-  padding: 12px var(--s3);
-  border: 1px solid var(--rule-soft);
-  background: var(--panel);
-  font-size: 13px;
-  line-height: 20px;
+
+/* ============================================================================================ */
+/* 8. Dialogs: Dialog, Palette (⌘K, the example picker) and Drawer (src/components/ui)          */
+/* ============================================================================================ */
+
+/* The kit draws a dialog as a popover in the top layer, made modal by itself (the page behind is
+   inert, Tab stays inside, the page doesn't scroll). The view keeps an empty host where it is drawn. */
+.ui-overlay { display: contents; }
+/* Dims the page under a dialog (the search's and the playground's backdrop, as before). */
+.ui-dialog-backdrop { position: fixed; inset: 0; background: color-mix(in srgb, var(--paper) 80%, transparent); }
+/* Places the frame: centred, from the top; the frame scrolls, never the page. */
+.ui-dialog-viewport { position: fixed; inset: 0; overflow: hidden; }
+
+/* The site's dialog frame (Dialog, and the titled Palette): the playground's share and picker. */
+.ui-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, calc(100vw - 2 * var(--gutter)));
+  height: fit-content;
+  max-height: calc(100dvh - 2 * var(--s6));
+  margin: var(--s6) auto auto;
+  border: 1px solid var(--rule);
+  background: var(--paper);
   color: var(--ink);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
-html[data-navigating="true"] .site-main { cursor: progress; }
+.ui-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: 56px;
+  padding: var(--s2) var(--s4);
+  border-bottom: 1px solid var(--rule);
+}
+.ui-dialog-head > h2 { margin: 0; }
+.ui-dialog-body { padding: var(--s4); }
+@media (max-width: 639px) {
+  /* A sheet over the whole screen: nothing of the (inert) page shows under a short list. */
+  .ui-dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; }
+}
 
-/* ============================================================================================ */
-/* 8. Search dialog (⌘K; markup and ARIA from src/pages/docs/search.ts, restyled here)           */
-/* ============================================================================================ */
+/* The Palette: a field over an always-open list (the kit's Combobox, inline). */
+.ui-palette-body { display: flex; flex-direction: column; min-height: 0; }
+.ui-palette-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ui-palette-list[data-empty] { display: none; }
+.ui-palette-option { cursor: pointer; }
+.ui-palette-empty { display: grid; gap: var(--s3); overflow-wrap: anywhere; }
+/* The kit keeps the empty state's live region while the list has items, with nothing in it. */
+.ui-palette-empty:not(:has(> *)) { display: none; }
 
-:root .search-modal-root {
+/* ⌘K (layout "search"): the field is the head row, then the filter pills, the count, the list. */
+.ui-palette--search {
+  display: flex;
   width: min(640px, calc(100vw - 2 * var(--gutter)));
   max-height: min(560px, calc(100dvh - 96px));
   margin: 72px auto auto;
-  padding: 0;
   border: 1px solid var(--rule);
-  border-radius: 0;
   background: var(--paper);
   color: var(--ink);
-  box-shadow: none;
 }
-:root .search-modal-root::backdrop { background: color-mix(in srgb, var(--paper) 80%, transparent); }
-:root .search-modal-root .sm-head { min-height: 56px; border-bottom: 1px solid var(--rule); }
-:root .search-modal-root .sm-input { font-size: 16px; line-height: 24px; color: var(--ink); background: transparent; }
-:root .search-modal-root .sm-input:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-:root .search-modal-root .sm-pill { border-radius: 0; border: 1px solid var(--rule); background: transparent; color: var(--ink); font-family: var(--mono); font-size: 12px; }
-:root .search-modal-root .sm-pill[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
-:root .search-modal-root .sm-option.is-active { border-left-color: var(--ink); background: var(--panel); }
-:root .search-modal-root .sm-title mark { border-radius: 0; background: var(--panel-2); text-decoration: underline 1px var(--ink); }
-:root .search-modal-root .sm-sub, :root .search-modal-root .sm-cat, :root .search-modal-root .sm-status { color: var(--muted); }
-:root .search-modal-root .sm-close { border-radius: 0; }
+.ui-palette--search > .ui-palette-body { width: 100%; max-height: inherit; }
+.ui-palette-head { display: flex; align-items: center; gap: 12px; min-height: 56px; padding-left: var(--s3); border-bottom: 1px solid var(--rule); }
+.ui-palette-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 55px;
+  margin: 0;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 24px;
+  appearance: none;
+}
+.ui-palette-input::-webkit-search-cancel-button { display: none; }
+.ui-palette-input:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ui-palette-close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 56px;
+  min-height: 55px;
+  padding: 0 var(--s3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.ui-palette-close:hover { background: var(--panel); }
+.ui-palette-close:focus-visible { outline-offset: -2px; }
+.ui-palette-filters { display: flex; flex-wrap: wrap; gap: var(--s2); padding: 12px var(--s3); border-bottom: 1px solid var(--rule-soft); }
+.ui-palette-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.ui-palette-filter[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+.ui-palette-filter:focus-visible { outline-offset: 2px; }
+.ui-palette--search .ui-palette-status { padding: var(--s2) var(--s3); color: var(--muted); }
+.ui-palette--search .ui-palette-list { flex: 1 1 auto; border-top: 1px solid var(--rule); }
+.ui-palette--search .ui-palette-group-label { padding: var(--s4) var(--s3) var(--s2); }
+.ui-palette--search .ui-palette-option { border-left: 2px solid transparent; }
+.ui-palette--search .ui-palette-option + .ui-palette-option,
+.ui-palette--search .ui-palette-group-items > .ui-palette-option:first-child { border-top: 1px solid var(--rule-soft); }
+.ui-palette--search .ui-palette-option[data-highlighted] { border-left-color: var(--ink); background: var(--panel); }
+.ui-palette--search .ui-palette-empty { padding: var(--s5) var(--s3); border-top: 1px solid var(--rule); }
+.ui-palette-foot { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); padding: var(--s2) var(--s3); border-top: 1px solid var(--rule-soft); }
+@media (max-width: 1023px) {
+  .ui-palette-filter { min-height: 44px; }
+  .ui-palette-foot { display: none; }
+}
+
+/* The picker (layout "titled"): title and Close, the labelled field and its count, the groups. */
+.ui-palette--titled > .ui-palette-body { flex: 1 1 auto; }
+.ui-palette-search { display: grid; gap: var(--s2); padding-bottom: var(--s3); border-bottom: 1px solid var(--rule-soft); }
+.ui-palette--titled .ui-palette-list { padding: 0 0 var(--s3); }
+.ui-palette--titled .ui-palette-group-label { padding: var(--s4) var(--s4) var(--s2); }
+.ui-palette--titled .ui-palette-group-items { border-top: 1px solid var(--rule-soft); }
+.ui-palette--titled .ui-palette-option {
+  display: grid;
+  gap: 2px;
+  min-height: 44px;
+  padding: 10px var(--s4);
+  border-bottom: 1px solid var(--rule-soft);
+  color: var(--ink);
+}
+.ui-palette--titled .ui-palette-option:hover,
+.ui-palette--titled .ui-palette-option[data-highlighted] { background: var(--panel); }
+.ui-palette--titled .ui-palette-option[aria-current="true"] { background: var(--panel); box-shadow: inset 2px 0 0 var(--ink); }
+.ui-palette--titled .ui-palette-empty { justify-items: start; padding: var(--s4); }
 
 /* ============================================================================================ */
-/* 9. Edge fallback: the Worker's HTML inside #root before (or without) the client               */
+/* 9. Without scripting: the Worker's render is the page                                          */
 /* ============================================================================================ */
 
-/* The Worker renders the same trees (shellHeaderTree, page cells, shellFooterTree) inside
-   div.edge-fallback.site-frame, so every rule above already applies.
-
-   With scripting on, that markup is the app's first frame: it must already have the final layout,
-   or the page jumps when the app mounts (the install tabs used to paint stacked and then collapse,
-   moving the home page by up to 1,430 px). So nothing keys on .edge-fallback. What needs scripting
-   is dropped only where scripting is off. */
+/* The Worker renders the App (server/render.ts), so every rule above already applies. With scripting
+   on, that markup is the first frame the browser hydrates: it must already have the final layout, or
+   the page jumps (the install tabs used to paint stacked and then collapse, moving the home page by
+   up to 1,430 px). So no rule keys on "before the app runs". What needs scripting is dropped only
+   where scripting is off. */
 @media (scripting: none) {
   [data-requires-js] { display: none !important; }
   /* Copy needs the client: without it the buttons would do nothing. */

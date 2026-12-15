@@ -713,14 +713,12 @@ describe("served outputs carry the current facts and nothing stale", () => {
   test("no page output contains a pending channel's command, snippet or link", async () => {
     const pending = FACTS.channels.filter((channel) => channel.status === "pending");
     expect(pending.length).toBeGreaterThan(0);
-    // The client renders of the two pages that show channels, besides what the Worker serves.
-    const { renderAppHtml } = await import("../src/server/render.ts");
-    const { landingTree } = await import("../src/pages/landing/tree.ts");
-    const { toHtml } = await import("../src/ui/tree.ts");
+    // The App's renders of the two pages that show channels, besides what the Worker serves.
+    const { NO_SHARES_OR_PRESETS, renderAppHtml } = await import("../src/server/render.ts");
     const outputs: ReadonlyArray<readonly [string, string]> = [
       ...(await served()),
-      ["/downloads (the App's server render)", await renderAppHtml("/downloads")],
-      ["/ (client tree)", toHtml(landingTree())],
+      ["/downloads (the App's server render)", await renderAppHtml("/downloads", NO_SHARES_OR_PRESETS)],
+      ["/ (the App's server render)", await renderAppHtml("/", NO_SHARES_OR_PRESETS)],
     ];
     for (const channel of pending) {
       const needles = [...channel.commands, ...channel.links.map((link) => link.url), ...(channel.snippet === undefined ? [] : [channel.snippet.code])];

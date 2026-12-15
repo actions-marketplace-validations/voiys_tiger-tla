@@ -1,8 +1,7 @@
 /**
- * What the Worker bundles: every module src/worker.ts reaches, static and dynamic imports alike (the
- * bundler follows `import()` too). A page's client code must not be in it: LegacyPage once imported the
- * Foldkit pages for its mount, and the Worker grew from 553 kB to 1,058 kB gzip. The client-only
- * modules are registered by entry.ts instead (src/components/legacy/loaders.ts).
+ * What each side bundles. The Worker: every module src/worker.ts reaches, static and dynamic imports
+ * alike (the bundler follows `import()` too); no browser-only module and no framework but Effect UI.
+ * The browser: nothing of the Worker's (src/server, the figure filler with every drawing).
  */
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
@@ -37,10 +36,16 @@ const graphFrom = (entry: string): { readonly files: ReadonlySet<string>; readon
   return { files, packages };
 };
 
-test("the Worker reaches no Foldkit and no page's client-only code", () => {
+test("the Worker reaches no browser entry and no UI framework but effect", () => {
   const { files, packages } = graphFrom(join(SRC, "worker.ts"));
   expect(files.size).toBeGreaterThan(50);
-  expect([...packages].filter((name) => name === "foldkit" || name.startsWith("@foldkit"))).toEqual([]);
-  const clientOnly = [join(SRC, "entry.ts"), join(SRC, "components", "legacy", "loaders.ts")];
-  expect(clientOnly.filter((file) => files.has(file))).toEqual([]);
+  expect([...packages].filter((name) => /^(?:@?[a-z-]*fold[a-z-]*|react|preact|vue|solid-js|lit)(?:\/|$)/.test(name))).toEqual([]);
+  expect(files.has(join(SRC, "entry.ts"))).toBe(false);
+});
+
+test("the browser reaches no Worker-only module: nothing under src/server, no figure filler", () => {
+  const { files } = graphFrom(join(SRC, "entry.ts"));
+  expect(files.size).toBeGreaterThan(50);
+  const workerOnly = [...files].filter((file) => file.startsWith(join(SRC, "server") + "/") || file === join(SRC, "figures", "fill.ts") || file === join(SRC, "worker.ts"));
+  expect(workerOnly.map((file) => file.slice(SRC.length + 1))).toEqual([]);
 });

@@ -211,8 +211,10 @@ describe("Edge meta", () => {
     expect(html).toContain(`<meta property="og:image" content="${ORIGIN}/og/p/abcDEF1234.png" />`);
     expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
     expect(html).not.toContain(SHELL_MARKERS.ROOT_FALLBACK);
-    // The body is the App (server/render.ts); the shared spec is still the Foldkit playground, in its host.
-    expect(html).toMatch(/<div id="app"><!--\[\/App--><div class="site-shell">.*<main id="page-host" class="site-main" tabindex="-1"><tiger-legacy data-page="playground"><div class="pg"/s);
+    // The body is the App (server/render.ts); the shared spec's record rides in the head for the playground.
+    expect(html).toMatch(/<div id="app"><!--\[\/App--><div class="site-shell">.*<main id="page-host" class="site-main" tabindex="-1">/s);
+    // The hostile title is escaped in the body too, wherever the page shows it.
+    expect(html).not.toContain("<img src=x onerror=alert(1)>");
     const initial = /<script type="application\/json" id="tiger-initial-share">(.*?)<\/script>/s.exec(html)?.[1] ?? "";
     expect(JSON.parse(initial)).toEqual(share);
   });
@@ -292,9 +294,9 @@ describe("Edge meta", () => {
   });
 
   test("a share's static page opens with the playground's own sentence for a share: one copy, imported", async () => {
-    const { SHARE_DESCRIPTION } = await import("../../pages/playground/tree.ts");
+    const { SHARE_DESCRIPTION } = await import("../../pages/playground/copy.ts");
     const source = (await import("node:fs")).readFileSync(new URL("../../server/seo.ts", import.meta.url), "utf8");
-    expect(source).toMatch(/import \{[^}]*\bSHARE_DESCRIPTION\b[^}]*\} from "\.\.\/pages\/playground\/tree\.ts"/);
+    expect(source).toMatch(/import \{[^}]*\bSHARE_DESCRIPTION\b[^}]*\} from "\.\.\/pages\/playground\/copy\.ts"/);
     expect(source).not.toContain(`"${SHARE_DESCRIPTION}"`);
   });
 
@@ -375,7 +377,8 @@ describe("pages.ts mirrors", () => {
   });
 
   test("docMarkdown is the page's sections, with each figure as its label, caption and step sentences", async () => {
-    const { MANIFEST } = await import("../../figures/manifest.gen.ts");
+    // The words the docs page uses for its figures ("state", src/figures/parts.ts manifestOf).
+    const { manifestOf } = await import("../../figures/parts.ts");
     const { figuresOf } = await import("../../pages/docs/articleFigures.ts");
     let figures = 0;
     for (const doc of DOCS_CATALOG) {
@@ -384,8 +387,7 @@ describe("pages.ts mirrors", () => {
       for (const section of doc.sections) expect({ doc: doc.path, heading: text.includes(section.heading) }).toEqual({ doc: doc.path, heading: true });
       for (const figure of figuresOf(doc)) {
         figures += 1;
-        const entry = MANIFEST[figure.figure];
-        if (entry === undefined) throw new Error(`no manifest entry for ${figure.figure}`);
+        const entry = manifestOf(figure.figure as Parameters<typeof manifestOf>[0], "state");
         expect(text).toContain(`${figure.fig}: `);
         expect(text).toContain(entry.card.caption);
         for (const step of entry.steps.default) expect({ doc: doc.path, step: text.includes(step.spoken) }).toEqual({ doc: doc.path, step: true });

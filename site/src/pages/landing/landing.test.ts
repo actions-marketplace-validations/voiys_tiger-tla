@@ -1,53 +1,120 @@
 /**
- * Home page: the tree both renderers share (tree.ts), the words (copy.ts) and the captured CLI output
- * it shows (fixtures/). Pins DESIGN.md 4-7 and COPY.md v5 "Home":
+ * Home page: the page as the Worker serves it (`HomePage`, server-rendered with every child: the file
+ * tabs, the install tabs, every copy button), its parts (`FileTabs`), the words (copy.ts), the captured
+ * CLI output it shows (fixtures/) and its Markdown mirror (markdown.ts). Pins DESIGN.md 4-7 and COPY.md
+ * v5 "Home":
  *  - one h1, the nine cells' headings in order, no skipped level, every section labelled;
  *  - no Arena numeral, run date or measured version anywhere a reader can see (the bar values are
- *    visually hidden text inside the bar table, as COPY.md asks);
- *  - none of DESIGN.md 7's banned words in any string of copy.ts;
+ *    visually hidden words inside the bar table, as COPY.md asks);
+ *  - none of DESIGN.md 7's banned words in any string of copy.ts or on the page;
  *  - the terminal output agrees with the generated traces, and the log with its source file;
  *  - every link points at a route the router knows, a docs page that exists, an id on the page or a
  *    spec file sync-assets publishes;
- *  - the phone order of the hero and the search cell; a figure that is not ready keeps its story;
- *  - figures: the browser tree ships Fig 1's drawing only (the others reserve their box and carry every
- *    word); the Worker tree (target "edge") has every full static card; the step list beside Fig 2.
+ *  - the phone order of the hero, the write cell and the late-save pair; a figure that is not ready
+ *    keeps its story; the page keeps no copy of a figure's words;
+ *  - `/index.md` is byte-equal to the mirror the tree-built page produced (fixtures/index.md, c9c798e).
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
+import { Effect, Option, type Scope } from "effect";
+import { HtmlServer } from "effect/ui/html";
+import { HtmlScene } from "effect/ui/html/testing";
+import { Tabs as KitTabs, TabsEvents } from "effect/ui/kit";
+import { Locator, Story } from "effect/ui/testing";
+
+import { renderView } from "../../../test/support/render.ts";
+import { kitFor } from "../../components/ui/kit.ts";
+import { TrackOverflow } from "../../components/ui/TrackOverflow.ts";
 import { SITE_TITLES, parseSitePath } from "../../contracts.ts";
+import { markdownUrlFor } from "../../content/agent/pages.ts";
 import { DOCS_CATALOG } from "../../content/docs/index.ts";
 import { FACTS, fmt } from "../../facts.ts";
 import { TRACES as LEASE } from "../../figures/lease/trace.gen.ts";
+import { MANIFEST } from "../../figures/manifest.gen.ts";
 import { RUNS } from "../../figures/oracle/session.gen.ts";
 import { TRACES as OVERSELL } from "../../figures/oversell/trace.gen.ts";
 import { SPECS } from "../../figures/specs.gen.ts";
-import { el, textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
+import { AppRoute } from "../../routes.ts";
+import { figureFallback } from "./content.ts";
 import * as COPY from "./copy.ts";
 import { FIGURES, HEADINGS, HERO, SPEC_FILES, WRITE, specHref, specName } from "./copy.ts";
+import { FileTabs, FileTabsMessage } from "./FileTabs.ts";
 import { RUN_LOG_SOURCE, RUN_LOG_TARGET, runLogModule } from "./fixtures/run-log.build.ts";
 import { OVERSELL_DIFF_TRACE } from "./fixtures/oversell-diff-trace.ts";
 import { RETRY_TRACE_CHECK } from "./fixtures/retry-trace-check.ts";
-import { FIGURE_FALLBACK, type FigureStaticApi } from "./figures.ts";
-import { landingTree } from "./tree.ts";
-// The Worker imports static.ts to render target "edge": it provides every drawing (after the client tree is built).
-import "../../figures/static.ts";
-import { MANIFEST } from "../../figures/manifest.gen.ts";
+import { homeMarkdown } from "./markdown.ts";
+import { Page } from "./page.ts";
+import { homeFigureArgs } from "./figures.ts";
+import { fillHosts } from "../../server/hosts.ts";
 
-const tree = landingTree();
+// ---------------------------------------------------------------------------------------------
+// The served markup as a tree (tag, attributes, text), the shape every test below walks
+// ---------------------------------------------------------------------------------------------
 
-const elements = (root: UiNode): UiElement[] => {
-  const out: UiElement[] = [];
-  walk(root, (node) => {
-    if (node.kind === "el") out.push(node);
-  });
+interface TextNode {
+  readonly kind: "text";
+  readonly text: string;
+}
+interface ElementNode {
+  readonly kind: "el";
+  readonly tag: string;
+  readonly attrs: Readonly<Record<string, string>>;
+  readonly children: Array<MarkupNode>;
+}
+type MarkupNode = TextNode | ElementNode;
+
+const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+const decode = (text: string): string =>
+  text.replace(/&(?:lt|gt|quot|#39|amp);/g, (entity) => ({ "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" })[entity] ?? entity);
+
+/** The server's markup (well formed, no comments) as a tree under a `#root` element. */
+const parseMarkup = (html: string): ElementNode => {
+  const root: ElementNode = { kind: "el", tag: "#root", attrs: {}, children: [] };
+  const open: Array<ElementNode> = [root];
+  const token = /<!--[\s\S]*?-->|<\/([a-zA-Z][\w-]*)\s*>|<([a-zA-Z][\w-]*)((?:\s+[^\s"'>/=]+(?:="[^"]*")?)*)\s*(\/?)>|([^<]+)/g;
+  for (const match of html.matchAll(token)) {
+    const parent = open[open.length - 1]!;
+    if (match[5] !== undefined) parent.children.push({ kind: "text", text: decode(match[5]) });
+    else if (match[1] !== undefined) {
+      const closed = open.pop();
+      if (closed?.tag !== match[1]) throw new Error(`[test] </${match[1]}> closes <${closed?.tag}>`);
+    } else if (match[2] !== undefined) {
+      const attrs: Record<string, string> = {};
+      for (const attribute of (match[3] ?? "").matchAll(/([^\s"'>/=]+)(?:="([^"]*)")?/g)) attrs[attribute[1]!] = decode(attribute[2] ?? "");
+      const node: ElementNode = { kind: "el", tag: match[2], attrs, children: [] };
+      parent.children.push(node);
+      if (match[4] !== "/" && !VOID.has(match[2])) open.push(node);
+    }
+  }
+  if (open.length !== 1) throw new Error(`[test] <${open[open.length - 1]!.tag}> is never closed`);
+  return root;
+};
+
+const elements = (root: MarkupNode): ElementNode[] => {
+  const out: ElementNode[] = [];
+  const visit = (node: MarkupNode): void => {
+    if (node.kind === "text") return;
+    out.push(node);
+    node.children.forEach(visit);
+  };
+  visit(root);
   return out;
 };
-const ALL = elements(tree);
-const classes = (node: UiElement): ReadonlyArray<string> => (node.attrs.class ?? "").split(/\s+/);
-const hasClass = (node: UiElement, name: string): boolean => classes(node).includes(name);
+const textOf = (node: MarkupNode): string => (node.kind === "text" ? node.text : node.children.map(textOf).join(""));
+const classes = (node: ElementNode): ReadonlyArray<string> => (node.attrs.class ?? "").split(/\s+/);
+const hasClass = (node: ElementNode, name: string): boolean => classes(node).includes(name);
+
+const HOME_ROUTE = Option.getOrThrow(AppRoute.parse("/"));
+const RENDERED = await Effect.runPromise(HtmlServer.renderToHtml(Page, { route: HOME_ROUTE }));
+if (RENDERED.failures.length > 0) throw new Error(`[test] the home page failed on the server: ${JSON.stringify(RENDERED.failures)}`);
+const HTML = RENDERED.html.replace(/<!--[\s\S]*?-->/g, "");
+const tree = parseMarkup(HTML);
+const ALL = elements(tree).slice(1);
 const headings = ALL.filter((node) => /^h[1-4]$/.test(node.tag));
 const byId = new Map(ALL.filter((node) => node.attrs.id !== undefined).map((node) => [node.attrs.id, node] as const));
+
+const run = <A>(effect: Effect.Effect<A, never, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
 
 // ============================================================================
 // Structure
@@ -90,8 +157,9 @@ describe("home structure", () => {
     expect(ids.length).toBe(new Set(ids).size);
   });
 
-  test("the document title is the one SITE_TITLES builds", () => {
+  test("the head is the title SITE_TITLES builds (the Worker writes the rest in stage 1)", () => {
     expect(SITE_TITLES.home).toBe("tiger-tla: the fastest TLA+ model checker");
+    expect(RENDERED.head).toMatch(new RegExp(`^<title[^>]*>${SITE_TITLES.home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</title>$`));
   });
 });
 
@@ -99,7 +167,7 @@ describe("home structure", () => {
 // Phone order (DOM order is the order below 1024)
 // ============================================================================
 
-const order = (predicate: (node: UiElement) => boolean): number => {
+const order = (predicate: (node: ElementNode) => boolean): number => {
   const index = ALL.findIndex(predicate);
   if (index < 0) throw new Error("element not found");
   return index;
@@ -162,7 +230,7 @@ describe("phone order", () => {
     const checker = order((node) => node.attrs["data-figure-slot"] === "checker");
     expect([harder < lease, lease < search, search < pointsAt, pointsAt < checker]).toEqual([true, true, true, true]);
     const row = ALL.find((node) => hasClass(node, "home-pair"))!;
-    expect(row.children.filter((child) => child.kind === "el").map((child) => (child as UiElement).attrs["aria-labelledby"])).toEqual(["home-harder", "home-search"]);
+    expect(row.children.filter((child): child is ElementNode => child.kind === "el").map((child) => child.attrs["aria-labelledby"])).toEqual(["home-harder", "home-search"]);
   });
 });
 
@@ -170,67 +238,54 @@ describe("phone order", () => {
 // Figures
 // ============================================================================
 
+/** The page with its figure hosts filled, as the Worker serves it (src/server/hosts.ts). */
+const FILLED = parseMarkup(fillHosts(HTML));
+const hosts = (root: ElementNode): ElementNode[] => elements(root).filter((node) => node.tag === "tiger-figure");
+
 describe("figures", () => {
-  test("every figure on the page is the figures API's host, labelled by its place", () => {
-    for (const target of ["client", "edge"] as const) {
-      const hosts = elements(landingTree({ target })).filter((node) => node.attrs["data-mount"] !== undefined);
-      expect(hosts.map((node) => node.attrs["data-mount"])).toEqual(COPY.FIGURE_ORDER.map((id) => `figure:${id}`));
-      hosts.forEach((host, index) => {
-        const id = COPY.FIGURE_ORDER[index]!;
-        expect(host.attrs.inner?.html).toContain(`<span class="fig-label">${FIGURES[id].fig}</span>`);
-      });
-    }
+  test("the four figure cells sit in page order, each the shared figure host, empty until the Worker fills it", () => {
+    expect(ALL.filter((node) => node.attrs["data-figure-slot"] !== undefined).map((node) => node.attrs["data-figure-slot"])).toEqual([...COPY.FIGURE_ORDER]);
+    const served = hosts(tree);
+    expect(served.map((host) => host.attrs["data-figure"])).toEqual([...COPY.FIGURE_ORDER]);
+    for (const host of served) expect(host.children).toEqual([]);
   });
 
-  test("client: only Fig 1's drawing ships with the page; Figs 2 to 4 reserve the drawing's box and carry every word", () => {
-    const hosts = ALL.filter((node) => node.attrs["data-mount"] !== undefined);
-    for (const host of hosts) {
-      const id = host.attrs["data-mount"]!.slice("figure:".length) as COPY.HomeFigureId;
-      const html = host.attrs.inner!.html;
+  test("Fig 1 is eager, Figs 2 to 4 load near the viewport, each labelled by its place, 2 to 4 with home's caption", () => {
+    expect(COPY.FIGURE_ORDER.map((id) => homeFigureArgs(id))).toEqual([
+      { id: "oversell", fig: "Fig 1", load: "eager" },
+      { id: "lease", fig: "Fig 2", load: "near", caption: FIGURES.lease.pageCaption },
+      { id: "checker", fig: "Fig 3", load: "near", caption: FIGURES.checker.pageCaption },
+      { id: "oracle", fig: "Fig 4", load: "near", caption: FIGURES.oracle.pageCaption },
+    ]);
+    expect(hosts(tree).map((host) => `${host.attrs["data-fig"]} ${host.attrs["data-load"]}`)).toEqual(["Fig 1 eager", "Fig 2 near", "Fig 3 near", "Fig 4 near"]);
+  });
+
+  test("served: only Fig 1's drawing ships with the page; Figs 2 to 4 reserve the drawing's box and carry every word", () => {
+    for (const host of hosts(FILLED)) {
+      const id = host.attrs["data-figure"] as COPY.HomeFigureId;
       const entry = MANIFEST[id]!;
-      const last = entry.steps.default.at(-1)!;
-      if (id === "oversell") {
-        expect(html).toContain('<g data-part="');
-        expect(html).not.toContain("data-reserve");
-      } else {
-        expect(html).not.toContain('<g data-part="');
-        expect(html).toContain(`<svg class="iso-svg" viewBox="${entry.viewBox}" aria-hidden="true" focusable="false" data-reserve=""></svg>`);
-      }
-      expect(html).toContain(entry.card.title);
-      expect(html).toContain(FIGURES[id].pageCaption ?? entry.card.caption);
-      expect(html).toContain(`data-stepcount>${last.position}</span>`);
-      expect(html).toMatch(/data-control="play" data-playing="false" disabled>Replay<\/button>/);
-    }
-  });
-
-  test("edge: every figure is its full static card, posed at the last step, nothing to press", () => {
-    const edge = elements(landingTree({ target: "edge" }));
-    const hosts = edge.filter((node) => node.attrs["data-mount"] !== undefined);
-    expect(hosts.length).toBe(4);
-    for (const host of hosts) {
-      expect(host.attrs.inner!.html).toContain('<g data-part="');
-      expect(host.attrs.inner!.html).not.toContain("data-reserve");
+      const text = textOf(host);
+      const drawn = elements(host).some((node) => node.tag === "g" && node.attrs["data-part"] !== undefined);
+      expect({ id, drawn }).toEqual({ id, drawn: id === "oversell" });
+      if (id !== "oversell") expect(elements(host).some((node) => node.tag === "svg" && node.attrs["data-reserve"] !== undefined && node.attrs.viewBox === entry.viewBox)).toBe(true);
+      expect(text).toContain(entry.card.title);
+      expect(text).toContain(FIGURES[id].fig);
+      expect(text).toContain(FIGURES[id].pageCaption ?? entry.card.caption);
+      if (FIGURES[id].pageCaption !== undefined) expect(text).not.toContain(entry.card.caption);
     }
   });
 
   test("no step list beside any figure: each card says its step; Fig 2 carries this page's short caption", () => {
-    for (const target of ["client", "edge"] as const) {
-      const nodes = elements(landingTree({ target }));
-      expect(nodes.filter((node) => node.attrs.class === "fig-steps-host" || hasClass(node, "home-figure-steps")).length).toBe(0);
-      const lease = nodes.find((node) => node.attrs["data-mount"] === "figure:lease")!;
-      expect(lease.attrs.inner!.html).toContain(FIGURES.lease.pageCaption!);
-      expect(lease.attrs.inner!.html).not.toContain(MANIFEST.lease!.card.caption);
-    }
+    expect(ALL.filter((node) => hasClass(node, "fig-steps-host") || hasClass(node, "home-figure-steps")).length).toBe(0);
     expect(FIGURES.lease.pageCaption).toBe(`ttla found these ${LEASE.buggy.states.length - 1} steps. No shorter order breaks the rule.`);
   });
 
   test("no figure is a plate placeholder any more", () => {
     expect(ALL.some((node) => hasClass(node, "ui-plate-placeholder"))).toBe(false);
-    expect(readFileSync(new URL("./tree.ts", import.meta.url), "utf8")).not.toContain("platePlaceholder");
+    expect(readFileSync(new URL("./content.ts", import.meta.url), "utf8")).not.toContain("platePlaceholder");
   });
 
-  test("a figure the API calls not ready keeps its story, in its model's words: the step sentences as an ordered list", () => {
-    const FALLBACK = elements(landingTree({ figures: FIGURE_FALLBACK }));
+  test("a figure that is not ready keeps its story, in its model's words: the step sentences as an ordered list", async () => {
     const expected: Record<string, number> = {
       oversell: OVERSELL.buggy.states.length,
       lease: LEASE.buggy.states.length,
@@ -238,46 +293,20 @@ describe("figures", () => {
       oracle: RUNS.diverging.lines.length,
     };
     for (const id of COPY.FIGURE_ORDER) {
-      const slot = FALLBACK.find((node) => node.attrs["data-figure-slot"] === id);
-      expect(slot).toBeDefined();
-      const list = elements(slot!).find((node) => node.tag === "ol");
+      const fallback = parseMarkup(await renderView((h) => figureFallback(kitFor(h), id)));
+      const list = elements(fallback).find((node) => node.tag === "ol");
       expect({ id, items: list?.children.length }).toEqual({ id, items: expected[id] });
       expect(textOf(list!)).toContain(MANIFEST[id]!.steps.default.at(-1)!.spoken);
-      expect(textOf(slot!)).toContain(FIGURES[id].pageCaption ?? MANIFEST[id]!.card.caption);
-      expect(textOf(slot!)).toContain(FIGURES[id].fig);
+      expect(textOf(fallback)).toContain(FIGURES[id].pageCaption ?? MANIFEST[id]!.card.caption);
+      expect(textOf(fallback)).toContain(FIGURES[id].fig);
     }
-    expect(FALLBACK.some((node) => node.attrs.class === "fig-steps-host")).toBe(false);
   });
 
   test("figure labels follow the page order", () => {
     expect(COPY.FIGURE_ORDER.map((id) => FIGURES[id].fig)).toEqual(["Fig 1", "Fig 2", "Fig 3", "Fig 4"]);
   });
 
-  test("a ready figure renders the figures API's host with the page's label (Fig 1 eager), nothing else", () => {
-    for (const target of ["client", "edge"] as const) {
-      const calls: string[] = [];
-      const ready: FigureStaticApi = {
-        isFigureReady: () => true,
-        figureHostTree: (id, { fig, eager, target: at }) => {
-          calls.push(`${id}:${fig}:${eager ? "eager" : "lazy"}:${at}`);
-          return el("div", { "data-mount": `figure:${id}`, key: id }, [fig]);
-        },
-      };
-      const withFigures = elements(landingTree({ target, figures: ready }));
-      expect(calls).toEqual([`oversell:Fig 1:eager:${target}`, `lease:Fig 2:lazy:${target}`, `checker:Fig 3:lazy:${target}`, `oracle:Fig 4:lazy:${target}`]);
-      expect(withFigures.filter((node) => node.attrs["data-mount"] !== undefined).length).toBe(4);
-      expect(withFigures.some((node) => hasClass(node, "home-steps"))).toBe(false);
-    }
-    const ready: FigureStaticApi = {
-      isFigureReady: () => true,
-      figureHostTree: (id, { fig }) => el("div", { "data-mount": `figure:${id}`, key: id }, [fig]),
-    };
-    const withFigures = elements(landingTree({ figures: ready }));
-    expect(withFigures.filter((node) => node.attrs["data-mount"] !== undefined).length).toBe(4);
-    expect(withFigures.some((node) => hasClass(node, "home-steps"))).toBe(false);
-  });
-
-  test("the page keeps no copy of a figure's words: its own are the label and Fig 2's short caption", () => {
+  test("the page keeps no copy of a figure's words: its own are the label and the short captions", () => {
     expect(Object.values(FIGURES).map((words) => Object.keys(words).sort())).toEqual([["fig", "id"], ["fig", "id", "pageCaption"], ["fig", "id", "pageCaption"], ["fig", "id", "pageCaption"]]);
     // A page caption that opens the card's own caption is checked against it, so the two cannot drift.
     for (const id of ["checker", "oracle"] as const) expect(MANIFEST[id]!.card.caption.startsWith(FIGURES[id].pageCaption!)).toBe(true);
@@ -340,21 +369,11 @@ const containsNeedle = (haystack: string, text: string): boolean => {
   return new RegExp(`${head}${escaped}${tail}`).test(haystack);
 };
 
-/** The page minus the bar table's visually hidden values (COPY.md: values only as hidden text). */
-const withoutHiddenBarValues = (node: UiNode): UiNode | null => {
-  if (node.kind === "text") return node;
-  if (hasClass(node, "sr-only") && node.children.some((child) => child.kind === "text" && /\d/.test(child.text))) {
-    return null;
-  }
-  const children = node.children.map(withoutHiddenBarValues).filter((child): child is UiNode => child !== null);
-  return { ...node, children };
-};
-
 describe("no benchmark numerals on the home page", () => {
   const needles = arenaNeedles();
   // Drawings are geometry: their coordinates are not text a reader sees. The whole page is checked,
   // the bar table's visually hidden text included (POLISH H8: it carries no number either).
-  const visible = toHtml(tree).replace(/<svg[\s\S]*?<\/svg>/g, "");
+  const visible = HTML.replace(/<svg[\s\S]*?<\/svg>/g, "");
 
   test("the needles cover the Arena run", () => {
     for (const text of ["83.7", "2,379.1", fmt.arenaDate(), FACTS.arena.runDate, fmt.arenaMeasuredVersion(), FACTS.arena.measuredRevision])
@@ -375,7 +394,7 @@ describe("no benchmark numerals on the home page", () => {
     expect(names[0]).toBe("ttla");
     expect(hidden).toEqual(["Shortest bar", "Second shortest bar", "Third shortest bar", "Fourth shortest bar", "Fifth shortest bar", "Longest bar"]);
     expect(hidden.filter((text) => /\d/.test(text))).toEqual([]);
-    expect(toHtml(tree)).not.toContain(fmt.arenaCpu("ttla"));
+    expect(HTML).not.toContain(fmt.arenaCpu("ttla"));
   });
 });
 
@@ -428,7 +447,7 @@ describe("words", () => {
 
   test("TLA+ in visible text is set with the kit's raised plus (headings, leads, paragraphs, table cells, buttons); code aside", () => {
     const plainPlus: string[] = [];
-    const visit = (node: UiNode, inCode: boolean): void => {
+    const visit = (node: MarkupNode, inCode: boolean): void => {
       if (node.kind === "text") {
         if (/TLA[+⁺]/.test(node.text) && !inCode) plainPlus.push(node.text);
         return;
@@ -450,7 +469,7 @@ describe("words", () => {
   });
 
   test("no exclamation marks; questions only where COPY.md lets the reader ask", () => {
-    const prose = (node: UiNode): string =>
+    const prose = (node: MarkupNode): string =>
       node.kind === "text" ? node.text : node.tag === "code" || node.tag === "pre" ? " " : node.children.map(prose).join("");
     expect(prose(tree).includes("!")).toBe(false);
     const questions = [...new Set(strings.flatMap((text) => text.split(/(?<=[.?:])\s+/).filter((part) => part.endsWith("?"))))];
@@ -613,13 +632,59 @@ describe("links", () => {
     // Each install tab ends with its next step (POLISH H11), not a line about Spec.tla.
     expect(textOf(cell)).toContain("Then run the example:");
     expect(textOf(cell)).not.toContain("where Spec.tla is");
-    // The client selects the visitor's tab; the default (and the Worker's HTML) is Shell.
-    const selected = (tree: UiElement): ReadonlyArray<string> =>
-      elements(tree)
-        .filter((node) => node.attrs.role === "tab" && (node.attrs.id ?? "").startsWith("install-method-tab-") && node.attrs["aria-selected"] === "true")
-        .map((node) => textOf(node));
-    expect(selected(tree)).toEqual(["Shell"]);
-    expect(selected(landingTree({ installTab: "homebrew" }))).toEqual(["Homebrew"]);
-    expect(selected(landingTree({ target: "edge", figures: FIGURE_FALLBACK, installTab: "homebrew" }))).toEqual(["Shell"]);
+    // The server selects Shell (it knows no visitor); the browser then selects the visitor's tab
+    // (InstallMethodTabs.test.ts). Without scripting every panel shows, so none is inert.
+    expect(tabs.filter((tab) => tab.attrs["aria-selected"] === "true").map((tab) => textOf(tab))).toEqual(["Shell"]);
+    expect(inside.filter((node) => node.attrs.role === "tabpanel" && node.attrs.inert !== undefined)).toEqual([]);
+  });
+});
+
+// ============================================================================
+// The file tabs (FileTabs): which file the write cell shows
+// ============================================================================
+
+describe("file tabs", () => {
+  test("Oversell.tla is shown first; a selection is the Model's", () =>
+    run(
+      Effect.gen(function* () {
+        const story = yield* Story.make(FileTabs, {});
+        expect(story.model.tab).toBe("tla");
+        story.send(FileTabsMessage.SelectedFileTab({ tab: "output" }));
+        expect(story.model.tab).toBe("output");
+      }),
+    ));
+
+  test("the kit's Selected shows that panel and hides the others, none inert (no-JS readers get every panel)", () =>
+    run(
+      Effect.gen(function* () {
+        const scene = yield* HtmlScene.make(FileTabs, {});
+        // The tab row and the four code regions (excerpt, whole file, config, output) track their overflow.
+        scene.expectMount(TrackOverflow({ region: false }));
+        for (const region of [WRITE.excerptRegion, WRITE.tabs.tla, WRITE.tabs.cfg, WRITE.fullOutputRegion]) {
+          scene.expectMount(Locator.attr("aria-label", region), TrackOverflow({ region: true }));
+        }
+        scene.expect(Locator.attr("role", "tabpanel")).toHaveCount(3);
+        scene.childEmit(KitTabs, "home-files", TabsEvents.Selected({ value: "cfg", activationDirection: "none" }));
+        const panels = scene.all(Locator.attr("role", "tabpanel"));
+        const shown = panels.filter((panel) => panel.attrs?.hidden === undefined).map((panel) => Locator.textOf(panel));
+        expect(shown.length).toBe(1);
+        expect(shown[0]).toContain("InitialStock = 1");
+        expect(panels.filter((panel) => panel.attrs?.inert !== undefined)).toEqual([]);
+      }),
+    ));
+});
+
+// ============================================================================
+// The Markdown mirror (/index.md, llms-full.txt)
+// ============================================================================
+
+describe("markdown mirror", () => {
+  test("/index.md is the tree-built page's mirror, byte for byte (captured at c9c798e), full figure captions included", () => {
+    const origin = "https://tiger-tla.dev";
+    const link = (href: string): string => (href.startsWith("#") ? markdownUrlFor(origin, `/${href}`) : href.startsWith("/") ? markdownUrlFor(origin, href) : href);
+    const { title, body } = homeMarkdown(link);
+    expect(`# ${title}\n\n${body}`).toBe(readFileSync(new URL("./fixtures/index.md", import.meta.url), "utf8"));
+    // An agent cannot see a drawing: the mirror keeps each card's whole caption where the page shortens it.
+    for (const id of ["lease", "checker", "oracle"] as const) expect(body).toContain(MANIFEST[id]!.card.caption);
   });
 });

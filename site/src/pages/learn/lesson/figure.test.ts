@@ -1,5 +1,5 @@
 /**
- * The drawing (FIGURES.ticket, through the registry, as stage.ts loads it) against every run the lesson
+ * The drawing (FIGURES.ticket, through the registry, as the shared figure host loads it) against every run the lesson
  * shows: the reader's way, "Show the fix", every row of the brief's table, and the stills an edit leaves.
  * Each must pose and describe every step without throwing, red only on a real counterexample's last state,
  * and the figure's own sentence is what a non-canonical change says.

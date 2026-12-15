@@ -4,10 +4,17 @@
  * (`data-action` / `data-action-arg` for behaviors.ts in the tree).
  */
 import { describe, expect, test } from "bun:test";
+import { Effect, Schema } from "effect";
+import { UiSchema } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
+import { HtmlPlay, HtmlScene } from "effect/ui/html/testing";
+import { Locator, TestHost } from "effect/ui/testing";
 
 import { markupOf, renderView } from "../../../test/support/render.ts";
 import * as tree from "../../ui/components.ts";
+import { treeKit } from "../../ui/components.ts";
 import { toHtml, type UiNode } from "../../ui/tree.ts";
+import { Button } from "./Button.ts";
 import { kitFor, type Node, type SiteKit } from "./kit.ts";
 
 type Kit = SiteKit<never>;
@@ -25,6 +32,8 @@ const CASES: ReadonlyArray<Case> = [
   ["cellRow", () => tree.cellRow([tree.cell({ span: 7 }, ["a"]), tree.cell({ span: 5 }, ["b"])], { class: "r" }), (k) => k.cellRow([k.cell({ span: 7 }, ["a"]), k.cell({ span: 5 }, ["b"])], { class: "r" })],
   ["col, flow, actions, stack", () => tree.col(1, 4, [tree.flow(["a"]), tree.actions(["b"]), tree.stack(3, ["c"])], { class: "k" }), (k) => k.col(1, 4, [k.flow(["a"]), k.actions(["b"]), k.stack(3, ["c"])], { class: "k" })],
   ["heading second", () => tree.heading(1, ["Main"], { id: "t", size: "display", second: "Second" }), (k) => k.heading(1, ["Main"], { id: "t", size: "display", second: "Second" })],
+  ["heading a Command focuses", () => tree.heading(2, ["Result"], { id: "r", tabIndex: -1 }), (k) => k.heading(2, ["Result"], { id: "r", tabIndex: -1 })],
+  ["highlight, codeLine", () => tree.flow([treeKit.codeLine("Next == x' = x + 1", { lang: "tla", mark: true, end: [tree.code("new")] }), ...treeKit.highlight("Init == x = 0\nVARIABLE x", "tla")]), (k) => k.flow([k.codeLine("Next == x' = x + 1", { lang: "tla", mark: true, end: [k.code("new")] }), ...k.highlight("Init == x = 0\nVARIABLE x", "tla")])],
   ["lead, small, label, prose", () => tree.prose([tree.lead(["l"]), tree.small(["s"]), tree.label(["x"], { as: "h3", tone: "ink", id: "y" })]), (k) => k.prose([k.lead(["l"]), k.small(["s"]), k.label(["x"], { as: "h3", tone: "ink", id: "y" })])],
   ["callout", () => tree.callout({ label: "Note", tone: "tip" }, ["body"]), (k) => k.callout({ label: "Note", tone: "tip" }, ["body"])],
   ["code short and long", () => tree.flow([tree.code("--diff-trace"), tree.code("https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh")]), (k) => k.flow([k.code("--diff-trace"), k.code("https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh")])],
@@ -54,5 +63,60 @@ describe("the Effect UI kit draws what the tree kit draws", () => {
 
   test("an action or trusted markup throws (Effect UI has neither)", async () => {
     await expect(renderView((h) => kitFor(h).button({ label: "x", variant: "solid", on: ["go", ""] }))).rejects.toThrow(/render failed/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// What only the Effect UI kit has: a heading a Command focuses, a details the Model owns.
+// ---------------------------------------------------------------------------------------------
+
+const Verdict = Html.ref("verdict", "h2");
+const ResultMessage = UiSchema.TaggedEnum({ Checked: {}, Focused: {}, Toggled: { open: Schema.Boolean } });
+
+const Result = Html.component({ name: "Result", model: Schema.Struct({ open: Schema.Boolean }), message: ResultMessage }).make({
+  init: () => ({ open: false }),
+  update: {
+    Checked: ($) => $.run(HtmlCommand.focus(Verdict, () => ResultMessage.Focused())),
+    Focused: ($) => $.model,
+    Toggled: ($, { open }) => $.evolve({ open }),
+  },
+  view: (h, model) => {
+    const k = kitFor(h);
+    return h.div.children(
+      Button(h, { variant: "solid", label: "Check", onPress: ResultMessage.Checked() }),
+      k.heading(2, ["Result"], { ref: Verdict, tabIndex: -1 }),
+      k.details({ summary: "Show all 37 lines", open: model.open, onToggle: (open) => ResultMessage.Toggled({ open }) }, ["the rest"]),
+      h.p.children(model.open ? "is open" : "is closed"),
+    );
+  },
+});
+
+describe("the Effect UI kit's own options", () => {
+  test("heading ref: a Command moves focus to the heading", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(Result, {});
+      yield* play.click("Check");
+      yield* play.expect(Locator.text("Result")).toBeFocused();
+    }).pipe(Effect.scoped, Effect.provide(TestHost.layer()), Effect.runPromise));
+
+  test("details onToggle: the browser's toggle reaches the Model, and the Model's open is drawn", () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(Result, {});
+      scene
+        .expect(Locator.tag("details"))
+        .toHaveAttribute("open", false)
+        .fire(Locator.tag("details"), "toggle", { open: true })
+        .expect(Locator.text("is open"))
+        .toExist();
+    }).pipe(Effect.scoped, Effect.runPromise));
+
+  test("details onToggle: the server draws the Model's open as the tree's open details", async () => {
+    const html = await renderView((h) => kitFor(h).details({ summary: "More", open: true, onToggle: () => undefined as never }, ["body"]));
+    expect(markupOf(html)).toEqual(markupOf(toHtml(tree.details({ summary: "More", open: true }, ["body"]))));
+  });
+
+  test("details without onToggle is the tree's native disclosure", async () => {
+    const html = await renderView((h) => kitFor(h).details({ summary: "More", open: true }, ["body"]));
+    expect(markupOf(html)).toEqual(markupOf(toHtml(tree.details({ summary: "More", open: true }, ["body"]))));
   });
 });

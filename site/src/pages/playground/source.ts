@@ -5,21 +5,9 @@
  * - Legacy hash links from the docs/ workbench: `#preset=<id>` and
  *   `#spec=<base64url JSON { tla, cfg, d, s, y }>` (docs/shell.js
  *   encodeShareState/decodeShareState) still decode.
- * - `/p/:id` hydrates from the Edge-injected
- *   `<script type="application/json" id="tiger-initial-share">` when its id
- *   matches, and only otherwise from `GET /api/share/:id`.
+ * - Reading a share is `ShareSource`'s (src/data); creating one is here.
  */
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
-
-import {
-  SHARE_LIMITS,
-  ShareRecordSchema,
-  type ShareCreateInput,
-  type ShareCreateResponse,
-  type ShareFlags,
-  type ShareRecord,
-} from "../../contracts.ts";
+import { SHARE_LIMITS, type ShareCreateInput, type ShareCreateResponse, type ShareFlags } from "../../contracts.ts";
 
 export interface SpecSource {
   readonly tla: string;
@@ -115,36 +103,6 @@ export const shareOverLimit = (sizes: ShareSizes): string | null => {
 // Share API client
 // ---------------------------------------------------------------------------
 
-const decodeRecord = Schema.decodeUnknownResult(ShareRecordSchema);
-
-export const INITIAL_SHARE_ELEMENT_ID = "tiger-initial-share";
-
-/**
- * The record the Edge embedded for a cold `/p/:id` load, if it is for `id`.
- * A present-but-broken payload throws (a server bug must not look like a 404).
- */
-export const readEmbeddedShare = (doc: Document, id: string): ShareRecord | null => {
-  const element = doc.getElementById(INITIAL_SHARE_ELEMENT_ID);
-  if (element === null) return null;
-  const text = element.textContent ?? "";
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch (error) {
-    throw new Error(`#${INITIAL_SHARE_ELEMENT_ID} is not valid JSON`, { cause: error });
-  }
-  const decoded = decodeRecord(raw);
-  if (Result.isFailure(decoded)) {
-    throw new Error(`#${INITIAL_SHARE_ELEMENT_ID} does not match ShareRecordSchema: ${decoded.failure.message}`);
-  }
-  return decoded.success.id === id ? decoded.success : null;
-};
-
-export type ShareFetch =
-  | { readonly _tag: "Found"; readonly record: ShareRecord }
-  | { readonly _tag: "Missing" }
-  | { readonly _tag: "Failed"; readonly message: string };
-
 const errorMessageOf = async (response: Response): Promise<string> => {
   try {
     const body: unknown = await response.json();
@@ -155,27 +113,6 @@ const errorMessageOf = async (response: Response): Promise<string> => {
     // Not JSON: fall through to the status line.
   }
   return `HTTP ${response.status} ${response.statusText}`.trim();
-};
-
-export const fetchShare = async (id: string, fetchImpl: typeof fetch = fetch): Promise<ShareFetch> => {
-  if (!SHARE_LIMITS.ID_PATTERN.test(id)) return { _tag: "Missing" };
-  let response: Response;
-  try {
-    response = await fetchImpl(`/api/share/${encodeURIComponent(id)}`, { headers: { accept: "application/json" } });
-  } catch (error) {
-    return { _tag: "Failed", message: `Network error: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  if (response.status === 404) return { _tag: "Missing" };
-  if (!response.ok) return { _tag: "Failed", message: await errorMessageOf(response) };
-  let raw: unknown;
-  try {
-    raw = await response.json();
-  } catch {
-    return { _tag: "Failed", message: "The share API answered with invalid JSON." };
-  }
-  const decoded = decodeRecord(raw);
-  if (Result.isFailure(decoded)) return { _tag: "Failed", message: `Unexpected share record: ${decoded.failure.message}` };
-  return { _tag: "Found", record: decoded.success };
 };
 
 export type ShareCreate =

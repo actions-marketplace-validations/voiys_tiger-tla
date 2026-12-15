@@ -114,6 +114,20 @@ export class FakeElement {
     this.children = [];
     if (value !== "") this.append(textNode(value, this.doc));
   }
+  get firstElementChild(): FakeElement | null {
+    return this.children.find((child) => child.tagName !== "#text") ?? null;
+  }
+  /** The children as markup, attributes in the order they were set (enough to compare two parsed frames). */
+  get innerHTML(): string {
+    const escapeText = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return this.children
+      .map((child) =>
+        child.tagName === "#text"
+          ? escapeText(child.text)
+          : `<${child.tagName}${[...child.attributes].map(([name, value]) => ` ${name}="${escapeText(value).replace(/"/g, "&quot;")}"`).join("")}>${child.innerHTML}</${child.tagName}>`,
+      )
+      .join("");
+  }
   set innerHTML(html: string) {
     for (const child of this.children) child.parent = null;
     this.children = [];

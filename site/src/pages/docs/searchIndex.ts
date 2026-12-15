@@ -13,7 +13,9 @@ import {
   type LearnChapterSlug,
 } from "../../contracts.ts";
 import { QUADRANT_META } from "./catalog.ts";
-import { parseInline, stripFrontmatter, type Inline } from "../../ui/markdown.ts";
+import type { Markdown } from "effect/ui/html";
+
+import { inlineOf, stripFrontmatter } from "../../markdown/plainText.ts";
 
 export type SearchCategory = "docs" | "learn" | "presets";
 
@@ -40,15 +42,16 @@ export const subtitleRuns = (markdown: string): ReadonlyArray<SubtitleRun> => {
     if (last !== undefined && last.code === code && !code) runs[runs.length - 1] = { text: last.text + text, code };
     else if (text !== "") runs.push({ text, code });
   };
-  const visit = (nodes: ReadonlyArray<Inline>): void => {
+  const visit = (nodes: ReadonlyArray<Markdown.Inline>): void => {
     for (const node of nodes) {
-      if (node.t === "text") push(node.v, false);
-      else if (node.t === "code") push(node.v, true);
-      else if (node.t === "br") push(" ", false);
-      else visit(node.c);
+      if (node._tag === "Text") push(node.value, false);
+      else if (node._tag === "InlineCode") push(node.value, true);
+      else if (node._tag === "HardBreak") push(" ", false);
+      else if (node._tag === "Image") push(node.alt, false);
+      else visit(node.content);
     }
   };
-  visit(parseInline(markdown));
+  visit(inlineOf(markdown));
   return runs;
 };
 

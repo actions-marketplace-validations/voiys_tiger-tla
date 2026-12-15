@@ -2,7 +2,7 @@
  * The UI kit, written once for two renderers: `makeKit(renderer)` returns every component of the site's
  * kit over the renderer's own node type. Markup, classes and validation are the same for both.
  *
- *   components.ts          makeKit(treeRenderer): ui trees for `toHtml` and the Foldkit pages (until they are ported)
+ *   components.ts          makeKit(treeRenderer): ui trees for `toHtml` (the Markdown mirrors, tree modules not yet ported)
  *   components/ui/kit.ts   kitFor(h): Effect UI view functions for ported pages (`Kit.cell(...)` on `h`)
  *
  * Every class used here is defined once in src/tokens.css; pages compose these and never restyle them.
@@ -10,7 +10,7 @@
  * component in Effect UI). Actions (`on`) exist only in the tree renderer; an Effect UI page uses the
  * control wrappers in src/components/ui instead.
  */
-import { highlightLines, type Lang, type Token } from "./highlight.ts";
+import { highlightLines, tokenize, type Lang, type Token } from "./highlight.ts";
 import { isClientRoutablePath } from "../contracts.ts";
 import { cx, type Action, type Attrs, type Tag } from "./tree.ts";
 
@@ -258,7 +258,7 @@ export interface InputOptions extends FieldOptions {
   readonly placeholder?: string;
   readonly autocomplete?: string;
   readonly mono?: boolean;
-  /** Foldkit action name receiving the value on every input event. */
+  /** Tree renders only: an action name for the value on every input (the Effect UI kit refuses it; use Field.ts). */
   readonly onInput?: string;
 }
 
@@ -267,7 +267,7 @@ export interface SelectOptions extends FieldOptions {
   readonly name?: string;
   readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
   readonly value: string;
-  /** Foldkit action name receiving the chosen value. */
+  /** Tree renders only: an action name for the chosen value (the Effect UI kit refuses it; use Field.ts). */
   readonly onChange?: string;
 }
 
@@ -282,7 +282,7 @@ export interface CheckOptions<N = unknown> {
   readonly disabled?: boolean;
   /** ids of the text that describes the control (a hint, an error): its `aria-describedby`. Empty ids are dropped. */
   readonly describedBy?: string | ReadonlyArray<string>;
-  /** Foldkit action on click (the arg should carry the next state, e.g. ["toggle-fixed", "on"]). */
+  /** Tree renders only: an action on click (the Effect UI kit refuses it; use Checkbox.ts). */
   readonly on?: Action;
 }
 
@@ -431,10 +431,12 @@ export const makeKit = <N extends C, C = N>(r: KitRenderer<N, C>) => {
       readonly class?: string;
       /** A second line at the same size in --muted, part of the heading. */
       readonly second?: string;
+      /** -1: a heading a Command moves focus to (a result's verdict), out of the tab order. */
+      readonly tabIndex?: -1;
     } = {},
   ): N => {
     const size: HeadingSize = opts.size ?? (level === 1 ? "h1" : level === 2 ? "h2" : "h3");
-    return r.el(`h${level}`, { class: cx(`ui-${size}`, opts.class), ...(opts.id !== undefined ? { id: opts.id } : {}) }, [
+    return r.el(`h${level}`, { class: cx(`ui-${size}`, opts.class), ...(opts.id !== undefined ? { id: opts.id } : {}), ...(opts.tabIndex !== undefined ? { tabindex: opts.tabIndex } : {}) }, [
       ...children,
       opts.second !== undefined ? [" ", r.el("span", { class: "ui-heading-second" }, [opts.second])] : null,
     ]);
@@ -660,6 +662,18 @@ export const makeKit = <N extends C, C = N>(r: KitRenderer<N, C>) => {
     count: rows.length,
     widest: rows.reduce((max, row) => (row.kind === "line" ? Math.max(max, row.n) : max), 0),
   });
+
+
+  /** Highlighted code as nodes: plain text and the `span.syn-*` tokens (highlight.ts), newlines kept. */
+  const highlight = (code: string, lang: Lang): ReadonlyArray<Kid<C>> => tokenize(code, lang).map(token);
+
+
+  /**
+   * One code line as a code block draws it, for a page that lays out its own lines (the lesson):
+   * `span.ui-code-line`, `data-mark` when it is marked, its tokens, then `end` (the page's own note).
+   */
+  const codeLine = (text: string, opts: { readonly lang: Lang; readonly mark?: boolean; readonly end?: ReadonlyArray<Kid<C>> }): N =>
+    r.el("span", { class: "ui-code-line", ...(opts.mark === true ? { "data-mark": "" } : {}) }, [...highlight(text, opts.lang), ...(opts.end ?? [])]);
 
 
   const codeLines = (lines: ReadonlyArray<ReadonlyArray<Token>>, opts: LineMarks): ReadonlyArray<Kid<C>> => {
@@ -1114,7 +1128,7 @@ export const makeKit = <N extends C, C = N>(r: KitRenderer<N, C>) => {
 
   /** A plain element through the renderer (validated attributes), for page code shared by both renderers. */
   const element = r.el;
-  return { el: element, icon, srOnly, skipLink, liveRegion, cell, inkCell, cellRow, col, flow, actions, stack, heading, lead, small, label, prose, callout, codePieces, code, kbd, tlaPlus, withTlaPlus, button, link, copyButton, commandRow, codeBlock, terminalBlock, table, barTable, points, ruledList, tag, platePlaceholder, input, select, checkbox, radio, range, details };
+  return { el: element, icon, srOnly, skipLink, liveRegion, cell, inkCell, cellRow, col, flow, actions, stack, heading, lead, small, label, prose, callout, codePieces, code, highlight, codeLine, kbd, tlaPlus, withTlaPlus, button, link, copyButton, commandRow, codeBlock, terminalBlock, table, barTable, points, ruledList, tag, platePlaceholder, input, select, checkbox, radio, range, details };
 };
 
 /**

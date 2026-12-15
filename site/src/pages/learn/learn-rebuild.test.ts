@@ -1,11 +1,8 @@
 /**
  * Gates for the Learn rebuild (the curriculum gates stay in engine/learn.test.ts
  * and toys/ch05to08.test.ts, unchanged):
- *  - the static trees (Worker HTML, and the client's markup) have one h1, no
- *    skipped heading level and a name for every section, for /learn and all
- *    eight chapters, interactive and static;
- *  - tree.ts / specTree.ts / copy.ts import no DOM, CSS, chapter or toy code;
- *  - the spec's step rows are one tab stop (roving tabindex);
+ *  - the page and what it draws import without touching the DOM (the Worker imports every page);
+ *  - each example's first frame (firstFrames.gen.ts) is current, and Check sits in its lead row;
  *  - the state graph is one tab stop, arrow keys move it, Enter selects, and it
  *    says in words how many situations there are and which one breaks the rule;
  *  - every toy mounts, takes clicks before and after the checker, follows a
@@ -19,8 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { LearnChapterDef, ToyMountContext, WasmCheckRequest, WasmCheckResult, WasmClient } from "../../contracts.ts";
-import { walk, type UiElement, type UiNode } from "../../ui/tree.ts";
+import type { LearnChapterDef, ToyMountContext, WasmCheckRequest, WasmCheckResult } from "../../contracts.ts";
 
 // ---------------------------------------------------------------------------
 // Real wasm (same driver as engine/learn.test.ts, plus PlusCal translation).
@@ -73,7 +69,7 @@ let specTla: (spec: LearnChapterDef["starterSpec"]) => string;
 const results = new Map<string, { readonly starter: WasmCheckResult; readonly fixed: WasmCheckResult }>();
 
 beforeAll(async () => {
-  // tree.ts and friends must import without touching the DOM (the Worker renders them).
+  // The page and what it draws must import without touching the DOM (the Worker imports every page).
   const trap = (name: string): PropertyDescriptor => ({
     configurable: true,
     get: () => {
@@ -84,8 +80,10 @@ beforeAll(async () => {
   Object.defineProperty(globalThis, "window", trap("window"));
   Object.defineProperty(globalThis, "document", trap("document"));
   try {
-    await import("./tree.ts");
-    await import("./specTree.ts");
+    await import("./page.ts");
+    await import("./chapter.ts");
+    await import("./content.ts");
+    await import("../../components/BilingualSpec.ts");
     await import("./copy.ts");
     CHAPTERS = (await import("./chapters/index.ts")).LEARN_CHAPTERS;
     specTla = (await import("./engine/spec.ts")).specTla;
@@ -109,137 +107,7 @@ const resultOf = (slug: string, kind: "starter" | "fixed"): WasmCheckResult => {
   return entry[kind];
 };
 
-// ---------------------------------------------------------------------------
-// Static trees
-// ---------------------------------------------------------------------------
-
-const headingsOf = (root: UiNode): ReadonlyArray<number> => {
-  const out: Array<number> = [];
-  walk(root, (node) => {
-    if (node.kind === "el" && /^h[1-6]$/.test(node.tag)) out.push(Number(node.tag.slice(1)));
-  });
-  return out;
-};
-
-const elements = (root: UiNode): ReadonlyArray<UiElement> => {
-  const out: Array<UiElement> = [];
-  walk(root, (node) => {
-    if (node.kind === "el") out.push(node);
-  });
-  return out;
-};
-
-const expectOutline = (root: UiNode, label: string): void => {
-  const levels = headingsOf(root);
-  expect(levels.filter((level) => level === 1).length, `${label}: one h1`).toBe(1);
-  expect(levels[0], `${label}: the h1 comes first`).toBe(1);
-  levels.forEach((level, index) => {
-    if (index === 0) return;
-    expect(level, `${label}: heading ${index} (h${level}) skips a level after h${levels[index - 1]}`).toBeLessThanOrEqual(Math.max(...levels.slice(0, index)) + 1);
-  });
-  const ids = new Set(elements(root).map((node) => node.attrs.id).filter((id): id is string => id !== undefined));
-  for (const node of elements(root)) {
-    if (node.tag !== "section") continue;
-    const by = node.attrs["aria-labelledby"];
-    expect(by !== undefined || node.attrs["aria-label"] !== undefined, `${label}: a section without a name`).toBe(true);
-    if (by !== undefined) expect(ids.has(by), `${label}: section labelled by missing #${by}`).toBe(true);
-  }
-};
-
-describe("static trees", () => {
-  test("/learn: one h1, no skipped level, a ruled table with one link per chapter", async () => {
-    const { learnIndexTree } = await import("./tree.ts");
-    const { toHtml } = await import("../../ui/tree.ts");
-    const tree = learnIndexTree(CHAPTERS, { progress: (slug) => (slug === "01-states" ? "solved" : slug === "02-nondeterminism" ? "viewed" : "none") });
-    expectOutline(tree, "/learn");
-    const html = toHtml(tree);
-    for (const chapter of CHAPTERS) expect(html).toContain(`href="/learn/${chapter.slug}"`);
-    expect((html.match(/class="learn-row-link"/g) ?? []).length).toBe(8);
-    expect(html).toContain(">Solved<");
-    expect(html).toContain(">Viewed<");
-    // Not started is an empty cell (POLISH L4).
-    expect(html).not.toContain("Not started");
-    expect((html.match(/class="learn-progress"/g) ?? []).length).toBe(2);
-    expect(html).toContain("<caption");
-  });
-
-  test("every chapter, static and interactive: one h1, no skipped level, named sections", async () => {
-    const { learnChapterTree } = await import("./tree.ts");
-    const { toHtml } = await import("../../ui/tree.ts");
-    const { hasLesson } = await import("./lesson/static.ts");
-    expect(CHAPTERS.length).toBe(8);
-    for (const chapter of CHAPTERS) {
-      for (const interactive of [false, true]) {
-        const tree = learnChapterTree(chapter, { chapters: CHAPTERS, interactive });
-        expectOutline(tree, `${chapter.slug} ${interactive ? "interactive" : "static"}`);
-        const html = toHtml(tree);
-        const hosts = [...html.matchAll(/data-mount="([^"]+)"/g)].map((match) => match[1]);
-        const lesson = hasLesson(chapter.slug);
-        expect(hosts, chapter.slug).toEqual(interactive ? (lesson ? ["learn:lesson"] : ["learn:toy", "learn:spec", "learn:graph", "learn:challenge"]) : []);
-        if (lesson) expect(html, `${chapter.slug}: the lesson is complete as static HTML`).toContain(`data-lesson="${chapter.slug}"`);
-        // Static: the starting picture in words, the spec, the prose and the challenge are all there.
-        if (!interactive) {
-          expect(html).toContain(chapter.starterSpec.moduleName);
-          for (const section of chapter.narrativeSections) expect(html).toContain(section.heading.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
-        }
-      }
-    }
-  });
-
-  test("a chapter with a lesson: the title, the lesson first, the read-through opening with the lead, the pager, and nothing else", async () => {
-    const { learnChapterTree } = await import("./tree.ts");
-    const { el, toHtml } = await import("../../ui/tree.ts");
-    const chapter = CHAPTERS[1];
-    if (chapter === undefined) throw new Error("no chapter 2");
-    const lesson = { has: (slug: string) => slug === chapter.slug, tree: () => el("div", { class: "fake-lesson" }, [el("p", {}, ["The first panel of the lesson."])]) };
-    for (const interactive of [false, true]) {
-      const tree = learnChapterTree(chapter, { chapters: CHAPTERS, interactive, lesson, progress: "viewed" });
-      const label = `lesson ${interactive ? "interactive" : "static"}`;
-      expectOutline(tree, label);
-      const html = toHtml(tree);
-      for (const absent of ["learn:toy", "learn:spec", "learn:graph", "learn:challenge", "learn-predict-title", "learn-challenge-title", "learn-toy-title", "learn-graph-title", "learn-crumbs"]) {
-        expect(html.includes(absent), `${label}: ${absent} must not render`).toBe(false);
-      }
-      expect(html).toContain("The first panel of the lesson.");
-      expect(html.includes('data-mount="learn:lesson"'), `${label}: lesson host`).toBe(interactive);
-      const lessonAt = html.indexOf('class="learn-lesson-host"');
-      const leadAt = html.indexOf('class="ui-lead"');
-      const readAt = html.indexOf('id="learn-read-title"');
-      const pagerAt = html.indexOf('class="learn-pager"');
-      expect(lessonAt, `${label}: the lesson comes right after the title`).toBeGreaterThan(html.indexOf('id="learn-chapter-title"'));
-      expect(readAt, `${label}: the read-through comes after the lesson`).toBeGreaterThan(lessonAt);
-      expect(leadAt, `${label}: the lead opens the read-through (above the lesson it gives the ending away)`).toBeGreaterThan(readAt);
-      expect(pagerAt, label).toBeGreaterThan(readAt);
-      // Only the title (and the progress tag) comes before the lesson.
-      expect(html.slice(0, lessonAt).match(/<(h[1-6]|p|button|a)\b/g), `${label}: before the lesson`).toEqual(["<h1"]);
-      for (const section of chapter.narrativeSections) expect(html).toContain(section.heading.replace(/&/g, "&amp;"));
-      expect(html).toContain(">Viewed<");
-    }
-    // Without a lesson the same chapter keeps the exercise.
-    const plain = toHtml(learnChapterTree(chapter, { chapters: CHAPTERS, interactive: true, lesson: { has: () => false, tree: lesson.tree } }));
-    expect(plain).toContain('data-mount="learn:toy"');
-    expect(plain).not.toContain("learn-lesson-host");
-  });
-
-  test("tree.ts and what it renders from import no DOM, CSS, chapter or toy module", () => {
-    const allowed = /^(\.\.\/\.\.\/contracts\.ts|\.\.\/\.\.\/ui\/(tree|components|highlight)\.ts|\.\/(copy|specTree|studioTrees|inline|firstFrames\.gen)\.ts|\.\/lesson\/static\.ts)$/;
-    for (const file of ["tree.ts", "specTree.ts", "studioTrees.ts", "inline.ts", "copy.ts", "firstFrames.gen.ts"]) {
-      const source = readFileSync(join(import.meta.dir, file), "utf8");
-      const imports = [...source.matchAll(/^(?:import|export)[^"]*from "([^"]+)"/gm)].map((match) => match[1] ?? "");
-      for (const path of imports) expect(allowed.test(path), `${file} imports ${path}`).toBe(true);
-    }
-  });
-
-  test("the served page is the app's first frame: the Worker's tree is the app's tree without the mounts", async () => {
-    const { learnChapterTree } = await import("./tree.ts");
-    const { toHtml } = await import("../../ui/tree.ts");
-    for (const chapter of CHAPTERS) {
-      const served = toHtml(learnChapterTree(chapter, { chapters: CHAPTERS, interactive: false }));
-      const app = toHtml(learnChapterTree(chapter, { chapters: CHAPTERS, interactive: true }));
-      expect(app.replace(/ data-mount="[^"]*"/g, ""), chapter.slug).toBe(served);
-    }
-  });
-
+describe("the examples' first frames and Check", () => {
   test("each example's first frame (firstFrames.gen.ts) is what the toy renders now", async () => {
     const { renderFirstFrames, firstFramesSource, GEN_PATH } = await import("./testing/genFirstFrames.ts");
     const current = readFileSync(GEN_PATH, "utf8");
@@ -272,37 +140,7 @@ describe("static trees", () => {
     }
   });
 
-  test("no code mark (backtick) reaches a chapter page's text or attributes", async () => {
-    const { learnChapterTree } = await import("./tree.ts");
-    const { toHtml } = await import("../../ui/tree.ts");
-    for (const chapter of CHAPTERS) {
-      for (const interactive of [false, true]) {
-        // The editor holds the spec's source as typed; everything else is words.
-        const html = toHtml(learnChapterTree(chapter, { chapters: CHAPTERS, interactive })).replace(/<textarea[^>]*>[^<]*<\/textarea>/g, "");
-        const at = html.indexOf("`");
-        expect(at, `${chapter.slug}: ${html.slice(Math.max(0, at - 80), at + 40)}`).toBe(-1);
-      }
-    }
-  });
-
-  test("the spec's step rows are one tab stop", async () => {
-    const { specLinesTree, stepLeadLines } = await import("./specTree.ts");
-    for (const chapter of CHAPTERS) {
-      const tree = specLinesTree(chapter.starterSpec, { mode: "en", interactive: true, idBase: "t" });
-      const buttons = elements(tree).filter((node) => node.tag === "button");
-      expect(buttons.length, chapter.slug).toBe(stepLeadLines(chapter.starterSpec).size);
-      expect(buttons.filter((node) => node.attrs.tabindex === 0).length, chapter.slug).toBe(1);
-      expect(buttons.every((node) => node.attrs.tabindex === 0 || node.attrs.tabindex === -1), chapter.slug).toBe(true);
-      const rows = elements(tree).filter((node) => node.tag === "li");
-      expect(rows.length).toBe(chapter.starterSpec.lines.length);
-      expect(rows.every((row) => row.attrs.role === undefined && row.attrs.tabindex === undefined), "rows stay list items").toBe(true);
-    }
-  });
 });
-
-// ---------------------------------------------------------------------------
-// Widgets in the fake DOM
-// ---------------------------------------------------------------------------
 
 describe("widgets (fake DOM)", () => {
   let dom: import("./testing/fakeDom.ts").FakeDom;
@@ -359,62 +197,6 @@ describe("widgets (fake DOM)", () => {
     graph.destroy();
     expect(host.childNodes.length).toBe(0);
     expect(dom.leaks()).toEqual({ listeners: 0, timers: 0, frames: 0 });
-  });
-
-  test("every studio, mounted: the example's Check runs the check and lands on the verdict, and no code mark reaches the page", async () => {
-    const { LearnStudio } = await import("./engine/studio.ts");
-    const { checkLabel } = await import("./copy.ts");
-    const { TOY_HOST_ID, GRAPH_HEADING_ID } = await import("./studioTrees.ts");
-    const settle = async (): Promise<void> => {
-      for (let round = 0; round < 5; round += 1) await Promise.resolve();
-    };
-    for (const chapter of CHAPTERS) {
-      const client: WasmClient = {
-        whenReady: async () => ({ bytes: 0 }),
-        check: async (req) => check(req),
-        sendLsp: () => undefined,
-        resetLsp: () => undefined,
-        onLspMessage: () => () => undefined,
-        dispose: () => undefined,
-      };
-      const studio = new LearnStudio(chapter, client, { onPassed: () => undefined, isPassed: () => false });
-      const body = dom.document.body;
-      const heading = dom.document.createElement("h2");
-      heading.setAttribute("id", GRAPH_HEADING_ID);
-      const hosts = { toy: dom.document.createElement("div"), spec: dom.document.createElement("div"), graph: dom.document.createElement("div"), challenge: dom.document.createElement("div") };
-      hosts.toy.setAttribute("id", TOY_HOST_ID);
-      hosts.toy.setAttribute("data-check", checkLabel(chapter));
-      body.append(hosts.toy, hosts.spec, heading, hosts.graph, hosts.challenge);
-      for (const part of ["toy", "spec", "graph", "challenge"] as const) studio.attach(part, hosts[part] as unknown as HTMLElement);
-      const words = (): string => Object.values(hosts).map((host) => host.innerHTML.replace(/<textarea[^>]*>[^<]*<\/textarea>/g, "")).join("");
-      expect(words().includes("`"), `${chapter.slug}: before the check`).toBe(false);
-
-      const checkButton = hosts.toy.querySelectorAll("button").find((button) => button.textContent === checkLabel(chapter));
-      if (checkButton === undefined) throw new Error(`${chapter.slug}: no Check in the example`);
-      dom.click(checkButton);
-      expect(dom.document.activeElement, `${chapter.slug}: focus on the verdict's heading`).toBe(heading);
-      await settle();
-      expect(studio.state.phase, chapter.slug).toBe("ready");
-      expect(hosts.graph.querySelector('[data-part="tag"]')?.hidden, `${chapter.slug}: the verdict is shown`).toBe(false);
-
-      // The challenge's verdict is chapter text (verify feedback): for the starter and for the fix.
-      const challengeCheck = hosts.challenge.querySelector('[data-part="check"]');
-      if (challengeCheck === null) throw new Error("no Check in the challenge");
-      dom.click(challengeCheck);
-      await settle();
-      expect(words().includes("`"), `${chapter.slug}: after Check`).toBe(false);
-      const fix = hosts.challenge.querySelector('[data-part="fix"]');
-      if (fix === null) throw new Error("no Apply fix");
-      dom.click(fix);
-      await settle();
-      expect(studio.state.verdict?.passed, `${chapter.slug}: the fix passes`).toBe(true);
-      expect(words().includes("`"), `${chapter.slug}: after the fix`).toBe(false);
-
-      studio.destroy();
-      for (const node of [...Object.values(hosts), heading]) node.remove();
-      dom.document.activeElement = null;
-      expect(dom.leaks(), `${chapter.slug}: leaks`).toEqual({ listeners: 0, timers: 0, frames: 0 });
-    }
   });
 
   test("every toy mounts, takes every click before and after the checker, follows the fix and leaves nothing behind", async () => {

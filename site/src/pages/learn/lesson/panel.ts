@@ -1,7 +1,7 @@
 /**
  * The panel as a pure function of the engine's state: every word, line, button and value the reader sees.
- * DOM-free: the static tree (tree.ts, the Worker) renders the start from it, the DOM view (dom.ts) applies
- * it after every event, and the tests read it.
+ * DOM-free: the component's view (view.ts) draws it, on the server and after every Message, and the tests
+ * read it.
  *
  * Numbers in words come only from the run, the graph or the result in hand (ch02.test.ts checks it).
  */

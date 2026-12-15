@@ -169,7 +169,8 @@ const renderHtmlRoute = async (edge: EdgeContext, route: SiteRoute): Promise<Res
       "referrer-policy": "strict-origin-when-cross-origin",
       "content-signal": CONTENT_SIGNAL,
       link: buildAgentLinkHeader(edge.origin, meta.markdownAlternatePath),
-      vary: "Accept",
+      // The page is rendered in the reader's chosen theme (its cookie, src/data/ChosenTheme.ts).
+      vary: "Accept, Cookie",
     },
   });
 };

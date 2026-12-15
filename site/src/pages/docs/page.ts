@@ -1,7 +1,5 @@
 /**
- * The docs page for the Effect UI app (MIGRATION.md section 3). STAGE 1: the Foldkit page, hosted
- * by `legacyPage` until it is ported; the owner replaces this export with the real component.
+ * The docs page for the Effect UI app (MIGRATION.md section 3): /docs and every article, one instance
+ * for all of them (DocsPage.ts).
  */
-import { legacyPage } from "../../components/legacy/LegacyPage.ts";
-
-export const Page = legacyPage("docs");
+export { DocsPage as Page } from "./DocsPage.ts";

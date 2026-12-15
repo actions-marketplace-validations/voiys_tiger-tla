@@ -7,18 +7,7 @@ import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
 
 import { SHARE_LIMITS, type EdgeContext, type ShareCreateResponse, type ShareRecord, type WorkerEnv } from "../../contracts.ts";
 import { fallbackTitle, getShareRecord, handleShareGet, handleSharePost, shareKey } from "../../server/share.ts";
-import { LegacyAssetError, toPresetCatalog } from "./legacy.ts";
-import {
-  createShare,
-  decodeLegacySpec,
-  encodeLegacySpec,
-  fetchShare,
-  INITIAL_SHARE_ELEMENT_ID,
-  measureShare,
-  readEmbeddedShare,
-  readHashSource,
-  shareOverLimit,
-} from "./source.ts";
+import { createShare, decodeLegacySpec, encodeLegacySpec, measureShare, readHashSource, shareOverLimit } from "./source.ts";
 
 const ORIGIN = "https://tiger.test";
 
@@ -323,28 +312,7 @@ describe("source.ts legacy links", () => {
   });
 });
 
-describe("source.ts share client", () => {
-  test("fetchShare: found, missing, bad id (no request), server error, bad record", async () => {
-    const ok = fakeFetch(() => jsonResponse(200, RECORD));
-    expect(await fetchShare(RECORD.id, ok.impl)).toEqual({ _tag: "Found", record: RECORD });
-    expect(ok.calls).toEqual([`/api/share/${RECORD.id}`]);
-
-    expect(await fetchShare(RECORD.id, fakeFetch(() => jsonResponse(404, { error: "Share not found" })).impl)).toEqual({ _tag: "Missing" });
-
-    const never = fakeFetch(() => jsonResponse(200, RECORD));
-    expect(await fetchShare("../etc", never.impl)).toEqual({ _tag: "Missing" });
-    expect(never.calls).toEqual([]);
-
-    expect(await fetchShare(RECORD.id, fakeFetch(() => jsonResponse(503, { error: "Share storage is unavailable" })).impl)).toEqual({
-      _tag: "Failed",
-      message: "Share storage is unavailable (HTTP 503)",
-    });
-    const bad = await fetchShare(RECORD.id, fakeFetch(() => jsonResponse(200, { id: RECORD.id })).impl);
-    expect(bad._tag).toBe("Failed");
-    const offline = await fetchShare(RECORD.id, fakeFetch(() => Promise.reject(new Error("offline"))).impl);
-    expect(offline).toEqual({ _tag: "Failed", message: "Network error: offline" });
-  });
-
+describe("source.ts share client (reading a share is ShareSource's: src/data)", () => {
   test("createShare: 201 -> Created, 413 -> Failed with the server message, malformed 201 -> Failed", async () => {
     const created = { id: RECORD.id, url: `${ORIGIN}/p/${RECORD.id}`, ogUrl: `${ORIGIN}/og/p/${RECORD.id}.png`, createdAt: RECORD.createdAt };
     const input = { title: "Counter", spec: SPEC, cfg: CFG, flags: RECORD.flags };
@@ -353,41 +321,5 @@ describe("source.ts share client", () => {
     expect(tooBig).toEqual({ _tag: "Failed", message: "Payload too large: spec (HTTP 413)" });
     const malformed = await createShare(input, fakeFetch(() => jsonResponse(201, { id: "nope" })).impl);
     expect(malformed._tag).toBe("Failed");
-  });
-
-  test("readEmbeddedShare: matching id, other id, absent element, broken payload", () => {
-    const docWith = (text: string | null) =>
-      ({ getElementById: (id: string) => (id === INITIAL_SHARE_ELEMENT_ID && text !== null ? { textContent: text } : null) }) as unknown as Document;
-    expect(readEmbeddedShare(docWith(JSON.stringify(RECORD)), RECORD.id)).toEqual(RECORD);
-    expect(readEmbeddedShare(docWith(JSON.stringify(RECORD)), "zzzzzzzzzz")).toBeNull();
-    expect(readEmbeddedShare(docWith(null), RECORD.id)).toBeNull();
-    expect(() => readEmbeddedShare(docWith("{nope"), RECORD.id)).toThrow();
-    expect(() => readEmbeddedShare(docWith(JSON.stringify({ id: RECORD.id })), RECORD.id)).toThrow();
-  });
-});
-
-describe("legacy.ts toPresetCatalog", () => {
-  test("accepts docs/presets.js (the source scripts/sync-assets.ts copies to /presets.js)", async () => {
-    const href = new URL("../../../../docs/presets.js", import.meta.url).href;
-    const catalog = toPresetCatalog((await import(href)) as Record<string, unknown>);
-    expect(catalog.presets.length).toBeGreaterThan(0);
-    expect(catalog.presets.some((preset) => preset.id === catalog.defaultPresetId)).toBe(true);
-    const groupIds = new Set(catalog.groups.map((group) => group.id));
-    expect(catalog.presets.every((preset) => groupIds.has(preset.group))).toBe(true);
-  });
-
-  test("rejects malformed namespaces with LegacyAssetError", () => {
-    const preset = { id: "a", group: "g", name: "A", note: "", deadlock: true, symbolic: false, symmetry: false, tla: "", cfg: "" };
-    const good = { DEFAULT_PRESET_ID: "a", PRESET_GROUPS: [{ id: "g", label: "G" }], PRESETS: [preset] };
-    expect(toPresetCatalog(good).defaultPresetId).toBe("a");
-    for (const bad of [
-      { ...good, PRESETS: "nope" },
-      { ...good, PRESETS: [{ ...preset, tla: 1 }] },
-      { ...good, PRESET_GROUPS: [{ id: "g" }] },
-      { ...good, DEFAULT_PRESET_ID: "missing" },
-      { ...good, PRESETS: [{ ...preset, group: "orphan" }] },
-    ]) {
-      expect(() => toPresetCatalog(bad)).toThrow(LegacyAssetError);
-    }
   });
 });

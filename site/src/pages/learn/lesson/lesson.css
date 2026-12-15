@@ -66,10 +66,11 @@
   background: var(--panel);
   overflow: hidden;
 }
-.ls-fig, .ls-fig-stage { width: 100%; height: 100%; }
-.ls-fig-stage .iso-svg { width: 100%; height: 100%; }
+/* The shared figure host, the stage alone (plate: false), fills the box. */
+.ls-figure > .fig-host, .ls-figure .fig-root, .ls-figure .fig-stage { width: 100%; height: 100%; margin: 0; }
+.ls-figure .fig-stage .iso-svg { width: 100%; height: 100%; }
 /* The stage is the stepper's slider: its ring sits inside the box (the box clips what spills out). */
-.ls-fig-stage:focus-visible { outline-offset: -2px; }
+.ls-figure .fig-stage:focus-visible { outline-offset: -2px; }
 .ls-figure-note {
   position: absolute;
   inset: 0;
@@ -91,6 +92,8 @@
 .ls-step { width: 44px; padding: 0; }
 /* Before a run exists the buttons keep their box (nothing moves when the first run arrives). */
 .ls-step[data-off] { visibility: hidden; }
+/* A button's markup label (kit Button wraps it in one span): box-less, so the chevron and the code are the flex items. */
+.ls-step .ui-btn-label, .ls-picks .ui-btn-label { display: contents; }
 .ls-counter { min-width: 6ch; text-align: center; white-space: nowrap; }
 .ls-values-cell { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; padding-left: var(--s2); }
 .ls-values-cell > .ls-values { grid-area: 1 / 1; margin: 0; min-width: 0; }

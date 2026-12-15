@@ -18,6 +18,7 @@ import { FACTS } from "../../facts.ts";
 import { PRIMARY_NAV, SHELL_IDS, footerWith, notFoundWith, type NavItem } from "../../layout.ts";
 import { STATUS_REGION_ID } from "../../ui/kit.ts";
 import { cx } from "../../ui/tree.ts";
+import { Drawer as SiteDrawer } from "../ui/Drawer.ts";
 import type { Node, SiteKit } from "../ui/kit.ts";
 
 export interface ShellState<M> {
@@ -31,7 +32,6 @@ export interface ShellState<M> {
   readonly onSearch: M;
   readonly onTheme: M;
   readonly onMenu: M;
-  readonly onCloseMenu: M;
   /** The drawer closed itself (Escape, the browser): the Model follows. */
   readonly onDrawerClosed: M;
 }
@@ -107,34 +107,38 @@ export const Header = <M>(h: Html.H<M>, k: SiteKit<M>, s: ShellState<M>) =>
   );
 
 /**
- * The drawer below 1024: a modal `<dialog>` while the Model says open (`.modal`: top layer, the page
- * behind inert, focus kept inside; Escape and the backdrop come back as `cancel`).
+ * The drawer below 1024: the site's `Drawer` (src/components/ui/Drawer.ts, the kit's Drawer): modal
+ * (the page behind inert, focus kept inside), Escape, Close, a swipe left and the browser's close
+ * request come back as `onDrawerClosed`.
  */
 export const Drawer = <M>(h: Html.H<M>, k: SiteKit<M>, s: ShellState<M>) =>
-  h.dialog
-    .attrs({ class: "site-drawer", id: SHELL_IDS.drawer, "aria-label": "Menu" })
-    .modal(s.drawerOpen)
-    .on("cancel", s.onDrawerClosed)
-    .on("close", s.onDrawerClosed)
-    .children(
-      h.div.attrs({ class: "site-drawer-frame" }).children(
-        h.div.attrs({ class: "site-drawer-head" }).children(
-          brand(k),
-          h.button.attrs({ class: "ui-btn ui-btn--line", type: "button" }).on("click", s.onCloseMenu).children("Close menu"),
-        ),
-        k.el("nav", { class: "site-drawer-nav", "aria-label": "Main navigation" }, [
-          k.el("ul", { class: "site-drawer-list" }, PRIMARY_NAV.map((item) => k.el("li", {}, [navLink(k, item, s.route, "site-drawer-link")]))),
-        ]),
-        h.div.attrs({ class: "site-drawer-tools" }).children(
-          h.button.attrs({ class: "ui-btn ui-btn--line", type: "button", "aria-haspopup": "dialog" }).on("click", s.onSearch).children("Search"),
-          h.button
-            .attrs({ class: "ui-btn ui-btn--line site-theme-switch theme-toggle", type: "button", "aria-pressed": s.theme === "dark" ? "true" : "false" })
-            .on("click", s.onTheme)
-            .children("Dark theme", h.span.attrs({ class: "site-theme-box", "aria-hidden": "true" })),
-          githubLink(k, "ui-btn ui-btn--line"),
-        ),
+  SiteDrawer(
+    h,
+    {
+      key: "site-drawer",
+      id: SHELL_IDS.drawer,
+      // Kept in the page closed (hidden), so the Menu button's aria-controls always names it.
+      keepMounted: true,
+      open: s.drawerOpen,
+      label: "Menu",
+      onOpenChange: (open) => (open ? s.onMenu : s.onDrawerClosed),
+      head: [brand(k)],
+      close: "Close menu",
+    },
+    [
+      k.el("nav", { class: "site-drawer-nav", "aria-label": "Main navigation" }, [
+        k.el("ul", { class: "site-drawer-list" }, PRIMARY_NAV.map((item) => k.el("li", {}, [navLink(k, item, s.route, "site-drawer-link")]))),
+      ]),
+      h.div.attrs({ class: "site-drawer-tools" }).children(
+        h.button.attrs({ class: "ui-btn ui-btn--line", type: "button", "aria-haspopup": "dialog" }).on("click", s.onSearch).children("Search"),
+        h.button
+          .attrs({ class: "ui-btn ui-btn--line site-theme-switch theme-toggle", type: "button", "aria-pressed": s.theme === "dark" ? "true" : "false" })
+          .on("click", s.onTheme)
+          .children("Dark theme", h.span.attrs({ class: "site-theme-box", "aria-hidden": "true" })),
+        githubLink(k, "ui-btn ui-btn--line"),
       ),
-    );
+    ],
+  );
 
 export const Footer = <M>(k: SiteKit<M>): Node<M> => footerWith(k);
 

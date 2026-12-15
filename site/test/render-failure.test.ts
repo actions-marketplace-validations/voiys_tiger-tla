@@ -8,7 +8,7 @@ import { Html } from "effect/ui/html";
 
 import type { SiteApp } from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
-import { RenderFailure, renderAppHtml, renderRootHtml } from "../src/server/render.ts";
+import { NO_SHARES_OR_PRESETS, RenderFailure, renderAppHtml, renderRootHtml } from "../src/server/render.ts";
 
 const Broken = Html.component({ name: "App", props: Schema.Struct({ route: AppRoute }), model: Schema.Null, message: Schema.Never }).make({
   init: () => null,
@@ -20,11 +20,11 @@ const Broken = Html.component({ name: "App", props: Schema.Struct({ route: AppRo
 
 describe("server render", () => {
   test("a view defect fails the render", async () => {
-    await expect(renderRootHtml(Broken as unknown as typeof SiteApp, "/downloads")).rejects.toBeInstanceOf(RenderFailure);
+    await expect(renderRootHtml(Broken as unknown as typeof SiteApp, "/downloads", NO_SHARES_OR_PRESETS)).rejects.toBeInstanceOf(RenderFailure);
   });
 
   test("the real app renders /downloads with its state after the container", async () => {
-    const html = await renderAppHtml("/downloads");
+    const html = await renderAppHtml("/downloads", NO_SHARES_OR_PRESETS);
     expect(html.startsWith('<div id="app">')).toBe(true);
     expect(html).toMatch(/<\/div><script type="application\/json" id="app-state">\{/);
   });

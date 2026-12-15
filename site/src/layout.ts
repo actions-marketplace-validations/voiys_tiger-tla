@@ -1,22 +1,12 @@
 /**
- * The shell as ui trees (src/ui/tree.ts): header, mobile drawer, footer, the
- * 404 page, the route loading and error panels. DOM-free, so the router
- * renders them through `toFoldkit` and the Worker's no-JS HTML through
- * `toHtml`: one markup, two renderers.
- *
- *   shellHeaderTree({ route, interactive: false })          // Worker: the same controls, inert until the app mounts
- *   shellHeaderTree({ route, interactive: true, theme, keyHint, drawerOpen })  // client
- *   shellFooterTree()   notFoundTree(path)   shellDrawerTree({ route, theme })
- *
- * Interactive controls declare actions (SHELL_ACTIONS); the router maps them
- * to its Messages. Every visible word comes from COPY.md "Shell" and "404";
- * every URL and the version from src/facts.ts.
+ * The shell's link tables, ids, footer and 404, written once over the kit (`k` is the Effect UI kit in
+ * the App, src/components/shell/Shell.ts; the tree kit in tests). Every visible word comes from COPY.md
+ * "Shell" and "404"; every URL and the version from src/facts.ts. The header and the drawer are the
+ * App's own views (Shell.ts).
  */
-import type { SiteRoute, ThemeMode } from "./contracts.ts";
+import type { SiteRoute } from "./contracts.ts";
 import { FACTS } from "./facts.ts";
-import { button, cell, codePieces, icon, link, skipLink, treeKit, withTlaPlus } from "./ui/components.ts";
 import type { Kit } from "./ui/kit.ts";
-import { cx, el, type Child, type UiElement } from "./ui/tree.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Link tables
@@ -99,15 +89,8 @@ export const FOOTER_COLUMNS: ReadonlyArray<FooterColumn> = [
 export const FOOTER_LINE = `tiger-tla ${FACTS.version} · ${FACTS.license}`;
 
 // ---------------------------------------------------------------------------------------------
-// Actions and ids the router wires
+// Ids
 // ---------------------------------------------------------------------------------------------
-
-export const SHELL_ACTIONS = {
-  search: "shell:search",
-  theme: "shell:theme",
-  openMenu: "shell:open-menu",
-  closeMenu: "shell:close-menu",
-} as const;
 
 export const SHELL_IDS = {
   drawer: "site-drawer",
@@ -116,158 +99,9 @@ export const SHELL_IDS = {
   main: "page-host",
 } as const;
 
-export type ShellAction = (typeof SHELL_ACTIONS)[keyof typeof SHELL_ACTIONS];
-
 // ---------------------------------------------------------------------------------------------
-// Pieces
+// Footer and 404
 // ---------------------------------------------------------------------------------------------
-
-const wordmark = (): UiElement => el("span", { class: "ui-wordmark" }, ["tiger-tla"]);
-
-const brandLink = (): UiElement => el("a", { class: "site-brand", href: "/" }, [wordmark()]);
-
-const navLink = (item: NavItem, route: SiteRoute, className: string): UiElement =>
-  el("a", { class: className, href: item.href, ...(item.isActive(route) ? { "aria-current": "page" } : {}) }, [item.label]);
-
-/**
- * A control the served page shows in its final place before the app mounts: inert (no focus, no
- * clicks, out of the accessibility tree) and dropped only where scripting is off (tokens.css
- * section 9). The app's header renders the live control in the same box.
- */
-const UNTIL_MOUNT = { inert: true, "data-requires-js": "" } as const;
-
-/**
- * Both icons: tokens.css shows the moon on a light page and the sun on a dark one (`:root[data-theme]`
- * is set before first paint), so the served toggle is right before the app knows the theme.
- */
-const themeToggleIcon = (theme: ThemeMode, interactive: boolean): UiElement =>
-  el(
-    "button",
-    {
-      class: "site-icon-btn theme-toggle",
-      type: "button",
-      // Toggle pattern: a stable name and aria-pressed (COPY.md: "Dark theme", pressed / not pressed).
-      "aria-label": "Dark theme",
-      "aria-pressed": theme === "dark" ? "true" : "false",
-      title: "Dark theme",
-      ...(interactive ? { on: { click: [SHELL_ACTIONS.theme, ""] } } : UNTIL_MOUNT),
-    },
-    [icon("moon"), icon("sun")],
-  );
-
-/**
- * The search shortcut both ways; tokens.css shows the one for this platform (`:root[data-keys]`).
- * The served header cannot know the platform, so both trees carry both and are the same box.
- */
-const searchKeys = (): UiElement =>
-  el("kbd", { class: "ui-kbd site-search-keys", "aria-hidden": "true" }, [
-    el("span", { class: "site-key site-key--apple" }, ["⌘K"]),
-    el("span", { class: "site-key site-key--other" }, ["Ctrl K"]),
-  ]);
-
-const githubLink = (className: string): UiElement =>
-  el("a", { class: className, href: FACTS.repo.url, rel: "noopener" }, ["GitHub", icon("external", "ui-ext")]);
-
-export interface ShellHeaderOptions {
-  readonly route: SiteRoute;
-  /**
-   * Client: search, theme toggle and the menu button, live. Worker: the same three in the same
-   * places, inert until the app mounts, plus a "Menu" link to the footer shown only without scripting.
-   */
-  readonly interactive: boolean;
-  /** Required when interactive. */
-  readonly theme?: ThemeMode;
-  /** "⌘K" on Apple platforms, "Ctrl K" elsewhere (ui/behaviors.ts searchKeyHint). Required when interactive. */
-  readonly keyHint?: string;
-  readonly drawerOpen?: boolean;
-}
-
-/** The site header. */
-export const shellHeaderTree = (opts: ShellHeaderOptions): UiElement => {
-  if (opts.interactive && (opts.theme === undefined || opts.keyHint === undefined)) {
-    throw new Error("[layout] an interactive header needs theme and keyHint");
-  }
-  const theme = opts.theme ?? "light";
-  return el("header", { class: "site-header" }, [
-    brandLink(),
-    el("nav", { class: "site-nav", "aria-label": "Main navigation" }, [
-      el(
-        "ul",
-        { class: "site-nav-list" },
-        PRIMARY_NAV.map((item) =>
-          el("li", { class: cx(!item.narrow && "site-nav-item--wide", `site-nav-item--${item.href.replace(/[^a-z0-9]+/g, "")}`) }, [
-            navLink(item, opts.route, "site-nav-link"),
-          ]),
-        ),
-      ),
-    ]),
-    el("div", { class: "site-tools" }, [
-      el(
-        "button",
-        {
-          class: "site-search",
-          type: "button",
-          "aria-haspopup": "dialog",
-          ...(opts.interactive
-            ? { "aria-keyshortcuts": opts.keyHint === "⌘K" ? "Meta+K" : "Control+K", on: { click: [SHELL_ACTIONS.search, ""] } }
-            : UNTIL_MOUNT),
-        },
-        [icon("search"), "Search", searchKeys()],
-      ),
-      themeToggleIcon(theme, opts.interactive),
-      githubLink("site-github"),
-    ]),
-    el(
-      "button",
-      {
-        class: "site-menu-btn",
-        id: SHELL_IDS.menuButton,
-        type: "button",
-        "aria-haspopup": "dialog",
-        "aria-controls": SHELL_IDS.drawer,
-        "aria-expanded": opts.drawerOpen === true ? "true" : "false",
-        ...(opts.interactive ? { on: { click: [SHELL_ACTIONS.openMenu, ""] } } : UNTIL_MOUNT),
-      },
-      ["Menu"],
-    ),
-    // Without scripting the drawer cannot open: "Menu" jumps to the footer's links instead.
-    opts.interactive ? null : el("a", { class: "site-menu-link", href: `#${SHELL_IDS.footerNav}` }, ["Menu"]),
-  ]);
-};
-
-/**
- * The drawer below 1024: a native modal `<dialog>` (focus moves in, the page behind is inert,
- * Escape closes). The router opens and closes it with showModal()/close() and returns focus to
- * the menu button.
- */
-export const shellDrawerTree = (opts: { readonly route: SiteRoute; readonly theme: ThemeMode }): UiElement =>
-  el("dialog", { class: "site-drawer", id: SHELL_IDS.drawer, "aria-label": "Menu", key: "site-drawer" }, [
-    el("div", { class: "site-drawer-frame" }, [
-      el("div", { class: "site-drawer-head" }, [
-        brandLink(),
-        button({ label: "Close menu", variant: "line", on: [SHELL_ACTIONS.closeMenu, ""] }),
-      ]),
-      el("nav", { class: "site-drawer-nav", "aria-label": "Main navigation" }, [
-        el("ul", { class: "site-drawer-list" }, PRIMARY_NAV.map((item) => el("li", {}, [navLink(item, opts.route, "site-drawer-link")]))),
-      ]),
-      el("div", { class: "site-drawer-tools" }, [
-        el("button", { class: "ui-btn ui-btn--line", type: "button", "aria-haspopup": "dialog", on: { click: [SHELL_ACTIONS.search, ""] } }, [
-          "Search",
-        ]),
-        el(
-          "button",
-          {
-            class: "ui-btn ui-btn--line site-theme-switch theme-toggle",
-            type: "button",
-            "aria-pressed": opts.theme === "dark" ? "true" : "false",
-            on: { click: [SHELL_ACTIONS.theme, ""] },
-          },
-          ["Dark theme", el("span", { class: "site-theme-box", "aria-hidden": "true" })],
-        ),
-        githubLink("ui-btn ui-btn--line"),
-      ]),
-    ]),
-  ]);
 
 /** The site footer: wordmark, three link groups, the version line in a 64px bar (both renderers). */
 export const footerWith = <N extends C, C>(k: Kit<N, C>): N =>
@@ -294,9 +128,6 @@ export const footerWith = <N extends C, C>(k: Kit<N, C>): N =>
     k.el("div", { class: "site-footer-bar" }, [k.el("p", { class: "site-footer-line" }, [FOOTER_LINE])]),
   ]);
 
-/** The site footer as a tree. */
-export const shellFooterTree = (): UiElement => footerWith(treeKit);
-
 export const NOT_FOUND_LINKS: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
   { href: "/", label: "Home" },
   { href: "/learn", label: "Learn" },
@@ -317,41 +148,5 @@ export const notFoundWith = <N extends C, C>(k: Kit<N, C>, path: string): N =>
         { class: "site-not-found-links" },
         NOT_FOUND_LINKS.map((item) => k.el("li", {}, [k.link({ href: item.href, label: item.label })])),
       ),
-    ]),
-  ]);
-
-/** The 404 page as a tree. */
-export const notFoundTree = (path: string): UiElement => notFoundWith(treeKit, path);
-
-/** The route chunk loading panel: one muted line in a cell, no spinner. */
-export const loadingTree = (): UiElement =>
-  cell({ class: "page-loading-cell" }, [el("p", { class: "page-loading", role: "status" }, ["Loading…"])]);
-
-/** The route error panel: an ink-ruled cell with the message, a Reload button and the error text. */
-export const errorTree = (message: string, detail: string): UiElement =>
-  cell({ as: "section", labelledBy: "page-error-title", class: "page-error" }, [
-    el("div", { class: "c-1-8 ui-flow", role: "alert" }, [
-      el("p", { class: "ui-label" }, ["Error"]),
-      el("h1", { class: "ui-h1", id: "page-error-title" }, [message]),
-      el("div", { class: "ui-actions" }, [el("button", { class: "ui-btn ui-btn--solid page-error-reload", type: "button" }, ["Reload"])]),
-      el("pre", { class: "page-error-detail" }, [detail]),
-    ]),
-  ]);
-
-
-/**
- * The whole no-JS page body for the Worker: skip link, then the frame with the static header,
- * `main#page-host` holding `main`, and the footer. Render with `toHtml` into `<div id="root">`;
- * the client replaces it on boot with the same markup from the router.
- *
- *   semanticFallbackHtml = toHtml(edgeShellTree({ _tag: "DocsIndex" }, [cell(...), ...]))
- */
-export const edgeShellTree = (route: SiteRoute, main: ReadonlyArray<Child>): UiElement =>
-  el("div", { class: "edge-fallback" }, [
-    skipLink(`#${SHELL_IDS.main}`),
-    el("div", { class: "site-frame" }, [
-      shellHeaderTree({ route, interactive: false }),
-      el("main", { id: SHELL_IDS.main, class: "site-main", tabindex: -1 }, main),
-      shellFooterTree(),
     ]),
   ]);

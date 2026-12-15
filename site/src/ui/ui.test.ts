@@ -1,15 +1,14 @@
 /**
- * The ui kit: escaping, one markup through two renderers (toHtml and Foldkit's
- * real HtmlBuilder), accessible names, and lossless highlighting.
+ * The tree kit (what the Worker's Markdown mirrors and the remaining tree modules draw with): escaping,
+ * accessible names, the live shell's footer and 404, and lossless highlighting.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { inertHtml } from "foldkit/html";
 
 import { FACTS } from "../facts.ts";
-import { edgeShellTree, errorTree, loadingTree, notFoundTree, shellDrawerTree, shellFooterTree, shellHeaderTree } from "../layout.ts";
+import { footerWith, notFoundWith } from "../layout.ts";
 import {
   actions,
   barTable,
@@ -49,9 +48,9 @@ import {
   tag,
   terminalBlock,
   tlaPlus,
+  treeKit,
   withTlaPlus,
 } from "./components.ts";
-import { toFoldkit } from "./foldkit.ts";
 import { LANGS, highlightLines, langFromFence, tokenize, type Lang } from "./highlight.ts";
 import { el, resolveAttributes, text, textOf, toHtml, trusted, walk, type UiElement, type UiNode } from "./tree.ts";
 
@@ -61,7 +60,10 @@ const LEASE_TLA = readFileSync("/tmp/tiger-site-redesign/research/illustration-m
 // Every component, with realistic content
 // ---------------------------------------------------------------------------------------------
 
-const route = { _tag: "Home" } as const;
+
+/** The live shell's footer and 404 (layout.ts, generic over the kit), drawn with the tree kit. */
+const shellFooterTree = () => footerWith(treeKit);
+const notFoundTree = (path: string) => notFoundWith(treeKit, path);
 
 const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["cell", cell({ as: "section", labelledBy: "h-spec", tone: "panel", pad: "tight", id: "spec" }, [heading(2, ["A spec is the steps and the rule."], { id: "h-spec" })])],
@@ -107,7 +109,6 @@ const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["tabs equal height", tabs({ id: "inst", label: "Install", selected: "mac", equalHeight: true, items: [{ id: "mac", label: "macOS", panel: ["a"] }, { id: "win", label: "Windows", panel: ["b", "c"] }] })],
   ["tabs managed", tabs({ id: "pane", label: "Panes", selected: "spec", action: (id) => ["pane", id], items: [{ id: "spec", label: "Spec", panel: ["a"] }, { id: "cfg", label: "Config", panel: ["b"] }] })],
   ["trusted inner", el("div", { class: "fig-host", "data-mount": "figure:lease", key: "lease", inner: trusted("<svg><path d='M0 0'/></svg>") })],
-  ["shell header (client)", shellHeaderTree({ route, interactive: true, theme: "dark", keyHint: "⌘K", drawerOpen: false })],
   ["code long (pieces + wbr)", el("p", {}, [code("ttla check --config=Oversell.cfg examples/Oversell.tla")])],
   ["commandRow PowerShell + URL", commandRow({ command: "irm https://tiger-tla.dev/install.ps1 | iex", prompt: "PS>" })],
   ["checkbox describedBy", checkbox({ id: "dt2", label: [code("--diff-trace")], checked: true, describedBy: ["dt2-hint", "dt2-error"] })],
@@ -115,85 +116,9 @@ const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["codeBlock excerpt untitled", codeBlock({ title: "Oversell.tla", code: "a\nb\nc\nd", lang: "tla", numbered: true, showTitle: false, ranges: [[1, 1], [3, 4]], marks: [3] })],
   ["button disabled", button({ label: "Check", variant: "solid", disabled: true, describedBy: ["why"] })],
   ["table stack labels", table({ caption: "Exit codes", head: ["Code", "Name", "Meaning"], rows: [["12", [code("violation")], "An invariant failed."]], numeric: [0], mobile: "stack" })],
-  ["shell header (worker)", shellHeaderTree({ route: { _tag: "DocsIndex" }, interactive: false })],
-  ["shell drawer", shellDrawerTree({ route: { _tag: "LearnIndex" }, theme: "light" })],
   ["shell footer", shellFooterTree()],
   ["404", notFoundTree("/no/such/<page>")],
-  ["loading", loadingTree()],
-  ["edge shell", edgeShellTree({ _tag: "NotFound", path: "/x" }, [notFoundTree("/x")])],
-  ["error", errorTree("The docs page could not be loaded.", "TypeError: x")],
 ];
-
-// ---------------------------------------------------------------------------------------------
-// A DOM-free walk of Foldkit's real vnodes, normalised to the attribute names of tree.ts
-// ---------------------------------------------------------------------------------------------
-
-interface Shape {
-  readonly tag: string;
-  readonly attrs: Readonly<Record<string, string>>;
-  readonly children: ReadonlyArray<Shape | string>;
-}
-
-const PROP_TO_ATTR: Readonly<Record<string, string>> = {
-  id: "id", href: "href", title: "title", lang: "lang", tabIndex: "tabindex", type: "type", htmlFor: "for", hidden: "hidden",
-  open: "open", dateTime: "datetime", colSpan: "colspan", target: "target", rel: "rel", name: "name", value: "value",
-  placeholder: "placeholder", checked: "checked", selected: "selected", disabled: "disabled", required: "required",
-  readOnly: "readonly", min: "min", max: "max", step: "step", autocomplete: "autocomplete", spellcheck: "spellcheck",
-  inert: "inert", autocapitalize: "autocapitalize",
-};
-
-interface VNodeLike {
-  readonly sel?: string;
-  readonly text?: string;
-  readonly data?: {
-    readonly class?: Record<string, boolean>;
-    readonly props?: Record<string, unknown>;
-    readonly attrs?: Record<string, string>;
-    readonly style?: Record<string, string>;
-    readonly props_innerHTML?: string;
-  };
-  readonly children?: ReadonlyArray<VNodeLike | string>;
-}
-
-const fromVNode = (node: VNodeLike | string): Shape | string => {
-  if (typeof node === "string") return node;
-  if (node.sel === undefined) return node.text ?? "";
-  const attrs: Record<string, string> = {};
-  const classes = Object.entries(node.data?.class ?? {}).filter(([, on]) => on).map(([name]) => name);
-  if (classes.length > 0) attrs.class = classes.join(" ");
-  for (const [prop, value] of Object.entries(node.data?.props ?? {})) {
-    if (prop === "innerHTML") {
-      attrs["(inner)"] = String(value);
-      continue;
-    }
-    const name = PROP_TO_ATTR[prop];
-    if (name === undefined) throw new Error(`unmapped Foldkit prop ${prop} on <${node.sel}>`);
-    if (value === true) attrs[name] = "";
-    else if (value !== false && value !== undefined) attrs[name] = String(value);
-  }
-  for (const [name, value] of Object.entries(node.data?.attrs ?? {})) attrs[name] = String(value);
-  const style = node.data?.style;
-  if (style !== undefined && Object.keys(style).length > 0) {
-    attrs.style = Object.entries(style).map(([k, v]) => `${k}:${v}`).join(";");
-  }
-  const children = (node.children ?? []).map(fromVNode).filter((child) => child !== "");
-  if (node.text !== undefined && node.text !== "") children.push(node.text);
-  return { tag: node.sel.split(/[#.]/)[0] ?? node.sel, attrs, children };
-};
-
-const fromTree = (node: UiNode): Shape | string => {
-  if (node.kind === "text") return node.text;
-  const attrs: Record<string, string> = {};
-  for (const attr of resolveAttributes(node)) attrs[attr.name] = attr.value === true ? "" : attr.value;
-  if (node.attrs.inner !== undefined) attrs["(inner)"] = node.attrs.inner.html;
-  return { tag: node.tag, attrs, children: node.children.map(fromTree).filter((child) => child !== "") };
-};
-
-const anyMessage = (name: string, arg: string): never => ({ _tag: "Probe", name, arg }) as never;
-const mountProbe = (): never => inertHtml.DataAttribute("probe-mounted", "yes") as never;
-
-const renderFoldkit = (node: UiElement): Shape | string =>
-  fromVNode(toFoldkit(inertHtml, node, { action: anyMessage, mount: () => null }) as VNodeLike | string);
 
 // ---------------------------------------------------------------------------------------------
 
@@ -229,26 +154,6 @@ describe("toHtml", () => {
   });
 });
 
-describe("toHtml and toFoldkit agree", () => {
-  for (const [name, node] of SAMPLES) {
-    test(name, () => {
-      expect(renderFoldkit(node)).toEqual(fromTree(node));
-    });
-  }
-
-  test("a mount host gets the page's mount attribute, and a host without a handler throws", () => {
-    const host = el("div", { "data-mount": "figure:lease", key: "lease" });
-    const out = toFoldkit(inertHtml, host, { mount: mountProbe }) as VNodeLike;
-    expect(out.data?.attrs?.["data-probe-mounted"]).toBe("yes");
-    expect(() => toFoldkit(inertHtml, host)).toThrow(/mount handler/);
-    expect(() => toFoldkit(inertHtml, el("div", { "data-mount": "x" }), { mount: () => null })).toThrow(/needs a key/);
-  });
-
-  test("a non-behaviour action needs a handler; behaviour actions do not", () => {
-    expect(() => toFoldkit(inertHtml, button({ label: "Go", variant: "solid", on: ["go", ""] }))).toThrow(/no action handler/);
-    expect(() => toFoldkit(inertHtml, copyButton({ text: "x", label: "Copy x" }))).not.toThrow();
-  });
-});
 
 // ---------------------------------------------------------------------------------------------
 // Accessible names
@@ -420,13 +325,7 @@ describe("kit fixes", () => {
     expect(toHtml(tabs({ id: "e", label: "L", selected: "a", items }))).toContain('<div class="ui-tabs" id="e"');
   });
 
-  test("Downloads is in the nav and the footer, current on /downloads; phones keep Docs and Playground", () => {
-    const header = toHtml(shellHeaderTree({ route: { _tag: "Downloads" }, interactive: false }));
-    expect(header).toContain('<li class="site-nav-item--wide site-nav-item--downloads"><a class="site-nav-link" href="/downloads" aria-current="page">Downloads</a></li>');
-    expect(header).toContain('<li class="site-nav-item--docs"><a class="site-nav-link" href="/docs">Docs</a></li>');
-    expect(header).toContain('<li class="site-nav-item--playground">');
-    expect(toHtml(shellHeaderTree({ route: { _tag: "Home" }, interactive: false }))).not.toContain('aria-current="page">Downloads');
-    expect(toHtml(shellDrawerTree({ route: { _tag: "Downloads" }, theme: "light" }))).toContain('href="/downloads" aria-current="page"');
+  test("Downloads is in the footer", () => {
     expect(toHtml(shellFooterTree())).toContain('href="/downloads">Downloads</a>');
   });
 
@@ -521,59 +420,6 @@ describe("shell trees", () => {
     const html = toHtml(notFoundTree("/x"));
     expect(html).not.toContain("ui-btn");
     expect([...html.matchAll(/<li><a class="ui-link" href="([^"]+)">([^<]+)<\/a><\/li>/g)].map((m) => `${m[2]} ${m[1]}`)).toEqual(["Home /", "Learn /learn", "Docs /docs"]);
-  });
-
-  test("the active nav item carries aria-current, in the header and the drawer", () => {
-    const header = toHtml(shellHeaderTree({ route: { _tag: "DocsArticle", quadrant: "reference", slug: "cli" }, interactive: false }));
-    expect(header).toContain('<a class="site-nav-link" href="/docs" aria-current="page">Docs</a>');
-    expect(header).not.toContain('href="/learn" aria-current');
-    const drawer = toHtml(shellDrawerTree({ route: { _tag: "Playground" }, theme: "dark" }));
-    expect(drawer).toContain('<a class="site-drawer-link" href="/playground" aria-current="page">Playground</a>');
-    expect(drawer).toContain('aria-pressed="true"');
-  });
-
-  test("the Worker header has the app's controls in place, inert, and a Menu link for no scripting", () => {
-    const worker = shellHeaderTree({ route, interactive: false });
-    const html = toHtml(worker);
-    expect(html).toContain('href="#site-footer-nav"');
-    const buttons: Array<UiElement> = [];
-    walk(worker, (n) => {
-      if (n.kind === "el" && n.tag === "button") buttons.push(n);
-    });
-    expect(buttons.map((b) => b.attrs.class)).toEqual(["site-search", "site-icon-btn theme-toggle", "site-menu-btn"]);
-    for (const b of buttons) {
-      expect(b.attrs.inert).toBe(true);
-      expect(b.attrs["data-requires-js"]).toBe("");
-      expect(b.attrs.on).toBeUndefined();
-    }
-    expect(html).toContain('<button class="site-search" type="button" inert aria-haspopup="dialog" data-requires-js="">');
-  });
-
-  test("the Worker header and the app's header are the same boxes: same elements, same classes, same text", () => {
-    // Everything but attributes that draw nothing (inert, actions, aria state), and the no-scripting Menu link.
-    const shape = (node: UiNode): unknown =>
-      node.kind === "text"
-        ? node.text
-        : node.attrs.class === "site-menu-link"
-          ? null
-          : [node.tag, node.attrs.class ?? "", node.children.map(shape).filter((c) => c !== null)];
-    for (const r of [{ _tag: "Home" }, { _tag: "DocsIndex" }, { _tag: "Playground" }] as const) {
-      const worker = shellHeaderTree({ route: r, interactive: false });
-      for (const keyHint of ["⌘K", "Ctrl K"]) {
-        for (const theme of ["light", "dark"] as const) {
-          expect(shape(shellHeaderTree({ route: r, interactive: true, theme, keyHint, drawerOpen: false }))).toEqual(shape(worker));
-        }
-      }
-    }
-  });
-
-  test("the Worker page has one main#page-host, one header, one footer, and the skip link first", () => {
-    const html = toHtml(edgeShellTree({ _tag: "Home" }, [el("p", {}, ["body"])]));
-    expect(html.startsWith('<div class="edge-fallback"><a class="ui-skip" href="#page-host">Skip to content</a>')).toBe(true);
-    expect(html.match(/<main /g)?.length).toBe(1);
-    expect(html.match(/<header /g)?.length).toBe(1);
-    expect(html.match(/<footer /g)?.length).toBe(1);
-    expect(html).toContain('<main class="site-main" id="page-host" tabindex="-1"><p>body</p></main>');
   });
 
   test("the 404 escapes the path", () => {

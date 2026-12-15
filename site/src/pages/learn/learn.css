@@ -111,7 +111,8 @@
 /* Studio cells: heading then the part, 16px apart (not the cell's 32). The spec panel is sized in
    whole lines (BilingualSpec.css), never stretched to the example's height. */
 .learn-predict-cell, .learn-toy-cell, .learn-spec-cell, .learn-graph-cell { row-gap: var(--s3); align-content: start; }
-.learn-host { min-width: 0; }
+/* Hosts are custom elements (tiger-toy) or divs: blocks either way. */
+.learn-host { display: block; min-width: 0; }
 /* Check takes the reader to the graph cell's heading: keep it clear of the sticky header. */
 #learn-graph-title { scroll-margin-top: calc(var(--header-h) + var(--s3)); }
 #learn-graph-title:focus { outline: none; }

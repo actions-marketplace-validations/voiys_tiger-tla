@@ -24,10 +24,9 @@ export const Page = Html.component({ name: "DownloadsPage", props: Schema.Struct
 - **One instance per page.** The App keys a page by `pageOf(route)` (`src/routes.ts`). A route
   inside the page (chapter to chapter, `/playground` to `/p/:id`, one preset to another) is a props
   change: follow it with `onPropsChange`, and don't remount.
-- **Not ported yet:** `export const Page = legacyPage("<page>")` (`src/components/legacy`). The
-  Foldkit page runs inside a `<tiger-legacy>` host and gets each route through its `updateRoute`.
-  Its `PageContext` reaches the App through SITE_EVENTS, dispatched on the document, where
-  `HtmlSubscription.onCustomEvent` listens.
+- **Not ported yet:** `export const Page = placeholderPage("<page>")`
+  (`src/components/shell/Placeholder.ts`): the shell around the route's title and one line. It is the
+  only temporary thing left, and it goes with the last port.
 - **Routes** are `AppRoute` (`src/routes.ts`): parse, print and match, with a catch-all `NotFound`.
   BrowserRouter follows a click on any link the routes parse, so the catch-all would catch
   `/skill.md` too. The kit's `link()` adds `rel="external"` to a same-site file, and BrowserRouter
@@ -42,7 +41,8 @@ export const Page = Html.component({ name: "DownloadsPage", props: Schema.Struct
    throws `RenderFailure` on any, so a broken page is a 500 with its error, never an empty 200
    (`test/render-failure.test.ts`).
 3. The body is `<div id="app">…</div><script type="application/json" id="app-state">…</script>`.
-   Hosts the view leaves empty (`<tiger-legacy>`, figures) are filled by `fillHosts`.
+   Hosts the view leaves empty (figures, toys, the state graph) are filled by the host registry
+   (`src/server/hosts.ts`, one filler per tag in `src/hostTags.ts`).
 4. `src/entry.ts` defines the host elements (a defined custom element keeps nodes the view doesn't
    declare), then runs `HtmlHydrate.hydrate(SiteApp, Router.props(AppRoute), #app, state, { head: false })`
    under `BrowserRouter.layer({ focus: false, announce: false })`. After a navigation the App moves
@@ -96,7 +96,8 @@ markup equal.
 - **`test/pages.test.ts`** compares every route with its golden page (`test/golden`, captured from the
   baseline Worker by `scripts/golden/capture.ts`). Head, header, footer and the page are compared as
   HTML. A hosted page must be equal; a ported one may differ only by the kit's attributes,
-  behaviors.ts wiring and the kit's ids, and every id its ARIA names must exist.
+  the old action wiring, the kit's ids and the host elements, and every id its ARIA names must exist.
+  A route on the placeholder is compared on its head, header and footer only.
 - **`test/live-edge.test.ts`** (`V01_BASE_URL`) runs against a running Worker.
 
 ## Upgrading effect

@@ -8,23 +8,24 @@
  *   `Component.lazy` and keyed by its page (`pageOf`): a route inside one page is a prop change the
  *   page follows (`onPropsChange`), another page mounts fresh.
  * - Shell state: the drawer, the theme (the document has it before the app runs; `ReadBrowser` brings
- *   it into the Model in the browser), the search palette (src/pages/docs/search.ts, opened by a
- *   Command), the page title (pages that are not ported yet set it through `setPageTitle`).
- * - Legacy pages (stage 1) talk to the app through window events (SITE_EVENTS); they arrive here as
- *   Messages.
+ *   it into the Model in the browser), whether the ⌘K search is open (src/components/shell/Search.ts,
+ *   drawn only while it is), the page title (the route's, until pages own their heads).
  */
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Command, Component, Router, UiSchema } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 
 import { components } from "./components/shell/pages.ts";
+import { Search } from "./components/shell/Search.ts";
 import { Drawer, Footer, Header, NotFound, SkipLink, StatusRegion } from "./components/shell/Shell.ts";
 import { kitFor } from "./components/ui/kit.ts";
 import { SHELL_IDS } from "./layout.ts";
-import { SITE_EVENTS, fallbackTitleForRoute, isClientRoutablePath, type ThemeMode } from "./contracts.ts";
-import { AppRoute, pageOf, toSiteRoute } from "./routes.ts";
+import { fallbackTitleForRoute, type ThemeMode } from "./contracts.ts";
+import { AppRoute, pageOf, toSiteRoute, type PageProps } from "./routes.ts";
 import { applyTheme, readTheme } from "./theme/theme.ts";
 import { Announce } from "./status/Announce.ts";
+import { ChosenTheme } from "./data/ChosenTheme.ts";
+import { SiteOrigin } from "./data/SiteOrigin.ts";
 
 const ThemeModeSchema = Schema.Literals(["light", "dark"]);
 
@@ -32,21 +33,17 @@ export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   ReadBrowser: { theme: ThemeModeSchema, chosen: Schema.Boolean, apple: Schema.Boolean },
   ClickedThemeToggle: {},
-  RequestedTheme: { theme: ThemeModeSchema },
   ChangedSystemTheme: { dark: Schema.Boolean },
   CompletedApplyTheme: {},
   ClickedSearch: {},
   PressedSearchShortcut: {},
-  RequestedSearch: {},
-  CompletedOpenSearch: {},
+  /** The search picked a result: close it and follow the link. */
+  PickedSearchResult: { href: Schema.String },
+  ClosedSearch: {},
+  CompletedFollowLink: {},
   ClickedMenu: {},
-  ClickedCloseMenu: {},
   ClosedDrawer: {},
   WidenedPastDrawer: {},
-  /** A legacy page asked to navigate: `path` when it is a page of this app, else `href` for a full load. */
-  RequestedNavigation: { path: Schema.NullOr(Schema.String), href: Schema.String },
-  CompletedNavigation: {},
-  RequestedPageTitle: { title: Schema.String, path: Schema.String },
   CompletedApplyTitle: {},
   SettledNavigation: { title: Schema.String },
 });
@@ -68,22 +65,17 @@ const ApplyTheme = Command.make("ApplyTheme", { args: { theme: ThemeModeSchema, 
   }),
 );
 
-/** Opens the ⌘K palette (search.ts, plain DOM until its kit version lands); loaded on first use. */
-const OpenSearch = Command.make("OpenSearch", {}, () =>
-  Effect.tryPromise(async () => {
-    const [search, legacy] = await Promise.all([import("./pages/docs/search.ts"), import("./components/legacy/LegacyPage.ts")]);
-    search.openGlobalSearch(legacy.legacyContext().context);
-  }).pipe(
-    Effect.catch((error) => Effect.sync(() => console.error("[app] could not open search:", error))),
-    Effect.as(AppMessage.CompletedOpenSearch()),
-  ),
-);
-
-/** A navigation to a URL that is not a page of this app (an API, a file, another site): a full load. */
-const LoadUrl = Command.make("LoadUrl", { args: { href: Schema.String } }, ({ href }) =>
+/**
+ * A result the search picked is followed as a link, so BrowserRouter takes it as it takes a reader's click
+ * (a page of the app: a client navigation; anything else: a full load).
+ */
+const FollowLink = Command.make("FollowLink", { args: { href: Schema.String } }, ({ href }) =>
   Effect.sync(() => {
-    window.location.assign(href);
-    return AppMessage.CompletedNavigation();
+    const link = Object.assign(document.createElement("a"), { href });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    return AppMessage.CompletedFollowLink();
   }),
 );
 
@@ -95,13 +87,16 @@ const SettleNavigation = Command.make("SettleNavigation", {}, () =>
   Effect.gen(function* () {
     const main = document.getElementById(SHELL_IDS.main);
     if (main === null) throw new Error(`[app] no #${SHELL_IDS.main} to focus after a navigation`);
-    if (document.querySelector("dialog[open]:modal") === null && window.location.hash.length <= 1) main.focus({ preventScroll: true });
+    // A modal dialog open over the page keeps focus: the kit draws one as a popover with the dialog role
+    // and aria-modal (inert while it closes), never a <dialog>, so `:modal` cannot match it.
+    const modal = document.querySelector('[role="dialog"][aria-modal="true"]:not([inert])');
+    if (modal === null && window.location.hash.length <= 1) main.focus({ preventScroll: true });
     yield* Effect.sleep("300 millis");
     return document.title;
   }),
 );
 
-/** The page title (pages that are not ported yet refine it on mount through `setPageTitle`). */
+/** The page title: the route's (src/contracts.ts `fallbackTitleForRoute`) until pages own their heads. */
 const ApplyTitle = Command.make("ApplyTitle", { args: { title: Schema.String } }, ({ title }) =>
   Effect.sync(() => {
     if (document.title !== title) document.title = title;
@@ -111,14 +106,17 @@ const ApplyTitle = Command.make("ApplyTitle", { args: { title: Schema.String } }
 
 export const App = Html.component({
   name: "App",
-  props: Schema.Struct({ route: AppRoute }),
+  props: Schema.Struct({ route: AppRoute, origin: Schema.String, theme: Schema.NullOr(ThemeModeSchema) }),
   model: Schema.Struct({
     route: AppRoute,
+    /** The site's origin, from the Worker's render (src/data/SiteOrigin.ts); hydration keeps it from the state. */
+    origin: Schema.String,
     title: Schema.String,
     theme: ThemeModeSchema,
     themeChosen: Schema.Boolean,
     apple: Schema.Boolean,
     drawerOpen: Schema.Boolean,
+    searchOpen: Schema.Boolean,
     /** False in the Worker's render and the first frame it hydrates; true once the app runs in the browser (ReadBrowser). */
     mounted: Schema.Boolean,
   }),
@@ -127,49 +125,46 @@ export const App = Html.component({
   init: ($) =>
     $.set({
       route: $.props.route,
+      origin: $.props.origin,
       title: fallbackTitleForRoute(toSiteRoute($.props.route)),
-      theme: "light",
-      themeChosen: false,
+      // The reader's choice from the Worker's cookie (src/data/ChosenTheme.ts); otherwise the system's, which
+      // the browser reads (ReadBrowser) and the first-paint script has already applied.
+      theme: $.props.theme ?? "light",
+      themeChosen: $.props.theme !== null,
       apple: false,
       drawerOpen: false,
+      searchOpen: false,
       mounted: false,
     }).run(ReadBrowser.make()),
   update: {
     ChangedRoute: ($, { route }) => {
       const title = fallbackTitleForRoute(toSiteRoute(route));
-      return $.evolve({ route, title, drawerOpen: false })
+      const step = $.evolve({ route, title, drawerOpen: false, searchOpen: false })
         .run(ApplyTitle.make({ title }))
         .run(SettleNavigation.make().pipe(Command.map((current) => AppMessage.SettledNavigation({ title: current }))));
+      // Another page swaps inside a View Transition (atomic: tokens.css animates nothing), as the site always
+      // did; a route inside the page does not. The browser skips it under reduced motion.
+      return pageOf(route) === pageOf($.model.route) ? step : step.viewTransition();
     },
     ReadBrowser: ($, { theme, chosen, apple }) => $.evolve({ theme, themeChosen: chosen, apple, mounted: true }),
     ClickedThemeToggle: ($) => {
       const theme: ThemeMode = $.model.theme === "dark" ? "light" : "dark";
       return $.evolve({ theme, themeChosen: true }).run(ApplyTheme.make({ theme, persist: true }));
     },
-    RequestedTheme: ($, { theme }) => $.evolve({ theme, themeChosen: true }).run(ApplyTheme.make({ theme, persist: true })),
     ChangedSystemTheme: ($, { dark }) => {
       if ($.model.themeChosen) return $.model;
       const theme: ThemeMode = dark ? "dark" : "light";
       return $.evolve({ theme }).run(ApplyTheme.make({ theme, persist: false }));
     },
     CompletedApplyTheme: ($) => $.model,
-    ClickedSearch: ($) => $.evolve({ drawerOpen: false }).run(OpenSearch.make()),
-    PressedSearchShortcut: ($) => $.evolve({ drawerOpen: false }).run(OpenSearch.make()),
-    RequestedSearch: ($) => $.evolve({ drawerOpen: false }).run(OpenSearch.make()),
-    CompletedOpenSearch: ($) => $.model,
+    ClickedSearch: ($) => $.evolve({ drawerOpen: false, searchOpen: true }),
+    PressedSearchShortcut: ($) => $.evolve({ drawerOpen: false, searchOpen: true }),
+    PickedSearchResult: ($, { href }) => $.evolve({ searchOpen: false }).run(FollowLink.make({ href })),
+    ClosedSearch: ($) => $.evolve({ searchOpen: false }),
+    CompletedFollowLink: ($) => $.model,
     ClickedMenu: ($) => $.evolve({ drawerOpen: true }),
-    ClickedCloseMenu: ($) => $.evolve({ drawerOpen: false }),
     ClosedDrawer: ($) => ($.model.drawerOpen ? $.evolve({ drawerOpen: false }) : $.model),
     WidenedPastDrawer: ($) => ($.model.drawerOpen ? $.evolve({ drawerOpen: false }) : $.model),
-    RequestedNavigation: ($, { path, href }) => {
-      const route = path === null ? Option.none() : AppRoute.parse(path);
-      return Option.isSome(route)
-        ? $.evolve({ drawerOpen: false }).run(Router.push(AppRoute, route.value).pipe(Command.asNoop))
-        : $.run(LoadUrl.make({ href }));
-    },
-    CompletedNavigation: ($) => $.model,
-    RequestedPageTitle: ($, { title, path }) =>
-      path === AppRoute.printPath($.model.route) && title !== $.model.title ? $.evolve({ title }).run(ApplyTitle.make({ title })) : $.model,
     CompletedApplyTitle: ($) => $.model,
     SettledNavigation: ($, { title }) => $.run(Announce.make({ text: title }).pipe(Command.asNoop)),
   },
@@ -178,24 +173,6 @@ export const App = Html.component({
     HtmlSubscription.shortcuts([{ key: "k", mod: true, message: AppMessage.PressedSearchShortcut(), whileTyping: true }]),
     HtmlSubscription.onMediaQuery("(min-width: 1024px)", (wide) => (wide ? AppMessage.WidenedPastDrawer() : undefined)),
     HtmlSubscription.onMediaQuery("(prefers-color-scheme: dark)", (dark) => AppMessage.ChangedSystemTheme({ dark })),
-    HtmlSubscription.onCustomEvent(SITE_EVENTS.NAVIGATE, (event) => {
-      const href: unknown = (event as { detail?: { href?: unknown } }).detail?.href;
-      if (typeof href !== "string") throw new Error(`[app] ${SITE_EVENTS.NAVIGATE} without detail.href`);
-      const target = new URL(href, window.location.href);
-      const own = target.origin === window.location.origin && isClientRoutablePath(target.pathname);
-      return AppMessage.RequestedNavigation({ path: own ? `${target.pathname}${target.search}${target.hash}` : null, href: target.href });
-    }),
-    HtmlSubscription.onCustomEvent(SITE_EVENTS.SET_THEME, (event) => {
-      const theme: unknown = (event as { detail?: { theme?: unknown } }).detail?.theme;
-      if (theme !== "light" && theme !== "dark") throw new Error(`[app] ${SITE_EVENTS.SET_THEME} with theme ${String(theme)}`);
-      return AppMessage.RequestedTheme({ theme });
-    }),
-    HtmlSubscription.onCustomEvent(SITE_EVENTS.OPEN_SEARCH, () => AppMessage.RequestedSearch()),
-    HtmlSubscription.onCustomEvent(SITE_EVENTS.SET_TITLE, (event) => {
-      const detail = (event as { detail?: { title?: unknown; path?: unknown } }).detail;
-      if (typeof detail?.title !== "string" || typeof detail.path !== "string") throw new Error(`[app] ${SITE_EVENTS.SET_TITLE} without { title, path }`);
-      return AppMessage.RequestedPageTitle({ title: detail.title, path: detail.path });
-    }),
   ],
   view: (h, model) => {
     const k = kitFor(h);
@@ -209,19 +186,21 @@ export const App = Html.component({
       onSearch: AppMessage.ClickedSearch(),
       onTheme: AppMessage.ClickedThemeToggle(),
       onMenu: AppMessage.ClickedMenu(),
-      onCloseMenu: AppMessage.ClickedCloseMenu(),
       onDrawerClosed: AppMessage.ClosedDrawer(),
     } as const;
     const key = `page:${pageOf(model.route)}`;
+    // Every page gets the route and the origin (PageProps); one built here, not a literal, so a page that
+    // declares only `{ route }` still takes it.
+    const pageProps = (route: AppRoute): PageProps => ({ route, origin: model.origin });
     const page = AppRoute.match(model.route, {
-      Home: (r) => components.Home(h, { key, props: { route: r } }),
-      LearnIndex: (r) => components.Learn(h, { key, props: { route: r } }),
-      LearnChapter: (r) => components.Learn(h, { key, props: { route: r } }),
-      DocsIndex: (r) => components.Docs(h, { key, props: { route: r } }),
-      DocsArticle: (r) => components.Docs(h, { key, props: { route: r } }),
-      Playground: (r) => components.Playground(h, { key, props: { route: r } }),
-      SharedPlayground: (r) => components.Playground(h, { key, props: { route: r } }),
-      Downloads: (r) => components.Downloads(h, { key, props: { route: r } }),
+      Home: (r) => components.Home(h, { key, props: pageProps(r) }),
+      LearnIndex: (r) => components.Learn(h, { key, props: pageProps(r) }),
+      LearnChapter: (r) => components.Learn(h, { key, props: pageProps(r) }),
+      DocsIndex: (r) => components.Docs(h, { key, props: pageProps(r) }),
+      DocsArticle: (r) => components.Docs(h, { key, props: pageProps(r) }),
+      Playground: (r) => components.Playground(h, { key, props: pageProps(r) }),
+      SharedPlayground: (r) => components.Playground(h, { key, props: pageProps(r) }),
+      Downloads: (r) => components.Downloads(h, { key, props: pageProps(r) }),
       NotFound: () => NotFound(k, route._tag === "NotFound" ? route.path : "/"),
     });
     return h.div.attrs({ class: "site-shell" }).children(
@@ -232,9 +211,25 @@ export const App = Html.component({
         Footer(k),
       ),
       Drawer(h, k, shell),
+      model.searchOpen
+        ? Search(h, { key: "search", props: {}, onEmit: { Picked: ({ href }) => AppMessage.PickedSearchResult({ href }), Closed: () => AppMessage.ClosedSearch() } })
+        : null,
       StatusRegion(k),
     );
   },
+});
+
+/**
+ * The root's props, on both sides: the Router's route, the site's origin (src/data/SiteOrigin.ts) and the
+ * reader's chosen theme (src/data/ChosenTheme.ts).
+ * The Worker renders with `SiteOrigin.at(edge.origin)`; in the browser the App keeps the server's origin
+ * from its state, and these props only satisfy the hydrated root.
+ */
+export const appProps = Effect.gen(function* () {
+  const { route } = yield* Router.props(AppRoute);
+  const { origin } = yield* SiteOrigin;
+  const { theme } = yield* ChosenTheme;
+  return { route, origin, theme };
 });
 
 /** The App needs the services its Commands use (the live region). */
