@@ -293,7 +293,7 @@ pub inline fn exec_run(
     if (ctx.tier_b_used != 0 or ctx.except_touched != 0 or
         (rc.packed_ctx == null and ctx.n_assigned != 0))
     {
-        vm.cleanup_run(rc.*, orig_cur_slots, ctx.n_assigned);
+        vm.cleanup_run(rc, orig_cur_slots, ctx.n_assigned);
     }
     const rc_final: *const RunCtx = @ptrFromInt(ctx.rc_ptr);
     return decode_outcome(vm, rc_final, ctx);
@@ -356,7 +356,7 @@ pub inline fn exec_bool_packed(
     const tramp: TrampolineFn = @ptrCast(jit.code_ptr.?);
     tramp(ctx, target_addr);
     if (ctx.tier_b_used != 0) {
-        vm.cleanup_run(rc.*, pctx.cur_slots, ctx.n_assigned);
+        vm.cleanup_run(rc, pctx.cur_slots, ctx.n_assigned);
     }
     const rc_final: *const RunCtx = @ptrFromInt(ctx.rc_ptr);
     return decode_outcome(vm, rc_final, ctx);
@@ -475,7 +475,7 @@ pub inline fn exec_prepared_action(
     ctx.rc_ptr = rc_addr;
     batch.tramp(ctx, target_addr);
     if (ctx.tier_b_used != 0 or ctx.except_touched != 0) {
-        vm.cleanup_run(batch.rc, batch.orig_cur_slots, ctx.n_assigned);
+        vm.cleanup_run(&batch.rc, batch.orig_cur_slots, ctx.n_assigned);
     }
     const rc_final: *const RunCtx = @ptrFromInt(ctx.rc_ptr);
     return decode_outcome(vm, rc_final, ctx);
@@ -539,7 +539,7 @@ pub fn exec_prepared_batch_step(
         const tag = ctx.outcome_tag;
         if (tag == out_batch_all_done) break;
         if (tag == out_batch_step or tag == out_action_done) {
-            vm.cleanup_run(batch.rc, batch.orig_cur_slots, ctx.n_assigned);
+            vm.cleanup_run(&batch.rc, batch.orig_cur_slots, ctx.n_assigned);
             continue;
         }
         mask.* = ctx.batch_mask;
@@ -553,7 +553,7 @@ pub fn exec_prepared_batch_step(
         value.truncate_list(batch.rc.acts.?, ctx.batch_acts_base);
         stutter_out.* += ctx.batch_stutter_base;
         if (ctx.tier_b_used != 0 or ctx.except_touched != 0) {
-            vm.cleanup_run(batch.rc, batch.orig_cur_slots, ctx.n_assigned);
+            vm.cleanup_run(&batch.rc, batch.orig_cur_slots, ctx.n_assigned);
         }
         if (tag == out_oom) return error.OutOfMemory;
         if (tag == out_eval_failed) {
@@ -666,6 +666,18 @@ inline fn fail_pack_u64(
         },
     }
     return err_hi;
+}
+
+inline fn jit_status_to_u32(ctx: *JitCtx, st: general_ir.VmExec.JitStatus) u32 {
+    if (st == .ok) return 0;
+    assert(st == .fallback or st == .eval_failed or st == .oom);
+    ctx.outcome_tag = switch (st) {
+        .ok => unreachable,
+        .fallback => out_fallback,
+        .eval_failed => out_eval_failed,
+        .oom => out_oom,
+    };
+    return 1;
 }
 
 inline fn status_to_u32(ctx: *JitCtx, st: StepStatus) u32 {
@@ -906,13 +918,10 @@ pub fn jit_op_binary_stdlib(ctx: *JitCtx, op_u32: u32) callconv(.c) u32 {
             }
         }
     }
-    const st = vm.exec_binary_stdlib_jit(op, flags, rc, rc.pool, &sp) catch {
-        ctx.outcome_tag = out_oom;
-        return 1;
-    };
+    const st = vm.exec_binary_stdlib_jit(op, flags, rc, rc.pool, &sp);
     ctx.sp_ptr = ctx.stack_base + sp * @sizeOf(ValueId);
     refresh_perm(ctx, rc.pool);
-    return status_to_u32(ctx, st);
+    return jit_status_to_u32(ctx, st);
 }
 
 pub fn jit_op_advance_bitset(ctx: *JitCtx) callconv(.c) u32 {
@@ -1067,13 +1076,10 @@ pub fn jit_op_stack_misc(ctx: *JitCtx, inst_bits: u64) callconv(.c) u32 {
     const inst: Inst = @bitCast(inst_bits);
     var sp: usize = (ctx.sp_ptr - ctx.stack_base) >> 2;
     assert(sp <= general_ir.max_vm_stack);
-    const st = vm.exec_stack_misc_jit(rc, inst, &sp) catch {
-        ctx.outcome_tag = out_oom;
-        return 1;
-    };
+    const st = vm.exec_stack_misc_jit(rc, inst, &sp);
     ctx.sp_ptr = ctx.stack_base + sp * @sizeOf(ValueId);
     refresh_perm(ctx, rc.pool);
-    return status_to_u32(ctx, st);
+    return jit_status_to_u32(ctx, st);
 }
 
 pub fn jit_try_call_memo(ctx: *JitCtx, def_id: u32) callconv(.c) u32 {
@@ -1156,18 +1162,15 @@ pub fn jit_op_load_var(ctx: *JitCtx, inst_bits: u64) callconv(.c) u32 {
     st.sp = (ctx.sp_ptr - ctx.stack_base) >> 2;
     st.nxt_packed_mask = ctx.nxt_packed_mask;
     assert(st.sp <= general_ir.max_vm_stack);
-    const res = vm.exec_var_load_jit(rc, inst, st) catch {
-        ctx.outcome_tag = out_oom;
-        return 1;
-    };
+    const res = vm.exec_var_load_jit(rc, inst, st);
     ctx.sp_ptr = ctx.stack_base + st.sp * @sizeOf(ValueId);
     refresh_perm(ctx, rc.pool);
-    return status_to_u32(ctx, res);
+    return jit_status_to_u32(ctx, res);
 }
 
 // ---------------------------------------------------------------- Tier B: control-flow helpers
 
-fn sync_to_vm(ctx: *JitCtx, st: *VmState) void {
+inline fn sync_to_vm(ctx: *JitCtx, st: *VmState) void {
     assert(ctx.sp_ptr >= ctx.stack_base and ctx.sp_ptr <= ctx.stack_end);
     ctx.tier_b_used = 1;
     if (ctx.nxt_copied != 0) ctx.nxt_dirty = 1;
@@ -1417,7 +1420,7 @@ pub fn jit_backtrack(ctx: *JitCtx, pc: u32) callconv(.c) usize {
     sync_to_vm(ctx, st);
     ctx.steps_rem -= 1;
     if (ctx.steps_rem <= 0) return record_outcome(ctx, .fallback);
-    const maybe = vm.backtrack_pub(rc.*, rc.spans[pc], st) catch {
+    const maybe = vm.backtrack_pub(rc, rc.spans[pc], st) catch {
         ctx.outcome_tag = out_oom;
         return 0;
     };

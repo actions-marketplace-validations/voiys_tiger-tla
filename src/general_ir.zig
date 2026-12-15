@@ -5967,6 +5967,46 @@ const Compiler = struct {
         };
     }
 
+    /// True when `scope_id` is root or a single-level INSTANCE whose declared variables all
+    /// resolve identically (without WITH remapping) to root state variables.
+    fn inst_vars_are_root_vars(self: *const Compiler, scope_id: u32) bool {
+        assert(scope_id < self.env.scopes.items.len);
+        assert(self.env.frozen);
+        const sc = self.env.scopes.items[scope_id];
+        if (sc.inst == invalid) return true;
+        if (sc.base != scope_id) return false;
+        if (self.env.scopes.items[self.env.scope_of(sc.subst_env)].inst != invalid) return false;
+        const inst = self.env.store.insts.items[sc.inst];
+        const subs = AstStore.get_slice(ast.Subst, &self.env.store.substs, inst.substs);
+        var stk: [32]ast.ModuleId = undefined;
+        var sp_m: usize = 1;
+        stk[0] = sc.module;
+        var visited: usize = 0;
+        while (sp_m > 0) : (visited += 1) {
+            if (visited >= 64) return false;
+            sp_m -= 1;
+            const mid = stk[sp_m];
+            var it = self.env.mod_syms.items[mid].iterator();
+            while (it.next()) |e| {
+                if (e.value_ptr.kind != .variable) continue;
+                const name = e.key_ptr.*;
+                if (!self.env.var_index.contains(name)) return false;
+                for (subs) |sub| {
+                    if (sub.target == name) return false;
+                }
+            }
+            const m = self.env.store.modules.items[mid];
+            const exts = AstStore.get_slice(ast.StrId, &self.env.store.str_ids, m.extends);
+            for (exts) |en| {
+                const em = self.env.mod_by_name.get(en) orelse continue;
+                if (sp_m >= stk.len) return false;
+                stk[sp_m] = em;
+                sp_m += 1;
+            }
+        }
+        return true;
+    }
+
     fn compile_one_live_atom(self: *Compiler, sp: LiveAtomSpec) error{OutOfMemory}!LiveAtomPlan {
         assert(self.env.frozen);
         assert(self.code.items.len == self.spans.items.len);
@@ -5976,7 +6016,7 @@ const Compiler = struct {
         }
         if (sp.kind == .enabled) {
             if (self.env.var_count() > max_mask_vars) return plan;
-            if (self.env.scopes.items[self.env.scope_of(sp.env)].inst != invalid) return plan;
+            if (!self.inst_vars_are_root_vars(self.env.scope_of(sp.env))) return plan;
             const en = self.env.node(sp.node);
             if (en != .op or en.op.kind != .enabled or en.op.args.len != 1) return plan;
             const inner_id = self.env.node_ids(en.op.args)[0];
@@ -22514,7 +22554,7 @@ pub const VmExec = struct {
             }
         }
         var st: VmState = .{ .base = entry, .pc = entry };
-        defer self.cleanup_run(rc, orig_cur_slots, st.n_assigned);
+        defer self.cleanup_run(&rc, orig_cur_slots, st.n_assigned);
         var steps: u64 = 0;
         defer self.interp_steps += steps + 1;
         var cur_pc: usize = st.pc;
@@ -22551,19 +22591,19 @@ pub const VmExec = struct {
         rc: *const RunCtx,
         pool: *ValuePool,
         sp: *usize,
-    ) error{OutOfMemory}!StepStatus {
+    ) JitStatus {
         assert(sp.* >= 2 and pool.empty_set != none);
         assert(sp.* <= max_vm_stack);
-        return switch (op) {
-            .set_cup => self.exec_binary_stdlib(.set_cup, flags, rc.*, pool, sp),
-            .set_cap => self.exec_binary_stdlib(.set_cap, flags, rc.*, pool, sp),
-            .set_diff => self.exec_binary_stdlib(.set_diff, flags, rc.*, pool, sp),
-            .seq_cat => self.exec_binary_stdlib(.seq_cat, flags, rc.*, pool, sp),
-            .fcn_single => self.exec_binary_stdlib(.fcn_single, flags, rc.*, pool, sp),
-            .fcn_combine => self.exec_binary_stdlib(.fcn_combine, flags, rc.*, pool, sp),
-            .fcn_set => self.exec_binary_stdlib(.fcn_set, flags, rc.*, pool, sp),
+        return to_jit_status(switch (op) {
+            .set_cup => self.exec_binary_stdlib(.set_cup, flags, rc, pool, sp),
+            .set_cap => self.exec_binary_stdlib(.set_cap, flags, rc, pool, sp),
+            .set_diff => self.exec_binary_stdlib(.set_diff, flags, rc, pool, sp),
+            .seq_cat => self.exec_binary_stdlib(.seq_cat, flags, rc, pool, sp),
+            .fcn_single => self.exec_binary_stdlib(.fcn_single, flags, rc, pool, sp),
+            .fcn_combine => self.exec_binary_stdlib(.fcn_combine, flags, rc, pool, sp),
+            .fcn_set => self.exec_binary_stdlib(.fcn_set, flags, rc, pool, sp),
             else => unreachable,
-        };
+        });
     }
 
     pub noinline fn exec_unary_val_jit(
@@ -22587,40 +22627,40 @@ pub const VmExec = struct {
         rc: *const RunCtx,
         inst: Inst,
         sp: *usize,
-    ) error{OutOfMemory}!StepStatus {
+    ) JitStatus {
         assert(sp.* <= max_vm_stack and rc.pool.empty_set != none);
         const pool = rc.pool;
         switch (inst.op) {
             .mk_tuple, .mk_record, .mk_rec_set, .mk_set, .cross => {
-                return self.exec_ctor_op(rc.model, inst, pool, sp);
+                return to_jit_status(self.exec_ctor_op(rc.model, inst, pool, sp));
             },
-            .subseteq => return self.exec_subseteq(pool, sp),
-            .set_enum_subseteq => return self.exec_set_enum_subseteq(inst, pool, sp),
-            .check_set => return self.exec_check_set(pool, inst.flags, sp),
+            .subseteq => return to_jit_status(self.exec_subseteq(pool, sp)),
+            .set_enum_subseteq => return to_jit_status(self.exec_set_enum_subseteq(inst, pool, sp)),
+            .check_set => return to_jit_status(self.exec_check_set(pool, inst.flags, sp)),
             .eq, .ne => {
                 assert(inst.flags != 0);
-                return if ((inst.flags & 3) == 1)
+                return to_jit_status(if ((inst.flags & 3) == 1)
                     self.exec_eq_record(rc.model, inst, inst.op == .ne, pool, sp)
                 else
-                    self.exec_eq_tuple(inst, inst.op == .ne, pool, sp);
+                    self.exec_eq_tuple(inst, inst.op == .ne, pool, sp));
             },
             .choose_init => {
                 assert((inst.flags & 0x40) != 0);
-                return self.exec_choose_extrema(inst, pool, sp);
+                return to_jit_status(self.exec_choose_extrema(inst, pool, sp));
             },
             .check_in_set => {
                 assert(sp.* >= 2);
-                const s = self.stack[sp.* - 1];
+                const sv = self.stack[sp.* - 1];
                 const v = self.stack[sp.* - 2];
-                if (try_inline_contains(pool, s, v)) |has| {
+                if (try_inline_contains(pool, sv, v)) |has| {
                     sp.* -= 2;
                     return if (has) .ok else .fallback;
                 }
-                return self.exec_check_in_set(pool, sp);
+                return to_jit_status(self.exec_check_in_set(pool, sp));
             },
-            .assert_true => return self.exec_assert_true(pool, sp),
-            .fcn_apply => return self.exec_fcn_apply_slow(inst.a, pool, sp),
-            .call_builtin => return self.exec_builtin_fast(rc.*, inst, sp),
+            .assert_true => return to_jit_status(self.exec_assert_true(pool, sp)),
+            .fcn_apply => return to_jit_status(self.exec_fcn_apply_slow(inst.a, pool, sp)),
+            .call_builtin => return self.exec_builtin_fast_jit(rc, inst, sp),
             else => unreachable,
         }
     }
@@ -22630,10 +22670,10 @@ pub const VmExec = struct {
         rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
-    ) error{OutOfMemory}!StepStatus {
+    ) JitStatus {
         assert(st.sp <= max_vm_stack and rc.pool.empty_set != none);
         assert(rc.code.len == rc.spans.len);
-        return switch (inst.op) {
+        return to_jit_status(switch (inst.op) {
             .load_def_cache => blk: {
                 if (st.sp >= max_vm_stack) break :blk .fallback;
                 const v = rc.def_cache.get(rc.model.def_keys[inst.a]) orelse break :blk .fallback;
@@ -22641,37 +22681,42 @@ pub const VmExec = struct {
                 st.sp += 1;
                 break :blk .ok;
             },
-            .load_cur_var => self.exec_var_load_op(.load_cur_var, rc.*, inst, st),
-            .load_nxt_var => self.exec_var_load_op(.load_nxt_var, rc.*, inst, st),
-            .eq_cur_nxt_var => self.exec_var_load_op(.eq_cur_nxt_var, rc.*, inst, st),
-            .eq_nxt_var_except1 => {
-                return self.exec_var_load_op(.eq_nxt_var_except1, rc.*, inst, st);
-            },
-            .eq_fcn_except1 => return self.exec_var_load_op(.eq_fcn_except1, rc.*, inst, st),
-            .load_cur_var_idx1 => self.exec_var_load_op(.load_cur_var_idx1, rc.*, inst, st),
-            .load_cur_var_idx2 => self.exec_var_load_op(.load_cur_var_idx2, rc.*, inst, st),
-            .load_cur_var_field => self.exec_var_load_op(.load_cur_var_field, rc.*, inst, st),
-            .load_cur_var_idx1_field => {
-                return self.exec_var_load_op(.load_cur_var_idx1_field, rc.*, inst, st);
-            },
-            .load_cur_var_idx2_field => {
-                return self.exec_var_load_op(.load_cur_var_idx2_field, rc.*, inst, st);
-            },
-            .load_cur_slot => self.exec_var_load_op(.load_cur_slot, rc.*, inst, st),
-            .check_cur_fcn => self.exec_var_load_op(.check_cur_fcn, rc.*, inst, st),
-            .bit_test_slot => self.exec_var_load_op(.bit_test_slot, rc.*, inst, st),
-            .eq_cur_bitset_const => self.exec_var_load_op(.eq_cur_bitset_const, rc.*, inst, st),
-            .in_cur_bitset => self.exec_var_load_op(.in_cur_bitset, rc.*, inst, st),
-            .check_packed_type => self.exec_var_load_op(.check_packed_type, rc.*, inst, st),
-            .check_packed_type_idx1 => {
-                return self.exec_var_load_op(.check_packed_type_idx1, rc.*, inst, st);
-            },
-            .load_packed_const => self.exec_var_load_op(.load_packed_const, rc.*, inst, st),
-            .load_schema_dom_idx1 => {
-                return self.exec_var_load_op(.load_schema_dom_idx1, rc.*, inst, st);
-            },
+            .load_cur_var => self.exec_var_load_op(.load_cur_var, rc, inst, st),
+            .load_nxt_var => self.exec_var_load_op(.load_nxt_var, rc, inst, st),
+            .eq_cur_nxt_var => self.exec_var_load_op(.eq_cur_nxt_var, rc, inst, st),
+            .eq_nxt_var_except1 => self.exec_var_load_op(.eq_nxt_var_except1, rc, inst, st),
+            .eq_fcn_except1 => self.exec_var_load_op(.eq_fcn_except1, rc, inst, st),
+            .load_cur_var_idx1 => self.exec_var_load_op(.load_cur_var_idx1, rc, inst, st),
+            .load_cur_var_idx2 => self.exec_var_load_op(.load_cur_var_idx2, rc, inst, st),
+            .load_cur_var_field => self.exec_var_load_op(.load_cur_var_field, rc, inst, st),
+            .load_cur_var_idx1_field => self.exec_var_load_op(
+                .load_cur_var_idx1_field,
+                rc,
+                inst,
+                st,
+            ),
+            .load_cur_var_idx2_field => self.exec_var_load_op(
+                .load_cur_var_idx2_field,
+                rc,
+                inst,
+                st,
+            ),
+            .load_cur_slot => self.exec_var_load_op(.load_cur_slot, rc, inst, st),
+            .check_cur_fcn => self.exec_var_load_op(.check_cur_fcn, rc, inst, st),
+            .bit_test_slot => self.exec_var_load_op(.bit_test_slot, rc, inst, st),
+            .eq_cur_bitset_const => self.exec_var_load_op(.eq_cur_bitset_const, rc, inst, st),
+            .in_cur_bitset => self.exec_var_load_op(.in_cur_bitset, rc, inst, st),
+            .check_packed_type => self.exec_var_load_op(.check_packed_type, rc, inst, st),
+            .check_packed_type_idx1 => self.exec_var_load_op(
+                .check_packed_type_idx1,
+                rc,
+                inst,
+                st,
+            ),
+            .load_packed_const => self.exec_var_load_op(.load_packed_const, rc, inst, st),
+            .load_schema_dom_idx1 => self.exec_var_load_op(.load_schema_dom_idx1, rc, inst, st),
             else => unreachable,
-        };
+        });
     }
 
     pub noinline fn exec_build_jit(
@@ -22707,19 +22752,19 @@ pub const VmExec = struct {
         assert(rc.pool.empty_set != none);
         return switch (inst.op) {
             .except_var_begin => {
-                return self.exec_except_var_dispatch(.except_var_begin, rc.*, inst, cur_pc, st);
+                return self.exec_except_var_dispatch(.except_var_begin, rc, inst, cur_pc, st);
             },
             .except_var_step => {
-                return self.exec_except_var_dispatch(.except_var_step, rc.*, inst, cur_pc, st);
+                return self.exec_except_var_dispatch(.except_var_step, rc, inst, cur_pc, st);
             },
             .except_var_slot => {
-                return self.exec_except_var_dispatch(.except_var_slot, rc.*, inst, cur_pc, st);
+                return self.exec_except_var_dispatch(.except_var_slot, rc, inst, cur_pc, st);
             },
             .except_var_write => {
-                return self.exec_except_var_dispatch(.except_var_write, rc.*, inst, cur_pc, st);
+                return self.exec_except_var_dispatch(.except_var_write, rc, inst, cur_pc, st);
             },
             .except_var_end => {
-                return self.exec_except_var_dispatch(.except_var_end, rc.*, inst, cur_pc, st);
+                return self.exec_except_var_dispatch(.except_var_end, rc, inst, cur_pc, st);
             },
             .except_step => blk: {
                 const r = try self.exec_except_step(inst, rc.pool, st);
@@ -22743,20 +22788,20 @@ pub const VmExec = struct {
         assert(cur_pc < rc.spans.len and st.sp <= max_vm_stack);
         assert(rc.pool.empty_set != none);
         return switch (inst.op) {
-            .guard_check => self.exec_action_op(.guard_check, rc.*, inst, cur_pc, st),
-            .assign_nxt => self.exec_action_op(.assign_nxt, rc.*, inst, cur_pc, st),
-            .assign_nxt_set_add => self.exec_action_op(.assign_nxt_set_add, rc.*, inst, cur_pc, st),
-            .bitset_nxt_upd => self.exec_action_op(.bitset_nxt_upd, rc.*, inst, cur_pc, st),
-            .assign_nxt_in => self.exec_action_op(.assign_nxt_in, rc.*, inst, cur_pc, st),
-            .unchanged_var => self.exec_action_op(.unchanged_var, rc.*, inst, cur_pc, st),
-            .unchanged_mask => self.exec_action_op(.unchanged_mask, rc.*, inst, cur_pc, st),
-            .choice_disj => self.exec_action_op(.choice_disj, rc.*, inst, cur_pc, st),
-            .choice_iter_init => self.exec_action_op(.choice_iter_init, rc.*, inst, cur_pc, st),
-            .choice_iter_bitset => self.exec_action_op(.choice_iter_bitset, rc.*, inst, cur_pc, st),
+            .guard_check => self.exec_action_op(.guard_check, rc, inst, cur_pc, st),
+            .assign_nxt => self.exec_action_op(.assign_nxt, rc, inst, cur_pc, st),
+            .assign_nxt_set_add => self.exec_action_op(.assign_nxt_set_add, rc, inst, cur_pc, st),
+            .bitset_nxt_upd => self.exec_action_op(.bitset_nxt_upd, rc, inst, cur_pc, st),
+            .assign_nxt_in => self.exec_action_op(.assign_nxt_in, rc, inst, cur_pc, st),
+            .unchanged_var => self.exec_action_op(.unchanged_var, rc, inst, cur_pc, st),
+            .unchanged_mask => self.exec_action_op(.unchanged_mask, rc, inst, cur_pc, st),
+            .choice_disj => self.exec_action_op(.choice_disj, rc, inst, cur_pc, st),
+            .choice_iter_init => self.exec_action_op(.choice_iter_init, rc, inst, cur_pc, st),
+            .choice_iter_bitset => self.exec_action_op(.choice_iter_bitset, rc, inst, cur_pc, st),
             .choice_powerset_init => {
-                return self.exec_action_op(.choice_powerset_init, rc.*, inst, cur_pc, st);
+                return self.exec_action_op(.choice_powerset_init, rc, inst, cur_pc, st);
             },
-            .emit_action => self.exec_action_op(.emit_action, rc.*, inst, cur_pc, st),
+            .emit_action => self.exec_action_op(.emit_action, rc, inst, cur_pc, st),
             else => unreachable,
         };
     }
@@ -22772,13 +22817,13 @@ pub const VmExec = struct {
         assert(rc.pool.empty_set != none);
         const r: StepStatus = switch (inst.op) {
             .quant_init => try self.exec_quant_init(inst, rc.pool, st),
-            .quant_init_bitset => self.exec_quant_init_bitset(rc.*, inst, st),
+            .quant_init_bitset => self.exec_quant_init_bitset(rc, inst, st),
             .pair_quant_init => try self.exec_pair_quant_init(inst, rc.pool, st),
             .quant_next => try self.exec_quant_next(inst, rc.pool, rc.packed_ctx, st),
             .choose_init => try self.exec_choose_init(inst, rc.pool, st),
             .choose_next => try self.exec_choose_next(inst, rc.pool, rc.packed_ctx, st),
             .iter_push => try self.exec_iter_push(inst, rc.pool, st),
-            .iter_push_bitset => self.exec_iter_push_bitset(rc.*, inst, st),
+            .iter_push_bitset => self.exec_iter_push_bitset(rc, inst, st),
             .pair_iter_push => try self.exec_pair_iter_push(inst, rc.pool, st),
             .iter_next => try self.exec_iter_next(inst, rc.pool, rc.packed_ctx, st),
             .seq_iter_push => try self.exec_seq_iter_push(inst, rc.pool, st),
@@ -22800,7 +22845,7 @@ pub const VmExec = struct {
         assert(cur_pc < rc.spans.len and sp.* <= max_vm_stack);
         assert(rc.pool.empty_set != none);
         var st: VmState = .{ .sp = sp.* };
-        const maybe = try self.exec_eval_enabled(rc.*, inst, cur_pc, &st);
+        const maybe = try self.exec_eval_enabled(rc, inst, cur_pc, &st);
         sp.* = st.sp;
         if (maybe) |out| {
             return switch (out) {
@@ -22828,12 +22873,12 @@ pub const VmExec = struct {
                 return try self.exec_call_def(rc_orig, rc, inst, st);
             },
             .ret_def => try self.exec_ret_def(rc_orig, rc, cur_pc, st),
-            .eval_enabled => return try self.exec_eval_enabled(rc.*, inst, cur_pc, st),
+            .eval_enabled => return try self.exec_eval_enabled(rc, inst, cur_pc, st),
             .load_or_call_thunk => {
-                if (!self.exec_stack_op(.load_or_call_thunk, rc.*, inst, st)) return .fallback;
+                if (!self.exec_stack_op(.load_or_call_thunk, rc, inst, st)) return .fallback;
             },
             .ret_thunk => {
-                if (!self.exec_stack_op(.ret_thunk, rc.*, inst, st)) return .fallback;
+                if (!self.exec_stack_op(.ret_thunk, rc, inst, st)) return .fallback;
             },
             else => unreachable,
         }
@@ -22842,7 +22887,7 @@ pub const VmExec = struct {
 
     pub noinline fn backtrack_pub(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         span: NodeId,
         st: *VmState,
     ) error{OutOfMemory}!?RunOutcome {
@@ -22853,7 +22898,7 @@ pub const VmExec = struct {
 
     noinline fn step_bool_stack_interp(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) StepStatus {
@@ -22919,7 +22964,7 @@ pub const VmExec = struct {
 
     noinline fn step_arith_eq_interp(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -22950,7 +22995,7 @@ pub const VmExec = struct {
 
     noinline fn step_one_interp_val(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         cur_pc: usize,
         st: *VmState,
@@ -22978,7 +23023,7 @@ pub const VmExec = struct {
             .check_packed_type_idx1,
             .load_packed_const,
             .load_schema_dom_idx1,
-            => try self.exec_var_load_jit(&rc, inst, st),
+            => try from_jit_status(self.exec_var_load_jit(rc, inst, st)),
             .in_domain => try self.exec_in_domain_jit(inst.flags == 0, rc.pool, &st.sp),
             .set_cup,
             .set_cap,
@@ -22987,7 +23032,13 @@ pub const VmExec = struct {
             .fcn_single,
             .fcn_combine,
             .fcn_set,
-            => try self.exec_binary_stdlib_jit(inst.op, inst.flags, &rc, rc.pool, &st.sp),
+            => try from_jit_status(self.exec_binary_stdlib_jit(
+                inst.op,
+                inst.flags,
+                rc,
+                rc.pool,
+                &st.sp,
+            )),
             .powerset, .big_union, .domain => try self.exec_unary_val_jit(inst.op, rc.pool, &st.sp),
             .mk_tuple,
             .mk_record,
@@ -23001,7 +23052,7 @@ pub const VmExec = struct {
             .assert_true,
             .fcn_apply,
             .call_builtin,
-            => try self.exec_stack_misc_jit(&rc, inst, &st.sp),
+            => try from_jit_status(self.exec_stack_misc_jit(rc, inst, &st.sp)),
             .build_begin,
             .build_push_filter,
             .build_push_val,
@@ -23093,13 +23144,13 @@ pub const VmExec = struct {
             .call_def, .ret_def, .eval_enabled, .load_or_call_thunk, .ret_thunk => {
                 return self.exec_call_ret_jit(rc_orig, rc, inst, cur_pc, st);
             },
-            else => self.step_one_interp_val(rc.*, inst, cur_pc, st),
+            else => self.step_one_interp_val(rc, inst, cur_pc, st),
         };
     }
 
     pub inline fn cleanup_run(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         orig_cur_slots: []const packed_row.LeafId,
         n_assigned_in: u32,
     ) void {
@@ -23142,7 +23193,7 @@ pub const VmExec = struct {
             .pop,
             .dup,
             => {
-                if (!self.exec_stack_op(op, rc.*, inst, st)) return .fallback;
+                if (!self.exec_stack_op(op, rc, inst, st)) return .fallback;
             },
             .load_cur_var,
             .load_nxt_var,
@@ -23164,7 +23215,7 @@ pub const VmExec = struct {
             .load_packed_const,
             .load_schema_dom_idx1,
             => {
-                const r = try self.exec_var_load_op(op, rc.*, inst, st);
+                const r = try self.exec_var_load_op(op, rc, inst, st);
                 if (r != .ok) return self.fail_outcome(r, rc.spans[cur_pc]);
             },
             .jmp => st.pc = st.base + inst.a,
@@ -23255,18 +23306,18 @@ pub const VmExec = struct {
             .choice_iter_bitset,
             .choice_powerset_init,
             .emit_action,
-            => return self.exec_action_op(op, rc.*, inst, cur_pc, st),
+            => return self.exec_action_op(op, rc, inst, cur_pc, st),
             .except_var_begin,
             .except_var_step,
             .except_var_slot,
             .except_var_write,
             .except_var_end,
-            => return self.exec_except_var_dispatch(op, rc.*, inst, cur_pc, st),
+            => return self.exec_except_var_dispatch(op, rc, inst, cur_pc, st),
             .call_def => {
                 if (self.try_call0_cache(inst, st)) return null;
                 return try self.exec_call_def(rc_orig, rc, inst, st);
             },
-            .eval_enabled => return try self.exec_eval_enabled(rc.*, inst, cur_pc, st),
+            .eval_enabled => return try self.exec_eval_enabled(rc, inst, cur_pc, st),
             .ret_def => try self.exec_ret_def(rc_orig, rc, cur_pc, st),
             .ret_val => return .{ .val = self.stack[st.sp - 1] },
             .ret_bool => {
@@ -23279,7 +23330,7 @@ pub const VmExec = struct {
             },
             .fallback_ast => return .fallback,
             else => {
-                const vs = try self.exec_val_op(op, rc.*, inst, st);
+                const vs = try self.exec_val_op(op, rc, inst, st);
                 if (vs != .ok) return self.fail_outcome(vs, rc.spans[cur_pc]);
             },
         }
@@ -24395,7 +24446,7 @@ pub const VmExec = struct {
     inline fn exec_stack_op(
         self: *VmExec,
         comptime op: Op,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) bool {
@@ -24495,7 +24546,7 @@ pub const VmExec = struct {
 
     fn exec_eq_cur_nxt_var(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -24555,7 +24606,7 @@ pub const VmExec = struct {
 
     fn exec_eq_nxt_var_except1(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         mode: u8,
         st: *VmState,
@@ -24619,7 +24670,7 @@ pub const VmExec = struct {
 
     noinline fn exec_eq_nxt_var_except1_slow(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         key_val: ValueId,
         rhs_val: ValueId,
@@ -24823,7 +24874,7 @@ pub const VmExec = struct {
 
     inline fn unpacked_var_val(
         self: *const VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         is_nxt: bool,
     ) ?ValueId {
@@ -24836,7 +24887,7 @@ pub const VmExec = struct {
 
     noinline fn exec_load_cur_var_idx2_field(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -24884,7 +24935,7 @@ pub const VmExec = struct {
         return .ok;
     }
 
-    noinline fn exec_check_cur_fcn(rc: RunCtx, vi: u16) StepStatus {
+    noinline fn exec_check_cur_fcn(rc: *const RunCtx, vi: u16) StepStatus {
         assert(vi < max_mask_vars);
         assert(rc.pool.empty_set != none);
         if (rc.packed_ctx) |pctx| {
@@ -24905,7 +24956,7 @@ pub const VmExec = struct {
 
     inline fn exec_bit_test_slot(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) StepStatus {
@@ -24922,7 +24973,7 @@ pub const VmExec = struct {
 
     inline fn exec_eq_cur_bitset_const(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) StepStatus {
@@ -24947,7 +24998,7 @@ pub const VmExec = struct {
 
     noinline fn exec_in_cur_bitset(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -24976,7 +25027,7 @@ pub const VmExec = struct {
 
     noinline fn exec_check_packed_type(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -25007,7 +25058,7 @@ pub const VmExec = struct {
 
     noinline fn exec_check_packed_type_idx1(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -25037,7 +25088,7 @@ pub const VmExec = struct {
 
     inline fn exec_load_schema_dom_idx1(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) StepStatus {
@@ -25055,7 +25106,7 @@ pub const VmExec = struct {
     inline fn exec_var_load_op(
         self: *VmExec,
         comptime op: Op,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -25125,7 +25176,7 @@ pub const VmExec = struct {
 
     inline fn exec_load_var_idx1(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         is_nxt: bool,
         st: *VmState,
@@ -25171,7 +25222,7 @@ pub const VmExec = struct {
 
     noinline fn exec_load_var_pair(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         is_nxt: bool,
         st: *VmState,
@@ -25241,7 +25292,7 @@ pub const VmExec = struct {
 
     inline fn exec_load_var_idx2(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         flags: u8,
         st: *VmState,
@@ -25304,7 +25355,7 @@ pub const VmExec = struct {
 
     inline fn exec_load_var_field(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         fi: u16,
         is_nxt: bool,
@@ -25351,7 +25402,7 @@ pub const VmExec = struct {
 
     inline fn exec_load_var_idx1_field(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         fi: u16,
         is_nxt: bool,
@@ -25495,7 +25546,7 @@ pub const VmExec = struct {
 
     noinline fn backtrack(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         span: NodeId,
         st: *VmState,
     ) error{OutOfMemory}!?RunOutcome {
@@ -25597,7 +25648,7 @@ pub const VmExec = struct {
     inline fn exec_except_var_dispatch(
         self: *VmExec,
         comptime op: Op,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         cur_pc: usize,
         st: *VmState,
@@ -25653,7 +25704,7 @@ pub const VmExec = struct {
     inline fn exec_action_op(
         self: *VmExec,
         comptime op: Op,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         cur_pc: usize,
         st: *VmState,
@@ -25721,7 +25772,7 @@ pub const VmExec = struct {
 
     noinline fn exec_emit_action(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         span: NodeId,
         st: *VmState,
     ) error{OutOfMemory}!?RunOutcome {
@@ -25781,7 +25832,7 @@ pub const VmExec = struct {
 
     noinline fn exec_choice_iter_bitset(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         span: NodeId,
         st: *VmState,
@@ -25819,7 +25870,7 @@ pub const VmExec = struct {
 
     fn exec_assign_bitset_words(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         pctx: *PackedExecCtx,
         vi: u16,
         want: []const packed_row.LeafId,
@@ -25845,7 +25896,7 @@ pub const VmExec = struct {
 
     noinline fn exec_assign_set_del_add(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         span: NodeId,
         st: *VmState,
@@ -25906,7 +25957,7 @@ pub const VmExec = struct {
 
     noinline fn exec_assign_set_bulk(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         is_del: bool,
         span: NodeId,
@@ -25965,7 +26016,7 @@ pub const VmExec = struct {
 
     noinline fn exec_bitset_nxt_upd(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         span: NodeId,
         st: *VmState,
@@ -26016,7 +26067,7 @@ pub const VmExec = struct {
 
     noinline fn exec_assign_nxt_set_add(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         span: NodeId,
         st: *VmState,
@@ -26066,7 +26117,7 @@ pub const VmExec = struct {
 
     noinline fn exec_assign_bitset_bit(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         pctx: *PackedExecCtx,
         vi: u16,
         b: u16,
@@ -26110,7 +26161,7 @@ pub const VmExec = struct {
 
     noinline fn exec_assign_set_add_slow(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         elem: ValueId,
         is_del: bool,
@@ -26145,7 +26196,7 @@ pub const VmExec = struct {
 
     noinline fn exec_choice_domain_init(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         slot: u16,
         arity: u8,
         obj: ValueId,
@@ -26226,7 +26277,7 @@ pub const VmExec = struct {
 
     noinline fn exec_choice_iter_init(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         span: NodeId,
         st: *VmState,
@@ -26386,7 +26437,7 @@ pub const VmExec = struct {
 
     fn backtrack_powerset_step(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         c: *ChoicePoint,
         cp: *usize,
         span: NodeId,
@@ -26417,7 +26468,7 @@ pub const VmExec = struct {
 
     noinline fn exec_choice_powerset_init(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         span: NodeId,
         st: *VmState,
@@ -26483,7 +26534,7 @@ pub const VmExec = struct {
 
     noinline fn exec_assign_nxt_in(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         span: NodeId,
         st: *VmState,
@@ -26541,7 +26592,7 @@ pub const VmExec = struct {
 
     fn assign_fresh_first(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         var_idx: u16,
         first: ValueId,
         span: NodeId,
@@ -26565,7 +26616,7 @@ pub const VmExec = struct {
 
     fn exec_assign_nxt_in_fresh(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         var_idx: u16,
         s: ValueId,
         span: NodeId,
@@ -26631,6 +26682,23 @@ pub const VmExec = struct {
     }
 
     pub const StepStatus = enum(u8) { ok, fallback, eval_failed };
+    pub const JitStatus = enum(u8) { ok = 0, fallback = 1, eval_failed = 2, oom = 3 };
+
+    inline fn to_jit_status(res: error{OutOfMemory}!StepStatus) JitStatus {
+        const st = res catch return .oom;
+        assert(@backingInt(st) <= 2);
+        return @fromBackingInt(@intCast(@backingInt(st)));
+    }
+
+    inline fn from_jit_status(st: JitStatus) error{OutOfMemory}!StepStatus {
+        assert(@backingInt(st) <= 3);
+        return switch (st) {
+            .ok => .ok,
+            .fallback => .fallback,
+            .eval_failed => .eval_failed,
+            .oom => error.OutOfMemory,
+        };
+    }
 
     inline fn exec_bool_op(
         self: *VmExec,
@@ -26848,7 +26916,7 @@ pub const VmExec = struct {
 
     inline fn exec_except_var_begin(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         st: *VmState,
     ) StepStatus {
@@ -26890,7 +26958,7 @@ pub const VmExec = struct {
 
     fn exec_except_var_step(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -27033,7 +27101,7 @@ pub const VmExec = struct {
 
     noinline fn exec_except_var_write_rec(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -27073,7 +27141,7 @@ pub const VmExec = struct {
 
     noinline fn exec_except_var_write_tuple(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -27123,7 +27191,7 @@ pub const VmExec = struct {
 
     noinline fn exec_assign_nxt_rec(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!RunOutcome {
@@ -27169,7 +27237,7 @@ pub const VmExec = struct {
 
     noinline fn check_var_dom_eq_packed(
         self: *const VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         st: *const VmState,
     ) bool {
@@ -27199,7 +27267,7 @@ pub const VmExec = struct {
 
     fn exec_except_var_write(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -27251,7 +27319,7 @@ pub const VmExec = struct {
 
     fn exec_except_var_end(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         vi: u16,
         st: *VmState,
     ) error{OutOfMemory}!RunOutcome {
@@ -27695,7 +27763,7 @@ pub const VmExec = struct {
 
     noinline fn exec_quant_init_bitset(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) StepStatus {
@@ -27980,7 +28048,7 @@ pub const VmExec = struct {
 
     noinline fn exec_iter_push_bitset(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) StepStatus {
@@ -28126,7 +28194,7 @@ pub const VmExec = struct {
     inline fn exec_val_op(
         self: *VmExec,
         comptime op: Op,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -28195,7 +28263,7 @@ pub const VmExec = struct {
     inline fn exec_val_other(
         self: *VmExec,
         comptime op: Op,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
@@ -28518,7 +28586,7 @@ pub const VmExec = struct {
 
     noinline fn exec_eval_enabled(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         cur_pc: usize,
         st: *VmState,
@@ -28792,15 +28860,19 @@ pub const VmExec = struct {
         return .ok;
     }
 
-    inline fn exec_builtin_fast(
+    inline fn map_err_jit(err: value.Error) JitStatus {
+        assert(err == error.OutOfMemory or err == error.EvalFailed);
+        return if (err == error.OutOfMemory) .oom else .eval_failed;
+    }
+
+    inline fn exec_builtin_fast_jit(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         sp: *usize,
-    ) error{OutOfMemory}!StepStatus {
+    ) JitStatus {
         const argc = inst.b;
-        assert(sp.* >= argc);
-        assert(rc.pool.empty_set != none);
+        assert(sp.* >= argc and rc.pool.empty_set != none);
         const pool = rc.pool;
         const fn_id: stdlib.Fn = @fromBackingInt(@intCast(inst.a));
         const base = sp.* - argc;
@@ -28808,7 +28880,8 @@ pub const VmExec = struct {
             .len => {
                 const s = self.stack[base];
                 if (pool.tag(s) == .tuple) {
-                    self.stack[base] = pool.mk_int(pool.fcn_len(s)) catch |err| return map_err(err);
+                    self.stack[base] = pool.mk_int(pool.fcn_len(s)) catch |err|
+                        return map_err_jit(err);
                     sp.* = base + 1;
                     return .ok;
                 }
@@ -28824,8 +28897,9 @@ pub const VmExec = struct {
             .tail => {
                 const s = self.stack[base];
                 if (pool.tag(s) == .tuple and pool.fcn_len(s) > 0) {
-                    self.stack[base] = try cached_tail(rc, pool, s) orelse
-                        (pool.mk_tuple_tail(s) catch |err| return map_err(err));
+                    const hit = cached_tail(rc, pool, s) catch return .oom;
+                    self.stack[base] = hit orelse
+                        (pool.mk_tuple_tail(s) catch |err| return map_err_jit(err));
                     sp.* = base + 1;
                     return .ok;
                 }
@@ -28834,42 +28908,55 @@ pub const VmExec = struct {
                 const s = self.stack[base];
                 if (pool.tag(s) == .tuple) {
                     const x = self.stack[base + 1];
-                    self.stack[base] = try cached_append(rc, pool, s, x) orelse
-                        (pool.mk_tuple_append(s, x) catch |err| return map_err(err));
+                    const hit = cached_append(rc, pool, s, x) catch return .oom;
+                    self.stack[base] = hit orelse
+                        (pool.mk_tuple_append(s, x) catch |err| return map_err_jit(err));
                     sp.* = base + 1;
                     return .ok;
                 }
             },
             .sub_seq => {
-                if (try self.exec_sub_seq_fast(pool, base, sp)) |st| return st;
+                const st = self.exec_sub_seq_fast_jit(pool, base, sp);
+                if (st != .miss) return @fromBackingInt(@intCast(@backingInt(st)));
             },
             .cardinality => {
                 const s = self.stack[base];
                 if (pool.is_sorted_set(s)) {
-                    self.stack[base] = pool.mk_int(
-                        pool.elem_count(s),
-                    ) catch |err| return map_err(err);
+                    self.stack[base] = pool.mk_int(pool.elem_count(s)) catch |err|
+                        return map_err_jit(err);
                     sp.* = base + 1;
                     return .ok;
                 }
             },
             else => {},
         }
-        return self.exec_builtin_slow(rc, inst, sp);
+        return to_jit_status(self.exec_builtin_slow(rc, inst, sp));
     }
 
-    inline fn exec_sub_seq_fast(
+    inline fn exec_builtin_fast(
+        self: *VmExec,
+        rc: *const RunCtx,
+        inst: Inst,
+        sp: *usize,
+    ) error{OutOfMemory}!StepStatus {
+        assert(sp.* <= max_vm_stack and rc.pool.empty_set != none);
+        return from_jit_status(self.exec_builtin_fast_jit(rc, inst, sp));
+    }
+
+    const SubSeqJit = enum(u8) { ok = 0, fallback = 1, eval_failed = 2, oom = 3, miss = 4 };
+
+    inline fn exec_sub_seq_fast_jit(
         self: *VmExec,
         pool: *ValuePool,
         base: usize,
         sp: *usize,
-    ) error{OutOfMemory}!?StepStatus {
+    ) SubSeqJit {
         assert(base + 3 <= sp.* and pool.empty_tuple != none);
         const s = self.stack[base];
         const mv = self.stack[base + 1];
         const nv = self.stack[base + 2];
         if (pool.tag(s) != .tuple or pool.tag(mv) != .int_v or pool.tag(nv) != .int_v) {
-            return null;
+            return .miss;
         }
         const m_i = pool.int_of(mv);
         const n_i = pool.int_of(nv);
@@ -28882,28 +28969,18 @@ pub const VmExec = struct {
         if (m_i >= 1 and n_i <= slen) {
             const lo: usize = @intCast(m_i - 1);
             const hi: usize = @intCast(n_i);
-            const sub_len = hi - lo;
-            if (lo == 0 and hi == @as(usize, @intCast(slen))) {
-                self.stack[base] = s;
-                sp.* = base + 1;
-                return .ok;
-            }
-            if (sub_len <= 32) {
-                var tmp: [32]ValueId = undefined;
-                @memcpy(tmp[0..sub_len], pool.kids_slice(s)[lo..hi]);
-                self.stack[base] = pool.mk_tuple(tmp[0..sub_len]) catch |err| {
-                    return try map_err(err);
-                };
-                sp.* = base + 1;
-                return .ok;
-            }
+            self.stack[base] = pool.mk_sub_tuple(s, lo, hi) catch |err| {
+                return if (err == error.OutOfMemory) .oom else .eval_failed;
+            };
+            sp.* = base + 1;
+            return .ok;
         }
-        return null;
+        return .miss;
     }
 
     noinline fn exec_builtin_slow(
         self: *VmExec,
-        rc: RunCtx,
+        rc: *const RunCtx,
         inst: Inst,
         sp: *usize,
     ) error{OutOfMemory}!StepStatus {
@@ -29082,7 +29159,7 @@ pub const VmExec = struct {
     }
 
     inline fn cached_tail(
-        rc: RunCtx,
+        rc: *const RunCtx,
         pool: *ValuePool,
         s: ValueId,
     ) error{OutOfMemory}!?ValueId {
@@ -29123,7 +29200,7 @@ pub const VmExec = struct {
     }
 
     inline fn cached_append(
-        rc: RunCtx,
+        rc: *const RunCtx,
         pool: *ValuePool,
         s: ValueId,
         x: ValueId,
@@ -29222,7 +29299,7 @@ pub const VmExec = struct {
         self: *VmExec,
         op: Op,
         flags: u8,
-        rc: RunCtx,
+        rc: *const RunCtx,
         pool: *ValuePool,
         sp: *usize,
     ) error{OutOfMemory}!StepStatus {

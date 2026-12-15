@@ -53,6 +53,9 @@ const binder_width: u32 = 5;
 const level_rounds_max: u32 = 64;
 const setup_scopes_max: u32 = 1 << 16;
 const enabled_state_base: u32 = invalid - (1 << 20);
+/// Scratch values one ASSUME may allocate in the bytecode VM (`assumption_holds_vm`):
+/// tens of bytes each, so a few hundred MiB at most before the interpreter takes over.
+const assume_vm_scratch_max: u32 = 1 << 22;
 
 comptime {
     assert(at_name != invalid);
@@ -178,6 +181,11 @@ const Scope = struct {
 const LazyFn = struct {
     node: NodeId,
     env: u32,
+    /// Closed-over state slot when captured under a prime (`F'`), or `invalid` for `s0`.
+    cur: u32 = invalid,
+    /// Snapshot of closed-over state values in `lazy_state_vals`, or `invalid` if none.
+    snap_off: u32 = invalid,
+    snap_len: u16 = 0,
 };
 
 const MemoKey = struct { handle: u32, fp: u64 };
@@ -213,6 +221,8 @@ const EvalMark = struct {
     keep_scopes: u32 = 0,
     keep_lazy: u32 = 0,
     has_keep: bool = false,
+    /// A cell older than the mark caches a value allocated above it (`pin_marks_for_cache`).
+    pinned: bool = false,
 };
 
 const NodeCacheKind = enum(u8) { empty, value, variable, user_def, builtin, expr, lambda };
@@ -255,6 +265,11 @@ const Frame = struct {
     d: u32 = 0,
     x: u64 = 0,
     y: u64 = 0,
+    _pad: u64 = 0,
+
+    comptime {
+        assert(@sizeOf(Frame) == 64);
+    }
 };
 
 pub const Mode = enum(u8) { init, next, enabled, cdot_lhs };
@@ -430,6 +445,7 @@ pub const ModelEnv = struct {
     cells: std.ArrayList(Cell) = .empty,
     scopes: std.ArrayList(Scope) = .empty,
     lazy_fns: std.ArrayList(LazyFn) = .empty,
+    lazy_state_vals: std.ArrayList(ValueId) = .empty,
     lazy_index: value.EpochMap(u64, u32) = .empty,
     memo: value.EpochMap(MemoKey, MemoVal) = .empty,
     perm_op_memo: std.AutoHashMapUnmanaged(OpMemoKey, OpMemoVal) = .empty,
@@ -466,6 +482,7 @@ pub const ModelEnv = struct {
     cells_frozen: u32 = 0,
     scopes_frozen: u32 = 0,
     lazy_frozen: u32 = 0,
+    lazy_vals_frozen: u32 = 0,
     consts_ready: bool = false,
     frozen: bool = false,
     epoch: u32 = 1,
@@ -490,6 +507,9 @@ pub const ModelEnv = struct {
     symbolic_setup: bool = false,
     /// True once all ASSUME declarations passed, avoiding duplicate checks on tier fallback.
     assumptions_checked: bool = false,
+    /// Try ASSUMEs in the bytecode VM before the interpreter (`assumption_holds_vm`). Tests
+    /// that pin the interpreter's own ASSUME behavior turn it off.
+    assume_vm: bool = true,
     /// Synthetic module alias used by `--auto-symmetry` to resolve `Permutations` cleanly.
     auto_sym_alias: StrId = invalid,
     /// Original unsplit next-state relation root (preserved for static analyses like auto-sym).
@@ -680,12 +700,13 @@ pub const ModelEnv = struct {
             &self.implied_inits,      &self.implied_actions,  &self.live_props,
             &self.fairness,           &self.postconditions,   &self.possible,
             &self.possible_is_action, &self.texts,            &self.cells,
-            &self.scopes,             &self.lazy_fns,         &self.frames,
-            &self.vstack,             &self.aux,              &self.drivers,
-            &self.goals,              &self.cps,              &self.trail,
-            &self.state_mem,          &self.hos,              &self.scratch_list,
-            &self.inst_module,        &self.mod_local,        &self.enabled_binds,
-            &self.node_cache,         &self.eval_marks,       &self.op_memo_stats,
+            &self.scopes,             &self.lazy_fns,         &self.lazy_state_vals,
+            &self.frames,             &self.vstack,           &self.aux,
+            &self.drivers,            &self.goals,            &self.cps,
+            &self.trail,              &self.state_mem,        &self.hos,
+            &self.scratch_list,       &self.inst_module,      &self.mod_local,
+            &self.enabled_binds,      &self.node_cache,       &self.eval_marks,
+            &self.op_memo_stats,
         }) |list| list.deinit(gpa);
         inline for (.{
             &self.mod_by_name,  &self.builtin_names,   &self.def_cache,   &self.tlc_cache,
@@ -718,6 +739,7 @@ pub const ModelEnv = struct {
         target.cells = .empty;
         target.scopes = .empty;
         target.lazy_fns = .empty;
+        target.lazy_state_vals = .empty;
         target.lazy_index = .empty;
         target.memo = .empty;
         target.perm_op_memo = .empty;
@@ -755,6 +777,10 @@ pub const ModelEnv = struct {
         try target.cells.appendSlice(gpa, master.cells.items[0..master.cells_frozen]);
         try target.scopes.appendSlice(gpa, master.scopes.items[0..master.scopes_frozen]);
         try target.lazy_fns.appendSlice(gpa, master.lazy_fns.items[0..master.lazy_frozen]);
+        try target.lazy_state_vals.appendSlice(
+            gpa,
+            master.lazy_state_vals.items[0..master.lazy_vals_frozen],
+        );
         try target.node_cache.appendSlice(gpa, master.node_cache.items);
         try target.state_mem.resize(gpa, 2 * @as(usize, master.var_count()));
         @memset(target.state_mem.items, none);
@@ -771,11 +797,11 @@ pub const ModelEnv = struct {
         for (self.cdot_bufs.items) |*cb| cb.deinit(gpa);
         self.cdot_bufs.deinit(gpa);
         inline for (.{
-            &self.cells,         &self.scopes,        &self.lazy_fns,   &self.frames,
-            &self.vstack,        &self.aux,           &self.drivers,    &self.goals,
-            &self.cps,           &self.trail,         &self.state_mem,  &self.hos,
-            &self.scratch_list,  &self.enabled_binds, &self.node_cache, &self.eval_marks,
-            &self.op_memo_stats,
+            &self.cells,      &self.scopes,        &self.lazy_fns,      &self.lazy_state_vals,
+            &self.frames,     &self.vstack,        &self.aux,           &self.drivers,
+            &self.goals,      &self.cps,           &self.trail,         &self.state_mem,
+            &self.hos,        &self.scratch_list,  &self.enabled_binds, &self.node_cache,
+            &self.eval_marks, &self.op_memo_stats,
         }) |list| list.deinit(gpa);
         inline for (.{
             &self.scope_tmp, &self.lazy_index, &self.memo, &self.scratch_op_memo,
@@ -819,6 +845,14 @@ pub const ModelEnv = struct {
                 master.lazy_fns.items[0..master.lazy_frozen],
             );
             self.lazy_frozen = master.lazy_frozen;
+        }
+        if (master.lazy_vals_frozen > self.lazy_vals_frozen) {
+            self.lazy_state_vals.clearRetainingCapacity();
+            try self.lazy_state_vals.appendSlice(
+                self.gpa,
+                master.lazy_state_vals.items[0..master.lazy_vals_frozen],
+            );
+            self.lazy_vals_frozen = master.lazy_vals_frozen;
         }
         try self.pool.sync_worker(&master.pool, curr);
     }
@@ -5124,6 +5158,7 @@ pub const ModelEnv = struct {
         self.cells_frozen = @intCast(self.cells.items.len);
         self.scopes_frozen = @intCast(self.scopes.items.len);
         self.lazy_frozen = @intCast(self.lazy_fns.items.len);
+        self.lazy_vals_frozen = @intCast(self.lazy_state_vals.items.len);
         try self.node_cache.resize(self.gpa, self.store.nodes.items.len);
         @memset(self.node_cache.items, .{});
         self.frozen = true;
@@ -5175,6 +5210,7 @@ pub const ModelEnv = struct {
         value.truncate_list(&self.cells, self.cells_frozen);
         value.truncate_list(&self.scopes, self.scopes_frozen);
         value.truncate_list(&self.lazy_fns, self.lazy_frozen);
+        value.truncate_list(&self.lazy_state_vals, self.lazy_vals_frozen);
         self.lazy_index.clear();
         self.memo.clear();
         self.scratch_op_memo.clear();
@@ -5259,6 +5295,7 @@ pub const ModelEnv = struct {
         for (self.cells.items) |*c| c.cache = none;
         value.truncate_list(&self.scopes, self.scopes_frozen);
         value.truncate_list(&self.lazy_fns, self.lazy_frozen);
+        value.truncate_list(&self.lazy_state_vals, self.lazy_vals_frozen);
         self.lazy_index.clear();
         self.memo.clear();
         self.perm_op_memo.clearRetainingCapacity();
@@ -5326,6 +5363,7 @@ pub const ModelEnv = struct {
         value.truncate_list(&self.cells, mark.cells);
         value.truncate_list(&self.scopes, mark.scopes);
         value.truncate_list(&self.lazy_fns, mark.lazy);
+        if (lazy_shrank) self.trim_lazy_vals();
         if (scopes_shrank) self.scope_tmp.clear();
         if (lazy_shrank) self.lazy_index.clear();
         self.scratch_op_memo.clear();
@@ -5383,11 +5421,49 @@ pub const ModelEnv = struct {
         value.truncate_list(&self.cells, cells_len);
         value.truncate_list(&self.scopes, scopes_len);
         value.truncate_list(&self.lazy_fns, lazy_len);
+        if (lazy_shrank) self.trim_lazy_vals();
         if (scopes_shrank) self.scope_tmp.clear();
         if (lazy_shrank) self.lazy_index.clear();
         self.memo.clear();
         self.scratch_op_memo.clear();
-        self.bump_epoch();
+        // No epoch bump: the cells this rewind keeps cache only values below the mark. A cache
+        // stored above it pinned the mark (`pin_marks_for_cache`), which then advances instead
+        // of rewinding (`advance_pinned_mark`). Bumping the epoch here dropped every LET cache
+        // at each per-element rewind of a filter or quantifier, so a LET value read in the body
+        // (`RR` of TransitiveClosure's TC4) was evaluated again for every element.
+    }
+
+    /// Pins every scratch mark that `cell_id`, a cell a rewind of the mark keeps (older than
+    /// the mark, or than its keep point), now caches a value above: that rewind would free the
+    /// value under the cache. Marks nest, so the walk stops at the first mark that would not
+    /// keep the cell.
+    fn pin_marks_for_cache(self: *ModelEnv, cell_id: u32) void {
+        assert(cell_id < self.cells.items.len);
+        assert(self.eval_marks.items.len <= frames_max);
+        var i = self.eval_marks.items.len;
+        while (i > 0) {
+            i -= 1;
+            const m = &self.eval_marks.items[i];
+            const kept_cells = if (m.has_keep) m.keep_cells else m.cells;
+            assert(kept_cells >= m.cells);
+            if (cell_id >= kept_cells) return;
+            m.pinned = true;
+        }
+    }
+
+    /// Keeps everything allocated since the innermost mark (the pinned cache value included)
+    /// and moves the mark up to here: later rewinds reclaim from this point on.
+    fn advance_pinned_mark(self: *ModelEnv) void {
+        assert(self.eval_marks.items.len > 0);
+        assert(self.pool.scratch_rewind_depth > 0);
+        const m = &self.eval_marks.items[self.eval_marks.items.len - 1];
+        assert(m.pinned);
+        self.pool.advance_scratch_mark(&m.pool);
+        m.cells = @intCast(self.cells.items.len);
+        m.scopes = @intCast(self.scopes.items.len);
+        m.lazy = @intCast(self.lazy_fns.items.len);
+        m.has_keep = false;
+        m.pinned = false;
     }
 
     fn maybe_rewind_quant_mark(self: *ModelEnv) void {
@@ -5399,6 +5475,7 @@ pub const ModelEnv = struct {
         const cell_delta = self.cells.items.len -| m.cells;
         const scope_delta = self.scopes.items.len -| m.scopes;
         if (scr_delta >= 16384 or cell_delta >= 16384 or scope_delta >= 32) {
+            if (m.pinned) return self.advance_pinned_mark();
             self.rewind_to_state(m.pool, m.cells, m.scopes, m.lazy);
         }
     }
@@ -6949,16 +7026,20 @@ pub const ModelEnv = struct {
 
     // ================================================================ the machine
 
-    fn push(self: *ModelEnv, f: Frame) Error!void {
-        if (self.frames.items.len >= frames_max) {
-            return self.fail(
-                "Stack overflow while evaluating the specification (recursion too deep).",
-                .{},
-            );
-        }
+    noinline fn push_overflow(self: *ModelEnv) Error!void {
+        assert(self.frames.items.len >= frames_max);
+        return self.fail(
+            "Stack overflow while evaluating the specification (recursion too deep).",
+            .{},
+        );
+    }
+
+    inline fn push(self: *ModelEnv, f: Frame) Error!void {
+        if (self.frames.items.len >= frames_max) return self.push_overflow();
         assert(f.vbase <= self.vstack.items.len);
         assert(f.abase == self.aux.items.len);
-        try self.frames.append(self.gpa, f);
+        const slot = try self.frames.addOne(self.gpa);
+        slot.* = f;
     }
 
     fn push_eval_mode(
@@ -7550,6 +7631,7 @@ pub const ModelEnv = struct {
         const c = &self.cells.items[f.a];
         c.cache = v;
         c.epoch = self.epoch;
+        self.pin_marks_for_cache(f.a);
     }
 
     fn store_frozen_cell_cache(self: *ModelEnv, f: Frame, v: ValueId) Error!void {
@@ -8959,7 +9041,7 @@ pub const ModelEnv = struct {
                 .done => |yes| if (yes == want_in) try self.aux.append(self.gpa, x),
                 .filter => |flt| {
                     t.step = 1;
-                    return self.push_mem_resumed(base, flt.handle, flt.val);
+                    return self.push_mem_resumed(base, flt.handle, flt.val, flt.dom);
                 },
             }
         }
@@ -9126,21 +9208,34 @@ pub const ModelEnv = struct {
                 t.a = @intCast(base);
                 t.x = @intFromBool(!in);
                 t.step = 1;
-                return self.push_filter_pred(flt.handle, flt.val);
+                return self.push_filter_pred(flt.handle, flt.val, flt.dom);
             },
         }
     }
 
-    fn push_filter_pred(self: *ModelEnv, handle: u32, val: ValueId) Error!void {
+    /// Starts the predicate of lazy filter `handle` on `val`, an element of its domain `dom`.
+    /// A tuple of another length in an enumerated domain fails the predicate without binding,
+    /// as the eager filter skips it (`filter_skip_arity`).
+    fn push_filter_pred(self: *ModelEnv, handle: u32, val: ValueId, dom: ValueId) Error!void {
         assert(handle < self.lazy_fns.items.len);
         assert(val != none);
         const lf = self.lazy_fns.items[handle];
         const sf = self.node(lf.node).set_filter;
+        const skip_len = if (dom == none) 0 else self.filter_skip_arity(dom, sf.bound);
+        if (self.is_tuple_of_other_len(val, skip_len)) {
+            return self.vstack.append(self.gpa, self.pool.mk_bool(false));
+        }
         const env = try self.bind_bound(lf.env, sf.bound, val);
         try self.push_eval(sf.pred, env, false);
     }
 
-    fn push_mem_resumed(self: *ModelEnv, base: usize, handle: u32, val: ValueId) Error!void {
+    fn push_mem_resumed(
+        self: *ModelEnv,
+        base: usize,
+        handle: u32,
+        val: ValueId,
+        dom: ValueId,
+    ) Error!void {
         assert(base <= self.pool.mem_stack.items.len);
         assert(handle < self.lazy_fns.items.len and val != none);
         try self.push(.{
@@ -9151,7 +9246,7 @@ pub const ModelEnv = struct {
             .a = @intCast(base),
             .x = 0,
         });
-        try self.push_filter_pred(handle, val);
+        try self.push_filter_pred(handle, val, dom);
     }
 
     fn step_mem(self: *ModelEnv, f: Frame) Error!void {
@@ -9165,7 +9260,7 @@ pub const ModelEnv = struct {
             .done => |yes| try self.finish(self.pool.mk_bool(yes != (f.x == 1))),
             .filter => |flt| {
                 self.top().step = 1;
-                try self.push_filter_pred(flt.handle, flt.val);
+                try self.push_filter_pred(flt.handle, flt.val, flt.dom);
             },
         }
     }
@@ -9212,7 +9307,7 @@ pub const ModelEnv = struct {
                 .done => |yes| if (!yes) return self.finish(p.mk_bool(false)),
                 .filter => |flt| {
                     t.step = 4;
-                    return self.push_mem_resumed(base, flt.handle, flt.val);
+                    return self.push_mem_resumed(base, flt.handle, flt.val, flt.dom);
                 },
             }
         }
@@ -10806,10 +10901,13 @@ pub const ModelEnv = struct {
         const t = self.top();
         assert(t.x <= 2);
         if (t.x == 0) {
-            if (t.b >= self.pool.elem_count(t.a)) return null;
-            const v = self.pool.elem_at(t.a, t.b);
-            t.b += 1;
-            return v;
+            const n = self.pool.elem_count(t.a);
+            while (t.b < n) {
+                const v = self.pool.elem_at(t.a, t.b);
+                t.b += 1;
+                if (!self.is_tuple_of_other_len(v, t.d)) return v;
+            }
+            return null;
         }
         if (t.x == 1) {
             if (try self.cursors.items[t.a].next(&self.pool)) |v| {
@@ -10895,6 +10993,7 @@ pub const ModelEnv = struct {
             t.a = try self.pool.elems(s);
             t.b = 0;
             t.x = 0;
+            t.d = self.filter_skip_arity(s, bound);
         }
         if (self.can_rewind_eval() and (t.x != 0 or self.pool.elem_count(t.a) >= 256)) {
             try self.push_eval_mark(@intCast(self.frames.items.len - 1));
@@ -10902,6 +11001,26 @@ pub const ModelEnv = struct {
         }
         t.step = 2;
         return false;
+    }
+
+    /// The tuple length an eager `{<<a, b>> \in S : P}` drops other-length tuples at, or 0.
+    /// TLC 1.8.0 (`Tool.evalAppl`, OPCODE_sso, tlaplus ec64e692) filters an enumerated set
+    /// eagerly and skips a tuple of another length: `{<<a, b>> \in {<<1, 2, 3>>} : P} = {}`
+    /// (Specifying Systems 16.1.6). A lazily represented domain (`\X`, `[S -> T]`, `Seq`, ...)
+    /// still refuses such a tuple, and a non-tuple element is refused in every domain.
+    fn filter_skip_arity(self: *const ModelEnv, s: ValueId, bound: ast.Bound) u32 {
+        assert(s != none);
+        assert(bound.names.len > 0);
+        if (!bound.is_tuple or self.pool.tag(s) != .set_enum) return 0;
+        return bound.names.len;
+    }
+
+    /// `v` is a tuple whose length is not `len` (never when `len` is 0).
+    fn is_tuple_of_other_len(self: *const ModelEnv, v: ValueId, len: u32) bool {
+        assert(v != none);
+        assert(len <= std.math.maxInt(u16));
+        if (len == 0 or self.pool.tag(v) != .tuple) return false;
+        return self.pool.fcn_len(v) != len;
     }
 
     fn set_filter_note_keep(self: *ModelEnv, can_drop_elem: bool) void {
@@ -10928,6 +11047,7 @@ pub const ModelEnv = struct {
         assert(self.eval_marks.items.len > 0);
         const m = &self.eval_marks.items[self.eval_marks.items.len - 1];
         assert(self.pool.scratch_rewind_depth > 0);
+        if (m.pinned) return self.advance_pinned_mark();
         if (kept and m.has_keep) {
             self.rewind_to_state(m.keep_pool, m.keep_cells, m.keep_scopes, m.keep_lazy);
             m.pool = m.keep_pool;
@@ -10962,8 +11082,74 @@ pub const ModelEnv = struct {
         try self.finish(res);
     }
 
+    fn trim_lazy_vals(self: *ModelEnv) void {
+        assert(self.lazy_fns.items.len >= self.lazy_frozen);
+        assert(self.lazy_state_vals.items.len >= self.lazy_vals_frozen);
+        var want: usize = self.lazy_vals_frozen;
+        var k = self.lazy_fns.items.len;
+        while (k > self.lazy_frozen) {
+            k -= 1;
+            const lf = self.lazy_fns.items[k];
+            if (lf.snap_off != invalid) {
+                want = @max(want, @as(usize, lf.snap_off) + lf.snap_len);
+                break;
+            }
+        }
+        value.truncate_list(&self.lazy_state_vals, want);
+    }
+
+    fn snapshot_lazy_state(self: *ModelEnv) Error!struct { off: u32, len: u16 } {
+        const nv = self.var_count();
+        assert(nv > 0 and self.cur != invalid and !is_enabled_state(self.cur));
+        assert(self.cur + nv <= self.state_mem.items.len);
+        const off: u32 = @intCast(self.lazy_state_vals.items.len);
+        try self.lazy_state_vals.appendSlice(self.gpa, self.state_mem.items[self.cur..][0..nv]);
+        return .{ .off = off, .len = @intCast(nv) };
+    }
+
     fn lazy_handle(self: *ModelEnv, n: NodeId, env: u32) Error!u32 {
-        assert(n != invalid);
+        assert(n != invalid and env < self.cells.items.len);
+        const nv = self.var_count();
+        const has_cur_row = nv > 0 and self.cur != invalid and !is_enabled_state(self.cur);
+        if (self.prime_depth > 0) {
+            var snap_off: u32 = invalid;
+            var snap_len: u16 = 0;
+            if (has_cur_row) {
+                const sn = try self.snapshot_lazy_state();
+                snap_off = sn.off;
+                snap_len = sn.len;
+            }
+            const h: u32 = @intCast(self.lazy_fns.items.len);
+            try self.lazy_fns.append(self.gpa, .{
+                .node = n,
+                .env = env,
+                .cur = self.cur,
+                .snap_off = snap_off,
+                .snap_len = snap_len,
+            });
+            assert(self.lazy_fns.items[h].node == n);
+            return h;
+        }
+        if (has_cur_row) {
+            const body = switch (self.node(n)) {
+                .fcn_def => |fd| fd.body,
+                .set_filter => |sf| sf.pred,
+                else => n,
+            };
+            if ((try self.node_level_in_env(body, env)) >= 1) {
+                const sn = try self.snapshot_lazy_state();
+                const h: u32 = @intCast(self.lazy_fns.items.len);
+                try self.lazy_fns.append(self.gpa, .{
+                    .node = n,
+                    .env = env,
+                    .cur = invalid,
+                    .snap_off = sn.off,
+                    .snap_len = sn.len,
+                });
+                assert(self.lazy_fns.items[h].node == n);
+                return h;
+            }
+        }
         const key = (@as(u64, n) << 32) | env;
         if (self.lazy_index.get(key)) |h| return h;
         const h: u32 = @intCast(self.lazy_fns.items.len);
@@ -11387,6 +11573,15 @@ pub const ModelEnv = struct {
         assert(f.abase <= self.aux.items.len);
         const parts = self.lazy_parts(f.a);
         if (f.step == 5) return self.lazy_not_in_domain_fmt(self.take(), f.b);
+        if (f.step == 6) {
+            self.cur = @truncate(f.x);
+            self.nxt = @truncate(f.x >> 32);
+            self.init_mode = (f.y & 1) != 0;
+            self.prime_depth = @truncate(f.y >> 32);
+            self.ctx.prime_depth = self.prime_depth;
+            if (f.d != invalid) value.truncate_list(&self.state_mem, f.d);
+            return self.finish(self.take());
+        }
         if (f.step == 2) {
             const v = self.take();
             const tag = self.pool.tag(v);
@@ -11456,10 +11651,48 @@ pub const ModelEnv = struct {
             try self.vstack.append(self.gpa, env);
             return;
         }
-        const t = self.top();
-        t.step = 2;
-        t.x = self.reads_nxt;
-        t.y = self.reads_cur;
+        if (parts.lfn.cur != invalid) {
+            const t = self.top();
+            t.step = 6;
+            t.d = invalid;
+            t.x = @as(u64, self.cur) | (@as(u64, self.nxt) << 32);
+            t.y = @as(u64, @intFromBool(self.init_mode)) | (@as(u64, self.prime_depth) << 32);
+            self.cur = parts.lfn.cur;
+            self.nxt = invalid;
+            self.init_mode = false;
+            self.prime_depth += 1;
+            self.ctx.prime_depth = self.prime_depth;
+        } else if (parts.lfn.snap_off != invalid) {
+            const old_len: u32 = @intCast(self.state_mem.items.len);
+            const nv: usize = parts.lfn.snap_len;
+            try self.state_mem.ensureUnusedCapacity(self.gpa, nv);
+            const snap = self.lazy_state_vals.items[parts.lfn.snap_off..][0..nv];
+            const live_cur = self.cur != invalid and !is_enabled_state(self.cur);
+            for (0..nv) |vi| {
+                const sv = if (snap[vi] != none)
+                    snap[vi]
+                else if (live_cur)
+                    self.state_mem.items[self.cur + vi]
+                else
+                    none;
+                self.state_mem.appendAssumeCapacity(sv);
+            }
+            const t = self.top();
+            t.step = 6;
+            t.d = old_len;
+            t.x = @as(u64, self.cur) | (@as(u64, self.nxt) << 32);
+            t.y = @as(u64, @intFromBool(self.init_mode)) | (@as(u64, self.prime_depth) << 32);
+            self.cur = old_len;
+            self.nxt = invalid;
+            self.init_mode = false;
+            self.prime_depth = 0;
+            self.ctx.prime_depth = 0;
+        } else {
+            const t = self.top();
+            t.step = 2;
+            t.x = self.reads_nxt;
+            t.y = self.reads_cur;
+        }
         try self.push_eval(parts.body, env, f.lazy);
     }
 
@@ -11502,7 +11735,7 @@ pub const ModelEnv = struct {
                 .done => |yes| if (!yes) return if (soft) .miss else .oob,
                 .filter => |flt| {
                     t.step = 4;
-                    try self.push_mem_resumed(base, flt.handle, flt.val);
+                    try self.push_mem_resumed(base, flt.handle, flt.val, flt.dom);
                     return .wait;
                 },
             }
@@ -11861,6 +12094,7 @@ pub const ModelEnv = struct {
         const cell_delta = self.cells.items.len -| m.cells;
         const scope_delta = self.scopes.items.len -| m.scopes;
         if (scr_delta >= 16384 or cell_delta >= 16384 or scope_delta >= 32) {
+            if (m.pinned) return self.advance_pinned_mark();
             self.rewind_to_state(m.pool, m.cells, m.scopes, m.lazy);
         }
     }
@@ -12248,11 +12482,16 @@ pub const ModelEnv = struct {
         );
         self.aux.shrinkRetainingCapacity(d.pg_b);
         if (self.pool.tag(fv) == .lazy_fcn) {
+            const parts = self.lazy_parts(fv);
+            const body_lvl = try self.node_level_in_env(parts.body, parts.lfn.env);
+            if (body_lvl < 2) {
+                self.drv_wait(di, .test_true);
+                return self.push_apply_lazy(fv, arg, false);
+            }
             if (try self.lazy_override_lookup(fv, arg)) |ov| {
                 if (!try self.want_bool(ov, "action conjunct")) return self.drv_fail(di);
                 return;
             }
-            const parts = self.lazy_parts(fv);
             self.drv_wait(di, .fcn_body);
             self.drv_pend(
                 di,
@@ -12949,6 +13188,7 @@ pub const ModelEnv = struct {
         assert(a.body != invalid);
         assert(!a.is_axiom);
         const fa: AssumeFailure = .{ .index = index, .node = a.body, .errored = true };
+        if (try self.assumption_holds_vm(a, env)) return null;
         const pred: Pred = .{ .name = a.name, .node = a.body, .env = env };
         const v = self.eval_value(pred, null, null) catch |err| switch (err) {
             error.EvalFailed => return fa,
@@ -12961,6 +13201,33 @@ pub const ModelEnv = struct {
         }
         if (self.pool.bool_of(v)) return null;
         return .{ .index = index, .node = a.body, .errored = false };
+    }
+
+    /// True when the bytecode VM evaluates the ASSUME to TRUE. Only TRUE is final: FALSE, a
+    /// non-boolean, an evaluation error or a construct the VM declines all go to the
+    /// interpreter, which owns TLC's failure reporting. `eval_const_node` only runs closed,
+    /// parallel-safe constant expressions (no Print, TLCSet, RandomElement, ...), so the
+    /// interpreter never repeats a side effect.
+    ///
+    /// The VM does not reclaim scratch inside a loop the way the interpreter's rewind marks do,
+    /// so the attempt may allocate at most `assume_vm_scratch_max` values (the pool then fails
+    /// it like a full arena): a longer constant loop is left to the interpreter, and the
+    /// attempt's scratch is dropped before the interpreter starts.
+    fn assumption_holds_vm(self: *ModelEnv, a: ast.AssumeDecl, env: u32) Error!bool {
+        assert(a.body != invalid);
+        assert(env < self.cells.items.len);
+        if (!self.assume_vm or !self.frozen or self.is_worker) return false;
+        if (self.step_budget != null or self.frames.items.len != 0) return false;
+        const p = &self.pool;
+        const before = p.scratch_count();
+        const saved_max = p.scratch_entries_max;
+        p.scratch_entries_max = @min(saved_max, before +| assume_vm_scratch_max);
+        const res = general_ir.eval_const_node(self, a.body, env);
+        p.scratch_entries_max = saved_max;
+        const v = try res;
+        const holds = if (v) |x| p.tag(x) == .bool_v and p.bool_of(x) else false;
+        if (!holds and p.scratch_count() > before) self.reset_scratch();
+        return holds;
     }
 
     /// The root module and the user modules it extends, each after the modules it extends
@@ -13213,9 +13480,14 @@ pub const ModelEnv = struct {
         var it = self.scope_tmp.iterator();
         while (it.next()) |e| self.scope_cache.putAssumeCapacity(e.key, e.val);
         self.scope_tmp.clear();
+        for (self.lazy_fns.items[self.lazy_frozen..]) |*lf| lf.cur = invalid;
+        for (self.lazy_state_vals.items[self.lazy_vals_frozen..]) |*v| {
+            if (v.* != none) v.* = try self.pool.promote_keep_lazy(v.*);
+        }
         self.cells_frozen = @intCast(self.cells.items.len);
         self.scopes_frozen = @intCast(self.scopes.items.len);
         self.lazy_frozen = @intCast(self.lazy_fns.items.len);
+        self.lazy_vals_frozen = @intCast(self.lazy_state_vals.items.len);
         assert(self.scope_tmp.count() == 0);
     }
 
@@ -14330,7 +14602,52 @@ test "wave30: constant-op memoization and quantifier scratch rewind bound scratc
     var env: ModelEnv = undefined;
     try ModelEnv.init_in_place(&env, gpa, &strings, &store, mod, &cfg);
     defer env.deinit();
+    env.assume_vm = false;
     try testing.expect((try env.check_assumptions()) == null);
     try testing.expect(env.perm_op_memo.count() >= 1);
     try testing.expect(env.pool.arenas[1].entries.items.len < 65536);
+}
+
+test "a recursive LET set referenced twice per level is evaluated once per level" {
+    // TC4 of tlaplus/Examples TransitiveClosure: the filter over `S \X S` rewinds its scratch
+    // after every element, and each rewind used to drop all LET caches, so `RR` (and with it
+    // the whole recursion below) was evaluated again for every element of every level.
+    const gpa = testing.allocator;
+    const src =
+        \\---- MODULE TcFour ----
+        \\EXTENDS Naturals, FiniteSets
+        \\Support(R) == {r[1] : r \in R} \cup {r[2] : r \in R}
+        \\TC4(R) ==
+        \\  LET S == Support(R)
+        \\      RECURSIVE TCR(_)
+        \\      TCR(T) == IF T = {} THEN R
+        \\                ELSE LET r == CHOOSE s \in T : TRUE
+        \\                         RR == TCR(T \ {r})
+        \\                     IN  RR \cup {<<s, t>> \in S \X S :
+        \\                                   <<s, r>> \in RR /\ <<r, t>> \in RR}
+        \\  IN TCR(S)
+        \\ASSUME TC4({<<1, 2>>, <<2, 3>>}) = {<<1, 2>>, <<2, 3>>, <<1, 3>>}
+        \\ASSUME \A N \in 0..3 : \A R \in SUBSET ((1..N) \X (1..N)) : R \subseteq TC4(R)
+        \\====
+    ;
+    var strings: intern.StringPool = undefined;
+    try intern.StringPool.init_in_place(&strings, gpa);
+    defer strings.deinit(gpa);
+    var store: ast.AstStore = undefined;
+    ast.AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    const mod = try @import("parser.zig").parse_module(gpa, &strings, &store, src);
+    var cfg: ast.CfgSpec = undefined;
+    try @import("cfg_parser.zig").parse(gpa, &strings, "", &cfg);
+    defer cfg.deinit(gpa);
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, mod, &cfg);
+    defer env.deinit();
+    const budget: u64 = 2_000_000;
+    env.step_budget = budget;
+    const failed = try env.check_assumptions();
+    const used = budget - env.step_budget.?;
+    if (failed != null or used >= budget) std.debug.print("TC4 steps: {d}\n", .{used});
+    try testing.expect(failed == null);
+    try testing.expect(used < budget);
 }

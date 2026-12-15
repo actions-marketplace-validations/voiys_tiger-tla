@@ -20,7 +20,9 @@ const WordVal = gpu_ir.WordVal;
 pub const page_size: usize = std.heap.page_size_min;
 pub const supported: bool = builtin.target.cpu.arch == .x86_64 and builtin.target.os.tag == .linux;
 
-const batch_cap: usize = 32;
+const ring_cap: usize = 64;
+const ring_mask: usize = ring_cap - 1;
+const drain_step: usize = 16;
 const topk: u64 = @as(u64, 1) << 63;
 const emptyk: u64 = 0;
 const busyk: u64 = 1;
@@ -32,14 +34,6 @@ pub const PredFn = *const fn (
     nx: ?[*]const u64,
     out_ok: *u32,
 ) callconv(.c) c_int;
-
-pub const Pend = extern struct {
-    st: [8]u64 = @splat(0),
-    h: u64 = 0,
-    im: u64 = 0,
-    aid: u32 = 0,
-    _pad: u32 = 0,
-};
 
 pub const ExecCtx = extern struct {
     sh: *aot.Shared,
@@ -58,9 +52,20 @@ pub const ExecCtx = extern struct {
     atv: u64 = 0,
     ath: u32 = 0,
     emit_count: u32 = 0,
-    np: u32 = 0,
-    _pad0: u32 = 0,
-    pend: [batch_cap]Pend = undefined,
+    pend_head: u32 = 0,
+    pend_tail: u32 = 0,
+    st_head: u32 = 0,
+    st_tail: u32 = 0,
+    cur_st_slot: u32 = 0,
+    bail_slot: u32 = 0,
+    pend_st: [ring_cap * 8]u64 = undefined,
+    pend_h: [ring_cap]u64 = undefined,
+    pend_im: [ring_cap]u64 = undefined,
+    pend_sid: [ring_cap]u8 = undefined,
+    st_cur: [ring_cap][*]const u64 = undefined,
+    st_fresh: [ring_cap]u32 = undefined,
+    st_rem: [ring_cap]u32 = undefined,
+    st_done: [ring_cap]u8 = undefined,
 };
 
 pub const JitProg = struct {
@@ -169,6 +174,103 @@ fn tab_insert_lanes(
     assert((k[L - 1] & topk) == 0);
     if (single_worker) return tab_insert_single(L, sh, k, h);
     return tab_insert_atomic(L, sh, k, h);
+}
+
+/// Checks `dom_fn` on a table miss: 1=ok, -2=bail.
+fn check_miss_dom(comptime L: usize, ctx: *ExecCtx, k: *const [L]u64) c_int {
+    assert((k[L - 1] & topk) == 0 and ctx.jp.lanes == L);
+    assert(ctx.jp.dom_fn != null);
+    var ok: u32 = 0;
+    if (ctx.jp.dom_fn.?(ctx, k, null, &ok) != 0 or ok == 0) return -2;
+    return 1;
+}
+
+/// Inserts `k` into `sh.tab`, invoking `dom_fn` ONLY on a miss (not already in `sh.tab`).
+/// Sound whenever every entry already in `sh.tab` passed `dom_fn`.
+fn tab_insert_checked_single(
+    comptime L: usize,
+    ctx: *ExecCtx,
+    k: *const [L]u64,
+    h: u64,
+) c_int {
+    const sh = ctx.sh;
+    const mask = sh.tab_mask;
+    const tag = k[L - 1] | topk;
+    var slot = h & mask;
+    assert(mask > 0 and (k[L - 1] & topk) == 0);
+    var p: u64 = 0;
+    while (p <= mask) : (p += 1) {
+        const e = sh.tab + slot * L;
+        const ctl = e[L - 1];
+        if (ctl == emptyk) {
+            const chk = check_miss_dom(L, ctx, k);
+            if (chk != 1) return chk;
+            inline for (0..L - 1) |i| e[i] = k[i];
+            e[L - 1] = tag;
+            return 1;
+        }
+        if (ctl == tag) {
+            var eq = true;
+            inline for (0..L - 1) |i| {
+                if (e[i] != k[i]) eq = false;
+            }
+            if (eq) return 0;
+        }
+        slot = (slot + 1) & mask;
+    }
+    assert(p > mask);
+    return -1;
+}
+
+fn tab_insert_checked_atomic(
+    comptime L: usize,
+    ctx: *ExecCtx,
+    k: *const [L]u64,
+    h: u64,
+) c_int {
+    const sh = ctx.sh;
+    const mask = sh.tab_mask;
+    const tag = k[L - 1] | topk;
+    var slot = h & mask;
+    var checked = false;
+    assert(mask > 0 and (k[L - 1] & topk) == 0);
+    var p: u64 = 0;
+    while (p <= mask) : (p += 1) {
+        const e = sh.tab + slot * L;
+        var ctl = @atomicLoad(u64, &e[L - 1], .acquire);
+        if (ctl == emptyk) {
+            if (!checked) {
+                const chk = check_miss_dom(L, ctx, k);
+                if (chk != 1) return chk;
+                checked = true;
+            }
+            const want = if (L == 1) tag else busyk;
+            if (@cmpxchgStrong(u64, &e[L - 1], emptyk, want, .acq_rel, .acquire)) |prev| {
+                assert(prev != emptyk);
+                ctl = prev;
+            } else {
+                if (L > 1) {
+                    inline for (0..L - 1) |i| @atomicStore(u64, &e[i], k[i], .monotonic);
+                    @atomicStore(u64, &e[L - 1], tag, .release);
+                }
+                return 1;
+            }
+        }
+        while (ctl == busyk) {
+            std.atomic.spinLoopHint();
+            ctl = @atomicLoad(u64, &e[L - 1], .acquire);
+        }
+        if (ctl == tag) {
+            var eq = true;
+            inline for (0..L - 1) |i| {
+                if (@atomicLoad(u64, &e[i], .monotonic) != k[i]) eq = false;
+            }
+            if (eq) return 0;
+        }
+        slot = (slot + 1) & mask;
+    }
+    assert(p > mask);
+    return -1;
 }
 
 fn tab_insert_single(
@@ -284,6 +386,7 @@ fn check_invs_mask(ctx: *ExecCtx, st: [*]const u64, im: u64, out_bad: *i32) c_in
     const invs = ctx.jp.inv_fns;
     assert(invs.len <= 65536);
     out_bad.* = -1;
+    if (invs.len == 0 or im == 0) return 0;
     if (im == gpu_ir.all_invariants or invs.len > 64) {
         return check_preds(ctx, invs, st, null, out_bad);
     }
@@ -303,31 +406,85 @@ fn check_invs_mask(ctx: *ExecCtx, st: [*]const u64, im: u64, out_bad: *i32) c_in
     return 0;
 }
 
-fn flush_lanes(comptime L: usize, ctx: *ExecCtx) c_int {
+fn retire_states(ctx: *ExecCtx) void {
+    const w = ctx.w;
+    assert(ctx.st_tail -% ctx.st_head <= ring_cap);
+    assert(ctx.pend_tail -% ctx.pend_head <= ring_cap);
+    while (ctx.st_head != ctx.st_tail) {
+        const s = ctx.st_head & ring_mask;
+        if (ctx.st_done[s] == 0 or ctx.st_rem[s] != 0) break;
+        const fr = ctx.st_fresh[s];
+        w.expanded += 1;
+        w.deg_sum += fr;
+        if (fr > w.deg_max) w.deg_max = fr;
+        assert(fr < emit.deg_cap);
+        w.deg_hist[fr] += 1;
+        ctx.st_head +%= 1;
+    }
+}
+
+fn drain_lanes(comptime L: usize, ctx: *ExecCtx, count: u32) c_int {
     const w = ctx.w;
     const sh = ctx.sh;
+    const jp = ctx.jp;
     const single = ctx.single_worker != 0;
-    assert(ctx.np <= batch_cap);
-    for (ctx.pend[0..ctx.np]) |*p| {
-        const k: *const [L]u64 = p.st[0..L];
-        const r = tab_insert_lanes(L, sh, k, p.h, single);
-        if (r < 0) return emit.status_bail;
+    const defer_dom = jp.dom_fn != null and jp.cons_fn == null and jp.impl_fns.len == 0;
+    const has_invs = jp.inv_fns.len > 0;
+    const pend_n = ctx.pend_tail -% ctx.pend_head;
+    assert(count <= pend_n and pend_n <= ring_cap);
+    var done: u32 = 0;
+    while (done < count) : (done += 1) {
+        const idx = ctx.pend_head & ring_mask;
+        ctx.pend_head +%= 1;
+        const sid: usize = ctx.pend_sid[idx];
+        assert(ctx.st_rem[sid] > 0);
+        ctx.st_rem[sid] -= 1;
+        const k: *const [L]u64 = ctx.pend_st[idx * L ..][0..L];
+        const h = ctx.pend_h[idx];
+        const r = if (defer_dom)
+            (if (single)
+                tab_insert_checked_single(L, ctx, k, h)
+            else
+                tab_insert_checked_atomic(L, ctx, k, h))
+        else
+            tab_insert_lanes(L, sh, k, h, single);
+        if (r < 0) {
+            ctx.bail_slot = @intCast(sid);
+            return emit.status_bail;
+        }
         if (r == 0) continue;
         w.distinct += 1;
-        ctx.fresh += 1;
-        if (ctx.fresh > emit.max_fresh or w.out_len >= w.out_cap or w.budget == 0) {
+        ctx.st_fresh[sid] += 1;
+        if (ctx.st_fresh[sid] > emit.max_fresh or w.out_len >= w.out_cap or w.budget == 0) {
+            ctx.bail_slot = @intCast(sid);
             return emit.status_bail;
         }
         w.budget -= 1;
-        var vi: i32 = -1;
-        if (check_invs_mask(ctx, &p.st, p.im, &vi) != 0) return emit.status_bail;
-        if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, &p.st);
+        if (has_invs) {
+            var vi: i32 = -1;
+            if (check_invs_mask(ctx, k, ctx.pend_im[idx], &vi) != 0) {
+                ctx.bail_slot = @intCast(sid);
+                return emit.status_bail;
+            }
+            if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, k);
+        }
         const dst = w.out + w.out_len * L;
         inline for (0..L) |i| dst[i] = k[i];
         w.out_len += 1;
     }
-    ctx.np = 0;
-    assert(ctx.np == 0);
+    retire_states(ctx);
+    return 0;
+}
+
+fn drain_all_lanes(comptime L: usize, ctx: *ExecCtx) c_int {
+    const n = ctx.pend_tail -% ctx.pend_head;
+    assert(n <= ring_cap);
+    if (n > 0) {
+        const r = drain_lanes(L, ctx, n);
+        if (r != 0) return r;
+    }
+    retire_states(ctx);
+    assert(ctx.pend_head == ctx.pend_tail);
     return 0;
 }
 
@@ -346,38 +503,58 @@ fn cand_lanes(
     w.generated += mult;
     ctx.emitted +|= @intCast(@min(mult, std.math.maxInt(u32)));
     const nx: [*]const u64 = &ctx.os;
-    if ((nx[L - 1] & topk) != 0) return emit.status_bail;
+    if ((nx[L - 1] & topk) != 0) {
+        ctx.bail_slot = ctx.cur_st_slot;
+        return emit.status_bail;
+    }
     if (comptime !fast) {
         if (jp.dom_fn) |df| {
             var ok: u32 = 0;
-            if (df(ctx, nx, null, &ok) != 0 or ok == 0) return emit.status_bail;
+            if (df(ctx, nx, null, &ok) != 0 or ok == 0) {
+                ctx.bail_slot = ctx.cur_st_slot;
+                return emit.status_bail;
+            }
         }
         var allowed: u32 = 1;
         if (jp.cons_fn) |cf| {
-            if (cf(ctx, nx, null, &allowed) != 0) return emit.status_bail;
+            if (cf(ctx, nx, null, &allowed) != 0) {
+                ctx.bail_slot = ctx.cur_st_slot;
+                return emit.status_bail;
+            }
         }
         if (jp.impl_fns.len > 0) {
             var bad: i32 = -1;
-            if (check_preds(ctx, jp.impl_fns, ctx.cur, nx, &bad) != 0) return emit.status_bail;
+            if (check_preds(ctx, jp.impl_fns, ctx.cur, nx, &bad) != 0) {
+                ctx.bail_slot = ctx.cur_st_slot;
+                return emit.status_bail;
+            }
             if (bad >= 0) return record_viol(L, ctx, emit.viol_implied, -1, nx);
         }
         if (allowed == 0) {
             var vi: i32 = -1;
-            if (check_invs_mask(ctx, nx, im, &vi) != 0) return emit.status_bail;
+            if (check_invs_mask(ctx, nx, im, &vi) != 0) {
+                ctx.bail_slot = ctx.cur_st_slot;
+                return emit.status_bail;
+            }
             if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, nx);
             return 0;
         }
     }
-    const p = &ctx.pend[ctx.np];
-    ctx.np += 1;
-    inline for (0..L) |i| p.st[i] = nx[i];
-    p.h = hash_lanes(L, p.st[0..L]);
-    p.im = im;
-    p.aid = aid;
-    const slot_ptr = ctx.sh.tab + (p.h & ctx.sh.tab_mask) * L;
-    @prefetch(slot_ptr, .{ .rw = .write, .locality = 1, .cache = .data });
-    assert(ctx.np <= batch_cap);
-    if (ctx.np == batch_cap) return flush_lanes(L, ctx);
+    const idx = ctx.pend_tail & ring_mask;
+    ctx.pend_tail +%= 1;
+    const k = ctx.pend_st[idx * L ..][0..L];
+    inline for (0..L) |i| k[i] = nx[i];
+    const h = hash_lanes(L, k);
+    ctx.pend_h[idx] = h;
+    ctx.pend_im[idx] = im;
+    const sid = ctx.cur_st_slot;
+    ctx.pend_sid[idx] = @intCast(sid);
+    ctx.st_rem[sid] += 1;
+    const slot_ptr = ctx.sh.tab + (h & ctx.sh.tab_mask) * L;
+    @prefetch(slot_ptr, .{ .rw = .read, .locality = 0, .cache = .data });
+    const pend_n = ctx.pend_tail -% ctx.pend_head;
+    assert(pend_n <= ring_cap);
+    if (pend_n == ring_cap) return drain_lanes(L, ctx, drain_step);
     return 0;
 }
 
@@ -387,7 +564,8 @@ fn prep_worker(sh: *aot.Shared, w: *aot.Worker) c_int {
     const stopped = if (single) sh.stop.* else @atomicLoad(u32, sh.stop, .monotonic);
     if (stopped != 0) return emit.status_stopped;
     if (w.out_cap - w.out_len < emit.max_fresh) return emit.status_out_full;
-    if (w.budget < emit.max_fresh) {
+    const want: u64 = emit.max_fresh + ring_cap;
+    while (w.budget < want) {
         const blk: u64 = emit.reserve_block;
         const old = if (single) blk_s: {
             const v = sh.reserved.*;
@@ -395,6 +573,7 @@ fn prep_worker(sh: *aot.Shared, w: *aot.Worker) c_int {
             break :blk_s v;
         } else @atomicRmw(u64, sh.reserved, .Add, blk, .monotonic);
         if (old + blk > sh.grow_at) {
+            if (w.budget >= emit.max_fresh) break;
             if (single) {
                 if (sh.stop.* == 0) sh.stop.* = 1;
             } else {
@@ -408,9 +587,75 @@ fn prep_worker(sh: *aot.Shared, w: *aot.Worker) c_int {
     return 0;
 }
 
+fn finish_work_err(comptime L: usize, ctx: *ExecCtx, r: c_int) c_int {
+    assert(r != 0);
+    assert(ctx.bail_slot < ring_cap);
+    const sh = ctx.sh;
+    const w = ctx.w;
+    if (ctx.single_worker != 0) sh.stop.* = 2 else @atomicStore(u32, sh.stop, 2, .monotonic);
+    if (r == emit.status_bail) {
+        const bcur = ctx.st_cur[ctx.bail_slot];
+        inline for (0..L) |j| w.viol_state[j] = bcur[j];
+    }
+    w.status = @intCast(r);
+    return r;
+}
+
+fn work_chunk(comptime L: usize, ctx: *ExecCtx, lo: u64, hi: u64) c_int {
+    assert(lo < hi and hi <= ctx.sh.front_len);
+    const sh = ctx.sh;
+    const w = ctx.w;
+    const jp = ctx.jp;
+    var i = lo;
+    while (i < hi) : (i += 1) {
+        if (ctx.st_tail -% ctx.st_head == ring_cap) {
+            const dr = drain_all_lanes(L, ctx);
+            if (dr != 0) return finish_work_err(L, ctx, dr);
+        }
+        const need: u64 = emit.max_fresh + (ctx.pend_tail -% ctx.pend_head);
+        const stopped = if (ctx.single_worker != 0)
+            sh.stop.*
+        else
+            @atomicLoad(u32, sh.stop, .monotonic);
+        if (stopped != 0 or w.out_cap - w.out_len < need or w.budget < need) {
+            const dr = drain_all_lanes(L, ctx);
+            if (dr != 0) return finish_work_err(L, ctx, dr);
+            const p = prep_worker(sh, w);
+            if (p != 0) {
+                w.left_lo = i;
+                w.left_hi = hi;
+                w.status = @intCast(p);
+                return p;
+            }
+        }
+        const slot: u32 = @intCast(ctx.st_tail & ring_mask);
+        ctx.st_tail +%= 1;
+        ctx.cur_st_slot = slot;
+        ctx.bail_slot = slot;
+        ctx.cur = sh.front + i * L;
+        ctx.st_cur[slot] = ctx.cur;
+        ctx.st_fresh[slot] = 0;
+        ctx.st_rem[slot] = 0;
+        ctx.st_done[slot] = 0;
+        ctx.emitted = 0;
+        var r = jp.expand_fn(ctx);
+        ctx.st_done[slot] = 1;
+        if (r == 0 and w.check_deadlock != 0 and ctx.emitted == 0) {
+            r = drain_all_lanes(L, ctx);
+            if (r == 0) r = record_viol(L, ctx, 2, -1, ctx.cur);
+        }
+        if (r != 0) return finish_work_err(L, ctx, r);
+        retire_states(ctx);
+    }
+    const dr = drain_all_lanes(L, ctx);
+    if (dr != 0) return finish_work_err(L, ctx, dr);
+    assert(ctx.st_head == ctx.st_tail);
+    return 0;
+}
+
 fn work_lanes(comptime L: usize, sh: *aot.Shared, w: *aot.Worker, jp: *const JitProg) c_int {
     const single = sh.single_worker != 0;
-    assert(sh.chunk >= 1);
+    assert(sh.chunk >= 1 and jp.lanes == L);
     var ctx: ExecCtx = .{
         .sh = sh,
         .w = w,
@@ -430,38 +675,8 @@ fn work_lanes(comptime L: usize, sh: *aot.Shared, w: *aot.Worker, jp: *const Jit
             return emit.status_done;
         }
         const hi = @min(lo + sh.chunk, sh.front_len);
-        var i = lo;
-        while (i < hi) : (i += 1) {
-            const p = prep_worker(sh, w);
-            if (p != 0) {
-                w.left_lo = i;
-                w.left_hi = hi;
-                w.status = @intCast(p);
-                return p;
-            }
-            ctx.cur = sh.front + i * L;
-            ctx.emitted = 0;
-            ctx.fresh = 0;
-            ctx.np = 0;
-            var r = jp.expand_fn(&ctx);
-            if (r == 0 and ctx.np > 0) r = flush_lanes(L, &ctx);
-            if (r == 0 and w.check_deadlock != 0 and ctx.emitted == 0) {
-                r = record_viol(L, &ctx, 2, -1, ctx.cur);
-            }
-            if (r != 0) {
-                if (single) sh.stop.* = 2 else @atomicStore(u32, sh.stop, 2, .monotonic);
-                if (r == emit.status_bail) {
-                    inline for (0..L) |j| w.viol_state[j] = ctx.cur[j];
-                }
-                w.status = @intCast(r);
-                return r;
-            }
-            w.expanded += 1;
-            w.deg_sum += ctx.fresh;
-            if (ctx.fresh > w.deg_max) w.deg_max = ctx.fresh;
-            assert(ctx.fresh < emit.deg_cap);
-            w.deg_hist[ctx.fresh] += 1;
-        }
+        const r = work_chunk(L, &ctx, lo, hi);
+        if (r != 0) return r;
     }
 }
 

@@ -62,13 +62,19 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
     const inv_offs = try gpa.alloc(u32, prog.invariants.len);
     defer gpa.free(inv_offs);
     for (prog.invariants, inv_offs) |inv, *dst| {
-        if (inv.fast != null or inv.ops.len == 0) return error.Unsupported;
-        dst.* = try c.compile_pred(inv.ops);
+        dst.* = if (inv.fast) |fp|
+            try c.compile_fast_pred(fp)
+        else if (inv.ops.len > 0)
+            try c.compile_pred(inv.ops)
+        else
+            return error.Unsupported;
     }
-    const cons_off: ?u32 = if (prog.constraints) |r| blk: {
-        if (prog.constraints_fast != null) return error.Unsupported;
-        break :blk try c.compile_pred(r);
-    } else null;
+    const cons_off: ?u32 = if (prog.constraints_fast) |fp|
+        try c.compile_fast_pred(fp)
+    else if (prog.constraints) |r|
+        try c.compile_pred(r)
+    else
+        null;
     const dom_off: ?u32 = if (!prog.trusted_domains) blk: {
         if (prog.state_domain) |r| break :blk try c.compile_pred(r);
         break :blk null;
@@ -80,17 +86,21 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
     defer gpa.free(impl_init_offs);
     for (prog.implied_inits, impl_init_offs) |r, *dst| dst.* = try c.compile_pred(r);
 
+    const bit_off = try c.compile_bit_rules();
+    const delta_offs = try gpa.alloc(u32, prog.delta_rules.len);
+    defer gpa.free(delta_offs);
+    for (prog.delta_rules, delta_offs) |dr, *dst| dst.* = try c.compile_delta_rule(dr);
+
     const act_offs = try gpa.alloc(u32, prog.actions.len);
     defer gpa.free(act_offs);
-    for (prog.actions, act_offs) |act, *dst| {
-        if (act.has_guard_mask or act.compact_len > 0 or
-            act.slow_guard != null or act.pop_grid != null)
-        {
-            return error.Unsupported;
-        }
-        dst.* = try c.compile_action(act);
+    const act_guards = try gpa.alloc(LeadingGuard, prog.actions.len);
+    defer gpa.free(act_guards);
+    for (prog.actions, act_offs, act_guards) |act, *dst, *lg| {
+        if (act.pop_grid != null) return error.Unsupported;
+        lg.* = c.classify_action_guard(act);
+        dst.* = try c.compile_action(act, lg.*);
     }
-    const expand_off = try c.compile_expand_all(act_offs);
+    const expand_off = try c.compile_expand_all(bit_off, delta_offs, act_offs, act_guards);
     return finalize_code(gpa, prog, lanes, c.a.buf.items, .{
         .expand_off = expand_off,
         .inv_offs = inv_offs,
@@ -103,8 +113,9 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
 
 fn program_supported(prog: *const GpuProgram) bool {
     assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
-    if (prog.ops.len == 0 or prog.actions.len == 0) return false;
-    if (prog.bit_rules.len > 0 or prog.delta_rules.len > 0) return false;
+    if (prog.actions.len == 0 and prog.bit_rules.len == 0 and prog.delta_rules.len == 0) {
+        return false;
+    }
     if (prog.view != null or prog.symmetry != null) return false;
     if (prog.except_invs.len > 0) return false;
     assert(prog.init_states.len <= gpu_ir.max_init_states);
@@ -188,6 +199,7 @@ const TapeCtx = struct {
     is_target: []const bool,
     max_h: i32 = 0,
     is_action: bool,
+    entry: u32 = 0,
     first_write_pc: u32 = 0,
     pred_uses_locals: bool = false,
     pred_uses_at: bool = false,
@@ -196,6 +208,15 @@ const TapeCtx = struct {
     bail_patches: std.ArrayList(u32) = .empty,
     done_patches: std.ArrayList(u32) = .empty,
     jmp_patches: std.ArrayList(JumpPatch) = .empty,
+};
+
+const FieldEqGuard = struct { off: u16, width: u8, max_code: u64, imm: u64 };
+
+const LeadingGuard = union(enum) {
+    none,
+    guard_mask: struct { mask: WordVal, val: WordVal },
+    field_eq: FieldEqGuard,
+    bit_test: struct { bit: u16, want: u1, skip_ops: u32, then_fe: ?FieldEqGuard = null },
 };
 
 const Compiler = struct {
@@ -272,27 +293,200 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn compile_expand_all(self: *Compiler, act_offs: []const u32) Error!u32 {
-        assert(act_offs.len > 0);
+    fn classify_action_guard(self: *const Compiler, act: gpu_ir.GpuAction) LeadingGuard {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        if (act.has_guard_mask) {
+            return .{ .guard_mask = .{ .mask = act.guard_mask, .val = act.guard_val } };
+        }
+        if (act.compact_len > 0 or act.slow_guard != null or act.ops.len == 0) return .none;
+        const ops = slice_ops(self.prog, act.ops) orelse return .none;
+        if (act.entry >= ops.len) return .none;
+        const tail = ops[act.entry..];
+        if (self.match_field_eq(tail)) |fe| return .{ .field_eq = fe };
+        if (tail.len >= 2 and tail[0] == .read_bit and tail[0].read_bit < self.prog.total_bits) {
+            const bit = tail[0].read_bit;
+            if (tail[1] == .guard_bail_if_false) {
+                const fe2 = self.match_field_eq(tail[2..]);
+                return .{ .bit_test = .{
+                    .bit = bit,
+                    .want = 1,
+                    .skip_ops = if (fe2 != null) 6 else 2,
+                    .then_fe = fe2,
+                } };
+            }
+            if (tail.len >= 3 and tail[1] == .bool_not and tail[2] == .guard_bail_if_false) {
+                const fe2 = self.match_field_eq(tail[3..]);
+                return .{ .bit_test = .{
+                    .bit = bit,
+                    .want = 0,
+                    .skip_ops = if (fe2 != null) 7 else 3,
+                    .then_fe = fe2,
+                } };
+            }
+        }
+        return .none;
+    }
+
+    fn match_field_eq(self: *const Compiler, tail: []const GpuOp) ?FieldEqGuard {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        if (tail.len < 4) return null;
+        if (tail[0] != .read_field or tail[1] != .push or
+            tail[2] != .eq or tail[3] != .guard_bail_if_false) return null;
+        const rf = tail[0].read_field;
+        const f = rf.field;
+        if (rf.source != .current or f.int_base != null or f.width == 0 or f.width > 64) {
+            return null;
+        }
+        if (@as(u32, f.offset) + f.width > self.prog.total_bits) return null;
+        return .{ .off = f.offset, .width = f.width, .max_code = f.max_code, .imm = tail[1].push };
+    }
+
+    fn compile_expand_all(
+        self: *Compiler,
+        bit_off: ?u32,
+        delta_offs: []const u32,
+        act_offs: []const u32,
+        act_guards: []const LeadingGuard,
+    ) Error!u32 {
+        assert(bit_off != null or delta_offs.len > 0 or act_offs.len > 0);
+        assert(act_offs.len == act_guards.len);
         const start = self.a.pos();
         try self.a.push_r(.rbx);
+        try self.a.push_r(.r12);
+        try self.a.push_r(.r13);
         try self.a.mov_rr64(.rbx, .rdi);
+        try self.a.mov_rm64(.r12, .rbx, off_cur);
         var fail_patches: std.ArrayList(u32) = .empty;
         defer fail_patches.deinit(self.gpa);
-        for (act_offs) |off| {
-            try self.a.mov_rr64(.rdi, .rbx);
-            const cpos = try self.a.call_rel32();
-            self.a.patch_rel32(cpos, off);
-            try self.a.test_rr32(.rax, .rax);
-            try fail_patches.append(self.gpa, try self.a.jcc_rel32(.ne));
+        var bail_patches: std.ArrayList(u32) = .empty;
+        defer bail_patches.deinit(self.gpa);
+        if (bit_off) |off| try self.emit_expand_call(off, &fail_patches);
+        for (self.prog.delta_rules, delta_offs) |dr, off| {
+            var skips: std.ArrayList(u32) = .empty;
+            defer skips.deinit(self.gpa);
+            try self.emit_mtest_fail(.r12, dr.rule.guard_mask, dr.rule.guard_val, &skips);
+            try self.emit_expand_call(off, &fail_patches);
+            const np = self.a.pos();
+            for (skips.items) |p| self.a.patch_rel32(p, np);
         }
+        try self.emit_expand_actions(act_offs, act_guards, &fail_patches, &bail_patches);
         try self.a.alu_rr32(.xor_op, .rax, .rax);
+        if (bail_patches.items.len > 0) {
+            const j_ok = try self.a.jmp_rel32();
+            const bpos = self.a.pos();
+            for (bail_patches.items) |p| self.a.patch_rel32(p, bpos);
+            try self.a.mov_ri32(.rax, emit.status_bail);
+            self.a.patch_rel32(j_ok, self.a.pos());
+        }
         const done_pos = self.a.pos();
         for (fail_patches.items) |p| self.a.patch_rel32(p, done_pos);
+        try self.a.pop_r(.r13);
+        try self.a.pop_r(.r12);
         try self.a.pop_r(.rbx);
         try self.a.ret();
         assert(self.a.pos() > start);
         return start;
+    }
+
+    fn emit_expand_actions(
+        self: *Compiler,
+        act_offs: []const u32,
+        act_guards: []const LeadingGuard,
+        fails: *std.ArrayList(u32),
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(act_offs.len == act_guards.len);
+        var i: usize = 0;
+        while (i < act_offs.len) {
+            switch (act_guards[i]) {
+                .none => {
+                    try self.emit_expand_call(act_offs[i], fails);
+                    i += 1;
+                },
+                .guard_mask => |gm| {
+                    var skips: std.ArrayList(u32) = .empty;
+                    defer skips.deinit(self.gpa);
+                    try self.emit_mtest_fail(.r12, gm.mask, gm.val, &skips);
+                    try self.emit_expand_call(act_offs[i], fails);
+                    const np = self.a.pos();
+                    for (skips.items) |p| self.a.patch_rel32(p, np);
+                    i += 1;
+                },
+                .bit_test => |bt| {
+                    const ln: i32 = @intCast((bt.bit >> 6) * 8);
+                    const sh: u6 = @truncate(bt.bit);
+                    try self.a.mov_rm64(.rax, .r12, ln);
+                    if (sh > 0) try self.a.shift_ri64(.shr, .rax, sh);
+                    try self.a.test_ri32(.rax, 1);
+                    const j_skip = try self.a.jcc_rel32(if (bt.want == 1) .e else .ne);
+                    var j_skip2: ?u32 = null;
+                    if (bt.then_fe) |fe| {
+                        try self.emit_gf(.r12, fe.off, fe.width, .rax, .rcx);
+                        if (fe.max_code < ir.mask64(fe.width)) {
+                            try self.emit_cmp_u64_imm(.rax, fe.max_code);
+                            try bails.append(self.gpa, try self.a.jcc_rel32(.a));
+                        }
+                        try self.emit_cmp_u64_imm(.rax, fe.imm);
+                        j_skip2 = try self.a.jcc_rel32(.ne);
+                    }
+                    try self.emit_expand_call(act_offs[i], fails);
+                    const end_bt = self.a.pos();
+                    self.a.patch_rel32(j_skip, end_bt);
+                    if (j_skip2) |j2| self.a.patch_rel32(j2, end_bt);
+                    i += 1;
+                },
+                .field_eq => |fe| {
+                    i = try self.emit_field_eq_run(act_offs, act_guards, i, fe, fails, bails);
+                },
+            }
+        }
+        assert(i == act_offs.len);
+    }
+
+    /// Emits a consecutive run of actions guarded by the same `(off, width, max_code)` field:
+    /// extracts the field once into `r13` and branches once per consecutive matching value.
+    fn emit_field_eq_run(
+        self: *Compiler,
+        act_offs: []const u32,
+        act_guards: []const LeadingGuard,
+        start_i: usize,
+        first: @FieldType(LeadingGuard, "field_eq"),
+        fails: *std.ArrayList(u32),
+        bails: *std.ArrayList(u32),
+    ) Error!usize {
+        assert(start_i < act_offs.len and first.width > 0);
+        try self.emit_gf(.r12, first.off, first.width, .r13, .rcx);
+        if (first.max_code < ir.mask64(first.width)) {
+            try self.emit_cmp_u64_imm(.r13, first.max_code);
+            try bails.append(self.gpa, try self.a.jcc_rel32(.a));
+        }
+        var i = start_i;
+        while (i < act_offs.len and act_guards[i] == .field_eq) {
+            const g = act_guards[i].field_eq;
+            if (g.off != first.off or g.width != first.width or g.max_code != first.max_code) break;
+            try self.emit_cmp_u64_imm(.r13, g.imm);
+            const j_next = try self.a.jcc_rel32(.ne);
+            while (i < act_offs.len and act_guards[i] == .field_eq) {
+                const g2 = act_guards[i].field_eq;
+                if (g2.off != first.off or g2.width != first.width or
+                    g2.max_code != first.max_code or g2.imm != g.imm) break;
+                try self.emit_expand_call(act_offs[i], fails);
+                i += 1;
+            }
+            self.a.patch_rel32(j_next, self.a.pos());
+        }
+        assert(i > start_i);
+        return i;
+    }
+
+    fn emit_expand_call(self: *Compiler, off: u32, fails: *std.ArrayList(u32)) Error!void {
+        assert(off < self.a.pos());
+        try self.a.mov_rr64(.rdi, .rbx);
+        const cpos = try self.a.call_rel32();
+        self.a.patch_rel32(cpos, off);
+        try self.a.test_rr32(.rax, .rax);
+        try fails.append(self.gpa, try self.a.jcc_rel32(.ne));
+        assert(fails.items.len > 0);
     }
 
     fn compile_pred(self: *Compiler, range: ir.Range) Error!u32 {
@@ -337,9 +531,16 @@ const Compiler = struct {
         return start;
     }
 
-    fn compile_action(self: *Compiler, act: gpu_ir.GpuAction) Error!u32 {
-        assert(act.ops.len > 0);
+    fn compile_action(self: *Compiler, act: gpu_ir.GpuAction, lg: LeadingGuard) Error!u32 {
+        if (act.ops.len == 0) return error.Unsupported;
         const ops = slice_ops(self.prog, act.ops) orelse return error.Unsupported;
+        const skip_ops: u32 = switch (lg) {
+            .field_eq => 4,
+            .bit_test => |bt| bt.skip_ops,
+            else => 0,
+        };
+        const entry = act.entry + skip_ops;
+        if (entry > ops.len) return error.Unsupported;
         const in_h = try self.gpa.alloc(i32, ops.len + 1);
         defer self.gpa.free(in_h);
         const pc_pos = try self.gpa.alloc(u32, ops.len + 1);
@@ -352,7 +553,8 @@ const Compiler = struct {
             .pc_pos = pc_pos,
             .is_target = is_tgt,
             .is_action = true,
-            .first_write_pc = compute_first_write_pc(ops),
+            .entry = entry,
+            .first_write_pc = compute_first_write_pc(ops, entry),
             .aid = act.action_id,
             .im = act.inv_mask,
         };
@@ -364,6 +566,7 @@ const Compiler = struct {
         const start = self.a.pos();
         const fsz = frame_size(t.max_h);
         try self.emit_prologue(&t, fsz);
+        try self.emit_action_pre_guards(&t, act, lg == .guard_mask);
         try self.emit_tape_body(&t);
         t.pc_pos[ops.len] = self.a.pos();
         if (t.first_write_pc == ops.len) try self.emit_zero_action_ctx();
@@ -449,8 +652,8 @@ const Compiler = struct {
     }
 
     fn emit_tape_body(self: *Compiler, t: *TapeCtx) Error!void {
-        assert(t.ops.len > 0);
-        var i: usize = 0;
+        assert(t.ops.len > 0 and t.entry <= t.ops.len);
+        var i: usize = t.entry;
         while (i < t.ops.len) {
             t.pc_pos[i] = self.a.pos();
             if (t.is_action and i == t.first_write_pc) try self.emit_zero_action_ctx();
@@ -484,6 +687,9 @@ const Compiler = struct {
         const op0 = t.ops[i];
         const op1 = t.ops[i + 1];
         switch (op0) {
+            .read_field => |rf| {
+                if (try self.try_fuse_read_field_eq(t, i, rf)) return 4;
+            },
             .push => |v| return try self.try_fuse_push(t, i, h, v, op1),
             .read_bit => |bit| if (is_branch_op(op1)) {
                 try self.emit_fused_read_bit_br(t, bit, op1);
@@ -512,6 +718,28 @@ const Compiler = struct {
             else => {},
         }
         return 0;
+    }
+
+    fn try_fuse_read_field_eq(self: *Compiler, t: *TapeCtx, i: usize, rf: ir.FieldRead) Error!bool {
+        assert(i < t.ops.len);
+        const f = rf.field;
+        if (rf.source != .current or f.int_base != null or f.width == 0 or f.width > 64) {
+            return false;
+        }
+        if (@as(u32, f.offset) + f.width > self.prog.total_bits) return false;
+        if (!can_fuse(t, i + 1) or !can_fuse(t, i + 2) or !can_fuse(t, i + 3)) return false;
+        if (t.ops[i + 1] != .push or t.ops[i + 2] != .eq or !is_branch_op(t.ops[i + 3])) {
+            return false;
+        }
+        try self.emit_gf(.r12, f.offset, f.width, .rax, .rcx);
+        if (f.max_code < ir.mask64(f.width)) {
+            try self.emit_cmp_u64_imm(.rax, f.max_code);
+            try self.emit_bail_jcc(t, .a);
+        }
+        try self.emit_cmp_u64_imm(.rax, t.ops[i + 1].push);
+        try self.emit_branch_cc(t, t.ops[i + 3], .e);
+        assert(self.a.pos() > 0);
+        return true;
     }
 
     fn try_fuse_push(
@@ -1476,22 +1704,7 @@ const Compiler = struct {
         } else {
             try self.a.mov_ri32(.rcx, 1);
         }
-        const fast_cand = self.prog.trusted_domains and self.prog.constraints == null and
-            self.prog.implied_actions.len == 0;
-        const cand_fn: usize = if (fast_cand) switch (self.lanes) {
-            1 => @intFromPtr(&jrt.jit_emit_cand_fast_1),
-            2 => @intFromPtr(&jrt.jit_emit_cand_fast_2),
-            4 => @intFromPtr(&jrt.jit_emit_cand_fast_4),
-            8 => @intFromPtr(&jrt.jit_emit_cand_fast_8),
-            else => unreachable,
-        } else switch (self.lanes) {
-            1 => @intFromPtr(&jrt.jit_emit_cand_1),
-            2 => @intFromPtr(&jrt.jit_emit_cand_2),
-            4 => @intFromPtr(&jrt.jit_emit_cand_4),
-            8 => @intFromPtr(&jrt.jit_emit_cand_8),
-            else => unreachable,
-        };
-        try self.a.call_abs(cand_fn);
+        try self.a.call_abs(self.cand_fn_addr());
         try self.a.test_rr32(.rax, .rax);
         const j_ok = try self.a.jcc_rel32(.e);
         try self.emit_done_jmp(t);
@@ -1526,6 +1739,708 @@ const Compiler = struct {
         try self.emit_bail_jcc(t, .ne);
         assert(self.a.pos() > 0);
     }
+
+    fn cand_fn_addr(self: *const Compiler) usize {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        const fast = self.prog.constraints == null and self.prog.constraints_fast == null and
+            self.prog.implied_actions.len == 0;
+        const addr: usize = if (fast) switch (self.lanes) {
+            1 => @intFromPtr(&jrt.jit_emit_cand_fast_1),
+            2 => @intFromPtr(&jrt.jit_emit_cand_fast_2),
+            4 => @intFromPtr(&jrt.jit_emit_cand_fast_4),
+            8 => @intFromPtr(&jrt.jit_emit_cand_fast_8),
+            else => unreachable,
+        } else switch (self.lanes) {
+            1 => @intFromPtr(&jrt.jit_emit_cand_1),
+            2 => @intFromPtr(&jrt.jit_emit_cand_2),
+            4 => @intFromPtr(&jrt.jit_emit_cand_4),
+            8 => @intFromPtr(&jrt.jit_emit_cand_8),
+            else => unreachable,
+        };
+        assert(addr != 0);
+        return addr;
+    }
+
+    fn emit_alu_u64_imm(self: *Compiler, op: x64.AluOp, reg: Reg, v: u64) Error!void {
+        assert(reg != .rcx);
+        const sv: i64 = @bitCast(v);
+        if (std.math.cast(i32, sv)) |imm| {
+            try self.a.alu_ri64(op, reg, imm);
+        } else {
+            try self.a.mov_ri64(.rcx, v);
+            try self.a.alu_rr64(op, reg, .rcx);
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    /// Extracts raw unsigned `width`-bit field at `off` from `[base + lane*8]` into `dst`.
+    fn emit_gf(self: *Compiler, base: Reg, off: u16, width: u8, dst: Reg, tmp: Reg) Error!void {
+        assert(dst != base and tmp != base and dst != tmp);
+        assert(width <= 64);
+        if (width == 0) {
+            try self.a.alu_rr32(.xor_op, dst, dst);
+            return;
+        }
+        const ln: i32 = @intCast((off >> 6) * 8);
+        const sh: u6 = @truncate(off);
+        try self.a.mov_rm64(dst, base, ln);
+        if (sh > 0) try self.a.shift_ri64(.shr, dst, sh);
+        if (@as(u32, sh) + width > 64) {
+            const rem: u6 = @intCast(64 - @as(u32, sh));
+            try self.a.mov_rm64(tmp, base, ln + 8);
+            try self.a.shift_ri64(.shl, tmp, rem);
+            try self.a.alu_rr64(.or_op, dst, tmp);
+        }
+        if (width < 64) {
+            const m = ir.mask64(width);
+            if (m <= 0x7fff_ffff) {
+                try self.a.alu_ri64(.and_op, dst, @intCast(m));
+            } else {
+                try self.a.mov_ri64(tmp, m);
+                try self.a.alu_rr64(.and_op, dst, tmp);
+            }
+        }
+    }
+
+    /// Writes `width`-bit raw value in `val` into `ctx.os` at bit `off` (clobbers rcx, rdx, r8).
+    fn emit_setf_os(self: *Compiler, off: u16, width: u8, val: Reg) Error!void {
+        assert(width <= 64 and val != .rcx and val != .rdx and val != .r8);
+        if (width == 0) return;
+        const ln: usize = off >> 6;
+        const sh: u6 = @truncate(off);
+        const m = ir.mask64(width);
+        const lo_m = m << sh;
+        const d0: i32 = off_os + @as(i32, @intCast(ln * 8));
+        try self.a.mov_rm64(.r8, .rbx, d0);
+        try self.emit_alu_u64_imm(.and_op, .r8, ~lo_m);
+        try self.a.mov_rr64(.rdx, val);
+        if (sh > 0) try self.a.shift_ri64(.shl, .rdx, sh);
+        try self.emit_alu_u64_imm(.and_op, .rdx, lo_m);
+        try self.a.alu_rr64(.or_op, .r8, .rdx);
+        try self.a.mov_mr64(.rbx, d0, .r8);
+        if (@as(u32, sh) + width > 64) {
+            const rem: u6 = @intCast(64 - @as(u32, sh));
+            const hi_m = m >> rem;
+            const d1: i32 = off_os + @as(i32, @intCast((ln + 1) * 8));
+            try self.a.mov_rm64(.r8, .rbx, d1);
+            try self.emit_alu_u64_imm(.and_op, .r8, ~hi_m);
+            try self.a.mov_rr64(.rdx, val);
+            try self.a.shift_ri64(.shr, .rdx, rem);
+            try self.emit_alu_u64_imm(.and_op, .rdx, hi_m);
+            try self.a.alu_rr64(.or_op, .r8, .rdx);
+            try self.a.mov_mr64(.rbx, d1, .r8);
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    /// Jumps to `fails` if `(base[ln] & mask[ln]) != val[ln]` for any lane (clobbers rax, rcx).
+    fn emit_mtest_fail(
+        self: *Compiler,
+        base: Reg,
+        mask: WordVal,
+        val: WordVal,
+        fails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(self.lanes >= 1 and base != .rax and base != .rcx);
+        for (0..self.lanes) |ln| {
+            const m = mask[ln];
+            const v = val[ln];
+            if (m == 0) {
+                if (v != 0) {
+                    try fails.append(self.gpa, try self.a.jmp_rel32());
+                    return;
+                }
+                continue;
+            }
+            try self.a.mov_rm64(.rax, base, @intCast(ln * 8));
+            if (m != std.math.maxInt(u64)) try self.emit_alu_u64_imm(.and_op, .rax, m);
+            if (v == 0) {
+                try self.a.test_rr64(.rax, .rax);
+            } else {
+                try self.emit_cmp_u64_imm(.rax, v);
+            }
+            try fails.append(self.gpa, try self.a.jcc_rel32(.ne));
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    /// Evaluates `t` on state `[base]` into `eax` (0 or 1); preserves `base`, `r8`, `r11`, `rbx`.
+    fn emit_pred_test(
+        self: *Compiler,
+        base: Reg,
+        t: gpu_ir.GpuPredTest,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(base != .rax and base != .rcx and base != .rdx and base != .r9);
+        switch (t) {
+            .mask => |m| {
+                var fails: std.ArrayList(u32) = .empty;
+                defer fails.deinit(self.gpa);
+                try self.emit_mtest_fail(base, m.mask, m.value, &fails);
+                try self.a.mov_ri32(.rax, @intFromBool(!m.negate));
+                if (fails.items.len > 0) {
+                    const j_end = try self.a.jmp_rel32();
+                    const fpos = self.a.pos();
+                    for (fails.items) |fp| self.a.patch_rel32(fp, fpos);
+                    try self.a.mov_ri32(.rax, @intFromBool(m.negate));
+                    self.a.patch_rel32(j_end, self.a.pos());
+                }
+            },
+            .limit => |lim| {
+                try self.emit_gf(base, lim.field.offset, lim.field.width, .rax, .rcx);
+                try self.emit_cmp_u64_imm(.rax, lim.cutoff);
+                try self.a.setcc(if (lim.lower) .b else .ae, .rax);
+                try self.a.movzx_r32_r8(.rax, .rax);
+            },
+            .relation => |rel| try self.emit_pred_relation(base, rel),
+            .membership => |mem| {
+                try self.emit_gf(base, mem.field.offset, mem.field.width, .rcx, .rdx);
+                try self.a.alu_ri64(.cmp, .rcx, 64);
+                try bails.append(self.gpa, try self.a.jcc_rel32(.ae));
+                try self.a.mov_ri64(.rax, mem.codes);
+                try self.a.shr_cl64(.rax);
+                try self.a.alu_ri32(.and_op, .rax, 1);
+                if (mem.negate) try self.a.alu_ri32(.xor_op, .rax, 1);
+            },
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_pred_relation(self: *Compiler, base: Reg, rel: ir.FieldRelation) Error!void {
+        assert(rel.lhs.width <= 64 and rel.rhs.width <= 64);
+        try self.emit_gf(base, rel.lhs.offset, rel.lhs.width, .rax, .rcx);
+        if (rel.lhs.int_base) |ba| {
+            const bb = rel.rhs.int_base orelse return error.Unsupported;
+            if (ba != 0) try self.emit_alu_u64_imm(.add, .rax, @bitCast(@as(i64, ba)));
+            try self.emit_gf(base, rel.rhs.offset, rel.rhs.width, .r9, .rcx);
+            if (bb != 0) try self.emit_alu_u64_imm(.add, .r9, @bitCast(@as(i64, bb)));
+            try self.a.alu_rr64(.cmp, .rax, .r9);
+            try self.a.setcc(cmp_cc(rel.cmp), .rax);
+        } else {
+            if (rel.rhs.int_base != null) return error.Unsupported;
+            try self.emit_gf(base, rel.rhs.offset, rel.rhs.width, .r9, .rcx);
+            try self.a.alu_rr64(.cmp, .rax, .r9);
+            try self.a.setcc(ucmp_cc(rel.cmp), .rax);
+        }
+        try self.a.movzx_r32_r8(.rax, .rax);
+        assert(self.a.pos() > 0);
+    }
+
+    /// Evaluates `fp` on state `[base]` into `eax` (0 or 1); preserves `base`, `r11`, `rbx`, `r12`.
+    fn emit_fast_pred_inline(
+        self: *Compiler,
+        base: Reg,
+        fp: gpu_ir.GpuFastPred,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(base == .rsi or base == .r12);
+        switch (fp) {
+            .constant => |c| try self.a.mov_ri32(.rax, @intFromBool(c)),
+            .test_ => |t| try self.emit_pred_test(base, t, bails),
+            .program => |r| try self.emit_fast_pred_prog(base, r, bails),
+            .reject_patterns => |r| try self.emit_fast_reject_pats(base, r),
+            .reject_table => |tbl| try self.emit_fast_reject_tbl(base, tbl, bails),
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_fast_pred_prog(
+        self: *Compiler,
+        base: Reg,
+        r: ir.Range,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        if (r.start > self.prog.pred_ops.len or r.len > self.prog.pred_ops.len - r.start) {
+            return error.Unsupported;
+        }
+        assert(base == .rsi or base == .r12);
+        try self.a.alu_rr32(.xor_op, .r8, .r8);
+        for (self.prog.pred_ops[r.start..][0..r.len]) |op| switch (op) {
+            .test_ => |t| {
+                try self.emit_pred_test(base, t, bails);
+                try self.a.shift_ri64(.shl, .r8, 1);
+                try self.a.alu_rr64(.or_op, .r8, .rax);
+            },
+            .constant => |c| {
+                try self.a.shift_ri64(.shl, .r8, 1);
+                if (c) try self.a.alu_ri64(.or_op, .r8, 1);
+            },
+            .not => try self.a.alu_ri64(.xor_op, .r8, 1),
+            .and_ => {
+                try self.a.mov_rr64(.rax, .r8);
+                try self.a.alu_ri64(.or_op, .rax, -2);
+                try self.a.shift_ri64(.shr, .r8, 1);
+                try self.a.alu_rr64(.and_op, .r8, .rax);
+            },
+            .or_ => {
+                try self.a.mov_rr64(.rax, .r8);
+                try self.a.alu_ri32(.and_op, .rax, 1);
+                try self.a.shift_ri64(.shr, .r8, 1);
+                try self.a.alu_rr64(.or_op, .r8, .rax);
+            },
+            .implies => {
+                try self.a.mov_rr64(.rax, .r8);
+                try self.a.alu_ri32(.and_op, .rax, 1);
+                try self.a.shift_ri64(.shr, .r8, 1);
+                try self.a.alu_ri64(.xor_op, .r8, 1);
+                try self.a.alu_rr64(.or_op, .r8, .rax);
+            },
+        };
+        try self.a.test_rr64(.r8, .r8);
+        try self.a.setcc(.ne, .rax);
+        try self.a.movzx_r32_r8(.rax, .rax);
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_fast_reject_pats(self: *Compiler, base: Reg, r: ir.Range) Error!void {
+        const pm = self.prog.pattern_masks;
+        const pv = self.prog.pattern_values;
+        if (r.start > pm.len or r.len > pm.len - r.start or
+            r.start > pv.len or r.len > pv.len - r.start) return error.Unsupported;
+        assert(base == .rsi or base == .r12);
+        var rej: std.ArrayList(u32) = .empty;
+        defer rej.deinit(self.gpa);
+        for (pm[r.start..][0..r.len], pv[r.start..][0..r.len]) |m, v| {
+            var next: std.ArrayList(u32) = .empty;
+            defer next.deinit(self.gpa);
+            try self.emit_mtest_fail(base, m, v, &next);
+            try rej.append(self.gpa, try self.a.jmp_rel32());
+            const np = self.a.pos();
+            for (next.items) |p| self.a.patch_rel32(p, np);
+        }
+        try self.a.mov_ri32(.rax, 1);
+        if (rej.items.len > 0) {
+            const j_end = try self.a.jmp_rel32();
+            const rp = self.a.pos();
+            for (rej.items) |p| self.a.patch_rel32(p, rp);
+            try self.a.alu_rr32(.xor_op, .rax, .rax);
+            self.a.patch_rel32(j_end, self.a.pos());
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_fast_reject_tbl(
+        self: *Compiler,
+        base: Reg,
+        tbl: gpu_ir.GpuRejectTable,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        const rb = self.prog.reject_bits;
+        if (tbl.rejects.start > rb.len or tbl.rejects.len > rb.len - tbl.rejects.start) {
+            return error.Unsupported;
+        }
+        assert(base == .rsi or base == .r12);
+        try self.emit_gf(base, tbl.offset, tbl.width, .rax, .rdx);
+        try self.a.mov_rr64(.rcx, .rax);
+        try self.a.shift_ri64(.shr, .rax, 6);
+        try self.emit_cmp_u64_imm(.rax, tbl.rejects.len);
+        try bails.append(self.gpa, try self.a.jcc_rel32(.ae));
+        const ptr = @intFromPtr(rb[tbl.rejects.start..].ptr);
+        try self.a.mov_ri64(.r10, ptr);
+        try self.a.mov_rm64_sib(.rax, .r10, .rax, 3, 0);
+        try self.a.shr_cl64(.rax);
+        try self.a.alu_ri32(.and_op, .rax, 1);
+        try self.a.alu_ri32(.xor_op, .rax, 1);
+        assert(self.a.pos() > 0);
+    }
+
+    /// Leaf `PredFn(ctx: rdi, s: rsi, nx: rdx, out_ok: rcx) -> c_int` for a `GpuFastPred`.
+    fn compile_fast_pred(self: *Compiler, fp: gpu_ir.GpuFastPred) Error!u32 {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        const start = self.a.pos();
+        var bails: std.ArrayList(u32) = .empty;
+        defer bails.deinit(self.gpa);
+        try self.a.mov_rr64(.r11, .rcx);
+        try self.emit_fast_pred_inline(.rsi, fp, &bails);
+        try self.a.mov_mr32(.r11, 0, .rax);
+        try self.a.alu_rr32(.xor_op, .rax, .rax);
+        try self.a.ret();
+        if (bails.items.len > 0) {
+            const bpos = self.a.pos();
+            for (bails.items) |p| self.a.patch_rel32(p, bpos);
+            try self.a.mov_ri32(.rax, 1);
+            try self.a.ret();
+        }
+        assert(self.a.pos() > start);
+        return start;
+    }
+
+    fn emit_compact_guards_fail(
+        self: *Compiler,
+        base: Reg,
+        start: u32,
+        len: u16,
+        fails: *std.ArrayList(u32),
+    ) Error!void {
+        if (len == 0) return;
+        const all = self.prog.compact_guards;
+        if (@as(usize, start) + len > all.len) return error.Unsupported;
+        assert(base == .r12);
+        for (all[start..][0..len]) |cg| switch (cg.kind) {
+            .membership => {
+                try self.emit_gf(base, cg.off_a, cg.width_a, .rcx, .rdx);
+                try self.a.alu_ri64(.cmp, .rcx, 64);
+                try fails.append(self.gpa, try self.a.jcc_rel32(.ae));
+                try self.a.mov_ri64(.rax, cg.imm);
+                try self.a.shr_cl64(.rax);
+                try self.a.test_ri32(.rax, 1);
+                try fails.append(self.gpa, try self.a.jcc_rel32(.e));
+            },
+            .limit_lt => {
+                try self.emit_gf(base, cg.off_a, cg.width_a, .rax, .rcx);
+                try self.emit_cmp_u64_imm(.rax, cg.imm);
+                try fails.append(self.gpa, try self.a.jcc_rel32(.ae));
+            },
+            .limit_ge => {
+                try self.emit_gf(base, cg.off_a, cg.width_a, .rax, .rcx);
+                try self.emit_cmp_u64_imm(.rax, cg.imm);
+                try fails.append(self.gpa, try self.a.jcc_rel32(.b));
+            },
+            .rel_eq, .rel_ne, .rel_lt, .rel_le => {
+                try self.emit_gf(base, cg.off_a, cg.width_a, .rax, .rcx);
+                try self.emit_gf(base, cg.off_b, cg.width_b, .r9, .rcx);
+                try self.a.alu_rr64(.cmp, .rax, .r9);
+                const fail_cc: x64.Cc = switch (cg.kind) {
+                    .rel_eq => .ne,
+                    .rel_ne => .e,
+                    .rel_lt => .ae,
+                    .rel_le => .a,
+                    else => unreachable,
+                };
+                try fails.append(self.gpa, try self.a.jcc_rel32(fail_cc));
+            },
+        };
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_action_pre_guards(
+        self: *Compiler,
+        t: *TapeCtx,
+        act: gpu_ir.GpuAction,
+        hoisted_mask: bool,
+    ) Error!void {
+        assert(t.is_action);
+        const need_mask = act.has_guard_mask and !hoisted_mask;
+        if (!need_mask and act.compact_len == 0 and act.slow_guard == null) return;
+        var skips: std.ArrayList(u32) = .empty;
+        defer skips.deinit(self.gpa);
+        if (need_mask) {
+            try self.emit_mtest_fail(.r12, act.guard_mask, act.guard_val, &skips);
+        }
+        try self.emit_compact_guards_fail(.r12, act.compact_start, act.compact_len, &skips);
+        if (act.slow_guard) |sg| {
+            if (sg >= self.prog.rule_guards.len) return error.Unsupported;
+            try self.emit_fast_pred_inline(.r12, self.prog.rule_guards[sg], &t.bail_patches);
+            try self.a.test_rr32(.rax, .rax);
+            try skips.append(self.gpa, try self.a.jcc_rel32(.e));
+        }
+        if (skips.items.len > 0) {
+            const j_ok = try self.a.jmp_rel32();
+            const spos = self.a.pos();
+            for (skips.items) |p| self.a.patch_rel32(p, spos);
+            try self.a.alu_rr32(.xor_op, .rax, .rax);
+            try self.emit_done_jmp(t);
+            self.a.patch_rel32(j_ok, self.a.pos());
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_write_base_os(self: *Compiler, keep: WordVal, set: WordVal) Error!void {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        for (0..self.lanes) |ln| {
+            const d: i32 = @intCast(ln * 8);
+            const kp = keep[ln];
+            const st = set[ln];
+            if (kp == 0) {
+                if (st == 0) {
+                    try self.a.alu_rr32(.xor_op, .rax, .rax);
+                } else {
+                    try self.a.mov_ri64(.rax, st);
+                }
+            } else {
+                try self.a.mov_rm64(.rax, .r12, d);
+                if (kp != std.math.maxInt(u64)) try self.emit_alu_u64_imm(.and_op, .rax, kp);
+                if (st != 0) try self.emit_alu_u64_imm(.or_op, .rax, st);
+            }
+            try self.a.mov_mr64(.rbx, off_os + d, .rax);
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_call_cand_rule(self: *Compiler, action_id: u32, inv_mask: u64) Error!void {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        try self.a.mov_rr64(.rdi, .rbx);
+        try self.a.mov_ri32(.rsi, action_id);
+        try self.a.mov_ri64(.rdx, inv_mask);
+        try self.a.mov_ri32(.rcx, 1);
+        try self.a.call_abs(self.cand_fn_addr());
+        assert(self.a.pos() > 0);
+    }
+
+    fn compile_bit_rules(self: *Compiler) Error!?u32 {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        if (self.prog.bit_rules.len == 0) return null;
+        const start = self.a.pos();
+        try self.a.push_r(.rbx);
+        try self.a.push_r(.r12);
+        try self.a.push_r(.r13);
+        try self.a.mov_rr64(.rbx, .rdi);
+        try self.a.mov_rm64(.r12, .rbx, off_cur);
+        if (self.lanes == 1) try self.a.mov_rm64(.r13, .r12, 0);
+        var fails: std.ArrayList(u32) = .empty;
+        defer fails.deinit(self.gpa);
+        for (self.prog.bit_rules) |br| {
+            var skips: std.ArrayList(u32) = .empty;
+            defer skips.deinit(self.gpa);
+            if (self.lanes == 1) {
+                try self.emit_bit_rule_l1(br, &skips);
+            } else {
+                try self.emit_mtest_fail(.r12, br.guard_mask, br.guard_val, &skips);
+                try self.emit_write_base_os(br.write_keep, br.write_set);
+            }
+            try self.emit_call_cand_rule(br.action_id, br.check_inv_mask);
+            try self.a.test_rr32(.rax, .rax);
+            try fails.append(self.gpa, try self.a.jcc_rel32(.ne));
+            const next_pos = self.a.pos();
+            for (skips.items) |p| self.a.patch_rel32(p, next_pos);
+        }
+        try self.a.alu_rr32(.xor_op, .rax, .rax);
+        const done_pos = self.a.pos();
+        for (fails.items) |p| self.a.patch_rel32(p, done_pos);
+        try self.a.pop_r(.r13);
+        try self.a.pop_r(.r12);
+        try self.a.pop_r(.rbx);
+        try self.a.ret();
+        assert(self.a.pos() > start);
+        return start;
+    }
+
+    fn emit_bit_rule_l1(
+        self: *Compiler,
+        br: gpu_ir.GpuBitRule,
+        skips: *std.ArrayList(u32),
+    ) Error!void {
+        assert(self.lanes == 1);
+        const gm = br.guard_mask[0];
+        const gv = br.guard_val[0];
+        if (gm != 0) {
+            try self.a.mov_rr64(.rax, .r13);
+            if (gm != std.math.maxInt(u64)) try self.emit_alu_u64_imm(.and_op, .rax, gm);
+            if (gv == 0) {
+                try self.a.test_rr64(.rax, .rax);
+            } else {
+                try self.emit_cmp_u64_imm(.rax, gv);
+            }
+            try skips.append(self.gpa, try self.a.jcc_rel32(.ne));
+        } else if (gv != 0) {
+            try skips.append(self.gpa, try self.a.jmp_rel32());
+        }
+        const kp = br.write_keep[0];
+        const st = br.write_set[0];
+        if (kp == 0) {
+            try self.a.mov_ri64(.rax, st);
+        } else {
+            try self.a.mov_rr64(.rax, .r13);
+            if (kp != std.math.maxInt(u64)) try self.emit_alu_u64_imm(.and_op, .rax, kp);
+            if (st != 0) try self.emit_alu_u64_imm(.or_op, .rax, st);
+        }
+        try self.a.mov_mr64(.rbx, off_os, .rax);
+        assert(self.a.pos() > 0);
+    }
+
+    fn compile_delta_rule(self: *Compiler, dr: gpu_ir.GpuDeltaRule) Error!u32 {
+        const prog = self.prog;
+        if (dr.slow_start > prog.rule_guards.len or
+            dr.slow_len > prog.rule_guards.len - dr.slow_start) return error.Unsupported;
+        if (dr.update_start > prog.rule_updates.len or
+            dr.update_len > prog.rule_updates.len - dr.update_start) return error.Unsupported;
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        const start = self.a.pos();
+        try self.a.push_r(.rbx);
+        try self.a.push_r(.r12);
+        try self.a.alu_ri64(.sub, .rsp, 8);
+        try self.a.mov_rr64(.rbx, .rdi);
+        try self.a.mov_rm64(.r12, .rbx, off_cur);
+        var skips: std.ArrayList(u32) = .empty;
+        defer skips.deinit(self.gpa);
+        var bails: std.ArrayList(u32) = .empty;
+        defer bails.deinit(self.gpa);
+        try self.emit_compact_guards_fail(.r12, dr.compact_start, dr.compact_len, &skips);
+        for (prog.rule_guards[dr.slow_start..][0..dr.slow_len]) |fp| {
+            try self.emit_fast_pred_inline(.r12, fp, &bails);
+            try self.a.test_rr32(.rax, .rax);
+            try skips.append(self.gpa, try self.a.jcc_rel32(.e));
+        }
+        try self.emit_write_base_os(dr.rule.write_keep, dr.rule.write_set);
+        for (prog.rule_updates[dr.update_start..][0..dr.update_len]) |u| {
+            try self.emit_rule_update(u, &bails);
+        }
+        try self.emit_call_cand_rule(dr.rule.action_id, dr.rule.check_inv_mask);
+        const j_ret = try self.a.jmp_rel32();
+        const skip_pos = self.a.pos();
+        for (skips.items) |p| self.a.patch_rel32(p, skip_pos);
+        try self.a.alu_rr32(.xor_op, .rax, .rax);
+        const j_ret2 = try self.a.jmp_rel32();
+        const bail_pos = self.a.pos();
+        for (bails.items) |p| self.a.patch_rel32(p, bail_pos);
+        try self.a.mov_ri32(.rax, emit.status_bail);
+        const end_pos = self.a.pos();
+        self.a.patch_rel32(j_ret, end_pos);
+        self.a.patch_rel32(j_ret2, end_pos);
+        try self.a.alu_ri64(.add, .rsp, 8);
+        try self.a.pop_r(.r12);
+        try self.a.pop_r(.rbx);
+        try self.a.ret();
+        assert(self.a.pos() > start);
+        return start;
+    }
+
+    fn emit_rule_update(
+        self: *Compiler,
+        u: gpu_ir.GpuRuleUpdate,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        switch (u) {
+            .field => |fu| {
+                if (fu.condition) |cond| {
+                    try self.emit_fast_pred_inline(.r12, cond, bails);
+                    try self.a.test_rr32(.rax, .rax);
+                    const j_no = try self.a.jcc_rel32(.e);
+                    try self.emit_update_val(fu.field, fu.yes, bails);
+                    const j_end = try self.a.jmp_rel32();
+                    self.a.patch_rel32(j_no, self.a.pos());
+                    try self.emit_update_val(fu.field, fu.no, bails);
+                    self.a.patch_rel32(j_end, self.a.pos());
+                } else {
+                    try self.emit_update_val(fu.field, fu.yes, bails);
+                }
+            },
+            .conditional => |cw| try self.emit_cond_write(cw, bails),
+            .sequence => return error.Unsupported,
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_cond_write(
+        self: *Compiler,
+        cw: gpu_ir.GpuCondWrite,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        try self.emit_fast_pred_inline(.r12, cw.condition, bails);
+        try self.a.test_rr32(.rax, .rax);
+        const j_no = try self.a.jcc_rel32(.e);
+        try self.emit_masked_os_write(cw.mask, cw.yes_keep, cw.yes_set);
+        const j_end = try self.a.jmp_rel32();
+        self.a.patch_rel32(j_no, self.a.pos());
+        try self.emit_masked_os_write(cw.mask, cw.no_keep, cw.no_set);
+        self.a.patch_rel32(j_end, self.a.pos());
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_masked_os_write(
+        self: *Compiler,
+        mask: WordVal,
+        keep: WordVal,
+        set: WordVal,
+    ) Error!void {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        for (0..self.lanes) |ln| {
+            if (mask[ln] == 0) continue;
+            const d: i32 = @intCast(ln * 8);
+            try self.a.mov_rm64(.r8, .rbx, off_os + d);
+            try self.emit_alu_u64_imm(.and_op, .r8, ~mask[ln]);
+            try self.a.mov_rm64(.rax, .r12, d);
+            try self.emit_alu_u64_imm(.and_op, .rax, keep[ln]);
+            if (set[ln] != 0) try self.emit_alu_u64_imm(.or_op, .rax, set[ln]);
+            try self.a.alu_rr64(.or_op, .r8, .rax);
+            try self.a.mov_mr64(.rbx, off_os + d, .r8);
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_update_val(
+        self: *Compiler,
+        f: ir.Field,
+        uv: ir.UpdateValue,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        const kb = gpu_ir.kind_bits(self.prog.word_kind);
+        assert(kb >= 32 and self.lanes >= 1);
+        if (uv == .keep) return;
+        if (f.width > 64 or f.offset > kb or f.width > kb - f.offset) {
+            try bails.append(self.gpa, try self.a.jmp_rel32());
+            return;
+        }
+        switch (uv) {
+            .keep => {},
+            .constant => |cval| {
+                if (cval > ir.mask64(f.width)) {
+                    try bails.append(self.gpa, try self.a.jmp_rel32());
+                    return;
+                }
+                try self.a.mov_ri64(.rax, cval);
+                try self.emit_setf_os(f.offset, f.width, .rax);
+            },
+            .copy => |src| try self.emit_update_copy_delta(f, src, 0, true, bails),
+            .delta => |d| try self.emit_update_copy_delta(f, d.source, d.step, false, bails),
+        }
+    }
+
+    fn emit_update_copy_delta(
+        self: *Compiler,
+        f: ir.Field,
+        src: ir.Field,
+        step: i8,
+        is_copy: bool,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        const kb = gpu_ir.kind_bits(self.prog.word_kind);
+        assert(f.width <= 64 and kb >= 32);
+        if (src.width > 64 or src.offset > kb or src.width > kb - src.offset) {
+            try bails.append(self.gpa, try self.a.jmp_rel32());
+            return;
+        }
+        const limit = @min(f.max_code, ir.mask64(f.width));
+        if (is_copy) {
+            const same = if (src.int_base) |a|
+                (if (f.int_base) |b| a == b else false)
+            else
+                f.int_base == null;
+            if (same) {
+                try self.emit_gf(.r12, src.offset, src.width, .rax, .rcx);
+                if (limit < std.math.maxInt(u64)) {
+                    try self.emit_cmp_u64_imm(.rax, limit);
+                    try bails.append(self.gpa, try self.a.jcc_rel32(.a));
+                }
+                try self.emit_setf_os(f.offset, f.width, .rax);
+                return;
+            }
+        }
+        const sb = src.int_base orelse {
+            try bails.append(self.gpa, try self.a.jmp_rel32());
+            return;
+        };
+        const fb = f.int_base orelse {
+            try bails.append(self.gpa, try self.a.jmp_rel32());
+            return;
+        };
+        if (f.max_code > std.math.maxInt(i64) or src.width >= 63) {
+            try bails.append(self.gpa, try self.a.jmp_rel32());
+            return;
+        }
+        try self.emit_gf(.r12, src.offset, src.width, .rax, .rcx);
+        if (is_copy and src.max_code < ir.mask64(src.width)) {
+            try self.emit_cmp_u64_imm(.rax, src.max_code);
+            try bails.append(self.gpa, try self.a.jcc_rel32(.a));
+        }
+        const bias: i64 = @as(i64, sb) + @as(i64, step) - @as(i64, fb);
+        if (bias != 0) try self.emit_alu_u64_imm(.add, .rax, @bitCast(bias));
+        try self.emit_cmp_u64_imm(.rax, limit);
+        try bails.append(self.gpa, try self.a.jcc_rel32(.a));
+        try self.emit_setf_os(f.offset, f.width, .rax);
+    }
 };
 
 fn invert_cc(cc: x64.Cc) x64.Cc {
@@ -1543,6 +2458,18 @@ fn cmp_cc(cmp: ir.IntCmp) x64.Cc {
         .le => .le,
         .gt => .g,
         .ge => .ge,
+    };
+}
+
+fn ucmp_cc(cmp: ir.IntCmp) x64.Cc {
+    assert(@backingInt(cmp) <= @backingInt(ir.IntCmp.ge));
+    return switch (cmp) {
+        .eq => .e,
+        .ne => .ne,
+        .lt => .b,
+        .le => .be,
+        .gt => .a,
+        .ge => .ae,
     };
 }
 
@@ -1635,14 +2562,14 @@ fn is_pure_guard_op(op: GpuOp) bool {
     };
 }
 
-fn compute_first_write_pc(ops: []const GpuOp) u32 {
-    assert(ops.len > 0);
-    var k: u32 = 0;
+fn compute_first_write_pc(ops: []const GpuOp, entry: u32) u32 {
+    assert(ops.len > 0 and entry <= ops.len);
+    var k: u32 = entry;
     while (k < ops.len and is_pure_guard_op(ops[k])) : (k += 1) {}
     var changed = true;
-    while (changed and k > 0) {
+    while (changed and k > entry) {
         changed = false;
-        for (ops[0..k], 0..) |op, i| {
+        for (ops[entry..k], entry..) |op, i| {
             if (jump_target_of(op)) |tgt| {
                 if (tgt > k) {
                     k = @intCast(i);
@@ -1654,7 +2581,7 @@ fn compute_first_write_pc(ops: []const GpuOp) u32 {
         if (changed) continue;
         for (ops[k..]) |op| {
             if (jump_target_of(op)) |tgt| {
-                if (tgt < k) {
+                if (tgt >= entry and tgt < k) {
                     k = tgt;
                     changed = true;
                     break;
@@ -1662,7 +2589,7 @@ fn compute_first_write_pc(ops: []const GpuOp) u32 {
             }
         }
     }
-    assert(k <= ops.len);
+    assert(k >= entry and k <= ops.len);
     return k;
 }
 
@@ -1748,10 +2675,10 @@ fn merge_h(t: *TapeCtx, target: u32, h: i32) Error!void {
 }
 
 fn analyze_tape(t: *TapeCtx) Error!void {
-    assert(t.ops.len > 0);
+    assert(t.ops.len > 0 and t.entry <= t.ops.len);
     @memset(t.in_h, -1);
-    t.in_h[0] = 0;
-    for (t.ops, 0..) |op, i| {
+    t.in_h[t.entry] = 0;
+    for (t.ops[t.entry..], t.entry..) |op, i| {
         const h = t.in_h[i];
         if (h < 0) continue;
         if (h > t.max_h) t.max_h = h;

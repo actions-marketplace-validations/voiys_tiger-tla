@@ -819,6 +819,11 @@ const FastFpSet128 = struct {
                     -1,
                     0,
                 ) catch return error.OutOfMemory;
+                if (comptime builtin.target.os.tag == .linux) {
+                    if (bytes >= 2 * 1024 * 1024) {
+                        std.posix.madvise(mem.ptr, mem.len, std.posix.MADV.HUGEPAGE) catch {};
+                    }
+                }
                 const ptr: [*]align(64) FastFpBucket = @ptrCast(@alignCast(mem.ptr));
                 return .{
                     .buckets = ptr[0..nb],
@@ -908,7 +913,7 @@ const FastFpSet128 = struct {
         assert(self.size <= self.buckets.len * 4);
         if ((fp.lo == 0 and fp.hi == 0) or self.buckets.len == 0) return;
         const b: usize = @intCast(fp.lo & self.mask);
-        @prefetch(&self.buckets[b], .{ .rw = .write, .locality = 1 });
+        @prefetch(&self.buckets[b], .{ .rw = .read, .locality = 0 });
     }
 
     /// Inserts `fp`. Returns `true` if already present, `false` if newly inserted.
@@ -4647,17 +4652,28 @@ const DirectSym = struct {
         };
     }
 
-    inline fn flat_xor_const_all(acc: *FlatAcc, m_pad: usize, dlo: u64, dhi: u64) void {
+    inline fn flat_xor_const_all_from(
+        src: *const FlatAcc,
+        dst: *FlatAcc,
+        m_pad: usize,
+        dlo: u64,
+        dhi: u64,
+    ) void {
         assert(m_pad <= max_small_group and (m_pad & 3) == 0);
         const vlo: FlatV4 = @splat(dlo);
         const vhi: FlatV4 = @splat(dhi);
         var p: usize = 0;
         while (p < m_pad) : (p += 4) {
-            const alo: FlatV4 = acc.lo[p..][0..4].*;
-            const ahi: FlatV4 = acc.hi[p..][0..4].*;
-            acc.lo[p..][0..4].* = alo ^ vlo;
-            acc.hi[p..][0..4].* = ahi ^ vhi;
+            const alo: FlatV4 = src.lo[p..][0..4].*;
+            const ahi: FlatV4 = src.hi[p..][0..4].*;
+            dst.lo[p..][0..4].* = alo ^ vlo;
+            dst.hi[p..][0..4].* = ahi ^ vhi;
         }
+    }
+
+    inline fn flat_xor_const_all(acc: *FlatAcc, m_pad: usize, dlo: u64, dhi: u64) void {
+        assert(m_pad <= max_small_group and (m_pad & 3) == 0);
+        flat_xor_const_all_from(acc, acc, m_pad, dlo, dhi);
     }
 
     inline fn min_orbit_acc_flat(acc: *const FlatAcc, m: usize) value.Fp128 {
@@ -4675,17 +4691,19 @@ const DirectSym = struct {
         return mix128(.{ .lo = blo, .hi = bhi });
     }
 
-    inline fn flat_xor_bitset_word(
+    inline fn flat_xor_bitset_word_from(
         plan: *const PackedSymPlan,
         si: usize,
         diff_bits: packed_row.LeafId,
-        acc: *FlatAcc,
+        src0: *const FlatAcc,
+        dst: *FlatAcc,
     ) void {
         const m_pad: usize = plan.m_pad;
         assert(plan.flat_active and m_pad >= 4 and (m_pad & 3) == 0);
         assert(si < packed_row.max_flat_slots);
         const uo = plan.univ_off[plan.raw_slot_ui[si]];
         const wbase: u32 = @as(u32, plan.raw_slot_word[si]) * 32;
+        var src = src0;
         var w = diff_bits;
         while (w != 0) {
             const bit: u32 = wbase + @ctz(w);
@@ -4695,14 +4713,25 @@ const DirectSym = struct {
             const bhi = plan.bit_perm_hi.ptr + off;
             var p: usize = 0;
             while (p < m_pad) : (p += 4) {
-                const alo: FlatV4 = acc.lo[p..][0..4].*;
-                const ahi: FlatV4 = acc.hi[p..][0..4].*;
+                const alo: FlatV4 = src.lo[p..][0..4].*;
+                const ahi: FlatV4 = src.hi[p..][0..4].*;
                 const tlo: FlatV4 = blo[p..][0..4].*;
                 const thi: FlatV4 = bhi[p..][0..4].*;
-                acc.lo[p..][0..4].* = alo ^ tlo;
-                acc.hi[p..][0..4].* = ahi ^ thi;
+                dst.lo[p..][0..4].* = alo ^ tlo;
+                dst.hi[p..][0..4].* = ahi ^ thi;
             }
+            src = dst;
         }
+    }
+
+    inline fn flat_xor_bitset_word(
+        plan: *const PackedSymPlan,
+        si: usize,
+        diff_bits: packed_row.LeafId,
+        acc: *FlatAcc,
+    ) void {
+        assert(plan.flat_active and si < packed_row.max_flat_slots);
+        flat_xor_bitset_word_from(plan, si, diff_bits, acc, acc);
     }
 
     inline fn flat_xor_leaf_one(
@@ -4767,14 +4796,15 @@ const DirectSym = struct {
         }
     }
 
-    inline fn flat_xor_leaf_delta(
+    inline fn flat_xor_leaf_delta_from(
         self: *const DirectSym,
         plan: *const PackedSymPlan,
         lsym: ?*const WorkerLocalSym,
         si: usize,
         old_lid: packed_row.LeafId,
         new_lid: packed_row.LeafId,
-        acc: *FlatAcc,
+        src: *const FlatAcc,
+        dst: *FlatAcc,
     ) void {
         const m: usize = self.small_m;
         const m_pad: usize = plan.m_pad;
@@ -4788,7 +4818,7 @@ const DirectSym = struct {
                 const b = plan.slot_basis[si];
                 const t0 = flat_term(b, old_o.const_fp);
                 const t1 = flat_term(b, new_o.const_fp);
-                flat_xor_const_all(acc, m_pad, t0.lo ^ t1.lo, t0.hi ^ t1.hi);
+                flat_xor_const_all_from(src, dst, m_pad, t0.lo ^ t1.lo, t0.hi ^ t1.hi);
                 return;
             }
             const o = old_o.const_fp;
@@ -4801,10 +4831,10 @@ const DirectSym = struct {
             while (p < m_pad) : (p += 4) {
                 const b_lo: FlatV4 = blo[p..][0..4].*;
                 const b_hi: FlatV4 = bhi[p..][0..4].*;
-                const alo: FlatV4 = acc.lo[p..][0..4].*;
-                const ahi: FlatV4 = acc.hi[p..][0..4].*;
-                acc.lo[p..][0..4].* = alo ^ mix64_v4(b_lo ^ olo) ^ mix64_v4(b_lo ^ nlo);
-                acc.hi[p..][0..4].* = ahi ^ mix64_b_v4(b_hi ^ ohi) ^ mix64_b_v4(b_hi ^ nhi);
+                const alo: FlatV4 = src.lo[p..][0..4].*;
+                const ahi: FlatV4 = src.hi[p..][0..4].*;
+                dst.lo[p..][0..4].* = alo ^ mix64_v4(b_lo ^ olo) ^ mix64_v4(b_lo ^ nlo);
+                dst.hi[p..][0..4].* = ahi ^ mix64_b_v4(b_hi ^ ohi) ^ mix64_b_v4(b_hi ^ nhi);
             }
             return;
         }
@@ -4816,7 +4846,20 @@ const DirectSym = struct {
             self.packed_orb_slice(plan, lsym, new_o)
         else
             null;
-        flat_xor_orb_delta_v4(m, blo, bhi, ofps, old_o.const_fp, nfps, new_o.const_fp, acc);
+        flat_xor_orb_delta_v4(m, blo, bhi, ofps, old_o.const_fp, nfps, new_o.const_fp, src, dst);
+    }
+
+    inline fn flat_xor_leaf_delta(
+        self: *const DirectSym,
+        plan: *const PackedSymPlan,
+        lsym: ?*const WorkerLocalSym,
+        si: usize,
+        old_lid: packed_row.LeafId,
+        new_lid: packed_row.LeafId,
+        acc: *FlatAcc,
+    ) void {
+        assert(plan.flat_active and si < packed_row.max_flat_slots);
+        self.flat_xor_leaf_delta_from(plan, lsym, si, old_lid, new_lid, acc, acc);
     }
 
     inline fn load_orb_v4(fps: ?[*]const value.Fp128, cfp: value.Fp128, p: usize) [2]FlatV4 {
@@ -4869,7 +4912,8 @@ const DirectSym = struct {
         ocfp: value.Fp128,
         nfps: ?[*]const value.Fp128,
         ncfp: value.Fp128,
-        acc: *FlatAcc,
+        src: *const FlatAcc,
+        dst: *FlatAcc,
     ) void {
         assert(m >= 2 and m <= max_small_group);
         assert(ofps != null or nfps != null);
@@ -4882,10 +4926,10 @@ const DirectSym = struct {
                 const nv = load_orb_slice_v4(nfp, p);
                 const b_lo: FlatV4 = blo[p..][0..4].*;
                 const b_hi: FlatV4 = bhi[p..][0..4].*;
-                const alo: FlatV4 = acc.lo[p..][0..4].*;
-                const ahi: FlatV4 = acc.hi[p..][0..4].*;
-                acc.lo[p..][0..4].* = alo ^ mix64_v4(b_lo ^ ov[0]) ^ mix64_v4(b_lo ^ nv[0]);
-                acc.hi[p..][0..4].* = ahi ^ mix64_b_v4(b_hi ^ ov[1]) ^ mix64_b_v4(b_hi ^ nv[1]);
+                const alo: FlatV4 = src.lo[p..][0..4].*;
+                const ahi: FlatV4 = src.hi[p..][0..4].*;
+                dst.lo[p..][0..4].* = alo ^ mix64_v4(b_lo ^ ov[0]) ^ mix64_v4(b_lo ^ nv[0]);
+                dst.hi[p..][0..4].* = ahi ^ mix64_b_v4(b_hi ^ ov[1]) ^ mix64_b_v4(b_hi ^ nv[1]);
             }
         } else {
             const fp = ofps orelse nfps.?;
@@ -4896,18 +4940,18 @@ const DirectSym = struct {
                 const fv = load_orb_slice_v4(fp, p);
                 const b_lo: FlatV4 = blo[p..][0..4].*;
                 const b_hi: FlatV4 = bhi[p..][0..4].*;
-                const alo: FlatV4 = acc.lo[p..][0..4].*;
-                const ahi: FlatV4 = acc.hi[p..][0..4].*;
-                acc.lo[p..][0..4].* = alo ^ mix64_v4(b_lo ^ fv[0]) ^ mix64_v4(b_lo ^ clo);
-                acc.hi[p..][0..4].* = ahi ^ mix64_b_v4(b_hi ^ fv[1]) ^ mix64_b_v4(b_hi ^ chi);
+                const alo: FlatV4 = src.lo[p..][0..4].*;
+                const ahi: FlatV4 = src.hi[p..][0..4].*;
+                dst.lo[p..][0..4].* = alo ^ mix64_v4(b_lo ^ fv[0]) ^ mix64_v4(b_lo ^ clo);
+                dst.hi[p..][0..4].* = ahi ^ mix64_b_v4(b_hi ^ fv[1]) ^ mix64_b_v4(b_hi ^ chi);
             }
         }
         while (p < m) : (p += 1) {
             const b: value.Fp128 = .{ .lo = blo[p], .hi = bhi[p] };
             const t0 = flat_term(b, if (ofps) |fp| fp[p] else ocfp);
             const t1 = flat_term(b, if (nfps) |fp| fp[p] else ncfp);
-            acc.lo[p] ^= t0.lo ^ t1.lo;
-            acc.hi[p] ^= t0.hi ^ t1.hi;
+            dst.lo[p] = src.lo[p] ^ t0.lo ^ t1.lo;
+            dst.hi[p] = src.hi[p] ^ t0.hi ^ t1.hi;
         }
     }
 
@@ -5074,7 +5118,6 @@ const DirectSym = struct {
         t_slots: []const packed_row.LeafId,
     ) PackedOrbitDelta {
         const m: usize = self.small_m;
-        const m_pad: usize = plan.m_pad;
         assert(plan.flat_active and m >= 2 and s_slots.len == schema.total_slots);
         if (self.orbit_parent_sid != sid or self.orbit_parent_level != self.orbit_level_epoch) {
             self.flat_step_parent_acc(schema, plan, lsym, s_slots);
@@ -5095,18 +5138,18 @@ const DirectSym = struct {
             while (diff != 0) {
                 const si = s_base + @ctz(diff);
                 diff &= diff - 1;
-                if (changed_mask == 0) {
-                    @memcpy(acc.lo[0..m_pad], self.orbit_parent_flat.lo[0..m_pad]);
-                    @memcpy(acc.hi[0..m_pad], self.orbit_parent_flat.hi[0..m_pad]);
-                }
+                const src: *const FlatAcc = if (changed_mask == 0)
+                    &self.orbit_parent_flat
+                else
+                    acc;
                 changed_mask |= @as(u64, 1) << @intCast(vidx[si]);
                 packed_row.slot_mask_set(&dmask, si);
                 const sl = s_slots[si];
                 const tl = t_slots[si];
                 if (raw[si]) {
-                    flat_xor_bitset_word(plan, si, sl ^ tl, acc);
+                    flat_xor_bitset_word_from(plan, si, sl ^ tl, src, acc);
                 } else {
-                    self.flat_xor_leaf_delta(plan, lsym, si, sl, tl, acc);
+                    self.flat_xor_leaf_delta_from(plan, lsym, si, sl, tl, src, acc);
                 }
             }
         }
@@ -5114,16 +5157,16 @@ const DirectSym = struct {
             const sl = s_slots[s_base];
             const tl = t_slots[s_base];
             if (sl == tl) continue;
-            if (changed_mask == 0) {
-                @memcpy(acc.lo[0..m_pad], self.orbit_parent_flat.lo[0..m_pad]);
-                @memcpy(acc.hi[0..m_pad], self.orbit_parent_flat.hi[0..m_pad]);
-            }
+            const src: *const FlatAcc = if (changed_mask == 0)
+                &self.orbit_parent_flat
+            else
+                acc;
             changed_mask |= @as(u64, 1) << @intCast(vidx[s_base]);
             packed_row.slot_mask_set(&dmask, s_base);
             if (raw[s_base]) {
-                flat_xor_bitset_word(plan, s_base, sl ^ tl, acc);
+                flat_xor_bitset_word_from(plan, s_base, sl ^ tl, src, acc);
             } else {
-                self.flat_xor_leaf_delta(plan, lsym, s_base, sl, tl, acc);
+                self.flat_xor_leaf_delta_from(plan, lsym, s_base, sl, tl, src, acc);
             }
         }
         if (changed_mask == 0) return .{ .fp = self.orbit_parent_min_fp, .changed_mask = 0 };
@@ -15286,7 +15329,7 @@ const Checker = struct {
 
     fn ensure_fast_fps(self: *Checker) BfsError!void {
         assert(self.packed_active and !self.record and !self.dense_active);
-        assert(!self.packed_sym.active);
+        assert(self.n == self.env.var_count());
         if (self.fast_fps_active or self.total_distinct < fast_fp_min_states) return;
         if (self.opts.workers > 1 or self.fp_spill_limit > 0 or self.opts.force_zero_fp or
             self.exact_keys_active() or self.opts.checkpoint_mins > 0 or
@@ -15325,38 +15368,32 @@ const Checker = struct {
 
     fn collect_fast_packed_cands(
         self: *Checker,
+        sid: u32,
         cur_slots: []const packed_row.LeafId,
         cur_acc: value.Fp128,
         base: usize,
         end: usize,
-    ) usize {
+    ) BfsError!usize {
         assert(self.packed_active and !self.record);
         assert(base <= end and end - base <= self.fast_cands.len);
         const stride: usize = self.packed_schema.total_slots;
         var n_cands: usize = 0;
         for (base..end) |k| {
             const t_slots = self.packed_rows.items[k * stride ..][0..stride];
-            const sf = packed_row.slot_fp_delta(
-                &self.packed_schema,
-                &self.packed_leaves,
-                null,
-                cur_slots,
-                t_slots,
-                cur_acc,
-            );
-            const fp = mix128(sf.acc);
-            if (self.recent_fp_hit(fp)) continue;
+            var changed_mask: u64 = 0;
+            const key = try self.serial_packed_fp(sid, cur_slots, t_slots, cur_acc, &changed_mask);
+            if (self.recent_fp_hit(key.fp)) continue;
             if (self.fast_fps_active) {
-                self.fast_fps.prefetch(fp);
+                self.fast_fps.prefetch(key.fp);
             } else {
-                const g: usize = @intCast(fp.lo & self.fps.group_mask);
-                @prefetch(&self.fps.groups[g], .{ .rw = .write, .locality = 1 });
+                const g: usize = @intCast(key.fp.lo & self.fps.group_mask);
+                @prefetch(&self.fps.groups[g], .{ .rw = .read, .locality = 0 });
             }
             self.fast_cands[n_cands] = .{
                 .k = k,
-                .fp = fp,
-                .acc = sf.acc,
-                .changed_mask = sf.changed_mask,
+                .fp = key.fp,
+                .acc = key.acc,
+                .changed_mask = changed_mask,
             };
             n_cands += 1;
         }
@@ -15385,7 +15422,7 @@ const Checker = struct {
         cur_acc: value.Fp128,
         fresh: *u32,
     ) BfsError!?Failure {
-        assert(self.packed_active and !self.record and !self.packed_sym.active);
+        assert(self.packed_active and !self.record and !self.dense_active);
         assert(self.env.implied_actions.items.len == 0);
         const n_succ = self.acts.items.len;
         if (!try self.sync_packed_batch_leaves(n_succ)) {
@@ -15399,7 +15436,7 @@ const Checker = struct {
         var base: usize = 0;
         while (base < n_succ) {
             const end = @min(n_succ, base + self.fast_cands.len);
-            const n_cands = self.collect_fast_packed_cands(cur_slots, cur_acc, base, end);
+            const n_cands = try self.collect_fast_packed_cands(sid, cur_slots, cur_acc, base, end);
             if (!self.fast_fps_active and n_cands >= 2) self.prefetch_fp_lanes(n_cands);
             for (self.fast_cands[0..n_cands]) |c| {
                 const is_hit = if (self.fast_fps_active)
@@ -15445,7 +15482,7 @@ const Checker = struct {
         assert(self.head <= level_end);
         assert(self.metadata_valid());
         return self.packed_active and !self.dense_active and !self.record and
-            !self.packed_sym.active and self.frontier != null and self.trace_log == null and
+            self.frontier != null and self.trace_log == null and
             self.opts.capture_graph_max == 0 and self.hooks == null and
             self.max_distinct_cap == 0 and self.opts.cancel_flag == null and
             self.opts.workers <= 1 and
@@ -15460,7 +15497,7 @@ const Checker = struct {
         p_cur: *usize,
         base: usize,
         end: usize,
-    ) usize {
+    ) BfsError!usize {
         assert(self.packed_active and self.frontier != null);
         assert(base <= end and end - base <= self.fast_cands.len);
         const stride: usize = self.packed_schema.total_slots;
@@ -15472,33 +15509,63 @@ const Checker = struct {
             const psid = self.batch_sids[p];
             const cur_slots = curr_packed[(psid - front_first) * stride ..][0..stride];
             const t_slots = self.packed_rows.items[k * stride ..][0..stride];
-            const sf = packed_row.slot_fp_delta(
-                &self.packed_schema,
-                &self.packed_leaves,
-                null,
+            var changed_mask: u64 = 0;
+            const key = try self.serial_packed_fp(
+                psid,
                 cur_slots,
                 t_slots,
                 self.batch_accs[p],
+                &changed_mask,
             );
-            const fp = mix128(sf.acc);
-            if (self.recent_fp_hit(fp)) continue;
+            if (self.recent_fp_hit(key.fp)) continue;
             if (self.fast_fps_active) {
-                self.fast_fps.prefetch(fp);
+                self.fast_fps.prefetch(key.fp);
             } else {
-                const g: usize = @intCast(fp.lo & self.fps.group_mask);
-                @prefetch(&self.fps.groups[g], .{ .rw = .write, .locality = 1 });
+                const g: usize = @intCast(key.fp.lo & self.fps.group_mask);
+                @prefetch(&self.fps.groups[g], .{ .rw = .read, .locality = 0 });
             }
             self.fast_cands[n_cands] = .{
                 .k = k,
-                .fp = fp,
-                .acc = sf.acc,
-                .changed_mask = sf.changed_mask,
+                .fp = key.fp,
+                .acc = key.acc,
+                .changed_mask = changed_mask,
                 .parent_idx = @intCast(p),
             };
             n_cands += 1;
         }
         p_cur.* = p;
         return n_cands;
+    }
+
+    fn check_batch_cand_preds(
+        self: *Checker,
+        front_first: u32,
+        lvl: u32,
+        stride: usize,
+        psid: u32,
+        t_slots: []const packed_row.LeafId,
+        c: FastPackedCand,
+        ai: i32,
+    ) BfsError!?Failure {
+        assert(self.packed_active and self.frontier != null);
+        assert(t_slots.len == stride);
+        const c_off = (psid - front_first) * stride;
+        const cur_slots = self.frontier.?.curr_packed.items[c_off..][0..stride];
+        const f = (try self.check_serial_packed_preds(
+            psid,
+            lvl,
+            cur_slots,
+            t_slots,
+            c.changed_mask,
+            ai,
+            true,
+            true,
+        )) orelse return null;
+        const pi: usize = c.parent_idx;
+        self.head += @intCast(pi + 1);
+        for (0..pi + 1) |j| self.generated += self.batch_stutters[j];
+        self.generated += c.k + 1;
+        return f;
     }
 
     fn commit_batch_packed(
@@ -15521,7 +15588,7 @@ const Checker = struct {
         var base: usize = 0;
         while (base < n_succ) {
             const end = @min(n_succ, base + self.fast_cands.len);
-            const n_cands = self.collect_batch_packed_cands(
+            const n_cands = try self.collect_batch_packed_cands(
                 front_first,
                 n_states,
                 &p_cur,
@@ -15543,24 +15610,16 @@ const Checker = struct {
                 const ord: u32 = @intCast(c.k - self.batch_succ_start[c.parent_idx]);
                 _ = try self.store_serial_packed_state(psid, lvl, t_slots, c.acc, ai, ord);
                 if ((c.changed_mask & inv_mask) != 0) {
-                    const c_off = (psid - front_first) * stride;
-                    const cur_slots = self.frontier.?.curr_packed.items[c_off..][0..stride];
-                    if (try self.check_serial_packed_preds(
-                        psid,
+                    const f_opt = try self.check_batch_cand_preds(
+                        front_first,
                         lvl,
-                        cur_slots,
+                        stride,
+                        psid,
                         t_slots,
-                        c.changed_mask,
+                        c,
                         ai,
-                        true,
-                        true,
-                    )) |f| {
-                        const pi: usize = c.parent_idx;
-                        self.head += @intCast(pi + 1);
-                        for (0..pi + 1) |j| self.generated += self.batch_stutters[j];
-                        self.generated += c.k + 1;
-                        return f;
-                    }
+                    );
+                    if (f_opt) |f| return f;
                 }
             }
             base = end;
@@ -15641,7 +15700,7 @@ const Checker = struct {
         assert(idx < 16 and s_start <= s_end);
         assert(sid < self.total_distinct);
         self.batch_sids[idx] = sid;
-        self.batch_accs[idx] = self.state_acc(sid);
+        self.batch_accs[idx] = if (self.packed_sym.active) .zero else self.state_acc(sid);
         self.batch_succ_start[idx] = s_start;
         self.batch_succ_end[idx] = s_end;
         self.batch_fresh[idx] = 0;
@@ -15952,7 +16011,7 @@ const Checker = struct {
             try self.record_outdegree(fresh);
             return .ok;
         }
-        if (!self.record and !self.packed_sym.active and
+        if (!self.record and
             env.constraints.items.len == 0 and env.action_constraints.items.len == 0 and
             env.implied_actions.items.len == 0)
         {
@@ -16154,9 +16213,12 @@ const Checker = struct {
             if (!self.record and self.recent_fp_hit(key.fp)) {
                 unseen = false;
             } else {
-                const hit = try self.fps.put(self.gpa, key.fp, self.total_distinct);
+                const hit_id: ?u32 = if (self.fast_fps_active)
+                    (if (try self.fast_fps.put(self.gpa, key.fp)) 0 else null)
+                else
+                    try self.fps.put(self.gpa, key.fp, self.total_distinct);
                 if (!self.record) self.recent_fp_insert(key.fp);
-                unseen = hit == null;
+                unseen = hit_id == null;
                 const dst_id = if (unseen) blk: {
                     fresh.* += 1;
                     break :blk try self.store_serial_packed_state(
@@ -16167,7 +16229,7 @@ const Checker = struct {
                         ai,
                         ordinal,
                     );
-                } else hit.?;
+                } else hit_id.?;
                 if (self.record) _ = try self.append_edge_meta(sid, dst_id, ai);
             }
         }
@@ -20331,8 +20393,10 @@ test "action-position lazy function applications enumerate branches and primed a
     defer result.deinit(testing.allocator);
     try testing.expectEqual(types.CheckStatus.ok, result.status);
     try testing.expectEqual(@as(u64, 2), result.distinct);
-    // Safe(2) has 2*2=4 witness branches per state -> 1 init + 2*4 = 9 generated (TLC parity).
-    try testing.expectEqual(@as(u64, 9), result.generated);
+    // TLC 1.8.0 (350f5ea6): state-level `SA[b]` evaluates as a single boolean value (no duplicate
+    // disjunction successors), while action-level `[k |-> ... x' = ...][1]` assigns `x'`:
+    // 1 init + 2*1 = 3 generated.
+    try testing.expectEqual(@as(u64, 3), result.generated);
 }
 
 test "zero-arity constant def caching: TLCGet is not cached, RandomElement is cached" {
