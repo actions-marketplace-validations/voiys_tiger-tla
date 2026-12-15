@@ -16,16 +16,16 @@
 
 /** HTML elements the kit renders (non-void). */
 export type HtmlTag =
-  | "a" | "abbr" | "article" | "aside" | "b" | "button" | "caption" | "code" | "dd" | "del" | "details" | "dialog"
+  | "a" | "abbr" | "article" | "aside" | "b" | "blockquote" | "button" | "caption" | "code" | "dd" | "del" | "details" | "dialog"
   | "div" | "dl" | "dt" | "em" | "fieldset" | "figcaption" | "figure" | "footer" | "h1" | "h2" | "h3" | "h4"
   | "header" | "i" | "kbd" | "label" | "legend" | "li" | "main" | "mark" | "nav" | "ol" | "option" | "p" | "pre"
   | "samp" | "section" | "select" | "small" | "span" | "strong" | "sub" | "summary" | "sup" | "table" | "tbody" | "td"
   | "tfoot" | "th" | "thead" | "time" | "tr" | "ul";
 
 /** Void HTML elements the kit renders (no children, no end tag). */
-export type VoidTag = "input";
+export type VoidTag = "input" | "br" | "hr";
 
-export const VOID_TAGS: ReadonlySet<Tag> = new Set<Tag>(["input"]);
+export const VOID_TAGS: ReadonlySet<Tag> = new Set<Tag>(["input", "br", "hr"]);
 
 /** SVG elements the kit renders (icons, the wordmark's drawn parts). */
 export type SvgTag = "svg" | "g" | "path" | "rect" | "line" | "polyline" | "circle";

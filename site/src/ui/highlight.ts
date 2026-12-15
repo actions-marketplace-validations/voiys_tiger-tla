@@ -13,9 +13,9 @@
  */
 import { el, text, type UiNode } from "./tree.ts";
 
-export type Lang = "tla" | "cfg" | "sh" | "json" | "yaml" | "ts" | "js" | "c" | "zig" | "text";
+export type Lang = "tla" | "cfg" | "sh" | "json" | "yaml" | "ts" | "js" | "c" | "zig" | "toml" | "lua" | "text";
 
-export const LANGS: ReadonlyArray<Lang> = ["tla", "cfg", "sh", "json", "yaml", "ts", "js", "c", "zig", "text"];
+export const LANGS: ReadonlyArray<Lang> = ["tla", "cfg", "sh", "json", "yaml", "ts", "js", "c", "zig", "toml", "lua", "text"];
 
 export type TokenKind = "keyword" | "string" | "number" | "comment" | "operator" | "name" | "plain";
 
@@ -35,6 +35,8 @@ const ALIASES: Readonly<Record<string, Lang>> = {
   js: "js", javascript: "js", mjs: "js", jsx: "js",
   c: "c", h: "c", cpp: "c", "c++": "c", cc: "c", hpp: "c",
   zig: "zig",
+  toml: "toml",
+  lua: "lua",
   text: "text", txt: "text", plain: "text", "": "text", output: "text",
 };
 
@@ -245,6 +247,40 @@ const zigRules: ReadonlyArray<Rule> = [
   { re: sticky(String.raw`\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?)\b`), kind: "number" },
 ];
 
+/** TOML: table headers and keys are names; strings, numbers and booleans only as whole values. */
+const tomlRules: ReadonlyArray<Rule> = [
+  { re: sticky(String.raw`(?<=^|[\n \t])#[^\n]*`), kind: "comment" },
+  { re: sticky(String.raw`"""[\s\S]*?"""`), kind: "string" },
+  { re: sticky(String.raw`'''[\s\S]*?'''`), kind: "string" },
+  // [table] and [[array.of.tables]] headers, first thing on a line.
+  { re: sticky(String.raw`(?<=(?:^|\n)[ \t]*)\[\[?[A-Za-z0-9_.\- "']+\]\]?(?=[ \t]*(?:#|$|\n))`), kind: "name" },
+  // A key: first thing on the line, bare, dotted or quoted, followed by `=`.
+  { re: sticky(String.raw`(?<=(?:^|\n)[ \t]*)(?:[A-Za-z0-9_-]+|"[^"\n]*"|'[^'\n]*')(?:\.(?:[A-Za-z0-9_-]+|"[^"\n]*"|'[^'\n]*'))*(?=[ \t]*=)`), kind: "name" },
+  { re: sticky(String.raw`"(?:[^"\\\n]|\\.)*"`), kind: "string" },
+  { re: sticky(String.raw`'[^'\n]*'`), kind: "string" },
+  { re: sticky(String.raw`(?<=[=,\[][ \t]*)(?:true|false|[+-]?inf|[+-]?nan)(?=[ \t]*(?:[,\]}#\n]|$))`), kind: "keyword" },
+  {
+    re: sticky(String.raw`(?<=[=,\[][ \t]*)[+-]?(?:0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?=[ \t]*(?:[,\]}#\n]|$))`),
+    kind: "number",
+  },
+  { re: sticky(String.raw`=`), kind: "operator" },
+];
+
+const LUA_KEYWORDS = words(`and break do else elseif end false for function goto if in local nil not or repeat return
+  then true until while`);
+
+/** Lua: long comments and long strings (`--[==[ ... ]==]`, `[[ ... ]]`) are matched whole. */
+const luaRules: ReadonlyArray<Rule> = [
+  { re: sticky(String.raw`--\[(=*)\[[\s\S]*?\]\1\]`), kind: "comment" },
+  { re: sticky(String.raw`--[^\n]*`), kind: "comment" },
+  { re: sticky(String.raw`\[(=*)\[[\s\S]*?\]\1\]`), kind: "string" },
+  { re: sticky(String.raw`"(?:[^"\\\n]|\\.)*"`), kind: "string" },
+  { re: sticky(String.raw`'(?:[^'\\\n]|\\.)*'`), kind: "string" },
+  identRule(LUA_KEYWORDS),
+  { re: sticky(String.raw`\b(?:0[xX][0-9A-Fa-f]+(?:\.[0-9A-Fa-f]*)?(?:[pP][+-]?\d+)?|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)\b`), kind: "number" },
+  { re: sticky(String.raw`\.\.\.?|==|~=|<=|>=|::|[=+\-*/%^#<>]`), kind: "operator" },
+];
+
 const RULES: Readonly<Record<Exclude<Lang, "tla" | "text">, ReadonlyArray<Rule>>> = {
   cfg: cfgRules,
   sh: shRules,
@@ -254,6 +290,8 @@ const RULES: Readonly<Record<Exclude<Lang, "tla" | "text">, ReadonlyArray<Rule>>
   js: jsRules,
   c: cRules,
   zig: zigRules,
+  toml: tomlRules,
+  lua: luaRules,
 };
 
 /** Tokens for `code`. Their concatenated text is exactly `code`. */

@@ -271,7 +271,10 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
 button { cursor: pointer; }
 table { border-collapse: collapse; }
 strong, b { font-weight: 500; }
-hr { height: 0; margin: 0; border: 0; border-top: 1px solid var(--rule-soft); }
+/* A thematic break is the 1px rule; a quotation is an indented block on a 2px ink rule (not a callout). */
+hr { height: 0; margin: 0; border: 0; border-top: 1px solid var(--rule); }
+blockquote { margin: 0; padding-left: var(--s3); border-left: 2px solid var(--rule); color: var(--ink); }
+blockquote > * + * { margin-top: var(--s3); }
 
 ::selection { background: var(--ink); color: var(--paper); }
 
@@ -441,7 +444,13 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   border-inline: 1px solid var(--rule);
   background: var(--paper);
 }
-.site-main { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
+/* Before the app mounts, #root holds the Worker's markup; flow-root keeps a child's top margin
+   inside it, so the body never starts 16px down and jumps up when the app replaces it. */
+#root { display: flow-root; }
+/* Main always fills the first screen below the header, mounted or not, loading or empty, so the
+   footer never starts on screen and then leaves (100vh, not dvh: a phone's toolbar never moves it).
+   +1px: the footer's rule overlaps main by 1px, and its top edge must start below the screen too. */
+.site-main { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; min-height: calc(100vh - var(--header-h) + 1px); }
 .site-main > .page-slot { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
 
 /* A cell: closed on top by an ink rule (overlapping the rule above by 1px, so rules never double),
@@ -626,6 +635,19 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .ui-btn--solid:hover { background: var(--ink-hover); border-color: var(--ink-hover); }
 .ui-btn--line { background: transparent; color: var(--ink); }
 .ui-btn--line:hover { background: var(--panel); }
+/* A quiet action: ink text with the link underline, no box; padding keeps the 44px touch target. */
+.ui-btn--text {
+  padding-inline: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink);
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--faint);
+}
+.ui-btn--text:hover { text-decoration-color: var(--ink); }
+.ui-btn--text:focus-visible { outline-offset: 4px; }
 .ui-btn:focus-visible { outline-offset: 2px; }
 .ui-btn[aria-disabled="true"], .ui-btn:disabled {
   border-style: dashed;
@@ -639,6 +661,8 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .cell--ink .ui-btn--solid:hover { background: var(--panel); border-color: var(--panel); }
 .cell--ink .ui-btn--line { border-color: var(--on-ink); color: var(--on-ink); }
 .cell--ink .ui-btn--line:hover { background: var(--ink-hover); }
+.cell--ink .ui-btn--text { color: var(--on-ink); text-decoration-color: var(--on-ink); }
+.ui-btn--text[aria-disabled="true"], .ui-btn--text:disabled { border-color: transparent; text-decoration-line: none; }
 
 /* --- links ---------------------------------------------------------------------------------- */
 .ui-link { color: inherit; }
@@ -859,7 +883,9 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 }
 .ui-table tbody tr:last-child > * { border-bottom: none; }
 .ui-table tbody th { font-weight: 500; }
-.ui-table .ui-num { text-align: right; font-variant-numeric: tabular-nums; }
+.ui-table .ui-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* break-word, not anywhere: an auto-sized column is never squeezed to a few letters of a flag. */
+.ui-table :not(pre) > code { overflow-wrap: break-word; }
 .ui-table--bleed { margin-inline: calc(var(--inset) * -1); }
 .ui-table--bleed :is(th, td):first-child { padding-left: var(--inset); }
 .ui-table--bleed :is(th, td):last-child { padding-right: var(--inset); }
@@ -880,17 +906,19 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   .ui-table[data-mobile="stack"] caption { display: block; }
   .ui-table[data-mobile="stack"] tr { padding-block: 12px; border-bottom: 1px solid var(--rule-soft); }
   .ui-table[data-mobile="stack"] tbody tr:last-child { border-bottom: 0; }
+  /* A stacked cell is ordinary inline text under its label (the label is a block ::before). */
   .ui-table[data-mobile="stack"] :is(th, td) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+    display: block;
+    min-height: 0;
     padding: 0;
     border: 0;
     text-align: left;
   }
+  .ui-table[data-mobile="stack"] :is(th, td):empty { display: none; }
   .ui-table[data-mobile="stack"] :is(th, td) + :is(th, td) { margin-top: var(--s2); }
   .ui-table[data-mobile="stack"] :is(th, td)::before {
     content: attr(data-label);
+    display: block;
     font-family: var(--mono);
     font-size: 12px;
     line-height: 16px;
@@ -988,10 +1016,19 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .ui-prose > * + :is(h3) { margin-top: var(--s5); }
 .ui-prose > :is(h2, h3) + * { margin-top: var(--s3); }
 .ui-prose > :is(.ui-code, .ui-term, .ui-cmd, .ui-table, figure) { margin-block: var(--s4); }
-.ui-prose :is(ul, ol) { padding-left: 1.25em; }
-.ui-prose li + li { margin-top: var(--s2); }
-.ui-prose blockquote { padding-left: var(--s3); border-left: 2px solid var(--rule); color: var(--muted); }
+/* Prose lists only (direct, inside a callout, and nested one level in a list item); a component's own
+   lists inside prose (.ui-points, ruled lists) are left alone. */
+.ui-prose > :is(ul, ol),
+.ui-prose > .ui-callout > :is(ul, ol),
+:is(.ui-prose > :is(ul, ol), .ui-prose > .ui-callout > :is(ul, ol)) > li > :is(ul, ol) { padding-left: 1.25em; }
+:is(.ui-prose > :is(ul, ol), .ui-prose > .ui-callout > :is(ul, ol)) > li + li,
+:is(.ui-prose > :is(ul, ol), .ui-prose > .ui-callout > :is(ul, ol)) > li > :is(ul, ol) > li + li { margin-top: var(--s2); }
+.ui-prose blockquote { padding-left: var(--s3); border-left: 2px solid var(--rule); }
 .ui-prose hr { margin-block: var(--s6); }
+
+/* --- callout: a ruled note with its Label word (no colour: a callout is not a warning light) --- */
+.ui-callout { padding-block: var(--s3); border-block: 1px solid var(--rule); }
+.ui-callout > .ui-label + * { margin-top: var(--s2); }
 
 /* --- figure plate placeholder (the real card's classes reserve its box) ---------------------- */
 .ui-plate-placeholder .fig-stage { background: transparent; }
@@ -1456,7 +1493,6 @@ html[data-navigating="true"] .site-main { cursor: progress; }
 :root .search-modal-root .sm-option.is-active { border-left-color: var(--ink); background: var(--panel); }
 :root .search-modal-root .sm-title mark { border-radius: 0; background: var(--panel-2); text-decoration: underline 1px var(--ink); }
 :root .search-modal-root .sm-sub, :root .search-modal-root .sm-cat, :root .search-modal-root .sm-status { color: var(--muted); }
-:root .search-modal-root .sm-tag { border-radius: 0; }
 :root .search-modal-root .sm-close { border-radius: 0; }
 
 /* ============================================================================================ */

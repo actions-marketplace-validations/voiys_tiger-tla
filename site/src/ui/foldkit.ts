@@ -174,6 +174,8 @@ export const toFoldkit = <Message>(
   const children = node.attrs.inner !== undefined ? [] : node.children.map((child) => toFoldkit(h, child, resolved));
   if (node.attrs.key !== undefined) return h.keyed(node.tag)(node.attrs.key, attributes, children);
   if (node.tag === "input") return h.input(attributes);
+  if (node.tag === "br") return h.br(attributes);
+  if (node.tag === "hr") return h.hr(attributes);
   if (VOID_TAGS.has(node.tag)) throw new Error(`[ui/foldkit] void element <${node.tag}> has no builder mapping`);
   return h[node.tag](attributes, children);
 };

@@ -14,6 +14,7 @@ import {
   actions,
   barTable,
   button,
+  callout,
   cell,
   cellRow,
   checkbox,
@@ -99,6 +100,10 @@ const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["details", details({ summary: "On this page", open: true }, [el("p", {}, ["Contents"])])],
   ["tabs static", tabs({ id: "files", label: "Spec files", selected: "tla", items: [{ id: "tla", label: "Lease.tla", panel: ["a"] }, { id: "cfg", label: "Lease.cfg", panel: ["b"] }] })],
   ["tabs with headings", tabs({ id: "files2", label: "Spec files", selected: "cfg", headingLevel: 3, items: [{ id: "tla", label: "Oversell.tla", panel: ["a"] }, { id: "cfg", label: "Oversell.cfg", panel: ["b"] }] })],
+  ["callout", callout({ label: "Tip", tone: "tip" }, [el("p", {}, ["x"]), el("ul", {}, [el("li", {}, ["y"])])])],
+  ["text buttons", actions([button({ label: "Copy page as Markdown", variant: "text", on: ["copy-page", ""] }), button({ label: "View Markdown", variant: "text", href: "/docs/a.md" })])],
+  ["br hr blockquote", el("div", {}, [el("p", {}, ["a", el("br"), "b"]), el("hr"), el("blockquote", {}, [el("p", {}, ["q"])])])],
+  ["table head markup", table({ caption: "Flags", head: [[code("--flag")], "Meaning"], rows: [["-workers", [code("auto"), " or n"]]], mobile: "stack" })],
   ["tabs equal height", tabs({ id: "inst", label: "Install", selected: "mac", equalHeight: true, items: [{ id: "mac", label: "macOS", panel: ["a"] }, { id: "win", label: "Windows", panel: ["b", "c"] }] })],
   ["tabs managed", tabs({ id: "pane", label: "Panes", selected: "spec", action: (id) => ["pane", id], items: [{ id: "spec", label: "Spec", panel: ["a"] }, { id: "cfg", label: "Config", panel: ["b"] }] })],
   ["trusted inner", el("div", { class: "fig-host", "data-mount": "figure:lease", key: "lease", inner: trusted("<svg><path d='M0 0'/></svg>") })],
@@ -408,12 +413,12 @@ describe("kit fixes", () => {
   });
 
   test("Downloads is in the nav and the footer, current on /downloads; phones keep Docs and Playground", () => {
-    const header = toHtml(shellHeaderTree({ route: { _tag: "NotFound", path: "/downloads" }, interactive: false }));
+    const header = toHtml(shellHeaderTree({ route: { _tag: "Downloads" }, interactive: false }));
     expect(header).toContain('<li class="site-nav-item--wide site-nav-item--downloads"><a class="site-nav-link" href="/downloads" aria-current="page">Downloads</a></li>');
     expect(header).toContain('<li class="site-nav-item--docs"><a class="site-nav-link" href="/docs">Docs</a></li>');
     expect(header).toContain('<li class="site-nav-item--playground">');
     expect(toHtml(shellHeaderTree({ route: { _tag: "Home" }, interactive: false }))).not.toContain('aria-current="page">Downloads');
-    expect(toHtml(shellDrawerTree({ route: { _tag: "NotFound", path: "/downloads/" }, theme: "light" }))).toContain('href="/downloads" aria-current="page"');
+    expect(toHtml(shellDrawerTree({ route: { _tag: "Downloads" }, theme: "light" }))).toContain('href="/downloads" aria-current="page"');
     expect(toHtml(shellFooterTree())).toContain('href="/downloads">Downloads</a>');
   });
 
@@ -429,6 +434,65 @@ describe("kit fixes", () => {
     expect(withTlaPlus("no plus here")).toEqual(["no plus here"]);
     expect(toHtml(shellFooterTree())).toContain('<span class="ui-tlaplus">TLA<sup>+</sup></span> Arena');
     expect(toHtml(shellFooterTree())).not.toContain("⁺");
+  });
+});
+
+describe("kit round 3", () => {
+  const find = (root: UiNode, predicate: (node: UiElement) => boolean): ReadonlyArray<UiElement> => {
+    const out: Array<UiElement> = [];
+    walk(root, (node) => {
+      if (node.kind === "el" && predicate(node)) out.push(node);
+    });
+    return out;
+  };
+
+  test("br and hr are void, blockquote escapes like any element", () => {
+    expect(toHtml(el("p", {}, ["one", el("br"), "two"]))).toBe("<p>one<br>two</p>");
+    expect(toHtml(el("hr", { class: "x" }))).toBe('<hr class="x">');
+    expect(toHtml(el("blockquote", {}, [el("p", {}, ["<quoted> & said"])]))).toBe("<blockquote><p>&lt;quoted&gt; &amp; said</p></blockquote>");
+    expect(() => el("br", {}, ["x"])).toThrow(/void element/);
+    expect(() => el("hr", {}, ["x"])).toThrow(/void element/);
+  });
+
+  test("callout is the docs markup: a ruled note with its label word, tone as data-kind only", () => {
+    expect(toHtml(callout({ label: "Warning", tone: "warning" }, [el("p", {}, ["A ", code("java"), " symlink."])]))).toBe(
+      '<div class="ui-callout ui-flow" role="note" data-kind="warning"><p class="ui-label">Warning</p><p>A <code class="ui-inline-code">java</code> symlink.</p></div>',
+    );
+    expect(toHtml(callout({ label: "Note" }, ["x"]))).toContain('data-kind="note"');
+  });
+
+  test("a text button is a quiet ui-btn: a button or a link, same attributes", () => {
+    expect(toHtml(button({ label: "Copy page as Markdown", variant: "text", on: ["copy-page", ""] }))).toBe(
+      '<button class="ui-btn ui-btn--text" type="button" data-action="copy-page" data-action-arg="">Copy page as Markdown</button>',
+    );
+    expect(toHtml(button({ label: "View Markdown", variant: "text", href: "/docs/x.md" }))).toBe('<a class="ui-btn ui-btn--text" href="/docs/x.md">View Markdown</a>');
+  });
+
+  test("table heads take markup; a stacked cell's label is the head's text", () => {
+    const t = table({ caption: "Flags", head: [[code("--flag")], "What it does", "Use instead"], rows: [["-workers", [code("auto"), " or a number"], ""]], mobile: "stack" });
+    expect(toHtml(t)).toContain('<th role="columnheader" scope="col"><code class="ui-inline-code">--flag</code></th>');
+    const cells = find(t, (n) => n.tag === "td" || (n.tag === "th" && n.attrs.scope === "row"));
+    expect(cells.map((n) => n.attrs["data-label"])).toEqual(["--flag", "What it does", "Use instead"]);
+    // The empty cell has no children (tokens.css hides it, label included, when stacked).
+    expect(cells[2]?.children).toEqual([]);
+  });
+
+  test("points leads and checkbox labels take markup", () => {
+    expect(toHtml(points([{ lead: [code("-workers"), "."], body: "How many threads." }]))).toContain('<strong class="ui-points-lead"><code class="ui-inline-code">-workers</code>.</strong>');
+    expect(toHtml(checkbox({ id: "dt", label: [code("--diff-trace")], checked: false }))).toContain('<span class="ui-check-label"><code class="ui-inline-code">--diff-trace</code></span>');
+  });
+
+  test("withTlaPlus can also take a plain plus, never inside a longer word", () => {
+    expect(textOf(el("p", {}, withTlaPlus("Learn TLA+ and TLA⁺", { plain: true })))).toBe("Learn TLA+ and TLA+");
+    expect(find(el("p", {}, withTlaPlus("Learn TLA+ and TLA⁺", { plain: true })), (n) => n.attrs.class === "ui-tlaplus").length).toBe(2);
+    expect(withTlaPlus("TLA++ is not TLA+")).toEqual(["TLA++ is not TLA+"]);
+    expect(find(el("p", {}, withTlaPlus("TLA++ x", { plain: true })), (n) => n.attrs.class === "ui-tlaplus").length).toBe(0);
+  });
+
+  test("the shell writes TLA⁺ one way: every one a real superscript", () => {
+    const footer = toHtml(shellFooterTree());
+    expect(footer.match(/<span class="ui-tlaplus">TLA<sup>\+<\/sup><\/span>/g)?.length).toBe(2);
+    expect(footer).not.toMatch(/TLA[+⁺]/);
   });
 });
 
@@ -495,6 +559,8 @@ describe("highlight", () => {
     ["ts", "const x = `a ${b}` // c\nexport default { n: 1 }\n"],
     ["c", '#include <tiger_tla.h>\nint main(void) { /* x */ return tt_check("a", 2); }\n'],
     ["zig", 'const std = @import("std");\npub fn main() !void { // x\n    _ = 0x1f;\n}\n'],
+    ["toml", '# ttla\n[check]\nworkers = 4 # cores\nspec = "Lease.tla"\n"a.b" = \'lit\'\nfail = true\nlist = [1, 2]\n[[jobs]]\nname = """two\nlines"""\nwhen = 1979-05-27\n'],
+    ["lua", '-- c\nlocal t = require("tiger_tla") --[[ long\n]] local n = 0x1F + 2.5e3\nfor i = 1, #t do s = s .. [==[raw]==] end\nreturn n ~= nil\n'],
     ["text", "anything <at> all\n"],
   ];
   for (const [lang, source] of cases) {

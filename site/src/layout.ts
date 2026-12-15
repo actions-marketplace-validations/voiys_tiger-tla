@@ -42,9 +42,7 @@ export const PRIMARY_NAV: ReadonlyArray<NavItem> = [
     href: "/downloads",
     label: "Downloads",
     narrow: false,
-    // Matches the `Downloads` route tag once contracts.ts has it, and the path until then.
-    isActive: (route) =>
-      (route._tag as string) === "Downloads" || (route._tag === "NotFound" && route.path.replace(/\/+$/, "") === "/downloads"),
+    isActive: (route) => route._tag === "Downloads",
   },
 ];
 
@@ -66,7 +64,7 @@ export const FOOTER_COLUMNS: ReadonlyArray<FooterColumn> = [
     id: "footer-site",
     heading: "Site",
     links: [
-      { href: "/learn", label: "Learn TLA+" },
+      { href: "/learn", label: "Learn TLA⁺" },
       { href: "/docs", label: "Docs" },
       { href: "/playground", label: "Playground" },
       { href: "/downloads", label: "Downloads" },

@@ -4,7 +4,7 @@
  * pages compose these and never restyle them. See README.md for the API.
  */
 import { highlightLines, tokenNode, type Lang, type Token } from "./highlight.ts";
-import { cx, el, type Action, type Attrs, type Child, type UiElement, type UiNode } from "./tree.ts";
+import { cx, el, textOf, type Action, type Attrs, type Child, type UiElement, type UiNode } from "./tree.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Icons (drawn on a 16px grid, 1px strokes, currentColor; always aria-hidden)
@@ -200,6 +200,15 @@ export const label = (
 export const prose = (children: ReadonlyArray<Child>, attrs: Attrs = {}): UiElement =>
   el("div", { ...attrs, class: cx("ui-prose", attrs.class) }, children);
 
+export type CalloutTone = "note" | "tip" | "important" | "warning";
+
+/**
+ * A callout: a note set apart by ink rules above and below, opened by its Label word ("Note",
+ * "Warning"). `tone` is recorded as `data-kind` and changes no colour: a callout is not a warning light.
+ */
+export const callout = (opts: { readonly label: string; readonly tone?: CalloutTone; readonly class?: string }, children: ReadonlyArray<Child>): UiElement =>
+  el("div", { class: cx("ui-callout ui-flow", opts.class), role: "note", "data-kind": opts.tone ?? "note" }, [label([opts.label], { as: "p" }), ...children]);
+
 /** Inline code (mono 0.875em, ink, no background). */
 export const code = (value: string): UiElement => el("code", { class: "ui-inline-code" }, [value]);
 
@@ -212,8 +221,12 @@ export const kbd = (value: string): UiElement => el("kbd", { class: "ui-kbd" }, 
 export const tlaPlus = (): UiElement => el("span", { class: "ui-tlaplus" }, ["TLA", el("sup", {}, ["+"])]);
 
 /** Text with every "TLA⁺" turned into tlaPlus(), for strings that name it ("TLA⁺ Arena"). */
-export const withTlaPlus = (value: string): ReadonlyArray<Child> =>
-  value.split("TLA⁺").flatMap((part, index) => (index === 0 ? [part] : [tlaPlus(), part])).filter((part) => part !== "");
+export const withTlaPlus = (value: string, opts: { readonly plain?: boolean } = {}): ReadonlyArray<Child> =>
+  value
+    // `plain: true` also takes "TLA+" written with an ordinary plus (not inside a longer word).
+    .split(opts.plain === true ? /TLA⁺|TLA\+(?![\w+])/ : /TLA⁺/)
+    .flatMap((part, index) => (index === 0 ? [part] : [tlaPlus(), part]))
+    .filter((part) => part !== "");
 
 // ---------------------------------------------------------------------------------------------
 // Actions: buttons and links
@@ -221,8 +234,11 @@ export const withTlaPlus = (value: string): ReadonlyArray<Child> =>
 
 export interface ButtonOptions {
   readonly label: string;
-  /** solid: ink fill. line: 1px ink border. On an ink cell both invert. */
-  readonly variant: "solid" | "line";
+  /**
+   * solid: ink fill. line: 1px ink border. On an ink cell both invert. text: a quiet action, ink text
+   * with the link underline and no box, still a 44px touch target ("View Markdown").
+   */
+  readonly variant: "solid" | "line" | "text";
   /** A link styled as a button. Omit for a `<button type="button">`. */
   readonly href?: string;
   readonly on?: Action;
@@ -455,7 +471,8 @@ export interface TableOptions {
   readonly caption: string;
   /** Visually hide the caption (it stays the table's name). */
   readonly captionHidden?: boolean;
-  readonly head: ReadonlyArray<string>;
+  /** Column heads: text, or markup (`[code("--flag"), " value"]`). */
+  readonly head: ReadonlyArray<TableCell>;
   readonly rows: ReadonlyArray<ReadonlyArray<TableCell>>;
   /** The first column names its row (`th scope="row"`). Default true. */
   readonly rowHeaders?: boolean;
@@ -485,7 +502,7 @@ export const table = (opts: TableOptions): UiElement => {
   const tableEl = el("table", { ...role("table") }, [
     el("caption", { class: cx("ui-table-caption", (opts.captionHidden === true || !captionInside) && "sr-only") }, [opts.caption]),
     el("thead", { ...role("rowgroup") }, [
-      el("tr", { ...role("row") }, opts.head.map((name, index) => el("th", { scope: "col", class: numClass(index), ...role("columnheader") }, [name]))),
+      el("tr", { ...role("row") }, opts.head.map((name, index) => el("th", { scope: "col", class: numClass(index), ...role("columnheader") }, cellChildren(name)))),
     ]),
     el(
       "tbody",
@@ -495,7 +512,8 @@ export const table = (opts: TableOptions): UiElement => {
           "tr",
           { ...role("row") },
           row.map((value, index) => {
-            const header = opts.head[index] ?? "";
+            const head = opts.head[index] ?? "";
+            const header = typeof head === "string" ? head : textOf(el("span", {}, head));
             const stackLabel: Attrs = stackMode ? { "data-label": header } : {};
             return index === 0 && rowHeaders
               ? el("th", { scope: "row", class: numClass(index), ...stackLabel, ...role("rowheader") }, cellChildren(value))
@@ -571,12 +589,19 @@ export const barTable = (opts: {
 };
 
 /** Definition list: an ink 500 lead-in, then muted elaboration. */
-export const points = (items: ReadonlyArray<{ readonly lead: string; readonly body: ReadonlyArray<Child> | string }>, attrs: Attrs = {}): UiElement =>
+export const points = (
+  items: ReadonlyArray<{ readonly lead: string | ReadonlyArray<Child>; readonly body: ReadonlyArray<Child> | string }>,
+  attrs: Attrs = {},
+): UiElement =>
   el(
     "ul",
     { ...attrs, class: cx("ui-points", attrs.class) },
     items.map((item) =>
-      el("li", {}, [el("strong", { class: "ui-points-lead" }, [item.lead]), " ", ...(typeof item.body === "string" ? [item.body] : item.body)]),
+      el("li", {}, [
+        el("strong", { class: "ui-points-lead" }, typeof item.lead === "string" ? [item.lead] : item.lead),
+        " ",
+        ...(typeof item.body === "string" ? [item.body] : item.body),
+      ]),
     ),
   );
 
@@ -607,6 +632,9 @@ export interface PlatePlaceholderOptions {
 }
 
 /**
+ * @deprecated No page uses it any more (figures now hold their own box while they load); it stays for one
+ * round because tests import it. Do not build on it.
+ *
  * The exact box of a figure card (src/figures/runtime/chrome.ts, non-interactive form) with an empty stage
  * of the art's aspect ratio, so swapping in the real card shifts nothing. Same classes, same text slots.
  */
@@ -726,7 +754,8 @@ export const select = (opts: SelectOptions): UiElement => {
 
 export interface CheckOptions {
   readonly id: string;
-  readonly label: string;
+  /** Text, or markup when the label is code (`[code("--diff-trace")]`). */
+  readonly label: string | ReadonlyArray<Child>;
   readonly name?: string;
   readonly value?: string;
   readonly checked: boolean;
@@ -747,7 +776,7 @@ const check = (type: "checkbox" | "radio", opts: CheckOptions): UiElement =>
       ...(opts.disabled === true ? { disabled: true, "aria-disabled": "true" } : {}),
       ...(opts.on !== undefined ? { on: { click: opts.on } } : {}),
     }),
-    el("span", { class: "ui-check-label" }, [opts.label]),
+    el("span", { class: "ui-check-label" }, typeof opts.label === "string" ? [opts.label] : opts.label),
   ]);
 
 export const checkbox = (opts: CheckOptions): UiElement => check("checkbox", opts);
