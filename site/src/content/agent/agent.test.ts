@@ -25,7 +25,7 @@ import { AGENT_SKILLS_SCHEMA, SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt,
 import { CLAIMS, FACTS, fmt } from "../../facts.ts";
 import { CLI_JSON_FIELDS, EXIT_STATUS } from "./facts.ts";
 import { docMarkdown, markdownUrlFor } from "./pages.ts";
-import { loadPresetCatalog, parsePresetCatalog } from "./presets.ts";
+import { forgetPresetCatalog, loadPresetCatalog, parsePresetCatalog } from "./presets.ts";
 
 /** Every exit status the CLI can return (src/types.zig, src/conform.zig, src/trace.zig, src/main.zig). */
 const ALL_EXIT_CODES = [0, 1, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 75, 76, 77, 150, 151, 255] as const;
@@ -180,6 +180,8 @@ describe("Edge meta", () => {
   const PRESETS_JS = 'export const PRESET_GROUPS = [\r\n  {"id": "g", "label": "G"}\r\n];\r\nexport const PRESETS = [\r\n  {"id": "p", "group": "g", "name": "P", "note": "n", "tla": "---- MODULE P ----\\nVARIABLE x\\n====", "cfg": "INIT Init"}\r\n];\r\n';
 
   const edgeWithPresets = (path: string): EdgeContext => {
+    // Its own catalog, whatever another file loaded first (the Worker caches one per isolate).
+    forgetPresetCatalog();
     const env = {
       ASSETS: { fetch: async () => new Response(PRESETS_JS) },
       SHARES_KV: { get: async () => null },

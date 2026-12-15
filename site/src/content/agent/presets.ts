@@ -97,3 +97,11 @@ export const loadPresetCatalog = async (env: WorkerEnv, requestUrl: string): Pro
   cached = catalog;
   return catalog;
 };
+
+/**
+ * Tests only: drops the cached catalog, so a test that serves its own `/presets.js` reads it. `bun test`
+ * runs every file in one isolate, so without it the first file to load a catalog decides for the rest.
+ */
+export const forgetPresetCatalog = (): void => {
+  cached = null;
+};

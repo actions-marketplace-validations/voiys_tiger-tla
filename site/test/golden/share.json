@@ -1,0 +1,12 @@
+{
+  "id": "zegttPRAc6",
+  "title": "Golden share",
+  "spec": "---- MODULE GoldenShare ----\nVARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\nSafe == x <= 3\n====\n",
+  "cfg": "INIT Init\nNEXT Next\nINVARIANT Safe\n",
+  "flags": {
+    "deadlock": false,
+    "symbolic": false,
+    "symmetry": false
+  },
+  "createdAt": "2026-12-15T19:01:50.236Z"
+}
