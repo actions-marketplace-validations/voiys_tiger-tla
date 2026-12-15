@@ -39,7 +39,7 @@ export const InstallMethodTabsMessage = UiSchema.TaggedEnum({
   CompletedRememberInstallTab: {},
 });
 
-const DetectInstallTab = Command.make("DetectInstallTab", {}, () =>
+export const DetectInstallTab = Command.make("DetectInstallTab", {}, () =>
   Effect.sync(() => {
     const tab: ChannelId = initialInstallTab();
     if (!isInstallTab(tab)) throw new Error(`[downloads] the visitor's install tab "${tab}" is not a live tab`);
@@ -47,7 +47,7 @@ const DetectInstallTab = Command.make("DetectInstallTab", {}, () =>
   }),
 );
 
-const RememberInstallTab = Command.make("RememberInstallTab", { args: { tab: InstallTab } }, ({ tab }) =>
+export const RememberInstallTab = Command.make("RememberInstallTab", { args: { tab: InstallTab } }, ({ tab }) =>
   Effect.sync(() => {
     rememberInstallTab(tab);
     return InstallMethodTabsMessage.CompletedRememberInstallTab();

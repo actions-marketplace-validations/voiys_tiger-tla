@@ -59,7 +59,7 @@ export class WriteClipboard extends Command.Service<WriteClipboard>()("tiger/ui/
 }
 
 /** Selects the text the button copies (the command, or the code body) so ⌘C / Ctrl+C takes it. */
-const SelectCopyText = Command.make("SelectCopyText", { args: { id: Schema.String } }, ({ id }) =>
+export const SelectCopyText = Command.make("SelectCopyText", { args: { id: Schema.String } }, ({ id }) =>
   Effect.sync(() => {
     const button = document.querySelector(`[data-copy="${id}"]`);
     const host = button?.closest(".ui-cmd, .ui-code") ?? null;
@@ -74,7 +74,7 @@ const SelectCopyText = Command.make("SelectCopyText", { args: { id: Schema.Strin
   }),
 );
 
-const WaitBeforeHidingTip = Command.make("WaitBeforeHidingTip", { args: { press: Schema.Number, millis: Schema.Number } }, ({ press, millis }) =>
+export const WaitBeforeHidingTip = Command.make("WaitBeforeHidingTip", { args: { press: Schema.Number, millis: Schema.Number } }, ({ press, millis }) =>
   Effect.sleep(millis).pipe(Effect.as(CopyMessage.ElapsedCopyTip({ press }))),
 );
 
