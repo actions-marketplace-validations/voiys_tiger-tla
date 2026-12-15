@@ -3,9 +3,9 @@
  * (module scope is Worker-safe: `posedSvg` and `translateFor` are pure and used server-side).
  *
  * It finds `<g data-part>` and `<text data-text>` in the art and, per step, writes:
- * `transform` (eased between poses, one rAF loop that stops when settled or offscreen),
- * `data-on` and `textContent` (on arrival), the readout, the position text (the plate's one counter),
- * the slider's aria values, `data-violated` on the card, and Play's label (Play, Pause, Replay).
+ * `transform` (eased between poses, one rAF loop that stops when settled or offscreen), `data-on` and the
+ * parts' `textContent` and `data-violated` on the card (on arrival); and at once, with the slider's aria
+ * values: the readout, the position text (the plate's one counter), the sentence and Play's label.
  *
  * Behaviour (DESIGN 3a "Figures"): opens on the LAST step; nothing moves until the reader asks; Play
  * from the last step starts again from the first and stops at the end; the live region is written
@@ -178,19 +178,28 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     if (playButton.textContent !== label) playButton.textContent = label;
     playButton.dataset.playing = playing ? "true" : "false";
   };
-  /** What assistive tech and the controls report: written the moment the step changes, not when the parts land. */
+  /**
+   * The step's value and words, written the moment the step changes, with the slider's value: what assistive
+   * tech hears, the controls' ends, the counter, the readout and the sentence. Only the drawing (its parts,
+   * lamps and digits) moves to the step over the tween, so no word on the card ever trails the slider, through
+   * interrupted moves, Replay and reduced motion (QA: "Step 4 of 4" showed for a second after First).
+   */
   const writeAria = (step: number): void => {
+    const info = wordsAt(model, step);
     stage.setAttribute("aria-valuemin", "1");
     stage.setAttribute("aria-valuemax", String(model.count));
     stage.setAttribute("aria-valuenow", String(step + 1));
-    stage.setAttribute("aria-valuetext", spokenText(wordsAt(model, step), step, model.count));
+    stage.setAttribute("aria-valuetext", spokenText(info, step, model.count));
+    if (readout) readout.textContent = readoutText(info.readout);
+    if (say && say.textContent !== info.spoken) say.textContent = info.spoken;
+    if (stepCount) stepCount.textContent = positionText(info, step, model.count);
     setDisabled("first", step === 0);
     setDisabled("prev", step === 0);
     setDisabled("next", step === lastStep());
     setDisabled("last", step === lastStep());
     syncPlay();
   };
-  /** What the eye reads: lands with the parts (lamps, digits, readout, the counter). */
+  /** What the drawing shows: lands with the parts (lamps, digits); the words follow the value (writeAria). */
   const writeDiscrete = (step: number): void => {
     const pose = model.stateAt(step);
     checkKeys(pose);
@@ -199,11 +208,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
       const value = pose.text[id];
       if (value !== undefined && node.textContent !== value) node.textContent = value;
     }
-    const info = wordsAt(model, step);
-    if (readout) readout.textContent = readoutText(info.readout);
-    if (say && say.textContent !== info.spoken) say.textContent = info.spoken;
-    if (stepCount) stepCount.textContent = positionText(info, step, model.count);
-    root.toggleAttribute("data-violated", info.violated);
+    root.toggleAttribute("data-violated", model.infoAt(step).violated);
     writeAria(step);
   };
   /** The focused slider announces its own value text; anything else (a button, Play) needs the live region. */

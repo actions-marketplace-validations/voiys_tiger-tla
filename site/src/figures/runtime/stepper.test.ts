@@ -43,7 +43,8 @@ describe("stepper: offscreen mid-step", () => {
     world.advance(100);
     const midway = token(root);
     expect(midway).not.toBe("translate(20 0)");
-    expect(readout(root)).toBe("at 0");
+    // The words follow the value at once; only the drawing is still on its way.
+    expect(readout(root)).toBe("at 2");
 
     // Offscreen: the next frame lands the pose and the discrete state.
     world.intersect(false);
@@ -75,6 +76,9 @@ const status = (root: FakeElement): string => root.querySelector("[data-status]"
 const counter = (root: FakeElement): string => root.querySelector("[data-stepcount]")!.textContent;
 const button = (root: FakeElement, name: string): FakeElement => root.querySelector(`[data-control="${name}"]`)!;
 const POSITIONED: StepperModel = { ...MODEL, infoAt: (step) => ({ ...MODEL.infoAt(step), position: step === 0 ? "Start" : `Step ${step} of ${MODEL.count - 1}` }) };
+/** A card with its step line (every sentence as a sizer), as the site renders it. */
+const sayingCard = (): FakeElement => staticCard(MODEL.count - 1, { sentences: Array.from({ length: MODEL.count }, (_, step) => MODEL.infoAt(step).spoken) });
+const sentence = (root: FakeElement): string => root.querySelector("[data-say]")!.textContent;
 
 describe("stepper: first paint and mounting", () => {
   test("opens on the last step; mounting upgrades the inert card in place (slider, controls) and moves nothing", () => {
@@ -216,8 +220,8 @@ describe("stepper: reduced motion", () => {
 });
 
 describe("stepper: mid-tween", () => {
-  test("the slider's value and the controls change at once; the readout and the counter land with the parts", () => {
-    const root = staticCard();
+  test("the slider's value, the controls, the counter, the readout and the sentence change at once; only the drawing tweens", () => {
+    const root = sayingCard();
     const stepper = mountStepper(root as unknown as HTMLElement, ART, POSITIONED);
     world.intersect(true);
     const stage = root.querySelector("[data-stage]")!;
@@ -226,12 +230,42 @@ describe("stepper: mid-tween", () => {
     expect(stage.getAttribute("aria-valuetext")).toBe("Start: The token is at stop 0.");
     expect(button(root, "first").getAttribute("aria-disabled")).toBe("true");
     expect(button(root, "play").textContent).toBe("Play");
-    expect(readout(root)).toBe("at 3");
-    expect(counter(root)).toBe("Step 3 of 3");
-    world.advance(2000);
+    // QA: "Step 4 of 4" and the readout stayed for a second after First while the slider said Start.
+    expect(counter(root)).toBe("Start");
     expect(readout(root)).toBe("at 0");
+    expect(sentence(root)).toBe("The token is at stop 0.");
+    // The drawing is still on its way: its parts and digits land with it.
+    expect(token(root)).not.toBeNull();
+    world.advance(2000);
     expect(counter(root)).toBe("Start");
     expect(token(root)).toBeNull();
+    stepper.destroy();
+  });
+
+  test("a Replay never shows a counter, readout or sentence other than the slider's step, at any frame", () => {
+    const root = sayingCard();
+    const stepper = mountStepper(root as unknown as HTMLElement, ART, POSITIONED, { playMs: 300, tweenMs: 520 });
+    world.intersect(true);
+    const stage = root.querySelector("[data-stage]")!;
+    const check = (): void => {
+      const step = Number(stage.getAttribute("aria-valuenow")) - 1;
+      const info = POSITIONED.infoAt(step);
+      expect(counter(root)).toBe(info.position!);
+      expect(readout(root)).toBe(info.readout);
+      expect(sentence(root)).toBe(info.spoken);
+    };
+    // From the last step: Replay goes back to the start, then steps on while the parts are still moving
+    // (a step every 300 ms, a tween of 520 ms: each move is interrupted by the next).
+    button(root, "play").click();
+    const seen = new Set<number>();
+    for (let frame = 0; frame < 200; frame++) {
+      check();
+      seen.add(Number(stage.getAttribute("aria-valuenow")));
+      world.advance(16);
+    }
+    expect([...seen].sort()).toEqual([1, 2, 3, 4]);
+    expect(button(root, "play").textContent).toBe("Replay");
+    check();
     stepper.destroy();
   });
 });
