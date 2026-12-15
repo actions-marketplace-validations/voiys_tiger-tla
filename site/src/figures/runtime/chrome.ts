@@ -18,7 +18,7 @@
  *     figcaption.fig-caption   ul.fig-keys + p per variant (data-for; the other variant hidden)
  *
  * Until the stepper mounts, the controls are `disabled` (visible, unfocusable) and the hint is hidden
- * (box kept), so mounting moves nothing; in the Worker's no-JS page (`.edge-fallback`) they collapse.
+ * (box kept), so mounting moves nothing; where scripting is off (`@media (scripting: none)`) they collapse.
  */
 import type { CardMeta, CardVariant, FigureVariant, StepInfo } from "./types.ts";
 

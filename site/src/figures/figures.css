@@ -233,10 +233,12 @@
 .fig-plate .ui-btn[aria-disabled="true"]:hover { background: transparent; }
 .fig-stepcount { margin-right: auto; color: var(--fig-ink); font-family: var(--fig-mono); font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
 /* Until the stepper mounts the controls are `disabled` (chrome.ts) and the hint keeps its box but stays hidden:
-   mounting moves nothing. The Worker's no-JS page (tokens.css section 9) is replaced whole when the client
-   boots, so there the controls collapse. */
+   mounting moves nothing. That holds in the Worker's page too, which is the app's first frame; the controls
+   collapse only where scripting is off (tokens.css section 9). */
 .fig-root:not([data-mounted]) .fig-hint { visibility: hidden; }
-.edge-fallback .fig-root:not([data-mounted]) .fig-js { display: none; }
+@media (scripting: none) {
+  .fig-root:not([data-mounted]) .fig-js { display: none; }
+}
 
 /* A drawing that did not load: a real line and a Reload button over the reserved box (nothing moves). */
 .fig-error { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s3); padding: var(--s4); background: var(--fig-paper); color: var(--fig-ink); text-align: center; }

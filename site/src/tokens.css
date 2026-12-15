@@ -1500,23 +1500,19 @@ html[data-navigating="true"] .site-main { cursor: progress; }
 /* ============================================================================================ */
 
 /* The Worker renders the same trees (shellHeaderTree, page cells, shellFooterTree) inside
-   div.edge-fallback.site-frame, so every rule above already applies. Only what needs scripting
-   differs: interactive-only controls are hidden. */
-.edge-fallback [data-requires-js] { display: none !important; }
+   div.edge-fallback.site-frame, so every rule above already applies.
 
-/* Without JavaScript the tab row cannot switch panels: hide it and show every static panel,
-   stacked, under its own title. (Also where scripting is off, outside the Worker's fallback.) */
-.edge-fallback .ui-tablist { display: none; }
-.edge-fallback .ui-tabs[data-tabs="static"] .ui-tabpanel[hidden] { display: block; }
-.edge-fallback .ui-tabpanel-title { display: block; }
-.edge-fallback .ui-tabs[data-tabs="static"] .ui-tabpanel { padding-top: 0; }
-.edge-fallback .ui-tabs[data-tabs="static"] .ui-tabpanel + .ui-tabpanel { margin-top: var(--s5); }
-.edge-fallback .ui-tabs--equal[data-tabs="static"] > .ui-tabpanel { grid-row: auto; visibility: visible; }
+   With scripting on, that markup is the app's first frame: it must already have the final layout,
+   or the page jumps when the app mounts (the install tabs used to paint stacked and then collapse,
+   moving the home page by up to 1,430 px). So nothing keys on .edge-fallback. What needs scripting
+   is dropped only where scripting is off. */
 @media (scripting: none) {
-  /* Copy needs the client too. */
+  [data-requires-js] { display: none !important; }
+  /* Copy needs the client: without it the buttons would do nothing. */
   .ui-copy { display: none; }
   .ui-cmd { grid-template-columns: auto minmax(0, 1fr); }
   .ui-cmd-text { padding-right: var(--s3); }
+  /* The tab row cannot switch panels: hide it and show every static panel, stacked, under its own title. */
   .ui-tablist { display: none; }
   .ui-tabs[data-tabs="static"] .ui-tabpanel[hidden] { display: block; }
   .ui-tabpanel-title { display: block; }
@@ -1524,10 +1520,6 @@ html[data-navigating="true"] .site-main { cursor: progress; }
   .ui-tabs[data-tabs="static"] .ui-tabpanel + .ui-tabpanel { margin-top: var(--s5); }
   .ui-tabs--equal[data-tabs="static"] > .ui-tabpanel { grid-row: auto; visibility: visible; }
 }
-/* Copy needs the client: without it the buttons would do nothing, so the no-JS page drops them. */
-.edge-fallback .ui-copy { display: none; }
-.edge-fallback .ui-cmd { grid-template-columns: auto minmax(0, 1fr); }
-.edge-fallback .ui-cmd-text { padding-right: var(--s3); }
 .site-menu-link { display: none; }
 @media (max-width: 1023px) {
   .site-menu-link {
