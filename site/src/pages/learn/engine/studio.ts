@@ -554,7 +554,7 @@ export const checkerVerdict = (state: Pick<StudioState, "phase" | "result" | "ch
   const total = result.graph?.state_count ?? result.distinct ?? 0;
   switch (result.status) {
     case "ok":
-      return { tag: "Passed", tone: "pass", sentence: `No rule was broken in any of the ${plural(total, "situation", "situations")} the checker found.` };
+      return { tag: "Passed", tone: "pass", sentence: `No rule was broken in any of the ${plural(total, "state", "states")} the checker found.` };
     case "invariant":
     case "action_property":
     case "assertion":
@@ -652,7 +652,7 @@ class GraphView {
     this.verdictTag = tagNode(null);
     this.verdictText = html("span", { class: "learn-verdict-text" });
     const verdict = html("p", { class: "learn-verdict", role: "status", "aria-live": "polite" }, this.verdictTag, this.verdictText);
-    this.runBtn = button("Find every situation", "line", () => studio.ensureChecked(), this.listeners);
+    this.runBtn = button("Find every state", "line", () => studio.ensureChecked(), this.listeners);
     const graphHost = html("div", { class: "learn-graph" });
     this.prevBtn = button("Previous step", "line", () => studio.stepBy(-1), this.listeners);
     this.playBtn = button("Play", "line", () => studio.togglePlay(), this.listeners);

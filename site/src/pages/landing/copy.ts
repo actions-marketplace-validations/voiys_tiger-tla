@@ -434,10 +434,10 @@ export const SEARCH_CELL = {
       lead: "Nearest first.",
       body: "ttla checks everything one step from the start before anything two steps away. So the first broken rule it meets is also the fewest steps from the start.",
     },
-    { lead: "Never twice.", body: "Every situation it has seen goes on file. A step that leads somewhere already on file is skipped." },
+    { lead: "Never twice.", body: "Every snapshot it has seen goes on file. A step that leads somewhere already on file is skipped." },
     {
       lead: "The way back.",
-      body: "Each situation remembers the one it came from. From the broken one, ttla follows that trail back to the start. That trail is the replay you get.",
+      body: "Each snapshot remembers the one it came from. From the broken one, ttla follows that trail back to the start. That trail is the replay you get.",
     },
   ],
   link: a(LINKS.architecture, "How the checker works"),

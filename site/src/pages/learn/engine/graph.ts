@@ -131,11 +131,11 @@ const edgePath = (a: Placed, b: Placed): string => {
   return `M ${r2(ax)} ${r2(sy)} C ${r2(ax + side * bow)} ${r2(sy + (down ? 30 : -30))}, ${r2(bx + side * bow)} ${r2(ey + (down ? -30 : 30))}, ${r2(bx)} ${r2(ey)}`;
 };
 
-/** The summary line under the graph heading: "12 situations, 1 breaks the rule." */
+/** The summary line under the graph heading: "12 states, 1 breaks the rule." */
 export const graphSummary = (result: WasmCheckResult | null, shown: number): string => {
   if (result === null) return "";
   const total = result.graph?.state_count ?? result.distinct ?? 0;
-  const count = `${total} ${total === 1 ? "situation" : "situations"}`;
+  const count = `${total} ${total === 1 ? "state" : "states"}`;
   const tail =
     result.status === "ok"
       ? "none breaks the rule"
@@ -163,11 +163,11 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
   let destroyed = false;
 
   const summary = html("p", { class: "lg-summary" });
-  const hint = html("p", { class: "sr-only", id: `${uid}-hint` }, "Arrow keys move between situations. Enter shows the focused one in the example and the spec.");
-  const root = svg("svg", { class: "lg-svg", role: "listbox", "aria-label": "Every situation the checker found", "aria-describedby": `${uid}-hint`, focusable: "false" });
+  const hint = html("p", { class: "sr-only", id: `${uid}-hint` }, "Arrow keys move between states. Enter shows the focused one in the example and the spec.");
+  const root = svg("svg", { class: "lg-svg", role: "listbox", "aria-label": "Every state the checker found", "aria-describedby": `${uid}-hint`, focusable: "false" });
   const scroll = html("div", { class: "lg-scroll", role: "region", "aria-label": "State graph, scrolls sideways" }, root);
   const empty = html("p", { class: "lg-empty" });
-  const list = html("ol", { class: "sr-only", "aria-label": "Every situation, as a list" });
+  const list = html("ol", { class: "sr-only", "aria-label": "Every state, as a list" });
   host.replaceChildren(summary, scroll, empty, hint, list);
 
   const valuesOf = (id: number): Readonly<Record<string, string>> => parseStateText(current.result?.states_text?.[id] ?? "");
@@ -230,7 +230,7 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
       const values = valuesOf(node.id);
       const isInit = graph.init_indices.includes(node.id);
       const sentence = current.describe(values);
-      const name = `Situation ${index + 1}${isInit ? ", the start" : ""}, ${graph.level[node.id] === undefined ? "" : `${(graph.level[node.id] ?? 1) - 1} ${(graph.level[node.id] ?? 1) - 1 === 1 ? "step" : "steps"} from the start`}: ${sentence}`;
+      const name = `State ${index + 1}${isInit ? ", the start" : ""}, ${graph.level[node.id] === undefined ? "" : `${(graph.level[node.id] ?? 1) - 1} ${(graph.level[node.id] ?? 1) - 1 === 1 ? "step" : "steps"} from the start`}: ${sentence}`;
       const group = svg(
         "g",
         { class: "lg-node", role: "option", tabindex: -1, "aria-label": name, "aria-selected": "false", "data-state": node.id, transform: `translate(${r2(node.x)} ${r2(node.y)})` },

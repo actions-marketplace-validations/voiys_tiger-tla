@@ -26,10 +26,10 @@ export const LEARN_CHAPTER_COPY = {
   specHeading: "The spec",
   /** NEW: the no-JS spec cell's disclosure. */
   specInTla: "The same spec in TLA+",
-  /** NEW (uses COPY.md's "situation" for a state) */
-  graphHeading: "Every situation the checker found",
+  /** NEW. "State", the word chapter 1 teaches ("A snapshot of every value at one moment is called a state"). */
+  graphHeading: "Every state the checker found",
   /** NEW: the graph cell without JavaScript. */
-  graphStatic: "With JavaScript on, the checker runs in this page, draws every situation this spec allows and marks the one that breaks the rule.",
+  graphStatic: "With JavaScript on, the checker runs in this page, draws every state this spec allows and marks the one that breaks the rule.",
   /** NEW: the example cell without JavaScript. */
   exampleStatic: "This example runs in your browser with JavaScript on.",
   /** Old site string, kept. */

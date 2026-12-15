@@ -79,7 +79,7 @@ export const WORDS = {
     fixed: (lines: number): string => `All ${lines} lines are allowed.`,
   },
   keys: ["raised pins · ways things could be right now", "clamp · the first line the rules do not allow"],
-  drawing: "A tape reader. The tape is an app's log, one line per frame, and a row of pins shows how many situations still match the lines read so far.",
+  drawing: "A tape reader. The tape is an app's log, one line per frame, and the raised pins show how many ways things could be right now, given the lines read so far.",
   stepper: (lines: number): string => `Log check, ${lines} lines. Arrow keys step, Home and End jump to the ends, Space plays.`,
   /** `{action} · {k} pins up`; the first line carries no action, so it is the pin count alone. */
   readout: (l: CheckedLine): string => (l.action ? `${l.action} · ${pinsUp(l.candidates)}` : pinsUp(l.candidates)),

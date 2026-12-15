@@ -281,9 +281,9 @@ describe("widgets (fake DOM)", () => {
     const stops = (): ReadonlyArray<typeof nodes[number]> => nodes.filter((node) => node.getAttribute("tabindex") === "0");
     expect(stops().length).toBe(1);
     expect(stops()[0]?.dataset.state).toBe(String(violatedState));
-    expect(host.querySelector(".lg-summary")?.textContent).toBe("9 situations, 1 breaks the rule.");
+    expect(host.querySelector(".lg-summary")?.textContent).toBe("9 states, 1 breaks the rule.");
     expect(host.querySelector(".lg-svg")?.getAttribute("role")).toBe("listbox");
-    expect(nodes.every((node) => node.getAttribute("role") === "option" && (node.getAttribute("aria-label") ?? "").startsWith("Situation "))).toBe(true);
+    expect(nodes.every((node) => node.getAttribute("role") === "option" && (node.getAttribute("aria-label") ?? "").startsWith("State "))).toBe(true);
     const list = host.querySelectorAll("li");
     expect(list.length).toBe(9);
     expect(list.filter((item) => item.textContent.includes("This one breaks the rule.")).length).toBe(1);
