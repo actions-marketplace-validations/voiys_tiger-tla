@@ -13,7 +13,8 @@
     "test": "bun test",
     "figures": "bun scripts/build-specs.ts && bun scripts/build-figures.ts",
     "figures:check": "bun scripts/build-specs.ts --check && bun scripts/build-figures.ts --check && bun scripts/build-traces.ts --check",
-    "traces": "bun scripts/build-traces.ts"
+    "traces": "bun scripts/build-traces.ts",
+    "design:check": "designmd lint DESIGN.md && designmd lint design/workerd.DESIGN.md"
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
@@ -29,6 +30,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261117.1",
     "@foldkit/vite-plugin": "0.29.1",
+    "@google/design.md": "0.5.0",
     "@tiger-tla/core": "0.12.1",
     "@types/bun": "^1.4.3",
     "typescript": "^5.9.3",
