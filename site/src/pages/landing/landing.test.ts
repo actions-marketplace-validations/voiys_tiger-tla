@@ -323,7 +323,8 @@ describe("words", () => {
   });
 
   test("the product is ttla in prose; tiger-tla only as a package name", () => {
-    const prose = strings.filter((text) => !text.startsWith("npx ") && !text.includes("voiys/tiger-tla") && !text.includes("tiger-tla/core"));
+    // Commands name the package (npx tiger-tla, brew install voiys/tap/tiger-tla): that is the package name, not prose.
+    const prose = strings.filter((text) => !text.startsWith("npx ") && !text.startsWith("brew install ") && !text.includes("voiys/tiger-tla") && !text.includes("tiger-tla/core"));
     expect(prose.filter((text) => /tiger-tla/.test(text))).toEqual([]);
   });
 });
