@@ -8,9 +8,13 @@
  * "Copied." in the tip and the live region for 2 s. When the clipboard refuses, the text next to the
  * button is selected and the tip says to press ⌘C / Ctrl+C, for 4 s. Each press counts: a timer from
  * an earlier press never clears a newer tip. Strings: COPY.md "Copy buttons" (behaviors.ts constants).
+ *
+ * The text to select is found from the pressed button itself (a ref, which resolves within the
+ * instance that issued the Command): two buttons with one label, one of them hidden, never select
+ * each other's text.
  */
 import { Effect, Layer, Schema } from "effect";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, Component, Renderer, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Button } from "effect/ui/kit";
 
@@ -58,20 +62,25 @@ export class WriteClipboard extends Command.Service<WriteClipboard>()("tiger/ui/
   );
 }
 
+/** The pressed button, for the Command that selects the text next to it. */
+export const CopyTarget = Html.ref("copy-button", "button");
+
 /** Selects the text the button copies (the command, or the code body) so ⌘C / Ctrl+C takes it. */
-export const SelectCopyText = Command.make("SelectCopyText", { args: { id: Schema.String } }, ({ id }) =>
-  Effect.sync(() => {
-    const button = document.querySelector(`[data-copy="${id}"]`);
-    const host = button?.closest(".ui-cmd, .ui-code") ?? null;
-    const source = host?.querySelector(host.classList.contains("ui-cmd") ? ".ui-cmd-text" : ".ui-term .ui-code-title, .ui-code-body") ?? null;
-    const selection = window.getSelection();
-    if (source === null || selection === null) throw new Error(`[ui] copy failed and the button ${id} has no text next to it to select`);
-    const range = document.createRange();
-    range.selectNodeContents(source);
-    selection.removeAllRanges();
-    selection.addRange(range);
-    return CopyMessage.CompletedSelectCopyText();
-  }),
+export const SelectCopyText = Command.make("SelectCopyText", { args: { button: Renderer.Ref } }, ({ button }) =>
+  Renderer.Refs.use((refs) => refs.lookup(button)).pipe(
+    Effect.map((found) => {
+      if (found._tag === "None") throw new Error("[ui] copy failed and the pressed button is no longer on the page");
+      const host = (found.value as HTMLButtonElement).closest(".ui-cmd, .ui-code");
+      const source = host?.querySelector(host.classList.contains("ui-cmd") ? ".ui-cmd-text" : ".ui-term .ui-code-title, .ui-code-body") ?? null;
+      const selection = window.getSelection();
+      if (source === null || selection === null) throw new Error("[ui] copy failed and the pressed button has no text next to it to select");
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return CopyMessage.CompletedSelectCopyText();
+    }),
+  ),
 );
 
 export const WaitBeforeHidingTip = Command.make("WaitBeforeHidingTip", { args: { press: Schema.Number, millis: Schema.Number } }, ({ press, millis }) =>
@@ -109,7 +118,7 @@ const CopyButtonNoDeps = Html.component({
       press !== $.model.press
         ? $.model
         : $.evolve({ tip: { outcome: "manual" as const, text: hint } })
-            .run(SelectCopyText.make({ id: copyIdOf($.props.label) }))
+            .run(SelectCopyText.make({ button: CopyTarget }))
             .run(Announce.make({ text: hint }).pipe(Command.asNoop))
             .run(WaitBeforeHidingTip.make({ press, millis: TIP_MS.manual })),
     CompletedSelectCopyText: ($) => $.model,
@@ -118,24 +127,14 @@ const CopyButtonNoDeps = Html.component({
   view: (h, model) => {
     const k = kitFor(h);
     return Button(h, { onPress: CopyMessage.PressedCopy() })
+      .ref(CopyTarget)
       .attrs({
         class: cx("ui-copy", h.props.className),
         "aria-label": h.props.label,
-        "data-copy": copyIdOf(h.props.label),
         "data-copy-state": model.tip?.outcome,
       })
       .children(k.icon("copy", "ui-copy-idle"), k.icon("check", "ui-copy-done"), h.span.attrs({ class: "ui-copy-tip", "aria-hidden": "true" }).children(model.tip?.text ?? ""));
   },
 });
-
-/**
- * The button's handle for selecting its text: a stable id from its label, which already names what it
- * copies ("Copy command: …", "Copy Oversell.tla"). Two buttons with one label copy the same text.
- */
-export const copyIdOf = (label: string): string => {
-  let hash = 2166136261;
-  for (let index = 0; index < label.length; index += 1) hash = Math.imul(hash ^ label.charCodeAt(index), 16777619);
-  return (hash >>> 0).toString(36);
-};
 
 export const CopyButton = CopyButtonNoDeps.pipe(Component.provide(Layer.mergeAll(WriteClipboard.layer, Announce.layer)));

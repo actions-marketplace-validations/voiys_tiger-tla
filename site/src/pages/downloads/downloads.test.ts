@@ -208,7 +208,7 @@ describe("install tabs", () => {
   test("the served page is the Effect UI page: kit tabs, copy buttons as components, no behaviors.ts actions", async () => {
     const served = await renderAppHtml("/downloads");
     expect(served).not.toContain("data-action=");
-    const copies = [...served.matchAll(/<button[^>]* class="ui-copy"[^>]* data-copy="/g)].length;
+    const copies = [...served.matchAll(/<button class="ui-copy" aria-label="[^"]+" type="button">/g)].length;
     expect(copies).toBe([...HTML.matchAll(/class="ui-copy"/g)].length);
     expect(served).toContain('data-tabs="static"');
     expect(served).not.toMatch(/role="tabpanel"[^>]* inert/);

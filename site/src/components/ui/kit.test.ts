@@ -1,7 +1,7 @@
 /**
  * The Effect UI kit draws what the tree kit draws: every component, rendered by both renderers, gives
  * the same elements, attributes and text. The one difference allowed is the copy button's wiring
- * (`data-action` / `data-action-arg` for behaviors.ts in the tree, `data-copy` for the CopyButton).
+ * (`data-action` / `data-action-arg` for behaviors.ts in the tree).
  */
 import { describe, expect, test } from "bun:test";
 
@@ -13,7 +13,7 @@ import { kitFor, type Node } from "./kit.ts";
 type Kit = ReturnType<typeof kitFor>;
 type Case = readonly [name: string, tree: () => UiNode, effect: (k: Kit) => Node];
 
-const COPY_WIRING = ["data-action", "data-action-arg", "data-copy"];
+const COPY_WIRING = ["data-action", "data-action-arg"];
 
 const CASES: ReadonlyArray<Case> = [
   ["icon", () => tree.icon("copy", "x"), (k) => k.icon("copy", "x")],

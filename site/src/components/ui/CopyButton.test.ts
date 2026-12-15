@@ -6,7 +6,7 @@ import { Story } from "effect/ui/testing";
 
 import { Announce } from "../../status/Announce.ts";
 import { COPIED_MESSAGE } from "../../ui/behaviors.ts";
-import { CopyButton, CopyMessage, SelectCopyText, TIP_MS, WaitBeforeHidingTip, WriteClipboard, copyIdOf } from "./CopyButton.ts";
+import { CopyButton, CopyMessage, CopyTarget, SelectCopyText, TIP_MS, WaitBeforeHidingTip, WriteClipboard } from "./CopyButton.ts";
 
 const props = { text: "brew install voiys/tap/tiger-tla", label: "Copy command: brew install voiys/tap/tiger-tla" };
 const run = <A>(effect: Effect.Effect<A, never, import("effect").Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
@@ -35,7 +35,7 @@ describe("CopyButton", () => {
           .send(CopyMessage.PressedCopy())
           .resolve(WriteClipboard, CopyMessage.FailedCopy({ press: 1, hint: "Not copied. The text is selected: press ⌘C." }))
           .expectExact(
-            SelectCopyText.make({ id: copyIdOf(props.label) }),
+            SelectCopyText.make({ button: CopyTarget }),
             Announce.make({ text: "Not copied. The text is selected: press ⌘C." }),
             WaitBeforeHidingTip.make({ press: 1, millis: TIP_MS.manual }),
           );
