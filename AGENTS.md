@@ -2,10 +2,10 @@
 
 ## Toolchain
 
-This repo locks Zig `0.16.0` via [`mise.toml`](mise.toml) and has **zero external dependencies**.
+This repo locks Zig `0.17.1` via [`mise.toml`](mise.toml) and has **zero external dependencies**.
 
 ```sh
-mise install        # installs Zig 0.16.0
+mise install        # installs Zig 0.17.1
 mise run check      # style-check + tests + ReleaseSafe build
 ```
 

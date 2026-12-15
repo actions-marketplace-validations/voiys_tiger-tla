@@ -1,7 +1,8 @@
 {
   "name": "tiger-tla",
   "version": "0.12.1",
-  "description": "Fast, TLC-compatible TLA+ and PlusCal model checker written in Zig (zero JVM, zero telemetry)",
+  "mcpName": "io.github.voiys/tiger-tla",
+  "description": "Fast, drop-in TLA+ and PlusCal model checker written in Zig (one binary, no Java)",
   "license": "MIT",
   "type": "module",
   "bin": {

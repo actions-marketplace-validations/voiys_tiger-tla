@@ -1,0 +1,38 @@
+{
+  "name": "ttla",
+  "version": "0.12.1",
+  "mcpName": "io.github.voiys/tiger-tla",
+  "description": "Fast, drop-in TLA+ and PlusCal model checker written in Zig (one binary, no Java)",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "ttla": "bin/ttla.mjs"
+  },
+  "files": [
+    "bin/ttla.mjs",
+    "checksums.json",
+    "README.md"
+  ],
+  "keywords": [
+    "tla",
+    "tlaplus",
+    "pluscal",
+    "tlc",
+    "model-checker",
+    "formal-verification",
+    "mcp",
+    "zig"
+  ],
+  "homepage": "https://tiger-tla.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voiys/tiger-tla.git",
+    "directory": "packaging/npm-ttla"
+  },
+  "bugs": {
+    "url": "https://github.com/voiys/tiger-tla/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

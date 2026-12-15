@@ -1,0 +1,20 @@
+# `tiger-tla` (`ttla`)
+
+The fastest drop-in **TLA+ and PlusCal model checker** — one native binary, no Java. See [TLA⁺ Arena](https://tlaplus-arena.julin.ai/checkers/ttla/index.html) and [tiger-tla.dev](https://tiger-tla.dev).
+
+## Quick start
+
+```sh
+uvx tiger-tla -workers auto Spec.tla
+```
+
+Or install as a persistent tool (`ttla` and `tiger-tla` commands):
+
+```sh
+uv tool install tiger-tla
+# or: pipx install tiger-tla
+ttla --version
+ttla -workers auto Spec.tla
+```
+
+Downloads the official SHA-256 verified binary for your platform on first run. Zero Python dependencies.

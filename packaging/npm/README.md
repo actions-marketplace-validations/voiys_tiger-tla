@@ -1,6 +1,6 @@
 # `tiger-tla` (`ttla`)
 
-Drop-in, JVM-free **TLA+ and PlusCal model checker** written in Zig — `#1` CPU speed on [TLA⁺ Arena](https://tlaplus-arena.julin.ai/), 158/158 `tlaplus/Examples` parity, and **0 telemetry / 0 network calls** inside the checker binary.
+The fastest drop-in **TLA+ and PlusCal model checker** — one native binary, no Java. See [TLA⁺ Arena](https://tlaplus-arena.julin.ai/checkers/ttla/index.html) and [tiger-tla.dev](https://tiger-tla.dev).
 
 ## Quick start
 
@@ -16,12 +16,8 @@ ttla --version
 ttla -workers auto Spec.tla
 ```
 
-## Security & Supply-Chain Hygiene
+Downloads the official SHA-256 verified binary for your platform on first run. Zero dependencies, zero `postinstall` scripts.
 
-- **Zero `postinstall` scripts** and **zero npm dependencies**.
-- On first run, fetches the official release binary for your platform from GitHub Releases and verifies its **pinned SHA-256 digest** before executing.
-- The `ttla` binary itself contains **0 network symbols** and **0 telemetry**.
+## Need the in-process JS/TS WebAssembly SDK instead?
 
-## Need the in-process JS/TS/WASM SDK instead?
-
-Use [`@tiger-tla/core`](https://www.npmjs.com/package/@tiger-tla/core) (zero-import WASM + online `TraceSession` DST oracle).
+Use [`@tiger-tla/core`](https://www.npmjs.com/package/@tiger-tla/core).

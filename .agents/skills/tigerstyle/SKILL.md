@@ -1,6 +1,8 @@
 ---
 name: tigerstyle
 description: Enforce TigerBeetle TigerStyle engineering standards in Zig code — safety, performance, developer experience, zero runtime recursion, bounded loops, explicit allocators, and high assertion density. Use whenever writing, reviewing, or refactoring Zig code in this repository.
+metadata:
+  internal: true
 ---
 
 # TigerStyle (Zig)

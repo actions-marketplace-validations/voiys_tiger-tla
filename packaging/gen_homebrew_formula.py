@@ -132,23 +132,28 @@ end
             )
         flake_path.write_text(flake, encoding="utf-8")
 
-    npm_checksums = root / "packaging" / "npm" / "checksums.json"
-    if npm_checksums.exists():
-        npm_checksums.write_text(
-            json.dumps(
-                {
-                    "tag": tag,
-                    "repo": "voiys/tiger-tla",
-                    "sha256": {name: sums[name] for name in required},
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
+    checksum_payload = (
+        json.dumps(
+            {
+                "tag": tag,
+                "repo": "voiys/tiger-tla",
+                "sha256": {name: sums[name] for name in required},
+            },
+            indent=2,
         )
+        + "\n"
+    )
+    for checksum_path in (
+        root / "packaging" / "npm" / "checksums.json",
+        root / "packaging" / "npm-ttla" / "checksums.json",
+        root / "packaging" / "pypi" / "src" / "tiger_tla" / "checksums.json",
+    ):
+        if checksum_path.parent.exists():
+            checksum_path.write_text(checksum_payload, encoding="utf-8")
 
     for pkg_json in (
         root / "packaging" / "npm" / "package.json",
+        root / "packaging" / "npm-ttla" / "package.json",
         root / "sdk" / "js" / "package.json",
     ):
         if pkg_json.exists():
@@ -156,7 +161,46 @@ end
             pkg["version"] = ver
             pkg_json.write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
 
-    print(f"Updated Formula/tiger-tla.rb, flake.nix, and npm manifests for {tag}")
+    server_json = root / "server.json"
+    if server_json.exists():
+        srv = json.loads(server_json.read_text(encoding="utf-8"))
+        srv["version"] = ver
+        for entry in srv.get("packages", []):
+            entry["version"] = ver
+        server_json.write_text(json.dumps(srv, indent=2) + "\n", encoding="utf-8")
+
+    pyproject = root / "packaging" / "pypi" / "pyproject.toml"
+    if pyproject.exists():
+        py_text = pyproject.read_text(encoding="utf-8")
+        py_text = re.sub(r'^version\s*=\s*"[^"]+"', f'version = "{ver}"', py_text, count=1, flags=re.MULTILINE)
+        pyproject.write_text(py_text, encoding="utf-8")
+
+    pypi_init = root / "packaging" / "pypi" / "src" / "tiger_tla" / "__init__.py"
+    if pypi_init.exists():
+        init_text = pypi_init.read_text(encoding="utf-8")
+        init_text = re.sub(
+            r'^__version__\s*=\s*"[^"]+"', f'__version__ = "{ver}"', init_text, count=1, flags=re.MULTILINE
+        )
+        pypi_init.write_text(init_text, encoding="utf-8")
+
+    skill_md = root / "skills" / "tiger-tla" / "SKILL.md"
+    if skill_md.exists():
+        skill_text = skill_md.read_text(encoding="utf-8")
+        skill_text = re.sub(r"^version:\s*[^\s]+", f"version: {ver}", skill_text, count=1, flags=re.MULTILINE)
+        skill_md.write_text(skill_text, encoding="utf-8")
+
+    contracts_ts = root / "site" / "src" / "contracts.ts"
+    if contracts_ts.exists():
+        cts = contracts_ts.read_text(encoding="utf-8")
+        cts = re.sub(
+            r'export const SITE_VERSION\s*=\s*"[^"]+"',
+            f'export const SITE_VERSION = "{ver}"',
+            cts,
+            count=1,
+        )
+        contracts_ts.write_text(cts, encoding="utf-8")
+
+    print(f"Updated Formula/tiger-tla.rb, flake.nix, npm/pypi/MCP manifests, and skills for {tag}")
     return 0
 
 
