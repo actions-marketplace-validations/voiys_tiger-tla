@@ -249,6 +249,15 @@ const syncTracked = (element: HTMLElement): void => {
   if (element.matches(TABLIST_SELECTOR)) syncTablist(element);
 };
 
+/**
+ * Re-syncs every scroll region and tab row inside `root`. SPIKE: hydration (Effect UI) reconciles the
+ * served DOM to the view, which removes `data-overflow` and restores `tabindex` that the observers
+ * below wrote before the app ran; the island calls this once it has adopted its nodes.
+ */
+export const resyncWithin = (root: ParentNode): void => {
+  for (const element of root.querySelectorAll<HTMLElement>(TRACKED_SELECTOR)) syncTracked(element);
+};
+
 const onScroll = (event: Event): void => {
   const target = event.target;
   if (target instanceof HTMLElement && target.matches(TRACKED_SELECTOR)) syncEdges(target);

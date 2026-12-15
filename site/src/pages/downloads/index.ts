@@ -8,9 +8,11 @@
  * - Client navigation: no served markup; mount() builds the island fresh with `BrowserHost.mountEffect`,
  *   selecting the visitor's tab from the first render.
  *
- * Spike probes (query string, browser only): `?spike-mismatch` hydrates with props the server did not
- * use; `?spike-figure` (with the Worker's `?spike-figure`) puts Fig 1 in a custom-element host inside
- * the island. Each writes what happened to `window.__spikeIsland`.
+ * Spike probes (query string, browser only), each writing what happened to `window.__spikeIsland`:
+ * `?spike-mismatch=structure` hydrates a view with a section the server did not render (the figure
+ * probe's); `?spike-mismatch=model` hydrates with the served Model tampered (another tab selected);
+ * `?spike-figure` (with the Worker's `?spike-figure`) puts Fig 1 in a custom-element host inside the
+ * island. (Different props alone are no mismatch: hydration adopts the server's Model from the state.)
  */
 import "./downloads.css";
 
@@ -19,7 +21,7 @@ import { BrowserHost, HtmlHydrate } from "effect/ui/html";
 
 import { SITE_TITLES, setPageTitle, type PageView } from "../../contracts.ts";
 import { takeServedIsland } from "../../islands.ts";
-import { announce, manualCopyHint } from "../../ui/behaviors.ts";
+import { announce, manualCopyHint, resyncWithin } from "../../ui/behaviors.ts";
 import { initialInstallTab, rememberInstallTab } from "./installChoice.ts";
 import { DownloadsPage, installDownloadsBrowser, isInstallTab, type InstallTab } from "./island.ts";
 
@@ -83,6 +85,7 @@ interface SpikeReport {
   adoptMs?: number;
   mutations?: { readonly childList: number; readonly added: number; readonly removed: number; readonly attributes: number; readonly attributeNames: ReadonlyArray<string> };
   sameNodes?: Record<string, boolean>;
+  selectedAtAdopt?: string | null;
   error?: string;
 }
 const report = (value: SpikeReport): void => {
@@ -113,7 +116,7 @@ export const downloadsPage: PageView = {
     const island = served?.element ?? Object.assign(document.createElement("div"), { id: "island-downloads", className: "page-island" });
     container.replaceWith(island);
     const search = new URLSearchParams(window.location.search);
-    const probe = search.has("spike-mismatch") ? "mismatch" : search.has("spike-figure") ? "figure" : "none";
+    const probe = search.has("spike-mismatch") ? `mismatch-${search.get("spike-mismatch") ?? ""}` : search.has("spike-figure") ? "figure" : "none";
 
     const run = Effect.gen(function* () {
       if (served === null) {
@@ -140,12 +143,18 @@ export const downloadsPage: PageView = {
       observer.observe(island, { subtree: true, childList: true, attributes: true, characterData: true });
       const started = performance.now();
       const props =
-        probe === "mismatch"
-          ? Effect.succeed({ initialTab: "npm" as InstallTab, figureProbe: false })
+        probe === "mismatch-structure"
+          ? Effect.succeed({ initialTab: "shell" as InstallTab, figureProbe: true })
           : HtmlHydrate.decodeProps(DownloadsPage, served.state).pipe(Effect.orDie);
-      const root = yield* HtmlHydrate.hydrateEffect(DownloadsPage, props, island, served.state);
+      const state =
+        probe === "mismatch-model"
+          ? { ...served.state, "/DownloadsPage": { ...(served.state["/DownloadsPage"] as object), installTab: "npm" } }
+          : served.state;
+      const root = yield* HtmlHydrate.hydrateEffect(DownloadsPage, props, island, state);
       yield* root.adopted;
       const adoptMs = Math.round(performance.now() - started);
+      // behaviors.ts state (overflow fades, scroll regions' tab stops) that adoption reconciled away.
+      resyncWithin(island);
       yield* Effect.sync(() => {
         for (const record of observer.takeRecords()) {
           if (record.type === "childList") {
@@ -160,7 +169,8 @@ export const downloadsPage: PageView = {
         observer.disconnect();
         const sameNodes: Record<string, boolean> = {};
         for (const [name, node] of marked) sameNodes[name] = island.contains(node);
-        report({ mode: "hydrate", probe, adoptMs, mutations: { ...counts, attributeNames: [...attributeNames] }, sameNodes });
+        const selectedAtAdopt = island.querySelector('[role="tab"][aria-selected="true"]')?.textContent ?? null;
+        report({ mode: "hydrate", probe, adoptMs, mutations: { ...counts, attributeNames: [...attributeNames] }, sameNodes, selectedAtAdopt });
       });
       return yield* Effect.never;
     });

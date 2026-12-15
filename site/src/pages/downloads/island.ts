@@ -233,7 +233,8 @@ const DownloadsPageNoDeps = Html.component({
       if (list === undefined || panels.length !== installTabIds.length) throw new Error("[downloads] the install tabs tree changed shape");
       const labels = list.children.map((tab) => textOf(tab));
       return InstallTabs(h, {
-        props: { value: model.installTab, tabs: tabEntries },
+        // activateOnFocus: arrow keys, Home and End select as they move (the kit's tabs did; WAI-ARIA "automatic").
+        props: { value: model.installTab, tabs: tabEntries, activateOnFocus: true },
         onEmit: { Selected: ({ value }) => DownloadsMessage.SelectedInstallTab({ tab: value }) },
         view: (parts) =>
           parts
