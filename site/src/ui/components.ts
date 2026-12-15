@@ -205,6 +205,16 @@ export const code = (value: string): UiElement => el("code", { class: "ui-inline
 
 export const kbd = (value: string): UiElement => el("kbd", { class: "ui-kbd" }, [value]);
 
+/**
+ * "TLA" with a real superscript plus, set to sit like the ⁺ glyph (the Plex subset has no ⁺, which
+ * would otherwise fall back to a system font). Reads as "TLA+".
+ */
+export const tlaPlus = (): UiElement => el("span", { class: "ui-tlaplus" }, ["TLA", el("sup", {}, ["+"])]);
+
+/** Text with every "TLA⁺" turned into tlaPlus(), for strings that name it ("TLA⁺ Arena"). */
+export const withTlaPlus = (value: string): ReadonlyArray<Child> =>
+  value.split("TLA⁺").flatMap((part, index) => (index === 0 ? [part] : [tlaPlus(), part])).filter((part) => part !== "");
+
 // ---------------------------------------------------------------------------------------------
 // Actions: buttons and links
 // ---------------------------------------------------------------------------------------------
@@ -245,6 +255,8 @@ export interface LinkOptions {
   readonly saysExternal?: boolean;
   readonly class?: string;
   readonly current?: boolean;
+  /** Ask the browser to save the target: `true`, or the file name to save it as. */
+  readonly download?: string | true;
 }
 
 /** An ink link with a faint 1px underline (ink on hover). External: trailing ↗ (aria-hidden) + sr-only " (external)". */
@@ -258,6 +270,7 @@ export const link = (opts: LinkOptions): UiElement => {
       href: opts.href,
       ...(external ? { rel: "noopener" } : {}),
       ...(opts.current === true ? { "aria-current": "page" } : {}),
+      ...(opts.download !== undefined ? { download: opts.download } : {}),
     },
     [
       ...labelNodes,
@@ -280,11 +293,22 @@ export const copyButton = (opts: { readonly text: string; readonly label: string
 // ---------------------------------------------------------------------------------------------
 
 /** One shell command on a panel row: `$` prompt (aria-hidden, never copied), wraps, separate copy button. */
+/**
+ * A command split into arguments: each argument is a `span.ui-cmd-arg` that does not break inside
+ * (so `--diff-trace` never splits at a hyphen); only an argument wider than the row (a URL) may break.
+ * The spaces between arguments stay real text, so the text content is the command, character for character.
+ */
+const commandArgs = (command: string): ReadonlyArray<Child> =>
+  command
+    .split(/( +)/)
+    .filter((part) => part !== "")
+    .map((part) => (/^ +$/.test(part) ? part : el("span", { class: "ui-cmd-arg" }, [part])));
+
 export const commandRow = (opts: { readonly command: string; readonly class?: string }): UiElement => {
   if (opts.command.includes("\n")) throw new Error("[ui] commandRow takes one line; use codeBlock for scripts");
   return el("div", { class: cx("ui-cmd", opts.class) }, [
     el("span", { class: "ui-cmd-prompt", "aria-hidden": "true" }, ["$"]),
-    el("code", { class: "ui-cmd-text" }, [opts.command]),
+    el("code", { class: "ui-cmd-text" }, commandArgs(opts.command)),
     copyButton({ text: opts.command, label: `Copy command: ${opts.command}` }),
   ]);
 };
@@ -310,6 +334,19 @@ const codeLines = (lines: ReadonlyArray<ReadonlyArray<Token>>, opts: LineMarks):
     const n = index + 1;
     const note = violated.get(n);
     const isLast = index === lines.length - 1;
+    const number = opts.numbered === true ? el("span", { class: "ui-code-ln", "aria-hidden": "true" }, [String(n)]) : null;
+    // A violated line is a row the width of the visible region: the code, then its note. When the
+    // two do not fit side by side (always below 640px), the note wraps onto its own row under the
+    // code. It never sits over code.
+    const content: ReadonlyArray<Child> =
+      note === undefined
+        ? [number, ...tokens.map(tokenNode)]
+        : [
+            el("span", { class: "ui-code-vrow" }, [
+              el("span", { class: "ui-code-src" }, [number, ...tokens.map(tokenNode)]),
+              el("span", { class: "ui-code-flag" }, [note]),
+            ]),
+          ];
     return el(
       "span",
       {
@@ -317,12 +354,7 @@ const codeLines = (lines: ReadonlyArray<ReadonlyArray<Token>>, opts: LineMarks):
         ...(marks.has(n) ? { "data-mark": "" } : {}),
         ...(note !== undefined ? { "data-violated": "" } : {}),
       },
-      [
-        opts.numbered === true ? el("span", { class: "ui-code-ln", "aria-hidden": "true" }, [String(n)]) : null,
-        ...tokens.map(tokenNode),
-        note !== undefined ? el("span", { class: "ui-code-flag" }, [note]) : null,
-        isLast ? null : "\n",
-      ],
+      [...content, isLast ? null : "\n"],
     );
   });
 };
@@ -339,6 +371,8 @@ export interface CodeBlockOptions extends LineMarks {
   readonly copy?: boolean;
   /** No outer border: the cell's rules frame it (use when it fills a flush cell). */
   readonly flush?: boolean;
+  /** Name of the scroll region (default: the title, or "Output of {command}"). Give one when two blocks on a page would share a name. */
+  readonly regionLabel?: string;
   readonly class?: string;
 }
 
@@ -348,7 +382,7 @@ const codeShell = (
   regionLabel: string,
   body: ReadonlyArray<UiNode>,
   lineCount: number,
-  opts: { readonly flush?: boolean; readonly class?: string; readonly lang: string },
+  opts: { readonly flush?: boolean; readonly class?: string; readonly lang: string; readonly numbered?: boolean },
 ): UiElement =>
   el("div", { class: cx("ui-code", kind === "term" && "ui-term", opts.flush === true && "ui-code--flush", opts.class), "data-lang": opts.lang }, [
     el("div", { class: "ui-code-bar" }, bar),
@@ -360,7 +394,7 @@ const codeShell = (
         role: "region",
         "aria-label": regionLabel,
         "data-scroll-region": "",
-        vars: { "--lines": String(lineCount) },
+        vars: { "--lines": String(lineCount), "--ln-digits": opts.numbered === true ? String(String(lineCount).length) : "0" },
       },
       [el("code", { class: "ui-code-body" }, body)],
     ),
@@ -376,7 +410,7 @@ export const codeBlock = (opts: CodeBlockOptions): UiElement => {
       el("span", { class: "ui-code-title" }, [opts.title]),
       opts.copy === false ? null : copyButton({ text: source, label: `Copy ${opts.title}` }),
     ],
-    opts.title,
+    opts.regionLabel ?? opts.title,
     codeLines(lines, opts),
     lines.length,
     { ...opts, lang: opts.lang },
@@ -389,6 +423,8 @@ export interface TerminalBlockOptions extends LineMarks {
   /** Real output, verbatim. */
   readonly output: string;
   readonly flush?: boolean;
+  /** Name of the scroll region (default: the title, or "Output of {command}"). Give one when two blocks on a page would share a name. */
+  readonly regionLabel?: string;
   readonly class?: string;
 }
 
@@ -402,7 +438,7 @@ export const terminalBlock = (opts: TerminalBlockOptions): UiElement => {
       el("span", { class: "ui-code-title" }, [el("span", { class: "ui-term-prompt", "aria-hidden": "true" }, ["$ "]), opts.command]),
       copyButton({ text: opts.command, label: `Copy command: ${opts.command}` }),
     ],
-    `Output of ${opts.command}`,
+    opts.regionLabel ?? `Output of ${opts.command}`,
     codeLines(lines, opts),
     lines.length,
     { ...opts, lang: "text" },
@@ -794,13 +830,25 @@ export const tabs = (opts: {
   readonly selected: string;
   readonly action?: (id: string) => Action;
   readonly class?: string;
+  /**
+   * Each panel starts with its tab's label as a title, shown only when the tab row cannot work
+   * (no JavaScript): then every static panel is shown, stacked under its title. Give a level to make
+   * the titles real headings (`h2`-`h4`, matching the outline around the tabs); default is a
+   * heading-styled paragraph, which never disturbs the page's outline.
+   */
+  readonly headingLevel?: 2 | 3 | 4;
+  /**
+   * Every panel reserves the height of the tallest one at the current width (they share one grid
+   * cell; unselected ones are invisible), so switching tabs moves nothing below. Default false.
+   */
+  readonly equalHeight?: boolean;
 }): UiElement => {
   if (!opts.items.some((item) => item.id === opts.selected)) {
     throw new Error(`[ui] tabs "${opts.id}": selected "${opts.selected}" is not one of its items`);
   }
   const tabId = (item: TabItem): string => `${opts.id}-tab-${item.id}`;
   const panelId = (item: TabItem): string => `${opts.id}-panel-${item.id}`;
-  return el("div", { class: cx("ui-tabs", opts.class), id: opts.id, "data-tabs": opts.action === undefined ? "static" : "managed" }, [
+  return el("div", { class: cx("ui-tabs", opts.equalHeight === true && "ui-tabs--equal", opts.class), id: opts.id, "data-tabs": opts.action === undefined ? "static" : "managed" }, [
     el(
       "div",
       { class: "ui-tablist", role: "tablist", "aria-label": opts.label },
@@ -833,7 +881,10 @@ export const tabs = (opts: {
           tabindex: 0,
           ...(item.id === opts.selected ? {} : { hidden: true }),
         },
-        item.panel,
+        [
+          el(opts.headingLevel === undefined ? "p" : `h${opts.headingLevel}`, { class: "ui-tabpanel-title" }, [item.label]),
+          ...item.panel,
+        ],
       ),
     ),
   ]);

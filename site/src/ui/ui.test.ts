@@ -47,10 +47,12 @@ import {
   tabs,
   tag,
   terminalBlock,
+  tlaPlus,
+  withTlaPlus,
 } from "./components.ts";
 import { toFoldkit } from "./foldkit.ts";
 import { LANGS, highlightLines, langFromFence, tokenize, type Lang } from "./highlight.ts";
-import { el, resolveAttributes, text, toHtml, trusted, walk, type UiElement, type UiNode } from "./tree.ts";
+import { el, resolveAttributes, text, textOf, toHtml, trusted, walk, type UiElement, type UiNode } from "./tree.ts";
 
 const LEASE_TLA = readFileSync("/tmp/tiger-site-redesign/research/illustration-material/lease/buggy.tla", "utf8");
 
@@ -69,6 +71,9 @@ const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["actions + button", actions([button({ label: "Open the playground", variant: "solid", href: "/playground" }), button({ label: "Read the docs", variant: "line", on: ["open-docs", ""] })])],
   ["link external", link({ href: FACTS.repo.releasesUrl, label: "Releases" })],
   ["link internal current", link({ href: "/docs", label: "Docs", current: true })],
+  ["link download (name)", link({ href: "/specs/Oversell.tla", label: "Oversell.tla", download: "Oversell.tla" })],
+  ["link download (true)", link({ href: "/specs/Oversell.cfg", label: "Oversell.cfg", download: true })],
+  ["tlaPlus", el("p", {}, withTlaPlus("The TLA⁺ Arena is an independent benchmark."))],
   ["commandRow", commandRow({ command: FACTS.install.unix })],
   ["copyButton", copyButton({ text: "a<b>&\"c", label: "Copy a" })],
   ["codeBlock", codeBlock({ title: "Lease.tla", code: LEASE_TLA, lang: "tla", numbered: true, marks: [3], violated: [{ line: 38, note: "violated" }] })],
@@ -93,6 +98,8 @@ const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["range", range({ id: "step", label: "Step", min: 1, max: 8, value: 8 })],
   ["details", details({ summary: "On this page", open: true }, [el("p", {}, ["Contents"])])],
   ["tabs static", tabs({ id: "files", label: "Spec files", selected: "tla", items: [{ id: "tla", label: "Lease.tla", panel: ["a"] }, { id: "cfg", label: "Lease.cfg", panel: ["b"] }] })],
+  ["tabs with headings", tabs({ id: "files2", label: "Spec files", selected: "cfg", headingLevel: 3, items: [{ id: "tla", label: "Oversell.tla", panel: ["a"] }, { id: "cfg", label: "Oversell.cfg", panel: ["b"] }] })],
+  ["tabs equal height", tabs({ id: "inst", label: "Install", selected: "mac", equalHeight: true, items: [{ id: "mac", label: "macOS", panel: ["a"] }, { id: "win", label: "Windows", panel: ["b", "c"] }] })],
   ["tabs managed", tabs({ id: "pane", label: "Panes", selected: "spec", action: (id) => ["pane", id], items: [{ id: "spec", label: "Spec", panel: ["a"] }, { id: "cfg", label: "Config", panel: ["b"] }] })],
   ["trusted inner", el("div", { class: "fig-host", "data-mount": "figure:lease", key: "lease", inner: trusted("<svg><path d='M0 0'/></svg>") })],
   ["shell header (client)", shellHeaderTree({ route, interactive: true, theme: "dark", keyHint: "⌘K", drawerOpen: false })],
@@ -341,6 +348,89 @@ describe("barTable", () => {
 // ---------------------------------------------------------------------------------------------
 // Shell
 // ---------------------------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------------------------
+// Fixes from the first real page (home)
+// ---------------------------------------------------------------------------------------------
+
+describe("kit fixes", () => {
+  const find = (root: UiNode, predicate: (node: UiElement) => boolean): ReadonlyArray<UiElement> => {
+    const out: Array<UiElement> = [];
+    walk(root, (node) => {
+      if (node.kind === "el" && predicate(node)) out.push(node);
+    });
+    return out;
+  };
+  const hasClass = (node: UiElement, name: string): boolean => (node.attrs.class ?? "").split(" ").includes(name);
+
+  test("a command breaks only between arguments, and its text is the command exactly", () => {
+    const command = "npx tiger-tla  -workers auto --diff-trace https://example.com/a-very-long/path";
+    const row = commandRow({ command });
+    const [codeEl] = find(row, (n) => hasClass(n, "ui-cmd-text"));
+    if (codeEl === undefined) throw new Error("no ui-cmd-text");
+    expect(textOf(codeEl)).toBe(command);
+    const args = find(codeEl, (n) => hasClass(n, "ui-cmd-arg")).map((n) => textOf(n));
+    expect(args).toEqual(["npx", "tiger-tla", "-workers", "auto", "--diff-trace", "https://example.com/a-very-long/path"]);
+    // Separators are plain text between the argument spans (wrap opportunities), never inside one.
+    expect(codeEl.children.filter((c) => c.kind === "text").map((c) => (c.kind === "text" ? c.text : ""))).toEqual([" ", "  ", " ", " ", " "]);
+  });
+
+  test("a violated line keeps its code, then its note, in one row the width of the region", () => {
+    const block = codeBlock({ title: "Oversell.tla", code: "a\nNoOversell == sold <= 1\nc", lang: "tla", numbered: true, violated: [{ line: 2, note: "Both paid. That is the bug." }] });
+    const [line] = find(block, (n) => n.attrs["data-violated"] !== undefined);
+    if (line === undefined) throw new Error("no violated line");
+    const [row] = line.children.filter((c): c is UiElement => c.kind === "el");
+    expect(row?.attrs.class).toBe("ui-code-vrow");
+    const parts = (row?.children ?? []).filter((c): c is UiElement => c.kind === "el").map((c) => c.attrs.class);
+    expect(parts).toEqual(["ui-code-src", "ui-code-flag"]);
+    expect(textOf(line)).toBe("2NoOversell == sold <= 1Both paid. That is the bug.\n");
+    expect(toHtml(block)).toContain("--ln-digits:1");
+  });
+
+  test("every tab panel starts with its title; headingLevel makes it a heading", () => {
+    const plain = tabs({ id: "t", label: "Files", selected: "a", items: [{ id: "a", label: "A.tla", panel: ["x"] }, { id: "b", label: "A.cfg", panel: ["y"] }] });
+    const titles = find(plain, (n) => hasClass(n, "ui-tabpanel-title"));
+    expect(titles.map((n) => [n.tag, textOf(n)])).toEqual([["p", "A.tla"], ["p", "A.cfg"]]);
+    const headed = tabs({ id: "t", label: "Files", selected: "a", headingLevel: 4, items: [{ id: "a", label: "A.tla", panel: ["x"] }] });
+    expect(find(headed, (n) => hasClass(n, "ui-tabpanel-title"))[0]?.tag).toBe("h4");
+  });
+
+  test("regionLabel names a code or terminal region when two would share a name", () => {
+    expect(toHtml(terminalBlock({ command: "ttla A.tla", output: "x", regionLabel: "What ttla printed" }))).toContain('aria-label="What ttla printed"');
+    expect(toHtml(terminalBlock({ command: "ttla A.tla", output: "x" }))).toContain('aria-label="Output of ttla A.tla"');
+    expect(toHtml(codeBlock({ title: "A.tla", code: "x", lang: "tla", regionLabel: "A.tla, fixed" }))).toContain('aria-label="A.tla, fixed"');
+  });
+
+  test("equalHeight is a class on the tabs; the default markup is unchanged", () => {
+    const items = [{ id: "a", label: "A", panel: ["x"] }, { id: "b", label: "B", panel: ["y"] }];
+    expect(toHtml(tabs({ id: "e", label: "L", selected: "a", items, equalHeight: true }))).toContain('class="ui-tabs ui-tabs--equal"');
+    expect(toHtml(tabs({ id: "e", label: "L", selected: "a", items }))).toContain('<div class="ui-tabs" id="e"');
+  });
+
+  test("Downloads is in the nav and the footer, current on /downloads; phones keep Docs and Playground", () => {
+    const header = toHtml(shellHeaderTree({ route: { _tag: "NotFound", path: "/downloads" }, interactive: false }));
+    expect(header).toContain('<li class="site-nav-item--wide site-nav-item--downloads"><a class="site-nav-link" href="/downloads" aria-current="page">Downloads</a></li>');
+    expect(header).toContain('<li class="site-nav-item--docs"><a class="site-nav-link" href="/docs">Docs</a></li>');
+    expect(header).toContain('<li class="site-nav-item--playground">');
+    expect(toHtml(shellHeaderTree({ route: { _tag: "Home" }, interactive: false }))).not.toContain('aria-current="page">Downloads');
+    expect(toHtml(shellDrawerTree({ route: { _tag: "NotFound", path: "/downloads/" }, theme: "light" }))).toContain('href="/downloads" aria-current="page"');
+    expect(toHtml(shellFooterTree())).toContain('href="/downloads">Downloads</a>');
+  });
+
+  test("download renders bare or with a file name, and only on what the tree allows", () => {
+    expect(toHtml(link({ href: "/specs/A.tla", label: "A.tla", download: true }))).toBe('<a class="ui-link" href="/specs/A.tla" download>A.tla</a>');
+    expect(toHtml(el("a", { href: "/x", download: "x.tla" }, ["x"]))).toBe('<a href="/x" download="x.tla">x</a>');
+    expect(toHtml(el("a", { href: "/x", download: false }, ["x"]))).toBe('<a href="/x">x</a>');
+  });
+
+  test("TLA⁺ is TLA with a real superscript plus, read as TLA+", () => {
+    expect(toHtml(tlaPlus())).toBe('<span class="ui-tlaplus">TLA<sup>+</sup></span>');
+    expect(textOf(el("p", {}, withTlaPlus("The TLA⁺ Arena, TLA⁺ again.")))).toBe("The TLA+ Arena, TLA+ again.");
+    expect(withTlaPlus("no plus here")).toEqual(["no plus here"]);
+    expect(toHtml(shellFooterTree())).toContain('<span class="ui-tlaplus">TLA<sup>+</sup></span> Arena');
+    expect(toHtml(shellFooterTree())).not.toContain("⁺");
+  });
+});
 
 describe("shell trees", () => {
   test("the footer line and project links come from facts", () => {

@@ -376,6 +376,17 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   overflow-wrap: anywhere;
 }
 
+/* "TLA" + a real <sup>+</sup>, sized and raised to sit like the ⁺ glyph, without opening the line. */
+.ui-tlaplus { white-space: nowrap; }
+.ui-tlaplus sup {
+  position: relative;
+  top: -0.42em;
+  margin-left: 0.04em;
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: baseline;
+}
+
 .ui-kbd, kbd {
   display: inline-block;
   padding: 0 var(--s1);
@@ -459,6 +470,12 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .cell--ink :is(.ui-lead, .ui-small, .ui-label, .ui-muted) { color: var(--on-ink); }
 .cell--ink a { color: var(--on-ink); text-decoration-color: var(--on-ink); }
 .cell--ink ::selection { background: var(--on-ink); color: var(--ink); }
+
+/* Paint order. The cells inside a .cell-row are grid items, and grid items paint after block
+   borders, so a cell (or the footer) that follows a row would lose the 1px top rule it overlaps.
+   Positioning cells, rows and the footer (no z-index: no stacking context) paints them whole in
+   page order, later ones on top, so every rule stays visible. */
+.cell, .cell-row, .site-footer { position: relative; }
 
 /* Cells side by side, meeting at 1px ink rules (the row's ground shows through 1px gaps). */
 .cell-row {
@@ -687,6 +704,8 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   overflow-wrap: anywhere;
 }
 .ui-cmd > .ui-copy { align-self: stretch; min-height: 46px; }
+/* Lines break only between arguments; an argument wider than the row (a URL) may break inside. */
+.ui-cmd-arg { display: inline-block; max-width: 100%; vertical-align: top; }
 
 /* --- code and terminal blocks --------------------------------------------------------------- */
 .ui-code {
@@ -734,19 +753,35 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .ui-code-line[data-violated] { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--signal); }
 .ui-code-ln {
   display: inline-block;
-  min-width: 2ch;
+  min-width: calc(max(2, var(--ln-digits, 2)) * 1ch);
   margin-right: var(--s3);
   text-align: right;
   color: var(--faint);
   user-select: none;
 }
-/* The flag stays in view at the right edge of the scroll region however long the line is. */
+/* A violated line is a row exactly as wide as the visible region (cqw of the pre): the code, then
+   its note. If they do not fit side by side the note wraps onto its own row under the code, aligned
+   with the code (the line number hangs in the row's left padding). It never sits over code. Below
+   640px the note always takes its own row. The row ends 32px short of the edge, clear of the fade. */
+.ui-code-pre { container-type: inline-size; }
+.ui-code-vrow {
+  --ln-indent: calc(max(2, var(--ln-digits, 0)) * 1ch * min(var(--ln-digits, 0), 1) + min(var(--ln-digits, 0), 1) * var(--s3));
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s3);
+  width: calc(100cqw - var(--s3) - var(--s5));
+  padding-left: var(--ln-indent);
+  vertical-align: top;
+}
+.ui-code-src { flex: 0 0 auto; white-space: pre; }
+.ui-code-vrow .ui-code-ln { margin-left: calc(-1 * var(--ln-indent)); }
+.ui-code-vrow > .ui-code-flag { flex: 0 1 auto; min-width: 0; margin-left: 0; white-space: normal; }
+@media (max-width: 639px) {
+  .ui-code-vrow > .ui-code-flag { flex-basis: 100%; }
+}
 .ui-code-flag {
-  position: sticky;
-  right: 0;
   margin-left: var(--s3);
-  padding-inline: var(--s2) var(--s3);
-  background: var(--panel-2);
   font-weight: 500;
   font-size: 12px;
   letter-spacing: 0.06em;
@@ -758,6 +793,21 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   .ui-code-bar { min-height: 44px; }
   .ui-code-bar > .ui-copy { width: 44px; min-height: 43px; }
 }
+
+/* Overflow affordance. behaviors.ts names the cut edges of a horizontally scrolled region
+   (data-overflow="start", "end" or both); that edge fades into the region's own ground over 24px.
+   Only the cut-off strip fades, never readable text, and the fade goes when scrolled to the end.
+   Removed while the region has focus, so its ring stays whole. */
+:is([data-scroll-region], .ui-tablist)[data-overflow="end"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--s4)), transparent);
+}
+:is([data-scroll-region], .ui-tablist)[data-overflow="start"] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--s4));
+}
+:is([data-scroll-region], .ui-tablist)[data-overflow="start end"] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--s4), #000 calc(100% - var(--s4)), transparent);
+}
+:is([data-scroll-region], .ui-tablist)[data-overflow]:focus-visible { mask-image: none; }
 
 /* Syntax: muted hues on panel; operators and names stay ink. */
 .syn-keyword { color: var(--syn-keyword); }
@@ -1071,7 +1121,7 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 }
 .ui-details-summary::-webkit-details-marker { display: none; }
 .ui-details-summary:hover { background: var(--panel); }
-.ui-details-summary:focus-visible { outline-offset: -2px; }
+.ui-details-summary:focus-visible { outline-offset: 2px; }
 .ui-details-mark { position: relative; flex: none; width: 12px; height: 12px; }
 .ui-details-mark::before, .ui-details-mark::after {
   content: "";
@@ -1086,10 +1136,15 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 /* Tabs: a ruled strip; the selected tab carries a 2px ink bar on the rule. */
 .ui-tablist {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--rule);
 }
+.ui-tablist::-webkit-scrollbar { display: none; }
+.ui-tab { flex: none; white-space: nowrap; }
 .ui-tab {
   position: relative;
   min-height: 44px;
@@ -1103,15 +1158,26 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 }
 .ui-tab:hover { color: var(--ink); background: var(--panel); }
 .ui-tab[aria-selected="true"] { color: var(--ink); }
+/* 1px inside the tab on top of the row's 1px rule: a 2px ink bar that the row's overflow never clips. */
 .ui-tab[aria-selected="true"]::after {
   content: "";
   position: absolute;
   right: 0;
-  bottom: -1px;
+  bottom: 0;
   left: 0;
-  height: 2px;
+  height: 1px;
   background: var(--ink);
 }
+/* Equal-height tabs: the panels share one grid cell, so the box is as tall as the tallest panel at
+   the current width and switching moves nothing below. Unselected panels stay laid out but are
+   invisible (visibility removes them from the accessibility tree and the tab order). */
+.ui-tabs--equal { display: grid; grid-template-columns: minmax(0, 1fr); }
+.ui-tabs--equal > .ui-tablist { grid-row: 1; grid-column: 1; }
+.ui-tabs--equal > .ui-tabpanel { grid-row: 2; grid-column: 1; min-width: 0; }
+.ui-tabs--equal > .ui-tabpanel[hidden] { display: block; visibility: hidden; }
+
+/* Each panel's title, shown only where the tab row cannot work (see "Without JavaScript" below). */
+.ui-tabpanel-title { display: none; margin: 0 0 var(--s2); font-size: 16px; line-height: 24px; font-weight: 500; letter-spacing: 0; color: var(--ink); }
 .ui-tab:focus-visible { outline-offset: -2px; }
 .ui-tabpanel { padding-top: var(--s4); }
 .ui-tabpanel:focus-visible { outline-offset: 2px; }
@@ -1223,9 +1289,14 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   .site-tools { display: none; }
   .site-menu-btn { display: inline-flex; align-items: center; }
 }
+@media (max-width: 479px) {
+  .site-header { gap: var(--s2); }
+}
 @media (max-width: 379px) {
   .ui-wordmark { font-size: 16px; }
   .site-nav-list { gap: 12px; }
+  /* Down to 320px: Playground moves to the drawer only (Docs and Menu stay). */
+  .site-nav-item--playground { display: none; }
 }
 
 /* --- drawer (a modal dialog below 1024) ------------------------------------------------------ */
@@ -1316,10 +1387,10 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .site-footer-group { min-width: 0; }
 .site-footer-group > .ui-label { margin-bottom: var(--s2); }
 .site-footer-list { margin: 0; padding: 0; list-style: none; }
+/* inline-block, not inline-flex: a flex container would drop the spaces between a label's parts. */
 .site-footer-list a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
+  display: inline-block;
+  padding-block: var(--s1);
   text-decoration: none;
 }
 .site-footer-list a:hover { text-decoration-line: underline; text-decoration-color: var(--ink); }
@@ -1336,7 +1407,7 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   .site-footer-brand, .site-footer-nav { grid-column: 1 / -1; }
   .site-footer-brand .site-brand { min-height: 44px; align-items: center; margin-top: 0; }
   .site-footer-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .site-footer-list a { min-height: 44px; }
+  .site-footer-list a { padding-block: 10px; }
 }
 @media (max-width: 359px) {
   .site-footer-nav { grid-template-columns: minmax(0, 1fr); }
@@ -1396,6 +1467,27 @@ html[data-navigating="true"] .site-main { cursor: progress; }
    div.edge-fallback.site-frame, so every rule above already applies. Only what needs scripting
    differs: interactive-only controls are hidden. */
 .edge-fallback [data-requires-js] { display: none !important; }
+
+/* Without JavaScript the tab row cannot switch panels: hide it and show every static panel,
+   stacked, under its own title. (Also where scripting is off, outside the Worker's fallback.) */
+.edge-fallback .ui-tablist { display: none; }
+.edge-fallback .ui-tabs[data-tabs="static"] .ui-tabpanel[hidden] { display: block; }
+.edge-fallback .ui-tabpanel-title { display: block; }
+.edge-fallback .ui-tabs[data-tabs="static"] .ui-tabpanel { padding-top: 0; }
+.edge-fallback .ui-tabs[data-tabs="static"] .ui-tabpanel + .ui-tabpanel { margin-top: var(--s5); }
+.edge-fallback .ui-tabs--equal[data-tabs="static"] > .ui-tabpanel { grid-row: auto; visibility: visible; }
+@media (scripting: none) {
+  /* Copy needs the client too. */
+  .ui-copy { display: none; }
+  .ui-cmd { grid-template-columns: auto minmax(0, 1fr); }
+  .ui-cmd-text { padding-right: var(--s3); }
+  .ui-tablist { display: none; }
+  .ui-tabs[data-tabs="static"] .ui-tabpanel[hidden] { display: block; }
+  .ui-tabpanel-title { display: block; }
+  .ui-tabs[data-tabs="static"] .ui-tabpanel { padding-top: 0; }
+  .ui-tabs[data-tabs="static"] .ui-tabpanel + .ui-tabpanel { margin-top: var(--s5); }
+  .ui-tabs--equal[data-tabs="static"] > .ui-tabpanel { grid-row: auto; visibility: visible; }
+}
 /* Copy needs the client: without it the buttons would do nothing, so the no-JS page drops them. */
 .edge-fallback .ui-copy { display: none; }
 .edge-fallback .ui-cmd { grid-template-columns: auto minmax(0, 1fr); }

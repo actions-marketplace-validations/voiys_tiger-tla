@@ -66,6 +66,8 @@ export interface Attrs {
   readonly hidden?: boolean;
   readonly open?: boolean;
   readonly datetime?: string;
+  /** Save the target instead of opening it: `true`, or the file name. */
+  readonly download?: string | boolean;
   // Form controls.
   readonly name?: string;
   readonly value?: string;
@@ -124,7 +126,7 @@ export interface Attrs {
 /** Attribute names rendered as-is (besides aria-*, data-*). Order here is the render order. */
 export const PLAIN_ATTRIBUTES = [
   "class", "id", "href", "role", "tabindex", "type", "scope", "colspan", "lang", "for", "rel", "target", "title",
-  "hidden", "open", "datetime", "name", "value", "placeholder", "checked", "selected", "disabled", "required",
+  "hidden", "open", "datetime", "download", "name", "value", "placeholder", "checked", "selected", "disabled", "required",
   "readonly", "min", "max", "step", "autocomplete", "spellcheck", "inputmode",
 ] as const;
 
@@ -246,6 +248,11 @@ export const resolveAttributes = (node: UiElement): ReadonlyArray<ResolvedAttrib
   for (const name of PLAIN_ATTRIBUTES) {
     const value = attrs[name];
     if (value === undefined || (name === "class" && value === "")) continue;
+    if (name === "download") {
+      if (value === true) out.push({ name, value: true });
+      else if (typeof value === "string") out.push({ name, value });
+      continue;
+    }
     if (BOOLEAN_ATTRIBUTES.has(name)) {
       if (value === true) out.push({ name, value: true });
       continue;

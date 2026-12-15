@@ -16,6 +16,10 @@
  * - Scroll regions (`data-scroll-region`, from codeBlock and table): the
  *   markup ships focusable (tabindex=0, so the no-JS page is operable); here a
  *   region keeps its tab stop only while it actually overflows.
+ * - Horizontal overflow affordance: scroll regions and tab rows get
+ *   `data-overflow="start"`, `"end"` or `"start end"` naming the edges where
+ *   content is cut off; tokens.css fades that edge. Updated on resize and scroll.
+ * - Tab rows scroll sideways when they do not fit; the selected tab is kept in view.
  */
 import { STATUS_REGION_ID } from "./components.ts";
 
@@ -154,6 +158,7 @@ const onTabKey = (event: KeyboardEvent): void => {
   event.preventDefault();
   next.focus();
   next.click(); // automatic activation; managed tabs get their Foldkit message from the click
+  revealTab(next);
 };
 
 const onClick = (event: MouseEvent): void => {
@@ -168,11 +173,25 @@ const onClick = (event: MouseEvent): void => {
     runCopy(button, text);
   } else if (action === "tab") {
     if (button.closest('[data-tabs="static"]') !== null) selectStaticTab(button);
+    revealTab(button);
+  } else if (button.getAttribute("role") === "tab") {
+    revealTab(button); // a managed tab (Foldkit action): keep it in view as well
   }
   // Any other action belongs to the Foldkit view that rendered it (h.OnClick).
 };
 
-// --- scroll regions ----------------------------------------------------------------------------
+// --- scroll regions and tab rows --------------------------------------------------------------
+
+/** Names the edges where horizontally scrolled content is cut off (tokens.css fades them). */
+const syncEdges = (element: HTMLElement): void => {
+  const max = element.scrollWidth - element.clientWidth;
+  const edges = max <= 1 ? "" : [element.scrollLeft > 1 ? "start" : "", element.scrollLeft < max - 1 ? "end" : ""].filter((e) => e !== "").join(" ");
+  if (edges === "") {
+    if (element.hasAttribute("data-overflow")) element.removeAttribute("data-overflow");
+  } else if (element.getAttribute("data-overflow") !== edges) {
+    element.setAttribute("data-overflow", edges);
+  }
+};
 
 const syncRegion = (region: HTMLElement): void => {
   const overflows = region.scrollWidth > region.clientWidth + 1 || region.scrollHeight > region.clientHeight + 1;
@@ -181,21 +200,55 @@ const syncRegion = (region: HTMLElement): void => {
   } else if (region.hasAttribute("tabindex")) {
     region.removeAttribute("tabindex");
   }
+  syncEdges(region);
+};
+
+/** Scrolls a tab row sideways (never the page) so `tab` is fully visible, clear of the edge fade. */
+function revealTab(tab: HTMLElement): void {
+  const list = tab.closest<HTMLElement>('[role="tablist"]');
+  if (list === null || list.scrollWidth <= list.clientWidth + 1) return;
+  const margin = 32;
+  const tabBox = tab.getBoundingClientRect();
+  const left = tabBox.left - list.getBoundingClientRect().left - list.clientLeft + list.scrollLeft;
+  const right = left + tabBox.width;
+  if (left - margin < list.scrollLeft) list.scrollLeft = Math.max(0, left - margin);
+  else if (right + margin > list.scrollLeft + list.clientWidth) list.scrollLeft = right + margin - list.clientWidth;
+  syncEdges(list);
+}
+
+const syncTablist = (list: HTMLElement): void => {
+  const selected = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+  if (selected !== null) revealTab(selected);
+  syncEdges(list);
 };
 
 const REGION_SELECTOR = "[data-scroll-region]";
+const TABLIST_SELECTOR = ".ui-tablist";
+const TRACKED_SELECTOR = `${REGION_SELECTOR}, ${TABLIST_SELECTOR}`;
+
+const syncTracked = (element: HTMLElement): void => {
+  if (element.matches(REGION_SELECTOR)) syncRegion(element);
+  if (element.matches(TABLIST_SELECTOR)) syncTablist(element);
+};
+
+const onScroll = (event: Event): void => {
+  const target = event.target;
+  if (target instanceof HTMLElement && target.matches(TRACKED_SELECTOR)) syncEdges(target);
+};
 
 /** Installs the delegated behaviours on `doc`. Returns an uninstall function. Call once. */
 export const installBehaviors = (doc: Document = document): (() => void) => {
   doc.addEventListener("click", onClick);
   doc.addEventListener("keydown", onTabKey);
+  // Element scrolls do not bubble; a capturing listener on the document sees them all.
+  doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
 
   const resize = new ResizeObserver((entries) => {
-    for (const entry of entries) if (entry.target instanceof HTMLElement) syncRegion(entry.target);
+    for (const entry of entries) if (entry.target instanceof HTMLElement) syncTracked(entry.target);
   });
   const observed = new WeakSet<Element>();
   const scan = (root: ParentNode): void => {
-    const found = root instanceof Element && root.matches(REGION_SELECTOR) ? [root, ...root.querySelectorAll(REGION_SELECTOR)] : [...root.querySelectorAll(REGION_SELECTOR)];
+    const found = root instanceof Element && root.matches(TRACKED_SELECTOR) ? [root, ...root.querySelectorAll(TRACKED_SELECTOR)] : [...root.querySelectorAll(TRACKED_SELECTOR)];
     for (const region of found) {
       if (observed.has(region)) continue;
       observed.add(region);
@@ -211,6 +264,7 @@ export const installBehaviors = (doc: Document = document): (() => void) => {
   return () => {
     doc.removeEventListener("click", onClick);
     doc.removeEventListener("keydown", onTabKey);
+    doc.removeEventListener("scroll", onScroll, { capture: true });
     mutations.disconnect();
     resize.disconnect();
   };

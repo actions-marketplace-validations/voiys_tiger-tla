@@ -52,6 +52,8 @@ const plainAttributes = <Message>(h: HtmlBuilder<Message>, node: UiElement, out:
   if (a.hidden === true) out.push(h.Hidden(true));
   if (a.open === true) out.push(h.Open(true));
   if (a.datetime !== undefined) out.push(h.Datetime(a.datetime));
+  if (a.download === true) out.push(h.Attribute("download", ""));
+  else if (typeof a.download === "string") out.push(h.Attribute("download", a.download));
   if (a.name !== undefined) out.push(h.Name(a.name));
   if (a.value !== undefined) out.push(h.Value(a.value));
   if (a.placeholder !== undefined) out.push(h.Placeholder(a.placeholder));
@@ -76,7 +78,7 @@ const SVG_RAW = [
 
 const SVG_FORBIDDEN = [
   "href", "tabindex", "type", "scope", "colspan", "lang", "for", "rel", "target", "title", "hidden", "open", "datetime",
-  "name", "value", "placeholder", "checked", "selected", "disabled", "required", "readonly", "min", "max", "step",
+  "download", "name", "value", "placeholder", "checked", "selected", "disabled", "required", "readonly", "min", "max", "step",
   "autocomplete", "spellcheck", "inputmode",
 ] as const;
 

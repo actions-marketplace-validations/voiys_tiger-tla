@@ -14,7 +14,7 @@
  */
 import type { SiteRoute, ThemeMode } from "./contracts.ts";
 import { FACTS } from "./facts.ts";
-import { button, cell, icon, link, skipLink } from "./ui/components.ts";
+import { button, cell, icon, link, skipLink, withTlaPlus } from "./ui/components.ts";
 import { cx, el, type Child, type UiElement } from "./ui/tree.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -37,6 +37,14 @@ export const PRIMARY_NAV: ReadonlyArray<NavItem> = [
     label: "Playground",
     narrow: true,
     isActive: (route) => route._tag === "Playground" || route._tag === "SharedPlayground",
+  },
+  {
+    href: "/downloads",
+    label: "Downloads",
+    narrow: false,
+    // Matches the `Downloads` route tag once contracts.ts has it, and the path until then.
+    isActive: (route) =>
+      (route._tag as string) === "Downloads" || (route._tag === "NotFound" && route.path.replace(/\/+$/, "") === "/downloads"),
   },
 ];
 
@@ -61,6 +69,7 @@ export const FOOTER_COLUMNS: ReadonlyArray<FooterColumn> = [
       { href: "/learn", label: "Learn TLA+" },
       { href: "/docs", label: "Docs" },
       { href: "/playground", label: "Playground" },
+      { href: "/downloads", label: "Downloads" },
       { href: "/docs/reference/cli", label: "CLI reference" },
     ],
   },
@@ -161,7 +170,11 @@ export const shellHeaderTree = (opts: ShellHeaderOptions): UiElement => {
       el(
         "ul",
         { class: "site-nav-list" },
-        PRIMARY_NAV.map((item) => el("li", { class: cx(!item.narrow && "site-nav-item--wide") }, [navLink(item, opts.route, "site-nav-link")])),
+        PRIMARY_NAV.map((item) =>
+          el("li", { class: cx(!item.narrow && "site-nav-item--wide", `site-nav-item--${item.href.replace(/[^a-z0-9]+/g, "")}`) }, [
+            navLink(item, opts.route, "site-nav-link"),
+          ]),
+        ),
       ),
     ]),
     el("div", { class: "site-tools" }, [
@@ -248,7 +261,7 @@ export const shellFooterTree = (): UiElement =>
               "ul",
               { class: "site-footer-list", "aria-labelledby": column.id },
               column.links.map((item) =>
-                el("li", {}, [link({ href: item.href, label: item.label, ...(item.saysExternal === true ? { saysExternal: true } : {}) })]),
+                el("li", {}, [link({ href: item.href, label: withTlaPlus(item.label), ...(item.saysExternal === true ? { saysExternal: true } : {}) })]),
               ),
             ),
           ]),
