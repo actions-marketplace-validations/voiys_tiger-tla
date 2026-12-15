@@ -5,57 +5,50 @@
  * (`session.gen.ts`, written by `data.build.ts` through `bun run traces`). Steps are log lines, not
  * checker states, so this module builds the two `StepperModel`s directly from that data.
  *
- * MAPPING (session data -> part -> motion, lamp or digits), every step of both runs. Windows from left to
- * right on the machine: clamp (expected | observed), head (charges | attempts); counter on the deck front.
+ * MAPPING (session data -> part -> motion, lamp or digits), every step of both runs. The pin bank stands at the
+ * front of the deck: one tall flag pin per candidate (PINS = the most candidates on any line of either run),
+ * a count window beside it, and the clamp on the bank's left end over the read position.
  *
- *   run          line  action         client   att chg  fit  tape-frames  pins up  clamp  clamp  head  counter  lamp
- *   two charges   1    (Init)         idle      0   0    1    +0 pitch      1        up     -  -   0 0    01      off
- *   two charges   2    Send           waiting   1   0    1    +1            1        up     -  -   0 1    02      off
- *   two charges   3    Timeout        idle      1   0    1    +2            1        up     -  -   0 1    03      off
- *   two charges   4    Send           waiting   2   0    1    +3            1        up     -  -   0 2    04      off
- *   two charges   5    ServerCharges  waiting   2   1    2    +4            2        up     -  -   1 2    05      off
- *   two charges   6    ServerCharges  waiting   2   2    0    +5            0        DOWN   1  2*  2 2    06      RED (exit 20)
+ *   run          line  action         att chg  fit  tape-frames  pins up  count  clamp  exp obs  counter  red / green
+ *   two charges   1    (Init)          0   0    1    +0 pitch      1        1      up     -   -    01       -
+ *   two charges   2    Send            1   0    1    +1            1        1      up     -   -    02       -
+ *   two charges   3    Timeout         1   0    1    +2            1        1      up     -   -    03       -
+ *   two charges   4    Send            2   0    1    +3            1        1      up     -   -    04       -
+ *   two charges   5    ServerCharges   2   1    2    +4            2        2      up     -   -    05       -
+ *   two charges   6    ServerCharges   2   2    0    +5            0        0      DOWN   1   2*   06       clamp, read frame, obs digit red (exit 20)
  *   one charge   1-5   as above                                              (same poses as lines 1-5 above)
- *   one charge    6    ServerCharges  waiting   2   1    1    +5            1        up     -  -   1 2    06      off
- *   one charge    7    GetReply       paid      2   1    2    +6            2        up     -  -   1 2    07      GREEN (exit 0)
- *   (* the observed digit is red; "-" is a blank window; the slider sits at idle, waiting or paid)
+ *   one charge    6    ServerCharges   2   1    1    +5            1        1      up     -   -    06       -
+ *   one charge    7    GetReply        2   1    2    +6            2        2      up     -   -    07       green lamp (exit 0)
+ *   ("-" is a blank window; frames not yet read are faint, so frame 7 of the two-charge run stays faint)
  *
- *   line n            -> tape-frames slides +x by n-1 pitches: frame n sits in front of the head (the lit frame)
- *   attempts, charges -> the head's two digit windows; also punched on every frame (bottom and top track)
- *   client            -> the slider on the head cap: idle, waiting, paid from left to right
- *   candidates        -> feeler pins on the tower raised from the left (pin-k and pin-k-rod rise LIFT when k <= fit)
- *   diverged          -> the clamp drops DROP and its jaw bites the tape; its windows show expected and observed;
- *                        the observed digit and the lamp turn red
- *   finish ok         -> the lamp turns green on the passing run's last line
- *   the two logs      -> they differ in one punched hole (frame 6, charges track): a switchable hole part
+ *   line n            -> tape-frames slides +x by n-1 pitches: frame n sits at the read position, in front of the head
+ *   attempts, charges -> punched on every frame (bottom and top track); the two logs differ in one hole
+ *   candidates        -> pin-k (flag) and pin-k-rod rise LIFT when k <= fit; raised is lit, lowered is dark;
+ *                        the count window beside the bank shows the same number
+ *   fit = 0           -> the clamp drops LIFT with the last pin and its jaw lands on the tape at the read frame;
+ *                        its windows show expected and observed charges; clamp, read frame and obs digit red
+ *   finish ok         -> the passed lamp on the count box turns green on the passing run's last line
  *
- * PARTS (60 solids).
- *   base (16):      bench plate, 4 foot flanges, 4 feet, ruler strip, label plate, deck plinth, deck case,
- *                   faceplate, counter bezel, counter reset key
- *   structure (8):  head lower course, head upper course, head cap, pin tower lower and upper course, clamp post
- *                   lower and upper length, post cap
- *   mechanism (28): 2 reels x (bottom flange, wound pack, top flange with three windows, hub with drive dogs),
- *                   2 guide rollers x (base, sleeve, top flange), 4 pin collars, 4 pin rods, 4 pin caps,
- *                   clamp carriage, clamp jaw
- *   controls (6):   client slider, two transport keys, lamp housing, red lens, green lens
- *   subject (2):    the tape ribbon (pack to roller to roller to pack), the lit frame in front of the head
- *   lines and dots: grooves, case seam, screws with rings, ruler ticks, label rule lines, frame borders, punched
- *                   holes, flange windows with wound layers, vents, detents, knurls, tower ticks, access cover.
+ * PARTS (49 solids).
+ *   base (10):      4 foot flanges, 4 feet, deck plinth, deck case
+ *   structure (9):  faceplate, counter bezel, reset key, 2 transport keys, reader head lower and upper course,
+ *                   head cap, bank base
+ *   mechanism (25): 2 reels x (bottom flange, wound pack, top flange with three windows, hub with drive dogs),
+ *                   2 guide rollers x (base, sleeve, top flange), back plate, cap rail, count box, 2 pin collars,
+ *                   2 pin rods, 2 flag caps, clamp head, clamp jaw
+ *   controls (3):   lamp housing, lens, the lens again in green over it
+ *   subject (2):    the tape ribbon (pack to roller to roller to pack), the read-frame patch
+ *   lines and dots: case seam, screws with rings, vents, frame borders, punched holes, flange windows with wound
+ *                   layers, read-gap marks, pin slots with up and down ticks, exp/obs engraving, knurls.
  */
 import { RUNS } from "./session.gen.ts";
-import type { CheckedLine, CheckedRun, LoggedFields } from "./run.ts";
+import type { CheckedLine, CheckedRun } from "./run.ts";
 import type { CardMeta, FigureModels, Point3, Pose, StepInfo, StepperModel } from "../runtime/types.ts";
 
 /** World units the tape moves per log line (one frame). */
 export const PITCH = 14;
-/** How far a feeler pin rises. */
-export const LIFT = 11;
-/** How far the clamp drops onto the tape. */
-export const DROP = 13;
-/** Slider travel between client states. */
-export const SLIDE = 7;
-export const PINS = 4;
-export const CLIENTS: ReadonlyArray<LoggedFields["client"]> = ["idle", "waiting", "paid"];
+/** How far a pin rises; the clamp, on the same bank, falls the same distance when the last pin drops. */
+export const LIFT = 30;
 export const TRACKS = ["attempts", "charges"] as const;
 export type Track = (typeof TRACKS)[number];
 
@@ -160,25 +153,31 @@ export function holeSlots(): HoleSlot[] {
 /** Frames on the tape: one per line of the longer log. */
 export const FRAMES = Math.max(RUNS.diverging.log.length, RUNS.conforming.log.length);
 
+/** One pin per candidate: as many pins as the most spec states that fit any line of either run (no spares). */
+export const PINS = Math.max(...RUNS.diverging.lines.map((l) => l.candidates), ...RUNS.conforming.lines.map((l) => l.candidates));
+
 // ---------------------------------------------------------------------------
 // Poses
 // ---------------------------------------------------------------------------
 
 function poseOf(run: CheckedRun, l: CheckedLine, passed: boolean): Pose {
   const diverged = l.status === "diverged";
+  if (l.candidates > PINS) throw new Error(`oracle: ${l.candidates} states fit, the bank has ${PINS} pins`);
+  if (diverged !== (l.candidates === 0)) throw new Error(`oracle: line ${l.line} is ${l.status} with ${l.candidates} states`);
+  // The clamp sits on the pin bank: it is up while any pin is up and falls with the last one.
   const move: Record<string, Point3> = {
     "tape-frames": [(l.line - 1) * PITCH, 0, 0],
-    clamp: [0, 0, diverged ? -DROP : 0],
-    slider: [CLIENTS.indexOf(l.fields.client) * SLIDE, 0, 0],
+    clamp: [0, 0, l.candidates === 0 ? -LIFT : 0],
   };
+  const on: Record<string, boolean> = { "clamp-body": diverged, "frame-red": diverged, "observed-lamp": diverged, "lamp-pass": passed };
   for (let k = 1; k <= PINS; k++) {
-    const up: Point3 = [0, 0, k <= l.candidates ? LIFT : 0];
-    move[`pin-${k}`] = up;
-    move[`pin-${k}-rod`] = up;
+    const up = k <= l.candidates;
+    move[`pin-${k}`] = [0, 0, up ? LIFT : 0];
+    move[`pin-${k}-rod`] = [0, 0, up ? LIFT : 0];
+    on[`pin-${k}`] = up;
+    on[`pin-${k}-rod`] = up;
+    on[`pin-${k}-down`] = !up;
   }
-  if (CLIENTS.indexOf(l.fields.client) < 0) throw new Error(`oracle: client ${l.fields.client}`);
-  if (l.candidates > PINS) throw new Error(`oracle: ${l.candidates} states fit, the bar has ${PINS} pins`);
-  const on: Record<string, boolean> = { lamp: diverged, "lamp-pass": passed, "observed-lamp": diverged };
   // A frame is drawn faint until the head has read it; frame 7 of the run that stops at line 6 stays faint.
   for (let frame = 1; frame <= FRAMES; frame++) on[`frame-${frame}-read`] = frame <= l.line;
   for (const hole of holeSlots()) {
@@ -190,8 +189,7 @@ function poseOf(run: CheckedRun, l: CheckedLine, passed: boolean): Pose {
   const diff = l.diffs[0];
   const text: Record<string, string> = {
     counter: String(l.line).padStart(2, "0"),
-    attempts: String(l.fields.attempts),
-    charges: String(l.fields.charges),
+    count: String(l.candidates),
     expected: diverged && diff ? diff.expected : "",
     observed: diverged && diff ? diff.observed : "",
   };
@@ -217,16 +215,15 @@ const mix = (a: Point3 | undefined, b: Point3 | undefined, t: number): Point3 =>
 };
 
 /**
- * In-flight order. Forward: the tape advances a frame, then the pins settle, then the clamp drops.
- * Backward the other way round: the clamp lifts, the pins settle, then the tape winds back.
+ * In-flight order. Forward: the tape advances a frame, then the pins move, and the clamp with the last pin
+ * (one event in one place). Backward the other way round: pins and clamp first, then the tape.
  */
 const between: StepperModel["between"] = (from, to, t) => {
   const forward = (to.move["tape-frames"]?.[0] ?? 0) >= (from.move["tape-frames"]?.[0] ?? 0);
-  const [tape, pins, clamp] = forward ? [stage(t, 0, 0.5), stage(t, 0.35, 0.8), stage(t, 0.6, 1)] : [stage(t, 0.5, 1), stage(t, 0.2, 0.65), stage(t, 0, 0.4)];
+  const [tape, pins] = forward ? [stage(t, 0, 0.5), stage(t, 0.45, 1)] : [stage(t, 0.45, 1), stage(t, 0, 0.55)];
   const out: Record<string, Point3> = {};
   for (const key of new Set([...Object.keys(from.move), ...Object.keys(to.move)])) {
-    const share = key === "clamp" ? clamp : key.startsWith("pin-") ? pins : tape;
-    out[key] = mix(from.move[key], to.move[key], share);
+    out[key] = mix(from.move[key], to.move[key], key === "tape-frames" ? tape : pins);
   }
   return out;
 };
