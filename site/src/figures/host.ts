@@ -22,8 +22,8 @@ import { figureStepsHtml, stepsSummary } from "./runtime/chrome.ts";
 import { mountFigure, type FigureController } from "./runtime/mount.ts";
 import type { FigureVariant } from "./runtime/types.ts";
 
-export type FigureId = "lease" | "checker" | "oracle" | "oversell";
-export const FIGURE_IDS: ReadonlyArray<FigureId> = ["lease", "checker", "oracle", "oversell"];
+export type FigureId = "lease" | "checker" | "oracle" | "oversell" | "ticket";
+export const FIGURE_IDS: ReadonlyArray<FigureId> = ["lease", "checker", "oracle", "oversell", "ticket"];
 export const isFigureId = (value: string): value is FigureId => (FIGURE_IDS as ReadonlyArray<string>).includes(value);
 
 for (const id of Object.keys(MANIFEST)) if (!isFigureId(id)) throw new Error(`[figure] manifest.gen.ts lists "${id}", which is not a FigureId: add it to FIGURE_IDS in src/figures/host.ts`);

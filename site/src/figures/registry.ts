@@ -23,4 +23,5 @@ export const FIGURES: Readonly<Record<string, FigureEntry>> = {
   checker: { art: () => import("./checker/checker.art.ts").then((m) => m.ART), module: () => import("./checker/model.ts") },
   oracle: { art: () => import("./oracle/oracle.art.ts").then((m) => m.ART), module: () => import("./oracle/model.ts") },
   oversell: { art: () => import("./oversell/oversell.art.ts").then((m) => m.ART), module: () => import("./oversell/model.ts") },
+  ticket: { art: () => import("./ticket/ticket.art.ts").then((m) => m.ART), module: () => import("./ticket/model.ts") },
 };

@@ -9,10 +9,13 @@ import { ART as oracleArt } from "./oracle/oracle.art.ts";
 import { CARD as oracleCard, MODELS as oracleModels } from "./oracle/model.ts";
 import { ART as oversellArt } from "./oversell/oversell.art.ts";
 import { CARD as oversellCard, MODELS as oversellModels } from "./oversell/model.ts";
+import { ART as ticketArt } from "./ticket/ticket.art.ts";
+import { CARD as ticketCard, MODELS as ticketModels } from "./ticket/model.ts";
 
 export const READY: Readonly<Record<string, { readonly art: FigureArt; readonly card: CardMeta; readonly models: FigureModels }>> = {
   "checker": { art: checkerArt, card: checkerCard, models: checkerModels },
   "lease": { art: leaseArt, card: leaseCard, models: leaseModels },
   "oracle": { art: oracleArt, card: oracleCard, models: oracleModels },
   "oversell": { art: oversellArt, card: oversellCard, models: oversellModels },
+  "ticket": { art: ticketArt, card: ticketCard, models: ticketModels },
 };
