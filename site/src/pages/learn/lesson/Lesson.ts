@@ -21,7 +21,6 @@ import { Component } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { Layer, Schema } from "effect";
 
-import { WasmClient } from "../../../wasm/WasmClient.ts";
 import { PrimaryRef, RunLessonCheck, StartLesson, ValuesRef, WaitForChange, lessonMemoryLayer } from "./commands.ts";
 import { initialState, step, type LessonEffect, type LessonEvent } from "./engine.ts";
 import { LessonSlug, hasLesson, scriptFor } from "./lessons.ts";
@@ -172,7 +171,7 @@ const LessonNoDeps = Html.component({
   },
 });
 
-/** The lesson brings its own checker Layer (it builds without starting a worker; the first check starts it), so the chapter provides nothing. */
+/** The lesson's Commands, over the app's `WasmClient` (the root provides it; the first check starts the worker). */
 export const Lesson = LessonNoDeps.pipe(
-  Component.provide(Layer.mergeAll(RunLessonCheck.layer.pipe(Layer.provide(WasmClient.layer)), StartLesson.layer).pipe(Layer.provideMerge(lessonMemoryLayer))),
+  Component.provide(Layer.mergeAll(RunLessonCheck.layer, StartLesson.layer).pipe(Layer.provideMerge(lessonMemoryLayer))),
 );

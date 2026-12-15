@@ -16,9 +16,9 @@ import type { WasmCheckResult } from "../../contracts.ts";
 // Selection bus (docs/bus.js)
 // ---------------------------------------------------------------------------
 
-export type PlaySpeed = 0.5 | 1 | 2;
+type PlaySpeed = 0.5 | 1 | 2;
 
-export interface BusState {
+interface BusState {
   readonly model: GraphModel | null;
   readonly activeStep: number;
   readonly selectedStateId: number | null;
@@ -42,13 +42,13 @@ export interface Bus {
 // Visualizer (docs/visualizer.js)
 // ---------------------------------------------------------------------------
 
-export interface TraceStep {
+interface TraceStep {
   readonly action: string | null;
   readonly values: Readonly<Record<string, string>>;
   readonly state?: number | null;
 }
 
-/** The `tiger-tla.graph/1` model built by `modelFromWasmResult` (fields P-05 reads). */
+/** The `tiger-tla.graph/1` model built by `modelFromWasmResult` (the fields the share page reads). */
 export interface GraphModel {
   readonly result: WasmCheckResult;
   readonly vars: ReadonlyArray<string>;
@@ -135,7 +135,7 @@ export interface PlaygroundWorkspace {
   readonly setLiveHighlight: (payload: LiveStepPayload | null) => void;
 }
 
-export interface WorkspaceOptions {
+interface WorkspaceOptions {
   readonly tlaParent: HTMLElement;
   readonly cfgParent: HTMLElement;
   readonly initialTla: string;
@@ -163,10 +163,10 @@ declare global {
 // ---------------------------------------------------------------------------
 
 /** What a reader sees when an editor asset does not load: no file or function name. */
-export const WORKBENCH_LOAD_MESSAGE = "The editor could not be loaded";
+const WORKBENCH_LOAD_MESSAGE = "The editor could not be loaded";
 
 /** `message` is the reader's sentence; `cause` holds the detail (which asset, what was wrong) for the console and the logs. */
-export class WorkbenchAssetError extends Error {
+class WorkbenchAssetError extends Error {
   readonly asset: string;
   constructor(asset: string, detail: string, options?: { readonly cause?: unknown }) {
     super(WORKBENCH_LOAD_MESSAGE, { cause: new Error(`${asset}: ${detail}`, options) });
@@ -193,9 +193,9 @@ const importPublic = async (path: string): Promise<Record<string, unknown>> => {
   }
 };
 
-export const BUS_URL = "/bus.js";
-export const VISUALIZER_URL = "/visualizer.js";
-export const EDITOR_BUNDLE_URL = "/editor.bundle.js";
+const BUS_URL = "/bus.js";
+const VISUALIZER_URL = "/visualizer.js";
+const EDITOR_BUNDLE_URL = "/editor.bundle.js";
 
 export const loadBusModule = async (): Promise<{ readonly createBus: () => Bus }> => {
   const mod = await importPublic(BUS_URL);

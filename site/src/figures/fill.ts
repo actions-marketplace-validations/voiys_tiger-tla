@@ -19,6 +19,6 @@ export function fillFigure(attrs: Readonly<Record<string, string>>): string {
   if (args.load === "none") throw new Error(`[figure] ${args.id}: a host with data-load="none" is empty on purpose; fillHosts must not fill it`);
   if (args.load === "near") return figureFrameHtml(args, null);
   const parts = providedParts(args.id);
-  if (parts === null) throw new Error(`[figure] ${args.id}: static.ts did not provide the drawing`);
+  if (parts === null) throw new Error(`[figure] ${args.id}: the static figures did not provide the drawing`);
   return figureFrameHtml(args, parts);
 }

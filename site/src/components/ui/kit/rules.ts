@@ -19,7 +19,7 @@ export const isSiteFile = (href: string): boolean => {
 export const isExternalHref = (href: string): boolean => /^https?:\/\//i.test(href);
 
 /** The rows a block draws: every line, or the lines of `ranges` with a gap between ranges. */
-export type CodeRow = { readonly kind: "line"; readonly n: number } | { readonly kind: "gap" };
+type CodeRow = { readonly kind: "line"; readonly n: number } | { readonly kind: "gap" };
 
 export const codeRows = (count: number, ranges: LineMarks["ranges"]): ReadonlyArray<CodeRow> => {
   if (ranges === undefined) return Array.from({ length: count }, (_, index) => ({ kind: "line", n: index + 1 }) as const);

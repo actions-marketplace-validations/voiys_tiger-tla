@@ -1,5 +1,5 @@
 /*
- * Bilingual spec view (components/BilingualSpec.ts, markup from pages/learn/specTree.ts).
+ * Bilingual spec view (components/BilingualSpec.ts).
  * On the tokens: a panel with a 1px ink frame, a title bar closed by a soft rule, the language
  * tabs as a ruled strip with a 2px ink bar, rows on a 4px line grid. Plain English is the sans
  * at 15/24 and wraps like prose; TLA+ is the mono at 13/20, highlighted with the site's syn-*

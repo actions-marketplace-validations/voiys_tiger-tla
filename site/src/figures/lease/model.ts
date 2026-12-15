@@ -89,7 +89,7 @@ import {
 import { TRACES } from "./trace.gen.ts";
 
 // ---------------------------------------------------------------------------
-// Words: every string a reader can see or hear, from COPY.md v5 "Fig 2 plate: `lease`", verbatim.
+// Words: every string a reader can see or hear, from design/COPY.md "Fig 2 plate: `lease`", verbatim.
 // ---------------------------------------------------------------------------
 
 const BUGGY = TRACES.buggy;
@@ -119,7 +119,7 @@ export const WORDS = {
   /** Readout: `{action}`, and on the violating step `{action} · NoStaleWrite broken`. */
   readout: (action: string, broken: string | null) => (broken ? `${action} · ${broken} broken` : action),
   initAction: "Init",
-  /** Step sentences of the canned traces, exactly as COPY.md has them, keyed by the action they follow. */
+  /** Step sentences of the canned traces, keyed by the action they follow. */
   buggy: [
     { action: null, sentence: "Neither server has a ticket yet, and nothing has been saved." },
     { action: "Acquire(n1)", sentence: "Server 1 gets ticket 1, good until the clock hits 1." },
@@ -136,7 +136,7 @@ export const WORDS = {
     6: { action: "Write(n2)", sentence: "Server 2's changes are saved, and storage remembers 2 as the highest ticket number so far." },
     7: { action: "Write(n1)", sentence: "Server 1's changes arrive late and are rejected, because ticket 1 is older than ticket 2." },
   } satisfies Readonly<Record<number, Step>>,
-  /** Sentences for states outside the canned traces (a live checker run). Not in COPY.md: listed in the report. */
+  /** Sentences for states outside the canned traces (a live checker run). Not in the canned words. */
   live: {
     acquire: (node: string, token: number, until: number) => `Server ${node} gets ticket ${token}, good until the clock hits ${until}.`,
     check: (node: string) => `Server ${node} checks that its ticket is still good and starts saving.`,
@@ -159,7 +159,7 @@ const HOLDERS = ["none", ...NODES] as const;
 type Holder = (typeof HOLDERS)[number];
 const VARS = ["clock", "holder", "expires", "token", "mine", "pc", "storage"] as const;
 
-export interface View {
+interface View {
   readonly clock: number;
   readonly expires: number;
   readonly token: number;
@@ -213,7 +213,7 @@ export function readLease(vars: Readonly<Record<string, string>>): View {
 const ZERO: Point3 = [0, 0, 0];
 
 /** Cartridge offset from the cradle for `pc[n]`. */
-export function cartOffset(pc: Pc, node: NodeId): Point3 {
+function cartOffset(pc: Pc, node: NodeId): Point3 {
   switch (pc) {
     case "idle":
     case "leased":
@@ -234,7 +234,7 @@ const digits = (value: number | undefined): string => (value === undefined || va
 /** Gate parts that exist only when the state carries `maxSeen` (the fixed spec). */
 export const GATE_PARTS = ["window", ...NODES.flatMap((node) => [`gate-${node}-back`, `gate-${node}-front`, `shutter-${node}`, `pocket-${node}-back`, `pocket-${node}-front`])];
 
-export function poseOfLease(view: View, ctx: FigureContext): Pose {
+function poseOfLease(view: View, ctx: FigureContext): Pose {
   const violated = isViolation(ctx);
   const gate = view.maxSeen !== null;
   const move: Record<string, Point3> = {
@@ -289,7 +289,7 @@ function liveSentence(view: View, ctx: FigureContext): string {
   return w.applied(name, view.mine[node]);
 }
 
-/** The canned traces speak COPY.md word for word; anything else (a live run) gets the templates. */
+/** The canned traces speak these WORDS word for word; anything else (a live run) gets the templates. */
 function spokenOf(view: View, ctx: FigureContext): string {
   const step = ctx.state.step;
   const canned: Step | undefined =

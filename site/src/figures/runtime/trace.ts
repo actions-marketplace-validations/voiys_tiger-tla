@@ -153,7 +153,7 @@ export function modelFromTrace<V>(def: FigureDef<V>, trace: Trace): StepperModel
 }
 
 /** Which spec a live run checked: the figure's buggy spec or its fixed one (the wording differs). */
-export type LiveKind = "buggy" | "fixed";
+type LiveKind = "buggy" | "fixed";
 
 /**
  * Id of a trace from a live run: `<figure>.<kind>-live` (`oversell.buggy-live`). Figures read the spec

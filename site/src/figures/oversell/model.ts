@@ -48,10 +48,10 @@ import { isViolation, modelFromTrace } from "../runtime/trace.ts";
 import type { CardMeta, FigureContext, FigureDef, FigureModels, Point3, Pose, StepInfo } from "../runtime/types.ts";
 import { TRACES } from "./trace.gen.ts";
 
-export const BUYERS = ["alice", "bob"] as const;
-export type Buyer = (typeof BUYERS)[number];
-export const STEPS = ["browsing", "read", "paid", "sold out"] as const;
-export type Step = (typeof STEPS)[number];
+const BUYERS = ["alice", "bob"] as const;
+type Buyer = (typeof BUYERS)[number];
+const STEPS = ["browsing", "read", "paid", "sold out"] as const;
+type Step = (typeof STEPS)[number];
 
 /** Travel of the moving parts, in world units (shared with build.ts). */
 export const DROP = 56;
@@ -60,7 +60,7 @@ export const RISE = 22;
 export const SHUT = 8.2;
 
 // ---------------------------------------------------------------------------
-// Words: every user-visible string of this figure (COPY.md v5, "Fig 1 plate: `oversell`"). The figure
+// Words: every user-visible string of this figure (design/COPY.md "Fig 1 plate: `oversell`"). The figure
 // label ("Fig 1") belongs to the page that shows the figure, so it is not here.
 // ---------------------------------------------------------------------------
 
@@ -96,7 +96,7 @@ export const WORDS = {
   init: "One item is left and nobody has paid yet.",
   read: (b: Buyer): string => `${NAME[b]}'s checkout sees one item left.`,
   readToo: (b: Buyer): string => `${NAME[b]}'s checkout sees one left too, because ${NAME[other(b)]}'s order hasn't gone through yet.`,
-  /** Not in COPY.md: a checkout that reads 0 (the buggy spec, after the other one bought). Reachable, never on the recorded run. */
+  /** Off the recorded run: a checkout that reads 0 (the buggy spec, after the other one bought). Reachable, never on the recorded run. */
   readNone: (b: Buyer): string => `${NAME[b]}'s checkout sees nothing left.`,
   sell: (b: Buyer): string => `${NAME[b]}'s checkout marks the last item sold and charges ${POSSESSIVE[b]} card.`,
   sellAgain: (b: Buyer): string => `${NAME[b]}'s checkout trusts the old count and sells the item again, so both shoppers pay for it.`,

@@ -5,12 +5,15 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
+import { LOAD_WORDS } from "../ui/failure.ts";
 import { attachFigure, type FigureEvent } from "./attach.ts";
 import { fillFigure } from "./fill.ts";
 import { figureFrameHtml } from "./frame.ts";
 import { checkFigureArgs, figureArgsOfAttrs, figureHostAttrs, type FigureHostArgs, type FigureTrace, type ServedFigureArgs } from "./hostArgs.ts";
+import { TRACES as LEASE } from "./lease/trace.gen.ts";
 import { TRACES as OVERSELL } from "./oversell/trace.gen.ts";
 import { FIGURE_IDS, isFigureReady, manifestOf, providedParts } from "./parts.ts";
+import { FIGURES } from "./registry.ts";
 import { readoutText } from "./runtime/chrome.ts";
 import { FakeWorld, parseHtml, type FakeElement } from "./runtime/__fixtures__/fake-dom.ts";
 import { TRACES as TICKET } from "./ticket/trace.gen.ts";
@@ -244,6 +247,43 @@ describe.if(READY_IDS.includes("oversell") && READY_IDS.includes("ticket"))("att
     expect(events[0]).toMatchObject({ _tag: "Failed", reason: "live" });
     expect(errors).toHaveLength(1);
     expect(world.doc.querySelector("[data-stage]")!.getAttribute("aria-valuemax")).toBe("3");
+    figure.destroy();
+  });
+
+  test("a drawing that does not load says so in plain words with Reload; the raw cause goes to the console, not the reader", async () => {
+    // The lease's chunk (a live run asks for the module) is the one that fails; the entry's loader is put back after.
+    const entry = FIGURES.lease;
+    if (entry === undefined) throw new Error("the lease is not in registry.ts");
+    const cause = "Failed to fetch dynamically imported module: http://localhost/assets/lease-3f9a.js";
+    const original = Object.getOwnPropertyDescriptor(entry, "module");
+    Object.defineProperty(entry, "module", { value: () => Promise.reject(new TypeError(cause)), configurable: true });
+    const args: FigureHostArgs = { id: "lease", load: "none", controls: false, live: live(LEASE.buggy, "lease") };
+    const node = host(args, false);
+    const errors: unknown[][] = [];
+    const saved = console.error;
+    console.error = (...parts: unknown[]) => errors.push(parts);
+    let events: FigureEvent[];
+    let figure: ReturnType<typeof attach>["figure"];
+    try {
+      ({ figure, events } = attach(node, args));
+      await settle();
+    } finally {
+      console.error = saved;
+      if (original !== undefined) Object.defineProperty(entry, "module", original);
+    }
+    const shown = node.querySelector(".fig-error");
+    expect(shown?.getAttribute("role")).toBe("alert");
+    expect(shown?.textContent).toContain(`The drawing did not load. ${LOAD_WORDS}`);
+    expect(shown?.textContent).not.toContain("http");
+    expect(shown?.textContent).not.toContain("Failed to fetch");
+    expect(node.hasAttribute("data-figure-error")).toBe(true);
+    expect(node.querySelector(".fig-reload")?.textContent).toBe("Reload");
+    expect(events).toEqual([{ _tag: "Failed", reason: "load", message: cause }]);
+    // One console line, with the figure's id and the cause itself.
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0]?.[0])).toContain("lease");
+    const logged = errors[0]?.[1];
+    expect(logged instanceof TypeError ? logged.message : null).toBe(cause);
     figure.destroy();
   });
 

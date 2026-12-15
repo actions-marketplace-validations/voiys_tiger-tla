@@ -1,6 +1,5 @@
 /**
- * /skill.md: the cold-start skill for coding agents (DESIGN_SPEC §4.5,
- * refs/skills-and-docs-playbook.md §3). Hard ceiling 3,500 tokens; aim for
+ * /skill.md: the cold-start skill for coding agents. Hard ceiling 3,500 tokens; aim for
  * ~2,500-3,100. Mirrors `src/skill.zig` (`ttla skill` / `ttla://skill`).
  * Every flag, field and exit code was checked against src/main.zig,
  * src/mutate.zig, src/vacuity.zig, and src/types.zig, and the example

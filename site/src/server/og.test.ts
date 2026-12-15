@@ -14,7 +14,7 @@ import type { EdgeContext, ShareRecord, WorkerEnv } from "../contracts.ts";
 
 // og.ts statically imports the workerd build (Satori + resvg wasm), which cannot initialise under bun;
 // the card builders are plain functions, so stub it.
-mock.module("@cf-wasm/og/workerd", () => ({ ImageResponse: { async: async (_element: unknown, options?: { readonly headers?: HeadersInit }) => new Response(null, { headers: options?.headers }) } }));
+mock.module("@cf-wasm/og/workerd", () => ({ ImageResponse: { async: async (_element: unknown, options?: { readonly headers?: HeadersInit }) => new Response(null, options?.headers === undefined ? {} : { headers: options.headers }) } }));
 const og = () => import("./og.ts");
 
 const SLUGS = [

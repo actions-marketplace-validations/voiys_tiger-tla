@@ -1,6 +1,5 @@
 /**
- * Chapter 5 — Deadlock & Concurrency Bugs (`DiningEngineers`). Owned by P-03b.
- * Specs transcribed verbatim from refs/motion-and-curriculum-blueprint.md §4.
+ * Chapter 5 — Deadlock & Concurrency Bugs (`DiningEngineers`).
  * Module scope is DOM-free (the Edge Worker imports it via chapters/index.ts).
  */
 import type { LearnChapterDef } from "../../../contracts.ts";

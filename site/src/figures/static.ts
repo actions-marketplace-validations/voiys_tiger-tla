@@ -14,6 +14,6 @@ import { READY } from "./static.gen.ts";
 export { FIGURE_IDS, isFigureId, isFigureReady, type FigureId };
 
 for (const [id, parts] of Object.entries(READY)) {
-  if (!isFigureId(id)) throw new Error(`[figure] static.gen.ts lists "${id}", which is not a FigureId: add it to FIGURE_IDS in src/figures/parts.ts`);
+  if (!isFigureId(id)) throw new Error(`[figure] the generated static figures list "${id}", which is not a FigureId: add it to FIGURE_IDS`);
   provideFigure(id, parts);
 }

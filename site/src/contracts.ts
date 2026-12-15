@@ -35,8 +35,6 @@ export type BilingualLineRole =
   | "blank"
   | "footer";
 
-export type SpecMode = "tla" | "en";
-
 export interface BilingualLine {
   /** 1-based line number matching TLA+ source line index + 1 */
   readonly line: number;
@@ -83,7 +81,7 @@ export type LearnChapterSlug =
   | "07-protocols"
   | "08-closing-the-loop";
 
-export interface LearnPredictionCheckpoint {
+interface LearnPredictionCheckpoint {
   readonly prompt: string;
   readonly options: ReadonlyArray<{
     readonly id: string;
@@ -93,7 +91,7 @@ export interface LearnPredictionCheckpoint {
   }>;
 }
 
-export interface LearnChallengeSpec {
+interface LearnChallengeSpec {
   readonly goal: string;
   readonly hint: string;
   /** Drop-in fixed TLA+ used by the 1-click "Apply fix" button (Svelte 5 escape hatch) */
@@ -240,7 +238,7 @@ export interface ShareCreateResponse {
 // 5. Edge OG PNG & SEO/AEO Metadata Contract
 // ============================================================================
 
-export type OgCardKind = "landing" | "learn" | "chapter" | "docs" | "playground" | "downloads" | "share";
+type OgCardKind = "landing" | "learn" | "chapter" | "docs" | "playground" | "downloads" | "share";
 
 export interface OgCardSpec {
   readonly kind: OgCardKind;
@@ -269,7 +267,7 @@ export interface RouteMeta {
 // 6. WASM Checker & Visualizer Contract
 // ============================================================================
 
-export type WasmCheckStatus =
+type WasmCheckStatus =
   | "ok"
   | "invariant"
   | "deadlock"
@@ -282,7 +280,7 @@ export type WasmCheckStatus =
   | "config_error"
   | "runtime_error";
 
-export interface WasmCsrGraph {
+interface WasmCsrGraph {
   readonly state_count: number;
   readonly init_indices: ReadonlyArray<number>;
   readonly offsets: ReadonlyArray<number>;
@@ -362,7 +360,7 @@ export type ThemeMode = "light" | "dark";
  * `Request`/`Response` the whole site compiles against. Pass a `Request`, a
  * URL string or a `URL`; read the `Response` like any other.
  */
-export interface AssetsFetcher {
+interface AssetsFetcher {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
 }
 
@@ -417,10 +415,10 @@ export const DOC_SLUGS = [
   "limits",
 ] as const;
 
-export const isLearnChapterSlug = (value: string): value is LearnChapterSlug =>
+const isLearnChapterSlug = (value: string): value is LearnChapterSlug =>
   (LEARN_CHAPTER_SLUGS as ReadonlyArray<string>).includes(value);
 
-export const isDocQuadrant = (value: string): value is DocQuadrant =>
+const isDocQuadrant = (value: string): value is DocQuadrant =>
   (DOC_QUADRANTS as ReadonlyArray<string>).includes(value);
 
 /** Doc slugs and preset ids: lowercase kebab-case only (no dots, so never a file path). */
@@ -609,7 +607,7 @@ export const SITE_TITLES = {
   doc: (docTitle: string): string => `${docTitle} · tiger-tla docs`,
   playground: "Playground · tiger-tla",
   preset: (presetTitle: string): string => `${presetTitle} · Playground · tiger-tla`,
-  // One pattern for every page the playground opens (QA): a share reads as a preset does.
+  // One pattern for every page the playground opens: a share reads as a preset does.
   share: (shareTitle: string): string => `${shareTitle} · Playground · tiger-tla`,
   downloads: "Downloads · tiger-tla",
   notFound: "Page not found · tiger-tla",

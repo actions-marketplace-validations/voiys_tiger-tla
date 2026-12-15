@@ -61,9 +61,10 @@ describe("Search", () => {
     };
     const items = await Effect.runPromise(PresetSearchItems.get({}).pipe(Effect.provide(Layer.merge(PresetSearchItems.layer.pipe(Layer.provide(PresetSource.memory(catalog))), Query.layer()))));
     expect(items.map((item) => [item.key, item.title, item.tag, item.href])).toEqual([["preset:lease-lock", "Late save", "Start here", "/playground?preset=lease-lock"]]);
-    // The source's failure is the query's error, by its message.
+    // The source's failure is the query's error, typed.
     const broken = PresetSource.fromCatalog(Effect.fail(new PresetLoadError({})));
     const failed = await Effect.runPromise(Effect.flip(PresetSearchItems.get({})).pipe(Effect.provide(Layer.merge(PresetSearchItems.layer.pipe(Layer.provide(broken)), Query.layer()))));
-    expect(failed).toBe("The examples could not be loaded");
+    expect(failed).toBeInstanceOf(PresetLoadError);
+    expect(failed._tag === "PresetLoadError" && failed.message).toBe("The examples could not be loaded");
   });
 });

@@ -8,10 +8,13 @@
  * DOM-free: imports no browser code, no chapter or toy module (callers pass the data in).
  */
 import type { LearnChapterDef } from "../../contracts.ts";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
+
 import type { Child, Node, SiteKit } from "../../components/ui/kit.ts";
 import { LEARN_CHAPTER_COPY, LEARN_INDEX_COPY as I } from "./copy.ts";
-import type { ChapterProgress } from "./engine/progress.ts";
-import { GRAPH_HEADING_ID } from "./studioTrees.ts";
+import type { ChapterProgress } from "./progress.ts";
+import { GRAPH_HEADING_ID } from "./studioMarkup.ts";
 
 /** What the index needs from a chapter. */
 export type LearnIndexEntry = Pick<LearnChapterDef, "index" | "slug" | "title" | "toyName" | "estimatedMinutes">;
@@ -205,15 +208,18 @@ const chapterHead = <M>(k: SiteKit<M>, chapter: LearnChapterPage, frame: Chapter
 
 /**
  * A chapter with a lesson: the head every chapter has, then the lesson (the caller's, the body only),
- * then the read-through, then previous and next. No prediction, toy, studio or challenge (LEARN.md).
+ * then the read-through, then previous and next. No prediction, toy, studio or challenge (design/LEARN.md).
  */
-export const learnLessonChapterContent = <M>(k: SiteKit<M>, chapter: LearnChapterPage, frame: ChapterFrame, lesson: Child<M>): Node<M> =>
-  k.el("div", { class: "learn-page learn-chapter learn-chapter--lesson", "data-chapter": chapter.slug }, [
+export const learnLessonChapterContent = <M, R>(h: Html.H<M>, k: SiteKit<M>, chapter: LearnChapterPage, frame: ChapterFrame, lesson: View.Content<M, R>) =>
+  // The lesson is placed with `h`, not the kit: it needs the app's checker (`WasmClient`, the root's), and
+  // the kit's elements take only children that need nothing (src/components/ui/kit/options.ts).
+  h.div.attrs({ class: "learn-page learn-chapter learn-chapter--lesson", "data-chapter": chapter.slug }).children(
     k.cell({ as: "section", labelledBy: "learn-chapter-title", pad: "tight", class: "learn-head learn-head--lesson" }, [k.col(1, 7, [k.stack(3, chapterHead(k, chapter, frame))])]),
-    k.cell({ pad: "flush", class: "learn-lesson-cell" }, [lesson]),
+    // The kit's `cell({ pad: "flush", class: "learn-lesson-cell" })`, drawn with `h` for the lesson.
+    h.div.attrs({ class: "cell cell--flush learn-lesson-cell" }).children(lesson),
     proseCell(k, chapter, 3),
     pager(k, chapter, frame.chapters),
-  ]);
+  );
 
 /** The live parts of an exercise chapter, drawn by the caller (Effect UI components and hosts). */
 export interface ExerciseParts<M> {

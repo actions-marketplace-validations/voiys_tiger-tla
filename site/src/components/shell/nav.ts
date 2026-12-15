@@ -1,7 +1,7 @@
 /**
  * The shell's link tables and ids: the header's and the drawer's navigation, the footer's link groups
  * and line, the 404's links. Data only, so the Worker's OG cards (src/server/og.ts) read it too. Every
- * visible word comes from COPY.md "Shell" and "404"; every URL and the version from src/facts.ts. The
+ * visible word comes from design/COPY.md "Shell" and "404"; every URL and the version from src/facts.ts. The
  * views are src/components/shell/Shell.ts.
  */
 import type { SiteRoute } from "../../contracts.ts";
@@ -36,14 +36,14 @@ export const PRIMARY_NAV: ReadonlyArray<NavItem> = [
   },
 ];
 
-export interface FooterLink {
+interface FooterLink {
   readonly href: string;
   readonly label: string;
   /** The label already says it leaves the site (no hidden " (external)"). */
   readonly saysExternal?: boolean;
 }
 
-export interface FooterColumn {
+interface FooterColumn {
   readonly id: string;
   readonly heading: string;
   readonly links: ReadonlyArray<FooterLink>;

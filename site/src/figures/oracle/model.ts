@@ -49,7 +49,7 @@ import type { CardMeta, FigureModels, Point3, Pose, StepInfo, StepperModel } fro
 export const PITCH = 14;
 /** How far a pin rises; the clamp, on the same bank, falls the same distance when the last pin drops. */
 export const LIFT = 30;
-export const TRACKS = ["attempts", "charges"] as const;
+const TRACKS = ["attempts", "charges"] as const;
 export type Track = (typeof TRACKS)[number];
 
 const WORD = ["no", "one", "two", "three", "four"];
@@ -61,7 +61,7 @@ const word = (k: number): string => {
 const pinsUp = (k: number): string => `${k} ${k === 1 ? "pin" : "pins"} up`;
 
 /**
- * Every user-visible word of this figure, from COPY.md v5 "Fig 4 plate: oracle" (the page assigns the
+ * Every user-visible word of this figure, from design/COPY.md "Fig 4 plate: oracle" (the page assigns the
  * "Fig n" label). Every number in them comes from the session data; each step sentence checks the facts it
  * states and throws if the data no longer match it.
  */
@@ -128,7 +128,7 @@ function sentenceOf(l: CheckedLine): string {
 // Holes both logs share are drawn fixed; a hole only one log has is a switchable part.
 // ---------------------------------------------------------------------------
 
-export interface HoleSlot {
+interface HoleSlot {
   readonly frame: number;
   readonly track: Track;
   readonly slot: number;
@@ -218,7 +218,7 @@ const mix = (a: Point3 | undefined, b: Point3 | undefined, t: number): Point3 =>
  * In-flight order. Forward: the tape advances a frame, then the pins move, and the clamp with the last pin
  * (one event in one place). Backward the other way round: pins and clamp first, then the tape.
  */
-const between: StepperModel["between"] = (from, to, t) => {
+const between: NonNullable<StepperModel["between"]> = (from, to, t) => {
   const forward = (to.move["tape-frames"]?.[0] ?? 0) >= (from.move["tape-frames"]?.[0] ?? 0);
   const [tape, pins] = forward ? [stage(t, 0, 0.5), stage(t, 0.45, 1)] : [stage(t, 0.45, 1), stage(t, 0, 0.55)];
   const out: Record<string, Point3> = {};

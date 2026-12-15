@@ -115,7 +115,7 @@ export const fileNames = (spec: SpecFile): { readonly tla: string; readonly cfg:
 });
 
 /** An example as the served page and the Worker's meta show it: its words and the files the editor opens. */
-export interface StaticExample {
+interface StaticExample {
   readonly title: string;
   readonly description: string;
   /** The MODULE name: the files are `<module>.tla` and `<module>.cfg`. */

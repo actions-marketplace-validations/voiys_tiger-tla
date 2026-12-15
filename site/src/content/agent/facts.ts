@@ -8,10 +8,7 @@
  * commands, benchmark numbers, ports, counts) comes from `src/facts.ts`.
  * Plain data only: imported by the Worker and never touches the DOM.
  */
-import { CLAIMS, FACTS, fmt, type Installer } from "../../facts.ts";
-
-/** The headline plus the lead, used at the top of /llms.txt. */
-export const TAGLINE = CLAIMS.description;
+import { CLAIMS, FACTS, fmt } from "../../facts.ts";
 
 /** Where every benchmark number lives (DESIGN.md §6 v3): summaries link here instead of quoting numbers. */
 export const BENCHMARKS_PATH = "/docs/explanation/benchmarks";
@@ -75,21 +72,6 @@ export const EXIT_STATUS: ReadonlyArray<{ readonly code: number; readonly status
   { code: 255, status: "runtime_error", meaning: "Any other runtime evaluation error (also an inconclusive --prove)" },
 ];
 
-/** Values of the CLI `-json` `status` field (CheckStatus.label in src/types.zig). */
-export const JSON_STATUSES = [
-  "ok",
-  "invariant",
-  "deadlock",
-  "property",
-  "action_property",
-  "assumption",
-  "assertion",
-  "tautology",
-  "parse_error",
-  "config_error",
-  "runtime_error",
-] as const;
-
 /**
  * Keys of the CLI `-json` object: `write_json` in src/main.zig, then
  * `write_check_json_fields` in src/error_codes.zig (`error_code`, `hints`, only
@@ -99,7 +81,3 @@ export const JSON_STATUSES = [
 export const CLI_JSON_FIELDS =
   "status, name?, message?, generated, distinct, queue, depth, init_generated, init_distinct, outdegree {min, avg, p95, max}, traces?, avg_depth?, seed? (-simulate), loop_to?, loopTo?, por_active?, por_components?, por_invisible?, por_ample_commits?, por_fallback?, symbolic_active?, symbolic_proved?, symbolic_k?, auto_sym_active?, auto_sym_blocks?, auto_sym_elems?, auto_sym_fallback?, error_code?, hints?";
 
-/** Every install path (src/facts.ts `fmt.installers()`); the GitHub Action entry pins `version:`. */
-export const INSTALLERS: ReadonlyArray<Installer> = fmt.installers();
-
-export const RELEASE = { version: fmt.version(), zig: FACTS.zig, license: FACTS.license, repo: FACTS.repo.url } as const;

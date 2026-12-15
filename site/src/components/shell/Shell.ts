@@ -16,7 +16,7 @@ import type { SiteRoute, ThemeMode } from "../../contracts.ts";
 import { REPO_URL } from "../../facts/identity.ts";
 import { cx } from "../../ui/cx.ts";
 import { Button } from "../ui/Button.ts";
-import type { DescribedFailure } from "../../ui/failure.ts";
+import { BUG_REPORT_SUMMARY, type DescribedFailure } from "../../ui/failure.ts";
 import { STATUS_REGION_ID, type Node, type SiteKit } from "../ui/kit.ts";
 import { FOOTER_COLUMNS, FOOTER_LINE, NOT_FOUND_LINKS, PRIMARY_NAV, SHELL_IDS, type NavItem } from "./nav.ts";
 
@@ -132,7 +132,7 @@ export const Footer = <M>(k: SiteKit<M>): Node<M> =>
     k.el("div", { class: "site-footer-bar" }, [k.el("p", { class: "site-footer-line" }, [FOOTER_LINE])]),
   ]);
 
-/** The 404 page: one ink cell filling the page (COPY.md "404"). */
+/** The 404 page: one ink cell filling the page (design/COPY.md "404"). */
 export const NotFound = <M>(k: SiteKit<M>, path: string): Node<M> =>
   k.cell({ as: "section", labelledBy: "not-found-title", tone: "ink", class: "site-not-found" }, [
     k.el("div", { class: "c-1-8 ui-flow" }, [
@@ -150,8 +150,8 @@ export const NotFound = <M>(k: SiteKit<M>, path: string): Node<M> =>
 
 /**
  * A page or a part that failed, in the page's place inside the shell: what happened in plain words, a
- * Reload that loads it again, and the error's own words folded away for a bug report. Never an empty
- * `main` (App.ts draws it as every page's fallback).
+ * Reload that loads it again, and the error's own words in a closed "Details for a bug report" disclosure
+ * (the runtime logs the cause too). Never an empty `main` (App.ts draws it as every page's fallback).
  */
 export const PartFailed = <M>(h: Html.H<M>, k: SiteKit<M>, o: { readonly failure: DescribedFailure; readonly onReload: M; readonly page: boolean }): Node<M> =>
   k.cell({ as: "section", labelledBy: "part-failed-title" }, [
@@ -159,7 +159,7 @@ export const PartFailed = <M>(h: Html.H<M>, k: SiteKit<M>, o: { readonly failure
       k.heading(o.page ? 1 : 2, [o.failure.kind === "load" ? (o.page ? "This page did not load" : "This part did not load") : o.page ? "This page stopped working" : "This part stopped working"], { id: "part-failed-title" }),
       k.lead([o.failure.words]),
       k.actions([Button(h, { variant: "solid", label: "Reload", onPress: o.onReload })]),
-      k.details({ summary: "Details for a bug report" }, [k.code(o.failure.detail)]),
+      k.details({ summary: BUG_REPORT_SUMMARY }, [k.code(o.failure.detail)]),
     ]),
   ]);
 

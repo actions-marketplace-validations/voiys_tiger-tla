@@ -28,14 +28,14 @@ import { cx } from "../../ui/cx.ts";
 import type { Child } from "./kit.ts";
 
 /** The kit Drawer's parts, as a body callback receives them. */
-export type DrawerParts = Parameters<Parameters<typeof KitDrawer>[1]["view"]>[0];
+type DrawerParts = Parameters<Parameters<typeof KitDrawer>[1]["view"]>[0];
 
 /** What the body may use to mark its elements: the kit's own parts. */
-export type DrawerBodyParts = Pick<DrawerParts, "initialFocus" | "finalFocus" | "close">;
+type DrawerBodyParts = Pick<DrawerParts, "initialFocus" | "finalFocus" | "close">;
 
-export type DrawerChangeReason = DrawerDismissReason | "trigger-press";
+type DrawerChangeReason = DrawerDismissReason | "trigger-press";
 
-export interface DrawerOptions<M> {
+interface DrawerOptions<M> {
   /** The instance key: two drawers under one parent each need their own. */
   readonly key: string;
   readonly open: boolean;
@@ -68,7 +68,7 @@ export interface DrawerOptions<M> {
   readonly onSettled?: (open: boolean) => M | undefined;
 }
 
-export type DrawerBody<M> = ReadonlyArray<Child<M>> | ((drawer: DrawerBodyParts) => ReadonlyArray<Child<M>>);
+type DrawerBody<M> = ReadonlyArray<Child<M>> | ((drawer: DrawerBodyParts) => ReadonlyArray<Child<M>>);
 
 export const Drawer = <M>(h: Html.H<M>, opts: DrawerOptions<M>, body: DrawerBody<M>) =>
   KitDrawer(h, {

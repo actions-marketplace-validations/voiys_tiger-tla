@@ -24,7 +24,7 @@
  */
 import type { CardMeta, CardVariant, FigureVariant, StepInfo } from "./types.ts";
 
-/** Control names and words shared by every figure (COPY.md, "Fig 1 plate", Buttons). */
+/** Control names and words shared by every figure (design/COPY.md "Figure plates"). */
 export const CONTROLS = {
   first: "First step",
   prev: "Previous step",
@@ -36,7 +36,7 @@ export const CONTROLS = {
 } as const;
 
 /** Variant labels for figures whose CardMeta has no `variants` (older figures). */
-export const FALLBACK_VARIANT_LABELS: Readonly<Record<FigureVariant, string>> = { default: "As written", fixed: "With the fix" };
+const FALLBACK_VARIANT_LABELS: Readonly<Record<FigureVariant, string>> = { default: "As written", fixed: "With the fix" };
 
 /** The counter text at a step: the figure's own `position`, else (older figures) "Step n of N" from 1. */
 export const positionText = (info: Pick<StepInfo, "position">, step: number, count: number): string => info.position ?? `Step ${step + 1} of ${count}`;
@@ -116,7 +116,7 @@ export interface FigureCardOptions extends Omit<CardMeta, "variants"> {
 
 const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** 16px stroked icons on the site's icon grid (1px, currentColor), like src/ui/components.ts `icon`. */
+/** 16px stroked icons on the site's icon grid (1px, currentColor), like the kit's icons. */
 const ICONS: Readonly<Record<"first" | "prev" | "next" | "last", ReadonlyArray<string>>> = {
   first: ["M4.5 3.5v9", "M11.5 3.5 7 8l4.5 4.5"],
   prev: ["M10 3.5 5.5 8l4.5 4.5"],
@@ -172,11 +172,11 @@ const legend = (keys: ReadonlyArray<string>, extra: string): string =>
 
 export function figureCardHtml(o: FigureCardOptions): string {
   if (o.count < 1 || o.step < 0 || o.step >= o.count || !Number.isInteger(o.step)) throw new Error(`figureCardHtml(${o.id}): step ${o.step} out of range for ${o.count} steps`);
-  const legacyActive = o.variants && "active" in o.variants ? o.variants.active : undefined;
-  const active: FigureVariant = o.active ?? legacyActive ?? "default";
+  const activeInVariants = o.variants && "active" in o.variants ? o.variants.active : undefined;
+  const active: FigureVariant = o.active ?? activeInVariants ?? "default";
   const variants = resolveVariants(o);
   if (active === "fixed" && !variants.switchable) throw new Error(`figureCardHtml(${o.id}): active "fixed" but the card has no fixed variant`);
-  const info = { position: o.position, spoken: o.spoken };
+  const info = { ...(o.position === undefined ? {} : { position: o.position }), spoken: o.spoken };
   const stageLabel = o.stageLabel ?? o.label;
   const first = o.step === 0;
   const last = o.step === o.count - 1;
@@ -233,7 +233,7 @@ export function figureCardHtml(o: FigureCardOptions): string {
   );
 }
 
-export interface FigureStageOptions {
+interface FigureStageOptions {
   readonly id: string;
   /** The art posed at a step, or the reserved box (`reserveSvg`). Trusted markup from build time. */
   readonly svg: string;

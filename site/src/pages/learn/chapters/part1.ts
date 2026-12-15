@@ -1,5 +1,5 @@
 /**
- * Learn chapters 1–4 (P-03a). The Edge Worker reaches this module through
+ * Learn chapters 1–4. The Edge Worker reaches this module through
  * LEARN_CHAPTERS (llms.txt, /learn/*.md, sitemap, OG cards), so it is plain
  * data: no toy module is imported (the studio takes toys from toys/registry.ts).
  */

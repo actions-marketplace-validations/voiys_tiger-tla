@@ -74,7 +74,7 @@ export const PageProps = Schema.Struct({ route: AppRoute, origin: Schema.String 
 export type PageProps = typeof PageProps.Type;
 
 /** The page a route belongs to: the App keys the page by it. */
-export type PageOf = "home" | "learn" | "docs" | "playground" | "downloads" | "not-found";
+type PageOf = "home" | "learn" | "docs" | "playground" | "downloads" | "not-found";
 
 /**
  * The page a route is drawn by. A navigation inside one page (chapter to chapter, article to article,

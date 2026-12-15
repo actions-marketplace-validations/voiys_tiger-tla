@@ -1,5 +1,5 @@
 /**
- * Markdown mirrors + `Accept: text/markdown` negotiation. Owned by P-06.
+ * Markdown mirrors + `Accept: text/markdown` negotiation.
  * Exports (contracts.ts §10): wantsMarkdown, handleMarkdownRoute.
  *
  * src/worker.ts sends explicit `*.md` mirrors here directly and negotiable
@@ -29,7 +29,6 @@
  */
 import {
   SITE_TITLES,
-  markdownPathFor,
   sitePathFor,
   type DocQuadrant,
   type HandleMarkdownRoute,
@@ -74,7 +73,7 @@ const parseQ = (raw: string): number => {
   return Number.parseFloat(raw);
 };
 
-export const parseAccept = (header: string): ReadonlyArray<MediaRange> => {
+const parseAccept = (header: string): ReadonlyArray<MediaRange> => {
   const ranges: Array<MediaRange> = [];
   for (const part of header.split(",")) {
     const [rawRange = "", ...params] = part.split(";").map((piece) => piece.trim());
@@ -242,7 +241,7 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
     }
     case "DocsArticle": {
       const doc = findDoc(route.quadrant, route.slug);
-      if (doc === undefined) return notFound(origin, markdownPathFor(route) ?? sitePathFor(route));
+      if (doc === undefined) return notFound(origin, edge.url.pathname);
       return markdownResponse(
         200,
         // The same string "Copy page as Markdown" copies (src/pages/docs/twin.ts).

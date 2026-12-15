@@ -139,7 +139,7 @@
 /* --- panes ------------------------------------------------------------------------------------ */
 
 /* Each divider is a border of its own pane, never a gap showing the grid's ground: a pane edge on a
-   fractional pixel would otherwise let the editor paint over the line (Opus #9, x=829). */
+   fractional pixel would otherwise let the editor paint over the line. */
 .pg-panes {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

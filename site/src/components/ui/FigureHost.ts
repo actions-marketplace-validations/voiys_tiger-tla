@@ -31,7 +31,7 @@ export type { FigureEvent } from "../../figures/attach.ts";
 export { FigureHostArgs } from "../../figures/hostArgs.ts";
 
 /** The host element (`display: block` in tokens.css; defined in entry.ts before hydration). */
-export const FigureElement = Html.customElement({ tag: "tiger-figure" });
+const FigureElement = Html.customElement({ tag: "tiger-figure" });
 
 /**
  * Attaches the figure's runtime to its host for as long as the host lives: one stream of `FigureEvent`s,

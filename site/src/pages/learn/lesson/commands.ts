@@ -17,6 +17,7 @@ import { Html } from "effect/ui/html";
 
 import { WasmClient } from "../../../wasm/WasmClient.ts";
 import { WasmCheckRequest } from "../../../wasm/schema.ts";
+import { storageOrNone } from "../storage.ts";
 import { EngineModel, LessonMessage } from "./schema.ts";
 import { LESSON_COPY } from "./script.ts";
 
@@ -64,35 +65,8 @@ export const WaitForChange = Command.make("WaitForChange", { args: { token: Sche
 /** Where this tab keeps a lesson. */
 const keyOfLesson = (slug: string): string => `tiger-tla/lesson/${slug}`;
 
-/** A Storage that is not there (the server; a browser that blocks storage): every call fails, and the lesson starts fresh. */
-const NO_STORAGE: Storage = {
-  length: 0,
-  clear: () => {
-    throw new Error("no sessionStorage here");
-  },
-  getItem: () => {
-    throw new Error("no sessionStorage here");
-  },
-  key: () => null,
-  removeItem: () => {
-    throw new Error("no sessionStorage here");
-  },
-  setItem: () => {
-    throw new Error("no sessionStorage here");
-  },
-};
-
-const sessionStorageOrNone = (): Storage => {
-  try {
-    return globalThis.sessionStorage ?? NO_STORAGE;
-  } catch {
-    // Reading `sessionStorage` itself throws where storage is blocked.
-    return NO_STORAGE;
-  }
-};
-
 /** This tab's memory (sessionStorage). Builds on the server too: nothing is read until a Command or the mount runs. */
-export const lessonMemoryLayer = KeyValueStore.layerStorage(sessionStorageOrNone);
+export const lessonMemoryLayer = KeyValueStore.layerStorage(() => storageOrNone("sessionStorage", () => globalThis.sessionStorage));
 
 /**
  * Runs once the lesson is in the browser (an init Command, so never on the server): the controls come alive, from

@@ -8,8 +8,9 @@
     <meta name="theme-color" content="#fcfbf8" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#121110" media="(prefers-color-scheme: dark)" />
     <script>
-      // Before first paint: the stored choice wins, then the one the Worker rendered (the toggle's cookie,
-      // on <html data-theme>), else the system setting. Keeps one theme-color.
+      // Before first paint, so it cannot import its rules: the theme is src/theme/theme.ts firstPaintTheme,
+      // the keys src/ui/platform.ts usesAppleKeys; src/theme/firstPaint.test.ts runs this script against both.
+      // Keeps one theme-color.
       (() => {
         const root = document.documentElement;
         const served = root.dataset.theme;

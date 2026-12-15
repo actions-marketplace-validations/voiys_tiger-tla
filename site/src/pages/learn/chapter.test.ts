@@ -16,6 +16,7 @@ import { CheckLayer, LoadChecker } from "./check.ts";
 import { specTla } from "./engine/spec.ts";
 import { argsOf } from "./studio.ts";
 import { loadChecker } from "./testing/wasm.ts";
+import { WasmClient } from "../../wasm/WasmClient.ts";
 
 const run = <A>(effect: Effect.Effect<A, never, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
 const ch5 = LEARN_CHAPTERS.find((chapter) => chapter.slug === "05-deadlock") as LearnChapterDef;
@@ -121,7 +122,7 @@ describe("ExerciseChapter: the studio's flows", () => {
   test("after a wrong pick the other options still answer; after the right one none does", async () => {
     const Chapter = ExerciseChapter.pipe(Component.provide(CheckLayer));
     const options = async (pick: string) => {
-      const { html } = await Effect.runPromise(HtmlServer.renderToHtml(Chapter, { ...props(ch5), pick }));
+      const { html } = await Effect.runPromise(HtmlServer.renderToHtml(Chapter, { ...props(ch5), pick }).pipe(Effect.provide(WasmClient.layer)));
       return [...html.matchAll(/<button\b[^>]*class="[^"]*learn-option[^"]*"[^>]*>/g)].map((match) => match[0]);
     };
     const wrong = ch5.prediction.options.find((option) => !option.correct);

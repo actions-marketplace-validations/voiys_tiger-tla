@@ -34,15 +34,15 @@ import { cx } from "../../ui/cx.ts";
 import type { Child } from "./kit.ts";
 
 /** The kit Dialog's parts, as a body callback receives them. */
-export type DialogParts = Parameters<Parameters<typeof KitDialog>[1]["view"]>[0];
+type DialogParts = Parameters<Parameters<typeof KitDialog>[1]["view"]>[0];
 
 /** What the body may use to mark its elements: the kit's own parts. */
-export type DialogBodyParts = Pick<DialogParts, "initialFocus" | "finalFocus" | "description" | "close">;
+type DialogBodyParts = Pick<DialogParts, "initialFocus" | "finalFocus" | "description" | "close">;
 
 /** Why the dialog asks to open or close: a press on Close, Escape, a press outside, the browser. */
-export type DialogChangeReason = DialogDismissReason | "trigger-press";
+type DialogChangeReason = DialogDismissReason | "trigger-press";
 
-export interface DialogOptions<M> {
+interface DialogOptions<M> {
   /** The instance key: two dialogs under one parent each need their own. */
   readonly key: string;
   readonly open: boolean;
@@ -73,7 +73,7 @@ export interface DialogOptions<M> {
   readonly keepMounted?: boolean;
 }
 
-export type DialogBody<M> = ReadonlyArray<Child<M>> | ((dialog: DialogBodyParts) => ReadonlyArray<Child<M>>);
+type DialogBody<M> = ReadonlyArray<Child<M>> | ((dialog: DialogBodyParts) => ReadonlyArray<Child<M>>);
 
 /** The kit's events as the caller's Message. */
 export const dialogEvents = <M>(onOpenChange: (open: boolean, reason: DialogChangeReason) => M) => ({

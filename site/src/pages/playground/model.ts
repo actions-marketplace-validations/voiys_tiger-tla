@@ -6,6 +6,7 @@
  * DOM-free: the Worker renders the page, so nothing here reads the document.
  */
 import { Schema } from "effect";
+import * as Result from "effect/Result";
 
 import { FigureIdSchema, FigureTraceSchema } from "../../figures/hostArgs.ts";
 
@@ -194,12 +195,10 @@ export const arrivalOf = (route: PlaygroundRoute): Arrival => {
   if (route._tag === "SharedPlayground") return { source: { _tag: "Share", id: route.params.id }, notes: [] };
   const { spec, preset } = route.search;
   if (spec !== undefined) {
-    try {
-      const decoded = decodeHashSpec(spec);
-      return { source: { _tag: "Link", docs: { tla: decoded.tla, cfg: decoded.cfg }, flags: decoded.flags }, notes: [] };
-    } catch (error) {
-      return { source: { _tag: "Start", id: DEFAULT_START_ID }, notes: [badLinkNote(error instanceof Error ? error.message : String(error))] };
-    }
+    const decoded = decodeHashSpec(spec);
+    if (Result.isFailure(decoded)) return { source: { _tag: "Start", id: DEFAULT_START_ID }, notes: [badLinkNote(decoded.failure.message)] };
+    const { tla, cfg, flags } = decoded.success;
+    return { source: { _tag: "Link", docs: { tla, cfg }, flags }, notes: [] };
   }
   if (preset === undefined) return { source: { _tag: "Start", id: DEFAULT_START_ID }, notes: [] };
   return { source: isStartExampleId(preset) ? { _tag: "Start", id: preset } : { _tag: "Preset", id: preset }, notes: [] };
@@ -473,8 +472,7 @@ export const brokenRuleOf = (state: ResultState): BrokenAt | null =>
   state.kind === "violated" || state.kind === "liveness"
     ? { rule: state.rule, said: `${state.rule} broken` }
     : state.kind === "deadlock"
-      ? // (not in COPY.md)
-        { rule: "deadlock", said: "nothing can run after this" }
+      ? { rule: "deadlock", said: "nothing can run after this" }
       : null;
 
 export interface TraceView {

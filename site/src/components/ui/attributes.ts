@@ -10,7 +10,7 @@
  */
 
 /** HTML elements the kit draws (non-void). */
-export type HtmlTag =
+type HtmlTag =
   | "a" | "abbr" | "article" | "aside" | "b" | "blockquote" | "button" | "caption" | "code" | "dd" | "del" | "details" | "dialog"
   | "div" | "dl" | "dt" | "em" | "fieldset" | "figcaption" | "figure" | "footer" | "h1" | "h2" | "h3" | "h4"
   | "header" | "i" | "kbd" | "label" | "legend" | "li" | "main" | "mark" | "nav" | "ol" | "option" | "p" | "pre"
@@ -18,16 +18,16 @@ export type HtmlTag =
   | "tfoot" | "th" | "thead" | "time" | "tr" | "ul";
 
 /** Void HTML elements the kit draws (no children, no end tag). */
-export type VoidTag = "input" | "br" | "hr" | "wbr";
+type VoidTag = "input" | "br" | "hr" | "wbr";
 
 export const VOID_TAGS: ReadonlySet<Tag> = new Set<Tag>(["input", "br", "hr", "wbr"]);
 
 /** SVG elements the kit draws (icons, the wordmark's drawn parts). */
-export type SvgTag = "svg" | "g" | "path" | "rect" | "line" | "polyline" | "circle";
+type SvgTag = "svg" | "g" | "path" | "rect" | "line" | "polyline" | "circle";
 
 export type Tag = HtmlTag | VoidTag | SvgTag;
 
-export const SVG_TAGS: ReadonlySet<Tag> = new Set<Tag>(["svg", "g", "path", "rect", "line", "polyline", "circle"]);
+const SVG_TAGS: ReadonlySet<Tag> = new Set<Tag>(["svg", "g", "path", "rect", "line", "polyline", "circle"]);
 
 /** Every attribute an element can carry. `aria-*` and `data-*` are open; the rest is a closed set. */
 export interface Attrs {
@@ -105,7 +105,7 @@ export interface Attrs {
 }
 
 /** Attribute names drawn as-is (besides aria-*, data-*). Order here is the order they are written in. */
-export const PLAIN_ATTRIBUTES = [
+const PLAIN_ATTRIBUTES = [
   "class", "id", "href", "role", "tabindex", "type", "scope", "colspan", "lang", "for", "rel", "target", "title",
   "hidden", "open", "datetime", "download", "name", "value", "placeholder", "checked", "selected", "disabled", "required",
   "readonly", "min", "max", "step", "autocomplete", "spellcheck", "inputmode", "autocapitalize", "autocorrect", "enterkeyhint",
@@ -113,9 +113,9 @@ export const PLAIN_ATTRIBUTES = [
 ] as const;
 
 /** Boolean attributes: present (empty value) when true, absent otherwise. */
-export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set(["hidden", "open", "checked", "selected", "disabled", "required", "readonly", "inert"]);
+const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set(["hidden", "open", "checked", "selected", "disabled", "required", "readonly", "inert"]);
 
-export const SVG_ATTRIBUTES = [
+const SVG_ATTRIBUTES = [
   "xmlns", "viewBox", "d", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "width", "height", "points", "fill",
   "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "shape-rendering", "vector-effect", "focusable",
 ] as const;
@@ -127,7 +127,7 @@ const SVG_ONLY = new Set<string>(SVG_ATTRIBUTES);
 const DANGEROUS_SCHEME = /^\s*(javascript|vbscript)\s*:/i;
 
 /** Throws on an unknown attribute, an SVG attribute on an HTML tag, a script URL or a malformed custom property. */
-export const checkAttributes = (tag: Tag, attrs: Attrs): void => {
+const checkAttributes = (tag: Tag, attrs: Attrs): void => {
   const isSvg = SVG_TAGS.has(tag);
   for (const name of Object.keys(attrs)) {
     if (attrs[name as keyof Attrs] === undefined) continue;

@@ -53,7 +53,7 @@ export interface PaletteItem {
   readonly group?: string;
 }
 
-export interface PaletteFilters<M> {
+interface PaletteFilters<M> {
   /** The pill row's name ("Filter by category"). */
   readonly label: string;
   readonly value: string;
@@ -61,7 +61,7 @@ export interface PaletteFilters<M> {
   readonly onFilter: (value: string) => M;
 }
 
-export type PaletteLayout<M> =
+type PaletteLayout<M> =
   | {
       readonly kind: "search";
       /** Close's hidden name, before the visible "Esc". Default "Close search". */
@@ -81,7 +81,7 @@ export type PaletteLayout<M> =
       readonly close?: string;
     };
 
-export interface PaletteOptions<I extends PaletteItem, M> {
+interface PaletteOptions<I extends PaletteItem, M> {
   /** The instance key: two palettes under one parent each need their own. */
   readonly key: string;
   readonly open: boolean;

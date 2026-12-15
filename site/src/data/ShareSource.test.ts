@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 
-import type { ShareRecord, WorkerEnv } from "../contracts.ts";
-import { SHARE_LOAD_MESSAGE, SHARE_NETWORK_MESSAGE, ShareSource, type ShareBrowser } from "./ShareSource.ts";
+import type { ShareCreateInput, ShareRecord, WorkerEnv } from "../contracts.ts";
+import { SHARE_CREATE_FAILURE, SHARE_LOAD_MESSAGE, SHARE_NETWORK_MESSAGE, ShareNotFound, ShareSource, type ShareBrowser } from "./ShareSource.ts";
 import { shareSourceFromKv } from "../server/dataSources.ts";
 
 const record: ShareRecord = {
@@ -24,6 +24,12 @@ const get = (layer: Layer.Layer<ShareSource>, id: string) =>
 const found = (layer: Layer.Layer<ShareSource>, id: string) => Effect.runPromise(get(layer, id));
 const failed = (layer: Layer.Layer<ShareSource>, id: string) => Effect.runPromise(get(layer, id).pipe(Effect.flip));
 
+const create = (layer: Layer.Layer<ShareSource>, input: ShareCreateInput) => ShareSource.use((shares) => shares.create(input)).pipe(Effect.provide(layer));
+const created = (layer: Layer.Layer<ShareSource>, input: ShareCreateInput) => Effect.runPromise(create(layer, input));
+const creationFailed = (layer: Layer.Layer<ShareSource>, input: ShareCreateInput) => Effect.runPromise(create(layer, input).pipe(Effect.flip));
+
+const input: ShareCreateInput = { title: "Oversell", spec: record.spec, cfg: record.cfg, flags: record.flags };
+
 /** A message a reader can see names no file, function or store. */
 const READER_SAFE = /\.(?:ts|js)\b|\bsrc\/|Schema|Source|KV|JSON/;
 
@@ -38,6 +44,32 @@ describe("ShareSource.memory", () => {
     const error = await failed(layer, "nope000000");
     expect(error._tag).toBe("ShareNotFound");
     expect(error._tag === "ShareNotFound" && error.id).toBe("nope000000");
+  });
+});
+
+describe("ShareSource.memory create", () => {
+  test("keeps the share it makes, so get finds it", async () => {
+    const layer = ShareSource.memory([record]);
+    const reply = await Effect.runPromise(
+      Effect.gen(function* () {
+        const shares = yield* ShareSource;
+        const made = yield* shares.create({ ...input, presetId: "lease" });
+        return { made, read: yield* shares.get(made.id) };
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(reply.made.url).toBe(`https://tiger-tla.test/p/${reply.made.id}`);
+    expect(reply.read).toEqual({ ...record, id: reply.made.id, createdAt: reply.made.createdAt, presetId: "lease" });
+  });
+});
+
+describe("ShareSource.readOnly", () => {
+  test("get is the one it was given; create fails with a ShareCreateError whose cause says it only reads", async () => {
+    const layer = ShareSource.readOnly((id) => (id === record.id ? Effect.succeed(record) : Effect.fail(new ShareNotFound({ id }))));
+    expect(await found(layer, record.id)).toEqual(record);
+    const error = await creationFailed(layer, input);
+    expect(error._tag).toBe("ShareCreateError");
+    expect(error.message).toBe(SHARE_CREATE_FAILURE.unavailable);
+    expect(detailOf(error)).toContain("only reads");
   });
 });
 
@@ -188,6 +220,78 @@ describe("ShareSource.browser", () => {
       if (error._tag !== "ShareLoadError") throw new Error("expected ShareLoadError");
       expect({ message: error.message, leaks: READER_SAFE.test(error.message) }).toEqual({ message: error.message, leaks: false });
       expect(error.cause).toBeInstanceOf(Error);
+    }
+  });
+});
+
+describe("ShareSource.browser create", () => {
+  const spy = (answer: () => Promise<Response>) => {
+    const requests: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
+    const browser: ShareBrowser = { fetch: async (url, init) => (requests.push({ url, init }), answer()) };
+    return { browser, requests };
+  };
+  const json = (body: unknown, status: number) => async () => new Response(JSON.stringify(body), { status });
+  const made = { id: record.id, url: `https://tiger.test/p/${record.id}`, ogUrl: `https://tiger.test/og/p/${record.id}.png`, createdAt: record.createdAt };
+
+  test("POST /api/share with the input as JSON; a 201 decodes with ShareCreatedSchema", async () => {
+    const probe = spy(json(made, 201));
+    expect(await created(ShareSource.browser(probe.browser), input)).toEqual(made);
+    expect(probe.requests).toHaveLength(1);
+    expect(probe.requests[0]?.url).toBe("/api/share");
+    expect(probe.requests[0]?.init?.method).toBe("POST");
+    expect(probe.requests[0]?.init?.headers).toEqual({ "content-type": "application/json", accept: "application/json" });
+    expect(JSON.parse(String(probe.requests[0]?.init?.body))).toEqual(input);
+  });
+
+  test("a failure is plain words for the reader, the API's reason only in the cause (QA: raw error text on screen)", async () => {
+    const tooBig = await creationFailed(ShareSource.browser(spy(json({ error: "Payload too large: spec" }, 413)).browser), input);
+    expect(tooBig.message).toBe(SHARE_CREATE_FAILURE.tooBig);
+    expect(detailOf(tooBig)).toBe("Payload too large: spec (HTTP 413)");
+    const tooBigByCode = await creationFailed(ShareSource.browser(spy(json({ error: "Payload too large: cfg", code: "PAYLOAD_TOO_LARGE" }, 400)).browser), input);
+    expect(tooBigByCode.message).toBe(SHARE_CREATE_FAILURE.tooBig);
+    const empty = await creationFailed(ShareSource.browser(spy(json({ error: "The spec is empty", code: "EMPTY_SPEC" }, 400)).browser), input);
+    expect(empty.message).toBe(SHARE_CREATE_FAILURE.empty);
+    const down = await creationFailed(ShareSource.browser(spy(json({ error: "Share storage is unavailable", code: "KV_UNAVAILABLE" }, 503)).browser), input);
+    expect(down.message).toBe(SHARE_CREATE_FAILURE.unavailable);
+    expect(detailOf(down)).toBe("Share storage is unavailable (HTTP 503)");
+    const bare = await creationFailed(ShareSource.browser(spy(async () => new Response("boom", { status: 502, statusText: "Bad Gateway" })).browser), input);
+    expect(bare.message).toBe(SHARE_CREATE_FAILURE.unavailable);
+    expect(detailOf(bare)).toBe("HTTP 502 Bad Gateway");
+  });
+
+  test("a network error, invalid JSON, or a reply that is not a share is the 'unavailable' sentence with the detail in the cause", async () => {
+    const offline = await creationFailed(
+      ShareSource.browser(
+        spy(async () => {
+          throw new TypeError("Failed to fetch");
+        }).browser,
+      ),
+      input,
+    );
+    expect(offline.message).toBe(SHARE_CREATE_FAILURE.unavailable);
+    expect(detailOf(offline)).toBe("network error: Failed to fetch");
+    const invalid = await creationFailed(ShareSource.browser(spy(async () => new Response("<html>", { status: 201 })).browser), input);
+    expect(invalid.message).toBe(SHARE_CREATE_FAILURE.unavailable);
+    expect(detailOf(invalid)).toContain("invalid JSON");
+    for (const body of [{ id: "nope" }, { ...made, id: "../etc" }, { ...made, url: 5 }]) {
+      const malformed = await creationFailed(ShareSource.browser(spy(json(body, 201)).browser), input);
+      expect(malformed.message).toBe(SHARE_CREATE_FAILURE.unavailable);
+      expect(detailOf(malformed)).toContain("unexpected share reply");
+    }
+  });
+
+  test("no reader's sentence carries a status code, a field name or the API's words", async () => {
+    const answers = [
+      spy(json({ error: "Payload too large: spec" }, 413)),
+      spy(json({ error: "Share storage is unavailable", code: "KV_UNAVAILABLE" }, 503)),
+      spy(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+      spy(json({ id: "nope" }, 201)),
+    ];
+    for (const probe of answers) {
+      const error = await creationFailed(ShareSource.browser(probe.browser), input);
+      expect(error.message).not.toMatch(/HTTP|\{|network|API|Payload|fetch/i);
     }
   });
 });

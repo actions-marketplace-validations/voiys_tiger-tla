@@ -1,8 +1,8 @@
 /**
- * P-06 unit tests: /skill.md budget + facts, llms indexes, Accept negotiation,
+ * Unit tests: /skill.md budget + facts, llms indexes, Accept negotiation,
  * Edge meta injection escaping, robots/sitemap. Run: `bun test src/content/agent`.
  * (OG PNG rendering needs workerd's static wasm imports and is verified under
- * `alchemy dev`, see the P-06 handback.)
+ * `alchemy dev`.)
  */
 import { describe, expect, mock, test } from "bun:test";
 
@@ -19,7 +19,6 @@ import {
   renderRobotsTxt,
   renderSitemapXml,
   resolveRouteMeta,
-  safeJsonForScript,
 } from "../../server/seo.ts";
 import { AGENT_SKILLS_SCHEMA, SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./index.ts";
 import { SKILL_DESCRIPTION } from "./skill.ts";
@@ -56,7 +55,7 @@ describe("SKILL_MD", () => {
     expect(tokenEstimate(SKILL_MD)).toBeLessThanOrEqual(3500);
   });
 
-  test("has frontmatter, core + Wave 25-28 subcommands and all 18 exit codes", () => {
+  test("has frontmatter, every subcommand and all 18 exit codes", () => {
     expect(SKILL_MD.startsWith("---\nname: tiger-tla\ndescription: ")).toBe(true);
     for (const usage of [
       "ttla [options] SPEC[.tla]",
@@ -146,6 +145,15 @@ describe("llms.txt / llms-full.txt", () => {
     for (const doc of DOCS_CATALOG) expect(text).toContain(`<!-- source: ${ORIGIN}${doc.path} -->`);
     expect(text).toContain(`<!-- source: ${ORIGIN}/downloads -->`);
     for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect(text).toContain(command);
+  });
+});
+
+describe("the intro blockquote of both indexes", () => {
+  test("is one sentence-ended paragraph", () => {
+    for (const text of [buildLlmsTxt(ORIGIN), buildLlmsFullTxt(ORIGIN, PRESET_CATALOG)]) {
+      const quote = text.split("\n").find((line) => line.startsWith("> ")) ?? "";
+      expect(quote.endsWith(".")).toBe(true);
+    }
   });
 });
 
@@ -409,7 +417,7 @@ describe("Edge meta", () => {
     );
     expect(meta.body).toContain('href="/docs/explanation/benchmarks"');
     // Neither the head nor the page carries a benchmark numeral, visually hidden text included
-    // (POLISH.md, package H item 8: the chart is described as drawn).
+    // (the chart is described as drawn).
     const head = `${titleIn(html)} ${contentOf(tagIn(html, "meta", "name", "description"))}`;
     // Drawings are SVG coordinates, not claims.
     const page = meta.body.replace(/<svg\b[\s\S]*?<\/svg>/g, "");
@@ -471,16 +479,12 @@ describe("Edge meta", () => {
     }
   });
 
-  test("safeJsonForScript escapes <, >, & and line separators", () => {
-    expect(safeJsonForScript({ a: "</script>&\u2028\u2029" })).toBe('{"a":"\\u003c/script\\u003e\\u0026\\u2028\\u2029"}');
-  });
-
   test("unknown ?preset= is never in the head (plain playground title + canonical); the page says it does not exist", async () => {
     const meta = await resolveRouteMeta(edgeWithPresets("/playground?preset=evil-preset"), { _tag: "Playground", presetId: "evil-preset" });
     expect(titleIn(meta.head)).toBe("Playground · tiger-tla");
     expect(meta.canonicalPath).toBe("/playground");
     expect(meta.head).not.toContain("evil-preset");
-    // The page shows the first example under a note that names the id it was asked for (QA: the note was never shown).
+    // The page shows the first example under a note that names the id it was asked for.
     expect(meta.body).toContain("which does not exist");
     const known = await resolveRouteMeta(edgeWithPresets("/playground?preset=p"), { _tag: "Playground", presetId: "p" });
     expect(titleIn(known.head)).toBe("P · Playground · tiger-tla");
@@ -616,7 +620,7 @@ describe("OG text hygiene", () => {
       else expect(page.card.eyebrow.length).toBeGreaterThan(0);
       expect(page.card.badge).toBeUndefined();
       expect(page.card.stats).toBeUndefined();
-      // "Fastest" is the headline claim (COPY.md v4); a rank or a benchmark number is not.
+      // "Fastest" is the headline claim; a rank or a benchmark number is not.
       const copy = `${page.card.title} ${page.card.subtitle}`;
       expect(copy).not.toMatch(/#1\b|\branked\b|least resource/i);
       expect(copy).not.toMatch(/27\.3|4\.49|227|\bMB\b|×/);
@@ -643,7 +647,7 @@ describe("OG text hygiene", () => {
     expect(words("learn").slice(0, 3)).toEqual(["tiger-tla", "LEARN", LEARN_INDEX_COPY.h1]);
     expect(words("docs").slice(0, 3)).toEqual(["tiger-tla", "DOCS", DOCS_COPY.index.h1]);
     expect(words("downloads").slice(0, 3)).toEqual(["tiger-tla", "DOWNLOADS", DOWNLOADS.h1]);
-    // The playground's own card (QA: it was the first example's).
+    // The playground's own card, not the first example's.
     expect(words("playground").slice(0, 3)).toEqual(["tiger-tla", "PLAYGROUND", "Playground"]);
     // The sentence is drawn whole (a run with a flag in it is one box per word).
     for (const slug of ["learn", "docs", "playground", "downloads"]) expect(words(slug).slice(3).join(" ").startsWith(pageCardFor(slug)?.card.subtitle ?? "\0")).toBe(true);
@@ -703,7 +707,7 @@ describe("OG text hygiene", () => {
   });
 });
 
-describe("AEO & Agent Skills Discovery (#19)", () => {
+describe("AEO & Agent Skills Discovery", () => {
   test("buildAgentSkillsIndex follows v0.2.0 schema with exact SHA-256 digest of SKILL_MD", async () => {
     const raw = await buildAgentSkillsIndex(ORIGIN);
     const parsed = JSON.parse(raw) as {

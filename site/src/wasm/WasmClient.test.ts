@@ -2,9 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Cause, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
 
 import type { WasmCheckRequest as ContractRequest } from "../contracts.ts";
-import { createWasmClient, peekWasmEngine, WASM_FAILURE_MESSAGE, type WasmEngineState } from "./client.ts";
+import { WASM_FAILURE_MESSAGE, type WasmEngineState } from "./client.ts";
 import type { WasmCheckResult } from "./schema.ts";
 import { WasmBackend, WasmClient, WasmClientError } from "./WasmClient.ts";
+import { WasmWorker, layerOverWorker } from "./live.ts";
 
 const request: ContractRequest = { tla: "---- MODULE M ----\n====\n", cfg: "INIT Init\nNEXT Next\n", deadlock: true };
 
@@ -80,7 +81,7 @@ const boot = (message: string) => new WasmClientError({ reason: "boot", message 
 const crash = (message: string) => new WasmClientError({ reason: "crashed", message });
 
 const run = <A, E>(effect: Effect.Effect<A, E, WasmClient>, layer: Layer.Layer<WasmClient>) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
-const runExit = <A, E>(effect: Effect.Effect<A, E, WasmClient>, layer: Layer.Layer<WasmClient>) => Effect.runPromiseExit(effect.pipe(Effect.provide(layer)));
+const runExit = <A, E, R>(effect: Effect.Effect<A, E, R>, layer: Layer.Layer<R>) => Effect.runPromiseExit(effect.pipe(Effect.provide(layer)));
 const failure = <A>(exit: Exit.Exit<A, WasmClientError>): WasmClientError => {
   if (!Exit.isFailure(exit)) throw new Error("expected a failure");
   const error = Cause.findErrorOption(exit.cause);
@@ -105,14 +106,14 @@ describe("WasmClient service", () => {
   });
 
   test("the browser Layer builds and closes without a Worker, and isReady does not start one", async () => {
-    const before = peekWasmEngine();
-    const ready = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const seen = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const host = yield* WasmWorker;
+      const before = host.state();
       const wasm = yield* WasmClient;
-      return yield* wasm.isReady;
-    }).pipe(Effect.provide(WasmClient.layer))));
-    expect(before).toBe("idle");
-    expect(ready).toBe(false);
-    expect(peekWasmEngine()).toBe("idle");
+      const ready = yield* wasm.isReady;
+      return { before, ready, after: host.state() };
+    }).pipe(Effect.provide(layerOverWorker.pipe(Layer.provideMerge(WasmWorker.layer))))));
+    expect(seen).toEqual({ before: "idle", ready: false, after: "idle" });
   });
 
   test("check decodes the checker's result", async () => {
@@ -344,7 +345,6 @@ describe("WasmClient.layer over client.ts", () => {
   const realWorker = (globalThis as { Worker?: unknown }).Worker;
   afterEach(() => {
     (globalThis as { Worker?: unknown }).Worker = realWorker;
-    createWasmClient().dispose();
   });
 
   class StubWorker {
@@ -379,16 +379,18 @@ describe("WasmClient.layer over client.ts", () => {
     StubWorker.script = ["error", "ready", "ready"];
     (globalThis as { Worker?: unknown }).Worker = StubWorker;
     const exit = await runExit(Effect.gen(function* () {
+      const host = yield* WasmWorker;
       const wasm = yield* WasmClient;
       const first = yield* Effect.exit(wasm.whenReady);
-      const stateAfterBoot = peekWasmEngine();
+      const stateAfterBoot = host.state();
       const checked = yield* wasm.check(request);
       StubWorker.made[1]?.emit("error", { message: "oom", preventDefault: () => undefined });
       yield* Effect.sleep("2 millis");
       const readyAfterCrash = yield* wasm.isReady;
       const again = yield* wasm.check(request);
-      return { first, stateAfterBoot, checked, readyAfterCrash, again };
-    }), WasmClient.layer);
+      const freshAlive = StubWorker.made[2]?.terminated === false;
+      return { first, stateAfterBoot, checked, readyAfterCrash, again, freshAlive };
+    }), layerOverWorker.pipe(Layer.provideMerge(WasmWorker.layer)));
     if (!Exit.isSuccess(exit)) throw new Error(`program failed: ${Cause.pretty(exit.cause)}`);
     const bootFailure = failure(exit.value.first);
     expect(bootFailure.reason).toBe("boot");
@@ -402,7 +404,9 @@ describe("WasmClient.layer over client.ts", () => {
     expect(StubWorker.made.length).toBe(3);
     expect(StubWorker.made[0]?.terminated).toBe(true);
     expect(StubWorker.made[1]?.terminated).toBe(true);
-    expect(StubWorker.made[2]?.terminated).toBe(false);
+    // The fresh one ran the last check; the app's scope closing (the root Layer's release) ended it.
+    expect(exit.value.freshAlive).toBe(true);
+    expect(StubWorker.made[2]?.terminated).toBe(true);
   });
 });
 
@@ -537,5 +541,15 @@ describe("interrupting a check stops its run (QA P0: a check that never ends cou
       return yield* Fiber.join(stream);
     }), layer);
     expect(failure(streamExit).reason).toBe("stopped");
+  });
+});
+
+describe("the root's facade (WasmClient.layer)", () => {
+  test("builds without loading the implementation or starting a worker: not ready until a call loads it", async () => {
+    const ready = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wasm = yield* WasmClient;
+      return yield* wasm.isReady;
+    }).pipe(Effect.provide(WasmClient.layer))));
+    expect(ready).toBe(false);
   });
 });

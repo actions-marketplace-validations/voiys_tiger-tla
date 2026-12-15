@@ -5,7 +5,7 @@
  *   FileTabs(h, { key: "home-files" })
  *
  * - Oversell.tla opens on the step that breaks the rule and the rule's line, at their real numbers
- *   (POLISH H2). "Show all 37 lines" sits above the code and opens the whole file in place, so the toggle
+ *. "Show all 37 lines" sits above the code and opens the whole file in place, so the toggle
  *   never moves under the pointer; open, it says "Show fewer lines". It is a `details` the Model owns
  *   (`showAll`), so it opens without scripting too (landing.css hides the excerpt while it is open).
  * - One copy button for the file, on the whole file: the excerpt has none. Copying, or selecting the text
@@ -20,9 +20,9 @@ import { kitFor } from "../../components/ui/kit.ts";
 import { Tabs } from "../../components/ui/Tabs.ts";
 import { WRITE, definitionLines, lineOf, specLineOf } from "./copy.ts";
 
-export const FILE_TABS = ["tla", "cfg", "output"] as const;
-export const FileTab = Schema.Literals(FILE_TABS);
-export type FileTab = typeof FileTab.Type;
+const FILE_TABS = ["tla", "cfg", "output"] as const;
+const FileTab = Schema.Literals(FILE_TABS);
+type FileTab = typeof FileTab.Type;
 
 export const FileTabsMessage = UiSchema.TaggedEnum({
   SelectedFileTab: { tab: FileTab },

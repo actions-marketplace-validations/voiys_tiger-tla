@@ -20,7 +20,7 @@
  */
 import { Context, Data, Effect, Layer } from "effect";
 
-export class ClipboardUnavailable extends Data.TaggedError("ClipboardUnavailable")<{
+class ClipboardUnavailable extends Data.TaggedError("ClipboardUnavailable")<{
   readonly reason: string;
 }> {}
 

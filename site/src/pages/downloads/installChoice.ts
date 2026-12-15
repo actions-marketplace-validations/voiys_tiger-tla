@@ -9,7 +9,7 @@
  * A storage failure is logged and the choice is then this page's only (detection decides next time).
  */
 import { fmt, type ChannelId } from "../../facts.ts";
-import { detectOs } from "./os.ts";
+import { detectOs } from "../../ui/platform.ts";
 
 const STORAGE_KEY = "tiger-tla-install-tab";
 

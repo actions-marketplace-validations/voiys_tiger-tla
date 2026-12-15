@@ -2,8 +2,6 @@
  * Every state of the playground's result pane, from one table. Each state has
  * a tag (Label style, so colour is never the only cue), one short paragraph
  * and, when a check finishes, the sentence the polite live region speaks.
- * The words are COPY.md "Playground"; states COPY.md does not cover are
- * marked `(not in COPY.md)` and listed in the hand-back report.
  *
  * DOM-free and CSS-free: tests and the Worker import it.
  */
@@ -11,8 +9,8 @@
  * A paragraph, renderer-neutral: plain text (where "TLA+" is set with the raised plus when drawn) and
  * inline code (identifiers). `richWith(k, text)` draws it with any kit.
  */
-export type RichPiece = string | { readonly code: string };
-export type RichText = ReadonlyArray<RichPiece>;
+type RichPiece = string | { readonly code: string };
+type RichText = ReadonlyArray<RichPiece>;
 
 const code = (value: string): RichPiece => ({ code: value });
 
@@ -28,7 +26,7 @@ export const plainOf = (text: RichText): string => text.map((piece) => (typeof p
 // ---------------------------------------------------------------------------------------------
 
 /** What the page knows about a finished check (a subset of studio.ts ResultSummary). */
-export interface CheckSummary {
+interface CheckSummary {
   readonly status: string;
   readonly distinct: number | null;
   readonly generated: number | null;
@@ -82,12 +80,10 @@ export type ResultState =
   | { readonly kind: "runtimeError"; readonly message: string }
   | { readonly kind: "checkFailed"; readonly message: string };
 
-export type ResultKind = ResultState["kind"];
+type TagTone = "default" | "violated" | "pass";
 
-export type TagTone = "default" | "violated" | "pass";
-
-export interface ResultCopy {
-  /** Label-style tag, exactly as COPY.md spells it. */
+interface ResultCopy {
+  /** Label-style tag (design/COPY.md "Playground"). */
   readonly tag: string;
   readonly tone: TagTone;
   /** One paragraph; inline `code` for identifiers. */
@@ -200,7 +196,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: "The checker could not start.",
       };
     case "failedEditor":
-      // (not in COPY.md) The editor bundle, graph or examples failed: the spec is not in an editor.
+      // The editor bundle, graph or examples failed: the spec is not in an editor.
       return {
         tag: "NOT LOADED",
         tone: "default",
@@ -209,10 +205,9 @@ export const resultCopy = (state: ResultState): ResultCopy => {
       };
     case "checking":
       return { tag: "CHECKING", tone: "default", text: ["Checking ", code(state.module), "."], announce: null };
-    // (not in COPY.md) Nothing was sent: there is nothing to check.
+    // Nothing was sent: there is nothing to check.
     case "emptySpec":
       return { tag: "NOT CHECKED", tone: "default", text: ["The spec is empty. Write or paste a TLA+ spec, then press Check."], announce: "The spec is empty." };
-    // (not in COPY.md)
     case "stopped":
       return { tag: "STOPPED", tone: "default", text: ["You stopped the check of ", code(state.module), ". Press Check to run it again."], announce: "Check stopped." };
     case "parseError": {
@@ -225,7 +220,6 @@ export const resultCopy = (state: ResultState): ResultCopy => {
       };
     }
     case "configError":
-      // (not in COPY.md)
       return {
         tag: "CONFIG ERROR",
         tone: "default",
@@ -242,7 +236,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: `Passed. ${plural(state.distinct, "state", "states")} checked.`,
       };
     case "proved":
-      // (not in COPY.md) A symbolic proof that closed.
+      // A symbolic proof that closed.
       return {
         tag: "PASSED",
         tone: "pass",
@@ -262,7 +256,6 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: `${state.rule} is broken after ${plural(state.steps, "step", "steps")}.`,
       };
     case "deadlock":
-      // (not in COPY.md)
       return {
         tag: "DEADLOCK",
         tone: "violated",
@@ -272,7 +265,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: `Deadlock after ${plural(state.steps, "step", "steps")}.`,
       };
     case "liveness":
-      // (not in COPY.md) A rule that says something eventually happens.
+      // A rule that says something eventually happens.
       return {
         tag: "VIOLATED",
         tone: "violated",
@@ -283,7 +276,6 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: `${state.rule} is broken.`,
       };
     case "assertion":
-      // (not in COPY.md)
       return {
         tag: "VIOLATED",
         tone: "violated",
@@ -295,7 +287,6 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: `An Assert failed after ${plural(state.steps, "step", "steps")}.`,
       };
     case "assumption":
-      // (not in COPY.md)
       return {
         tag: "VIOLATED",
         tone: "violated",
@@ -306,7 +297,6 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: state.rule === null ? "An ASSUME in the spec is false." : `${state.rule}, an ASSUME in the spec, is false.`,
       };
     case "tautology":
-      // (not in COPY.md)
       return {
         tag: "ALWAYS TRUE",
         tone: "default",
@@ -317,7 +307,6 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: "A property is true in every state.",
       };
     case "runtimeError":
-      // (not in COPY.md)
       return {
         tag: "ERROR",
         tone: "default",
@@ -325,7 +314,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         announce: `The check stopped with an error: ${clause(state.message)}.`,
       };
     case "checkFailed":
-      // (not in COPY.md) The worker threw or crashed mid-check.
+      // The worker threw or crashed mid-check.
       return {
         tag: "ERROR",
         tone: "default",

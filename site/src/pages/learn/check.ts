@@ -65,5 +65,5 @@ export class LoadChecker extends Command.Service<LoadChecker>()("learn/LoadCheck
   );
 }
 
-/** The chapter's checker Commands and Query over one `WasmClient`. */
-export const CheckLayer = Layer.mergeAll(CheckSpec.layer, LoadChecker.layer).pipe(Layer.provide(WasmClient.layer));
+/** The chapter's checker Commands and Query, over the app's `WasmClient` (the root provides it). */
+export const CheckLayer = Layer.mergeAll(CheckSpec.layer, LoadChecker.layer);

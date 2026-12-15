@@ -25,6 +25,7 @@ import { encodeHashSpec } from "./source.ts";
 import { NO_SHARES_OR_PRESETS, renderAppHtml } from "../../server/render.ts";
 import { SAMPLE_STATES, parseErrorOf, plainOf, resultCopy, resultStateOf, type ResultInput, type ResultState } from "./states.ts";
 import { graphSummary, stepAnnouncement } from "./trace.ts";
+import { WasmClient } from "../../wasm/WasmClient.ts";
 
 const IDS: ReadonlyArray<StartExampleId> = ["oversell", "lease", "retry", "cache", "crash"];
 
@@ -52,7 +53,7 @@ describe("Start here examples", () => {
     for (const id of [...IDS, "start"]) expect({ id, collides: synced.has(id) }).toEqual({ id, collides: false });
   });
 
-  test("each example has a COPY.md description and breaks the rule its config names", () => {
+  test("each example has its description and breaks the rule its config names", () => {
     expect(startExampleById("oversell")?.description).toBe("One item left, two shoppers, and both get charged.");
     expect(startExampleById("retry")?.description).toBe("The app didn't get a reply, so it tried again. The payment went through twice.");
     expect(startExampleById("cache")?.description).toBe("The price is now $20. The shop still shows $10, because a slow request put the old price back.");
@@ -97,7 +98,7 @@ describe("result states: one table", () => {
     }
   });
 
-  test("the COPY.md states read exactly as COPY.md writes them", () => {
+  test('the result states read as design/COPY.md "Playground" sets them', () => {
     const text = (state: ResultState): string => {
       const copy = resultCopy(state);
       return `${copy.tag} | ${flat(plainOf(copy.text))}`;
@@ -306,7 +307,7 @@ describe("what the tester found, served", () => {
 describe("every example, served (QA: without scripting the 54 examples were not in the page)", () => {
   test("the served page links every example, grouped as the picker groups them", async () => {
     const catalog = parsePresetCatalog(await Bun.file(new URL("../../../public/presets.js", import.meta.url)).text());
-    const data = Layer.mergeAll(ShareSource.memory([]), PresetSource.memory(catalog), SiteOrigin.at("https://tiger-tla.test"), ChosenTheme.at(null));
+    const data = Layer.mergeAll(ShareSource.memory([]), PresetSource.memory(catalog), SiteOrigin.at("https://tiger-tla.test"), ChosenTheme.at(null), WasmClient.layer);
     const html = await renderAppHtml("/playground", data);
     for (const id of [...START_EXAMPLES.map((example) => example.id), ...catalog.presets.map((preset) => preset.id)]) {
       expect({ id, linked: html.includes(`href="/playground?preset=${id}"`) }).toEqual({ id, linked: true });

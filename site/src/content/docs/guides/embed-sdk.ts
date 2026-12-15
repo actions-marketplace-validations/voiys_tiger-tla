@@ -5,7 +5,7 @@ const SDK = FACTS.sdk.npmPackage;
 
 /** Which release archives hold the library: the Downloads page's sentence (src/facts.ts), so the two never differ. */
 const ARCHIVES = fmt.channel("native-sdk").note;
-if (ARCHIVES === undefined) throw new Error("[docs/embed-sdk] the native-sdk channel in src/facts.ts has no note saying which archives hold the library");
+if (ARCHIVES === undefined) throw new Error("[docs/embed-sdk] the native-sdk channel has no note saying which archives hold the library");
 
 /**
  * Sources: docs/EMBEDDING.md (safety contract, concurrency), include/tiger_tla.hpp

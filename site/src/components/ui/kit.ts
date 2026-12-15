@@ -29,7 +29,6 @@ import {
   type ButtonOptions,
   type CalloutTone,
   type CellOptions,
-  type CheckOptions,
   type Child,
   type CodeBlockOptions,
   type CommandPrompt,
@@ -37,19 +36,14 @@ import {
   type Gap,
   type HeadingOptions,
   type IconName,
-  type InputOptions,
   type LabelOptions,
   type LineMarks,
   type LinkOptions,
   type Node,
-  type RadioOptions,
-  type RangeOptions,
-  type SelectOptions,
   type Span,
   type TableCell,
   type TableOptions,
   type TerminalBlockOptions,
-  type FieldOptions,
 } from "./kit/options.ts";
 import { type CodeRun, codeRows, codeRuns, describedByIds, isExternalHref, isSiteFile, rowStats, splitBody, stackLabelColumns } from "./kit/rules.ts";
 import { TrackOverflow } from "./TrackOverflow.ts";
@@ -60,7 +54,6 @@ export type {
   ButtonOptions,
   CalloutTone,
   CellOptions,
-  CheckOptions,
   Child,
   CodeBlockOptions,
   CommandPrompt,
@@ -70,14 +63,10 @@ export type {
   HeadingOptions,
   HeadingSize,
   IconName,
-  InputOptions,
   LabelOptions,
   LineMarks,
   LinkOptions,
   Node,
-  RadioOptions,
-  RangeOptions,
-  SelectOptions,
   Span,
   TableCell,
   TableOptions,
@@ -205,14 +194,6 @@ export interface SiteKit<M = any> {
   readonly ruledList: (items: ReadonlyArray<ReadonlyArray<Child<M>>>, attrs?: Attrs) => Node<M>;
   /** Status tag: mono 12 uppercase, 1px border, 24px tall. Violated/pass also carry the word itself. */
   readonly tag: (text: string, variant?: "default" | "violated" | "pass") => Node<M>;
-  // Form controls (DESIGN.md 3a): 44px tall, --rule borders, hover --panel, the standard focus ring,
-  // disabled = --faint text + solid --rule-soft border, invalid = --signal border + a text message.
-  readonly input: (opts: InputOptions) => Node<M>;
-  readonly select: (opts: SelectOptions) => Node<M>;
-  readonly checkbox: (opts: CheckOptions<M>) => Node<M>;
-  /** A radio group in a fieldset with a visible legend. */
-  readonly radio: (opts: RadioOptions) => Node<M>;
-  readonly range: (opts: RangeOptions) => Node<M>;
   /** A disclosure: summary row 44px with a drawn +/-, content below. */
   readonly details: (opts: DetailsOptions<M>, children: ReadonlyArray<Child<M>>) => Node<M>;
 }
@@ -621,7 +602,7 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
       opts.regionLabel ?? opts.title,
       codeLines(lines, opts),
       stats.count,
-      { ...opts, lang: opts.lang, widestLine: stats.widest, barClass: showTitle ? undefined : "ui-code-bar--untitled" },
+      { ...opts, lang: opts.lang, widestLine: stats.widest, ...(showTitle ? {} : { barClass: "ui-code-bar--untitled" }) },
     );
   };
 
@@ -659,14 +640,14 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
     const labelled = stackLabelColumns(opts, width, rowHeaders);
     // Reflowed tables keep their semantics explicitly (display changes can drop them).
     const role = (value: string): Attrs => (stackMode ? { role: value } : {});
-    const numClass = (index: number): string | undefined => (numeric.has(index) ? "ui-num" : undefined);
+    const numClass = (index: number): Attrs => (numeric.has(index) ? { class: "ui-num" } : {});
     // A scrolling table shows its caption above the scroll region (so the caption never scrolls away
     // with a wide table); the real <caption> stays for assistive technology.
     const captionInside = stackMode;
     const tableEl = el("table", { ...role("table") }, [
       el("caption", { class: cx("ui-table-caption", (opts.captionHidden === true || !captionInside) && "sr-only") }, [opts.caption]),
       el("thead", { ...role("rowgroup") }, [
-        el("tr", { ...role("row") }, opts.head.map((name, index) => el("th", { scope: "col", class: numClass(index), ...role("columnheader") }, cellChildren(name)))),
+        el("tr", { ...role("row") }, opts.head.map((name, index) => el("th", { scope: "col", ...numClass(index), ...role("columnheader") }, cellChildren(name)))),
       ]),
       el(
         "tbody",
@@ -680,8 +661,8 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
               const header = typeof head === "string" ? head : textOf(head);
               const stackLabel: Attrs = stackMode && labelled.has(index) ? { "data-label": header } : {};
               return index === 0 && rowHeaders
-                ? el("th", { scope: "row", class: numClass(index), ...stackLabel, ...role("rowheader") }, cellChildren(value))
-                : el("td", { class: numClass(index), ...stackLabel, ...role("cell") }, cellChildren(value));
+                ? el("th", { scope: "row", ...numClass(index), ...stackLabel, ...role("rowheader") }, cellChildren(value))
+                : el("td", { ...numClass(index), ...stackLabel, ...role("cell") }, cellChildren(value));
             }),
           ),
         ),
@@ -759,115 +740,6 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
   const tag = (text: string, variant: "default" | "violated" | "pass" = "default"): Node<M> =>
     el("span", { class: cx("ui-tag", variant !== "default" && `ui-tag--${variant}`) }, [text]);
 
-  // ---------------------------------------------------------------------------------------------
-  // Form controls
-  // ---------------------------------------------------------------------------------------------
-
-  const describedBy = (opts: FieldOptions): string | undefined => {
-    const ids = [opts.hint !== undefined ? `${opts.id}-hint` : null, opts.error !== undefined ? `${opts.id}-error` : null].filter(
-      (value): value is string => value !== null,
-    );
-    return ids.length > 0 ? ids.join(" ") : undefined;
-  };
-
-  const controlAria = (opts: FieldOptions): Attrs => ({
-    ...(describedBy(opts) !== undefined ? { "aria-describedby": describedBy(opts) } : {}),
-    ...(opts.error !== undefined ? { "aria-invalid": "true" } : {}),
-    ...(opts.disabled === true ? { disabled: true, "aria-disabled": "true" } : {}),
-    ...(opts.required === true ? { required: true } : {}),
-  });
-
-  const fieldShell = (opts: FieldOptions, control: Node<M>): Node<M> =>
-    el("div", { class: cx("ui-field", opts.error !== undefined && "ui-field--invalid", opts.disabled === true && "ui-field--disabled", opts.class) }, [
-      el("label", { class: "ui-field-label", for: opts.id }, [opts.label]),
-      control,
-      opts.hint !== undefined ? el("p", { class: "ui-field-hint", id: `${opts.id}-hint` }, [opts.hint]) : null,
-      opts.error !== undefined ? el("p", { class: "ui-field-error", id: `${opts.id}-error` }, [opts.error]) : null,
-    ]);
-
-  const input = (opts: InputOptions): Node<M> =>
-    fieldShell(
-      opts,
-      el("input", {
-        class: cx("ui-input", opts.mono === true && "ui-input--mono"),
-        id: opts.id,
-        type: opts.type ?? "text",
-        ...(opts.name !== undefined ? { name: opts.name } : {}),
-        ...(opts.value !== undefined ? { value: opts.value } : {}),
-        ...(opts.placeholder !== undefined ? { placeholder: opts.placeholder } : {}),
-        ...(opts.autocomplete !== undefined ? { autocomplete: opts.autocomplete } : {}),
-        ...controlAria(opts),
-      }),
-    );
-
-  const select = (opts: SelectOptions): Node<M> => {
-    if (!opts.options.some((option) => option.value === opts.value)) {
-      throw new Error(`[ui] select "${opts.id}": value "${opts.value}" is not one of its options`);
-    }
-    return fieldShell(
-      opts,
-      el(
-        "select",
-        { class: "ui-select", id: opts.id, ...(opts.name !== undefined ? { name: opts.name } : {}), ...controlAria(opts) },
-        opts.options.map((option) => el("option", { value: option.value, ...(option.value === opts.value ? { selected: true } : {}) }, [option.label])),
-      ),
-    );
-  };
-
-  const check = (type: "checkbox" | "radio", opts: CheckOptions<M>): Node<M> => {
-    const described = describedByIds(opts.describedBy);
-    return el("label", { class: cx("ui-check", opts.disabled === true && "ui-check--disabled"), for: opts.id }, [
-      el("input", {
-        class: `ui-check-input ui-${type}`,
-        id: opts.id,
-        type,
-        ...(opts.name !== undefined ? { name: opts.name } : {}),
-        ...(opts.value !== undefined ? { value: opts.value } : {}),
-        ...(opts.checked ? { checked: true } : {}),
-        ...(described !== undefined ? { "aria-describedby": described } : {}),
-        ...(opts.disabled === true ? { disabled: true, "aria-disabled": "true" } : {}),
-      }),
-      el("span", { class: "ui-check-label" }, typeof opts.label === "string" ? [opts.label] : opts.label),
-    ]);
-  };
-
-  const checkbox = (opts: CheckOptions<M>): Node<M> => check("checkbox", opts);
-
-  const radio = (opts: RadioOptions): Node<M> => {
-    if (!opts.options.some((option) => option.value === opts.value)) {
-      throw new Error(`[ui] radio "${opts.name}": value "${opts.value}" is not one of its options`);
-    }
-    return el("fieldset", { class: "ui-radios" }, [
-      el("legend", { class: "ui-field-label" }, [opts.legend]),
-      ...opts.options.map((option) =>
-        check("radio", {
-          id: option.id,
-          label: option.label,
-          name: opts.name,
-          value: option.value,
-          checked: option.value === opts.value,
-          ...(option.disabled === true ? { disabled: true } : {}),
-        }),
-      ),
-    ]);
-  };
-
-  const range = (opts: RangeOptions): Node<M> =>
-    fieldShell(
-      opts,
-      el("input", {
-        class: "ui-range",
-        id: opts.id,
-        type: "range",
-        min: String(opts.min),
-        max: String(opts.max),
-        step: String(opts.step ?? 1),
-        value: String(opts.value),
-        ...(opts.name !== undefined ? { name: opts.name } : {}),
-        ...controlAria(opts),
-      }),
-    );
-
   const details = (opts: DetailsOptions<M>, children: ReadonlyArray<Child<M>>): Node<M> => {
     const summary = el("summary", { class: "ui-details-summary" }, [el("span", {}, [opts.summary]), el("span", { class: "ui-details-mark", "aria-hidden": "true" })]);
     const body = el("div", { class: "ui-details-body ui-flow" }, children);
@@ -883,6 +755,6 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
   return {
     el, icon, srOnly, skipLink, liveRegion, cell, inkCell, cellRow, col, flow, actions, stack, heading, lead, small, label, prose, callout,
     codePieces, code, highlight, codeLine, kbd, tlaPlus, withTlaPlus, button, link, copyButton, commandRow, codeBlock, terminalBlock, table,
-    barTable, points, ruledList, tag, input, select, checkbox, radio, range, details,
+    barTable, points, ruledList, tag, details,
   };
 };

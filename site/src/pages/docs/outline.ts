@@ -43,7 +43,7 @@ export const isCliReference = (article: Pick<DocArticle, "quadrant" | "slug">): 
 export type ParsedPart = { readonly kind: "blocks"; readonly blocks: ReadonlyArray<Markdown.Block> } | Extract<DocFigurePart, { kind: "code" }>;
 
 /** A section's content in order: runs of Markdown blocks, and the figure blocks placed between them. */
-export type Piece =
+type Piece =
   | { readonly kind: "blocks"; readonly blocks: ReadonlyArray<Markdown.Block> }
   | {
       readonly kind: "figure";
@@ -69,7 +69,7 @@ export interface TocEntry {
   readonly requiresJs?: boolean;
 }
 
-export interface Outline {
+interface Outline {
   readonly sections: ReadonlyArray<OutlineSection>;
   /** Every heading's id, by node: the views look them up (markdown.ts `DocRender.ids`). */
   readonly ids: ReadonlyMap<Markdown.Heading, string>;
@@ -191,7 +191,7 @@ export const tocOf = (article: DocArticle): ReadonlyArray<TocEntry> => {
 export const tocIds = (toc: ReadonlyArray<TocEntry>): ReadonlyArray<string> => toc.flatMap((entry) => [entry.id, ...entry.children.map((child) => child.id)]);
 
 /** A lead this long (plain characters) or shorter may take a second sentence: four lines at 1440, six at 390. */
-export const LEAD_MAX_CHARS = 200;
+const LEAD_MAX_CHARS = 200;
 
 /**
  * The direct answer, cut for the page: the lead is its first sentence, and the second as well when the

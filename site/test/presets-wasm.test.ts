@@ -1,5 +1,5 @@
 /**
- * V-16 / V-17 (DS G-09): every one of the 54 playground presets runs through the
+ * Every one of the 54 playground presets runs through the
  * real `site/public/tiger-tla.wasm` and returns a real verdict.
  *
  * - `site/public/presets.js` must be byte-identical to `../docs/presets.js` (the
@@ -224,7 +224,7 @@ beforeAll(async () => {
   for (const preset of site.PRESETS) siteResults.set(preset.id, await runPreset(siteWasm, preset));
 });
 
-describe("V-16 presets catalog", () => {
+describe("presets catalog", () => {
   test("public/presets.js is byte-identical to docs/presets.js", () => {
     const a = readFileSync(join(SITE, "public/presets.js"));
     const b = readFileSync(join(REPO, "docs/presets.js"));
@@ -244,7 +244,7 @@ describe("V-16 presets catalog", () => {
   });
 });
 
-describe("V-17 all 54 presets through public/tiger-tla.wasm", () => {
+describe("all 54 presets through public/tiger-tla.wasm", () => {
   test("54/54 return a real verdict (exit 0/11/12/13, never a crash code)", () => {
     expect(siteResults.size).toBe(54);
     const crashed: Array<string> = [];

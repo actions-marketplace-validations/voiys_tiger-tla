@@ -4,7 +4,7 @@
  *
  * `CASES` pin the exact HTML each component draws. The tests after them check behaviour on the markup
  * a view renders: escaping, refused attributes, accessible names, command and code layout, tables,
- * form controls and highlighting. `copiesOf` reads what each copy button was given.
+ * highlighting. `copiesOf` reads what each copy button was given.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -146,7 +146,6 @@ const CASES: ReadonlyArray<Case> = [
   ["table stack, markup head", (k) => k.table({ caption: "T", head: ["A", [k.code("--b")], "C"], rows: [["1", "2", "3"]], mobile: "stack" }), "<div class=\"ui-table\" data-mobile=\"stack\"><div class=\"ui-table-scroll\" role=\"region\" tabindex=\"0\" aria-label=\"T\" data-scroll-region><table role=\"table\"><caption class=\"ui-table-caption\">T</caption><thead role=\"rowgroup\"><tr role=\"row\"><th role=\"columnheader\" scope=\"col\">A</th><th role=\"columnheader\" scope=\"col\"><code class=\"ui-inline-code\">--b</code></th><th role=\"columnheader\" scope=\"col\">C</th></tr></thead><tbody role=\"rowgroup\"><tr role=\"row\"><th role=\"rowheader\" scope=\"row\">1</th><td role=\"cell\" data-label=\"--b\">2</td><td role=\"cell\" data-label=\"C\">3</td></tr></tbody></table></div></div>"],
   ["barTable", (k) => k.barTable({ caption: "B", nameHeader: "n", valueHeader: "v", rows: [{ name: "a", value: 1, valueText: "1 s", ours: true }, { name: "b", value: 2, valueText: "2 s" }] }), "<div class=\"ui-bars\"><table role=\"table\"><caption class=\"ui-table-caption\">B</caption><thead class=\"ui-bars-head\" role=\"rowgroup\"><tr role=\"row\"><th role=\"columnheader\" scope=\"col\">n</th><th role=\"columnheader\" scope=\"col\">v</th></tr></thead><tbody role=\"rowgroup\"><tr role=\"row\" data-ours><th role=\"rowheader\" scope=\"row\">a</th><td role=\"cell\"><span class=\"ui-bar\" aria-hidden=\"true\" style=\"--bar:50.00%\"></span><span class=\"sr-only\">1 s</span></td></tr><tr role=\"row\"><th role=\"rowheader\" scope=\"row\">b</th><td role=\"cell\"><span class=\"ui-bar\" aria-hidden=\"true\" style=\"--bar:100.00%\"></span><span class=\"sr-only\">2 s</span></td></tr></tbody></table></div>"],
   ["points, ruledList, tag", (k) => k.flow([k.points([{ lead: "L", body: "B" }]), k.ruledList([["a"], ["b"]]), k.tag("violated", "violated")]), "<div class=\"ui-flow\"><ul class=\"ui-points\"><li><strong class=\"ui-points-lead\">L</strong> B</li></ul><ul class=\"ui-ruled\"><li>a</li><li>b</li></ul><span class=\"ui-tag ui-tag--violated\">violated</span></div>"],
-  ["form controls", (k) => k.flow([k.input({ id: "i", label: "I", hint: "h", error: "e" }), k.select({ id: "s", label: "S", options: [{ value: "a", label: "A" }], value: "a" }), k.checkbox({ id: "c", label: "C", checked: true }), k.radio({ name: "r", legend: "R", value: "a", options: [{ id: "ra", value: "a", label: "A" }] }), k.range({ id: "g", label: "G", min: 0, max: 4, value: 2 })]), "<div class=\"ui-flow\"><div class=\"ui-field ui-field--invalid\"><label class=\"ui-field-label\" for=\"i\">I</label><input class=\"ui-input\" id=\"i\" type=\"text\" aria-describedby=\"i-hint i-error\" aria-invalid=\"true\"><p class=\"ui-field-hint\" id=\"i-hint\">h</p><p class=\"ui-field-error\" id=\"i-error\">e</p></div><div class=\"ui-field\"><label class=\"ui-field-label\" for=\"s\">S</label><select class=\"ui-select\" id=\"s\"><option value=\"a\" selected>A</option></select></div><label class=\"ui-check\" for=\"c\"><input class=\"ui-check-input ui-checkbox\" id=\"c\" type=\"checkbox\" checked><span class=\"ui-check-label\">C</span></label><fieldset class=\"ui-radios\"><legend class=\"ui-field-label\">R</legend><label class=\"ui-check\" for=\"ra\"><input class=\"ui-check-input ui-radio\" id=\"ra\" type=\"radio\" name=\"r\" value=\"a\" checked><span class=\"ui-check-label\">A</span></label></fieldset><div class=\"ui-field\"><label class=\"ui-field-label\" for=\"g\">G</label><input class=\"ui-range\" id=\"g\" type=\"range\" value=\"2\" min=\"0\" max=\"4\" step=\"1\"></div></div>"],
   ["details", (k) => k.details({ summary: "More", open: true }, ["body"]), "<details class=\"ui-details\" open><summary class=\"ui-details-summary\"><span>More</span><span class=\"ui-details-mark\" aria-hidden=\"true\"></span></summary><div class=\"ui-details-body ui-flow\">body</div></details>"],
 ];
 
@@ -308,12 +307,6 @@ const SAMPLES: ReadonlyArray<readonly [string, (k: Kit) => Node]> = [
   ["skipLink", (k) => k.skipLink()],
   ["srOnly", (k) => k.srOnly(["hidden"])],
   ["liveRegion", (k) => k.liveRegion({ id: "ui-status" })],
-  ["input", (k) => k.input({ id: "q", label: "Spec name", hint: "A .tla file", error: "Not a module name.", value: "Lease", placeholder: "Spec.tla" })],
-  ["input disabled", (k) => k.input({ id: "q2", label: "Workers", disabled: true, value: "auto", mono: true })],
-  ["select", (k) => k.select({ id: "preset", label: "Preset", value: "lease", options: [{ value: "lease", label: "Lease" }, { value: "oversell", label: "Oversell" }] })],
-  ["checkbox", (k) => k.checkbox({ id: "fix", label: "With a fencing token", checked: true })],
-  ["radio", (k) => k.radio({ name: "variant", legend: "Variant", value: "a", options: [{ id: "va", value: "a", label: "As written" }, { id: "vb", value: "b", label: "With the fix", disabled: true }] })],
-  ["range", (k) => k.range({ id: "step", label: "Step", min: 1, max: 8, value: 8 })],
   ["details", (k) => k.details({ summary: "On this page", open: true }, [k.el("p", {}, ["Contents"])])],
   ["callout", (k) => k.callout({ label: "Tip", tone: "tip" }, [k.el("p", {}, ["x"]), k.el("ul", {}, [k.el("li", {}, ["y"])])])],
   ["text buttons", (k) => k.actions([k.button({ label: "Copy page as Markdown", variant: "text" }), k.button({ label: "View Markdown", variant: "text", href: "/docs/a.md" })])],
@@ -321,7 +314,6 @@ const SAMPLES: ReadonlyArray<readonly [string, (k: Kit) => Node]> = [
   ["table head markup", (k) => k.table({ caption: "Flags", head: [[k.code("--flag")], "Meaning"], rows: [["-workers", [k.code("auto"), " or n"]]], mobile: "stack" })],
   ["code long (pieces + wbr)", (k) => k.el("p", {}, [k.code("ttla check --config=Oversell.cfg examples/Oversell.tla")])],
   ["commandRow PowerShell + URL", (k) => k.commandRow({ command: "irm https://tiger-tla.dev/install.ps1 | iex", prompt: "PS>" })],
-  ["checkbox describedBy", (k) => k.checkbox({ id: "dt2", label: [k.code("--diff-trace")], checked: true, describedBy: ["dt2-hint", "dt2-error"] })],
   ["input hints", (k) => k.el("input", { class: "ui-input", type: "text", "aria-label": "Answer", autocapitalize: "off", autocorrect: "off", enterkeyhint: "go", spellcheck: "false" })],
   ["codeBlock excerpt untitled", (k) => k.codeBlock({ title: "Oversell.tla", code: "a\nb\nc\nd", lang: "tla", numbered: true, showTitle: false, ranges: [[1, 1], [3, 4]], marks: [3] })],
   ["button disabled", (k) => k.button({ label: "Check", variant: "solid", disabled: true, describedBy: ["why"] })],
@@ -615,18 +607,8 @@ describe("text and buttons", () => {
     expect(css).toMatch(/\.ui-btn\[aria-disabled="true"\], \.ui-btn:disabled \{\s*border-style: solid;\s*border-color: var\(--rule-soft\);/);
   });
 
-  test("points leads and checkbox labels take markup", async () => {
+  test("points leads take markup", async () => {
     expect(await html((k) => k.points([{ lead: [k.code("-workers"), "."], body: "How many threads." }]))).toContain('<strong class="ui-points-lead"><code class="ui-inline-code">-workers</code>.</strong>');
-    expect(await html((k) => k.checkbox({ id: "dt", label: [k.code("--diff-trace")], checked: false }))).toContain('<span class="ui-check-label"><code class="ui-inline-code">--diff-trace</code></span>');
-  });
-
-  test("checkbox takes describedBy: ids as a list or a string; empty ids drop out", async () => {
-    const described = async (describedBy: string | ReadonlyArray<string>) => find(await dom((k) => k.checkbox({ id: "a", label: "A", checked: false, describedBy })), (n) => n.tag === "input")[0]?.attrs["aria-describedby"];
-    expect(await described(["a-hint", "a-error"])).toBe("a-hint a-error");
-    expect(await described("a-hint")).toBe("a-hint");
-    expect(await described("")).toBeUndefined();
-    expect(await described(["", "a-hint"])).toBe("a-hint");
-    expect(await refusal((k) => k.checkbox({ id: "a", label: "A", checked: false, describedBy: ["a hint"] }))).toMatch(/whitespace/);
   });
 });
 

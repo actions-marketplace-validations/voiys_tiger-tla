@@ -20,3 +20,21 @@ export const notFoundHead = (origin: string, path: string): PageHeadInput => ({
   ogImagePath: "/og/page/home.png",
   jsonLd: { "@context": SCHEMA, "@type": "WebPage", name: SITE_TITLES.notFound, url: `${origin}${path}` },
 });
+
+/** The title of a page whose code did not arrive after a client navigation (its own head never came). */
+export const FAILED_PAGE_TITLE = "This page did not load · tiger-tla";
+
+/**
+ * The head of a page whose code did not arrive after a client navigation: the page's head never came, so the
+ * App gives the tab a title that says what the reader sees (WCAG 2.4.2), and nothing to index.
+ */
+export const failedPageHead = (origin: string, path: string): PageHeadInput => ({
+  origin,
+  status: 404,
+  canonicalPath: path,
+  title: FAILED_PAGE_TITLE,
+  description: "This page did not load. Check your connection, then reload.",
+  ogType: "website",
+  ogImagePath: "/og/page/home.png",
+  jsonLd: { "@context": SCHEMA, "@type": "WebPage", name: FAILED_PAGE_TITLE, url: `${origin}${path}` },
+});

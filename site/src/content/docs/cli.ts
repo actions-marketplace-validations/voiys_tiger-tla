@@ -3,7 +3,7 @@
  * exit code the binary can return: the 14 the usage text lists plus 14, 75,
  * 76 and 77, which it omits (`CheckStatus.exit_code` and
  * `CheckResult.exit_code` in `src/types.zig`). The interactive command
- * builder (P-04b), the `/docs/reference/cli` article and the agent skill all
+ * builder, the `/docs/reference/cli` article and the agent skill all
  * read from here.
  *
  * Checked against the release named by FACTS.version: each `example` parses,

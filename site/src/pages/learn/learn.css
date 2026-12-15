@@ -1,7 +1,7 @@
 /*
  * Learn TLA+ (/learn and /learn/:slug): page layout only. Components come from tokens.css
  * (.cell, .ui-*), the spec view from components/BilingualSpec.css, the toys from toys/toys.css.
- * Markup: src/pages/learn/tree.ts (and engine/studio.ts, engine/graph.ts for the live parts).
+ * Markup: src/pages/learn/chapter.ts and studioMarkup.ts (ids, fixed words, the graph's first frame); studio.ts and engine/graph.ts for the live parts.
  */
 
 /* ============================================================================================ */

@@ -6,7 +6,7 @@
  * one column. From 1024 px: the drawing and its row on the left across every row, the words and buttons on
  * the right. Same DOM.
  *
- * The body is ONE grid cell holding the live layer and an invisible sizer per arrangement (tree.ts), so it
+ * The body is ONE grid cell holding the live layer and an invisible sizer per arrangement (view.ts), so it
  * is as tall as its tallest arrangement at the current width, and replacing what it says never moves
  * anything below it. Nothing here is measured in JavaScript.
  *

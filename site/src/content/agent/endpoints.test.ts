@@ -1,6 +1,6 @@
 /**
- * QA findings on the machine endpoints (/skill.md, /.well-known/agent-skills/index.json, /llms.txt,
- * /llms-full.txt). Each test fails on the text the finding was about. Run: `bun test src/content/agent`.
+ * Regression checks on the machine endpoints (/skill.md, /.well-known/agent-skills/index.json, /llms.txt,
+ * /llms-full.txt). Each test fails on the text it was written about. Run: `bun test src/content/agent`.
  */
 import { describe, expect, test } from "bun:test";
 

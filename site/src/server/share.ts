@@ -1,5 +1,5 @@
 /**
- * Share API + KV persistence (P-05). Pure Workers TypeScript: no DOM, no Node.
+ * Share API + KV persistence. Pure Workers TypeScript: no DOM, no Node.
  *
  *   POST /api/share      -> handleSharePost  (201 | 400 | 413 | 409 | 503)
  *   GET  /api/share/:id  -> handleShareGet   (200 | 400 | 404 | 500 | 503)
@@ -30,7 +30,7 @@ import {
   type ShareRecord,
 } from "../contracts.ts";
 
-export type ShareErrorCode =
+type ShareErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "INVALID_JSON"
   | "INVALID_BODY"
@@ -41,7 +41,7 @@ export type ShareErrorCode =
   | "CORRUPT_RECORD"
   | "KV_UNAVAILABLE";
 
-export interface ShareErrorPayload {
+interface ShareErrorPayload {
   readonly error: string;
   readonly code: ShareErrorCode;
   readonly field?: string;
@@ -56,7 +56,7 @@ const PUBLIC_LIMITS = {
   titleChars: SHARE_LIMITS.MAX_TITLE_CHARS,
 } as const;
 
-export const SHARE_ID_LENGTH = 10;
+const SHARE_ID_LENGTH = 10;
 const PRESET_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const DEFAULT_FLAGS: ShareFlags = { deadlock: true, symbolic: false, symmetry: false };
 
@@ -90,7 +90,7 @@ const decodeShareInput = Schema.decodeUnknownResult(ShareCreateInputSchema);
 
 export const shareKey = (id: string): string => `share:${id}`;
 
-export const isShareId = (id: string): boolean => SHARE_LIMITS.ID_PATTERN.test(id);
+const isShareId = (id: string): boolean => SHARE_LIMITS.ID_PATTERN.test(id);
 
 // ---------------------------------------------------------------------------
 // Body reading
@@ -105,7 +105,7 @@ type BodyRead =
  * Reads at most `limit` bytes. Stops and cancels the stream the moment the
  * running total passes `limit`, whatever `Content-Length` claimed.
  */
-export const readBodyCapped = async (request: Request, limit: number): Promise<BodyRead> => {
+const readBodyCapped = async (request: Request, limit: number): Promise<BodyRead> => {
   const declared = request.headers.get("content-length");
   if (declared !== null) {
     const length = Number(declared);
@@ -164,7 +164,7 @@ const canonicalContent = (content: Omit<ShareRecord, "id" | "createdAt">): strin
     content.presetId ?? null,
   ]);
 
-export const shareIdFor = async (content: Omit<ShareRecord, "id" | "createdAt">): Promise<string> => {
+const shareIdFor = async (content: Omit<ShareRecord, "id" | "createdAt">): Promise<string> => {
   const digest = await crypto.subtle.digest("SHA-256", utf8.encode(canonicalContent(content)));
   return toBase64Url(new Uint8Array(digest).slice(0, 9)).slice(0, SHARE_ID_LENGTH);
 };

@@ -1,5 +1,5 @@
 /*
- * Home page layout (DESIGN.md 4 "Home", v4). Layout only: where cells split and where things sit at
+ * Home page layout (DESIGN.md 4 "Home"). Layout only: where cells split and where things sit at
  * each width. No colours, no type sizes, no component restyling (those live in src/tokens.css).
  * Every gap is a token from the rhythm table (DESIGN.md 3a).
  */

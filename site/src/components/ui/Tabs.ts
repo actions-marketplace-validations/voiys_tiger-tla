@@ -42,7 +42,7 @@ import { cx } from "../../ui/cx.ts";
 import { childrenOf, kitFor, type Child } from "./kit.ts";
 import { TrackOverflow } from "./TrackOverflow.ts";
 
-export interface TabsItem<V extends string, M = any> {
+interface TabsItem<V extends string, M = any> {
   readonly value: V;
   readonly label: string;
   /** The panel's content (the kit's nodes). Required unless the tab set has one shared `panel`. */
@@ -55,7 +55,7 @@ export interface TabsItem<V extends string, M = any> {
   readonly attrs?: Readonly<Record<string, string | undefined>>;
 }
 
-export interface TabsOptions<V extends string, M> {
+interface TabsOptions<V extends string, M> {
   /** The tab set's id: the root's with panels, the base of the tab ids with one shared panel. */
   readonly id: string;
   /** Accessible name of the tab list. */

@@ -1,6 +1,6 @@
 /**
  * How a docs article places a figure (an interactive drawing from src/figures) in its text. Typed data
- * on the article, not a Markdown extension: docsArticleTree (tree.ts) draws it the same way for the
+ * on the article, not a Markdown extension: the docs article view (view.ts) draws it the same way for the
  * browser page and the Worker's no-JS page.
  *
  *   import type { DocWithFigures } from "../../../pages/docs/articleFigures.ts";

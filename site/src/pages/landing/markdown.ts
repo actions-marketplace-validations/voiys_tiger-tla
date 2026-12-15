@@ -10,7 +10,7 @@
  * Each figure is its label, title, full caption and every step, and the bar chart is each checker with
  * the words a screen reader gets for its bar: an agent cannot see a drawing. Links keep what makes them
  * work: an example's `?preset=` and an anchor go to the HTML page. landing.test.ts holds the result
- * byte-equal to fixtures/index.md (the mirror as reviewed after QA at fb4ffc1).
+ * byte-equal to fixtures/index.md (the mirror as reviewed).
  */
 import { figureMarkdown } from "../../content/agent/figureMarkdown.ts";
 import { fmt } from "../../facts.ts";
@@ -18,7 +18,7 @@ import { INSTALL_TABS, nextStepCommand, type Rich as DownloadsRich } from "../do
 import { BENCH, BUGS, CLOSE, COMMANDS, FIG, HARDER, HERO, INSTALL, RUN_CELL, SEARCH_CELL, TLC, WRITE, type Rich } from "./copy.ts";
 
 /** Rewrites a link's href for the mirror (a site path to its `.md` twin, an in-page anchor into this mirror). */
-export type MarkdownLink = (href: string) => string;
+type MarkdownLink = (href: string) => string;
 
 /** "TLA⁺" is drawn with the kit's raised plus on the page; in text it is "TLA+". */
 const words = (text: string): string => text.replace(/TLA⁺/g, "TLA+");

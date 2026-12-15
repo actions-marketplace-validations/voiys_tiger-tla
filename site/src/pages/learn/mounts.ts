@@ -2,7 +2,7 @@
  * The two regions of a chapter drawn by their own code: the toy and the state
  * graph. Each is a custom-element host the view leaves empty; the Worker fills it with its first frame
  * (`tiger-toy`: the toy at its start, firstFrames.gen.ts; `tiger-state-graph`: the graph's skeleton,
- * studioTrees.ts), and its mount attaches the runtime to those nodes, or writes the same frame first
+ * studioMarkup.ts), and its mount attaches the runtime to those nodes, or writes the same frame first
  * after a client navigation.
  *
  * The chapter's Model tells a region what to show through the mount's args (`changes`); the region

@@ -13,7 +13,7 @@ export interface FigureModule {
   readonly FIGURE?: FigureDef<any>;
 }
 
-export interface FigureEntry {
+interface FigureEntry {
   readonly art: () => Promise<FigureArt>;
   readonly module: () => Promise<FigureModule>;
 }

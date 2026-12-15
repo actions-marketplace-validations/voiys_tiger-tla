@@ -3,7 +3,8 @@
  * without moving a row; the server renders none (golden parity is test/pages.test.ts).
  */
 import { describe, expect, test } from "bun:test";
-import { Effect, Fiber, Option, Stream, type Scope } from "effect";
+import { Effect, Fiber, Layer, Option, Stream, type Scope } from "effect";
+import { KeyValueStore } from "effect/persistence";
 import { Router } from "effect/ui";
 import { HtmlServer } from "effect/ui/html";
 import { Story } from "effect/ui/testing";
@@ -11,8 +12,8 @@ import { Story } from "effect/ui/testing";
 import { AppRoute } from "../../routes.ts";
 import { LearnPage, LearnPageMessage, Page } from "./page.ts";
 import { LEARN_CHAPTERS } from "./chapters/index.ts";
-import { LEARN_PROGRESS_KEY } from "./engine/progress.ts";
-import { ProgressChanges, ReadProgress } from "./progress.ts";
+import { LEARN_PROGRESS_KEY, LearnProgress, MarkProgress, ProgressChanges, ReadProgress } from "./progress.ts";
+import { WasmClient } from "../../wasm/WasmClient.ts";
 
 const run = <A>(effect: Effect.Effect<A, never, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
 const routeOf = (path: string): AppRoute => Option.getOrThrow(AppRoute.parse(path));
@@ -29,7 +30,7 @@ describe("LearnPage", () => {
     ));
 
   test("the served index has no progress at all", async () => {
-    const rendered = await Effect.runPromise(HtmlServer.renderToHtml(Page, { route: routeOf("/learn"), origin: "https://tiger-tla.test" }).pipe(Effect.provide(Router.static({ routes: AppRoute, url: "/learn" }))));
+    const rendered = await Effect.runPromise(HtmlServer.renderToHtml(Page, { route: routeOf("/learn"), origin: "https://tiger-tla.test" }).pipe(Effect.provide(Router.static({ routes: AppRoute, url: "/learn" })), Effect.provide(WasmClient.layer)));
     expect(rendered.failures).toEqual([]);
     expect(rendered.html).not.toContain("learn-progress");
     expect(rendered.html).not.toContain("Not started");
@@ -43,6 +44,32 @@ describe("LearnPage", () => {
         story.resolve(ReadProgress, { solved: [], viewed: [] });
         story.send(LearnPageMessage.CompletedReadProgress({ snapshot: { solved: ["05-deadlock"], viewed: [] } }));
         expect(story.model.progress.solved).toEqual(["05-deadlock"]);
+      }),
+    ));
+});
+
+describe("marking progress", () => {
+  test("a solved chapter asks MarkProgress, and the answer is the Model's progress", () =>
+    run(
+      Effect.gen(function* () {
+        const story = yield* Story.make(LearnPage, { route: routeOf("/learn/05-deadlock"), origin: "https://tiger-tla.test" });
+        story.resolve(ReadProgress, { solved: [], viewed: ["05-deadlock"] });
+        story.send(LearnPageMessage.SolvedChapter({ slug: "05-deadlock" }));
+        story.expectExact(MarkProgress.make({ slug: "05-deadlock", level: "solved" }));
+        story.resolve(MarkProgress, { solved: ["05-deadlock"], viewed: ["05-deadlock"] });
+        expect(story.model.progress).toEqual({ solved: ["05-deadlock"], viewed: ["05-deadlock"] });
+      }),
+    ));
+
+  test("a viewed lesson asks MarkProgress at the viewed level", () =>
+    run(
+      Effect.gen(function* () {
+        const story = yield* Story.make(LearnPage, { route: routeOf("/learn/02-nondeterminism"), origin: "https://tiger-tla.test" });
+        story.resolve(ReadProgress, { solved: [], viewed: [] });
+        story.send(LearnPageMessage.ViewedLesson({ slug: "02-nondeterminism" }));
+        story.expectExact(MarkProgress.make({ slug: "02-nondeterminism", level: "viewed" }));
+        story.resolve(MarkProgress, { solved: [], viewed: ["02-nondeterminism"] });
+        expect(story.model.progress).toEqual({ solved: [], viewed: ["02-nondeterminism"] });
       }),
     ));
 });
@@ -65,7 +92,7 @@ describe("every chapter's head", () => {
     for (const chapter of LEARN_CHAPTERS) {
       const url = `/learn/${chapter.slug}`;
       const { html, failures } = await Effect.runPromise(
-        HtmlServer.renderToHtml(Page, { route: routeOf(url), origin: "https://tiger-tla.test" }).pipe(Effect.provide(Router.static({ routes: AppRoute, url }))),
+        HtmlServer.renderToHtml(Page, { route: routeOf(url), origin: "https://tiger-tla.test" }).pipe(Effect.provide(Router.static({ routes: AppRoute, url })), Effect.provide(WasmClient.layer)),
       );
       expect(failures, chapter.slug).toEqual([]);
       const head = /<section[^>]*aria-labelledby="learn-chapter-title"[^>]*>([\s\S]*?)<\/section>/.exec(html)?.[1] ?? "";
@@ -80,7 +107,7 @@ describe("every chapter's head", () => {
     for (const chapter of LEARN_CHAPTERS) {
       const url = `/learn/${chapter.slug}`;
       const { html } = await Effect.runPromise(
-        HtmlServer.renderToHtml(Page, { route: routeOf(url), origin: "https://tiger-tla.test" }).pipe(Effect.provide(Router.static({ routes: AppRoute, url }))),
+        HtmlServer.renderToHtml(Page, { route: routeOf(url), origin: "https://tiger-tla.test" }).pipe(Effect.provide(Router.static({ routes: AppRoute, url })), Effect.provide(WasmClient.layer)),
       );
       const lesson = html.includes("learn-chapter--lesson");
       expect((html.match(/learn-intro--head/g) ?? []).length, chapter.slug).toBe(1);
@@ -114,28 +141,25 @@ describe("progress from another tab", () => {
       }),
     ));
 
-  test("a storage event on the progress key becomes a fresh snapshot; other keys are ignored", async () => {
+  test("a storage event on the progress key becomes a fresh snapshot read from the store; other keys are ignored", async () => {
     const target = new EventTarget();
-    const store = new Map<string, string>();
     const saved = (globalThis as { window?: unknown }).window;
-    (globalThis as { window?: unknown }).window = {
-      addEventListener: target.addEventListener.bind(target),
-      removeEventListener: target.removeEventListener.bind(target),
-      localStorage: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => void store.set(key, value) },
-    };
+    (globalThis as { window?: unknown }).window = { addEventListener: target.addEventListener.bind(target), removeEventListener: target.removeEventListener.bind(target) };
     const storage = (key: string | null) => Object.assign(new Event("storage"), { key });
+    const layer = ProgressChanges.layer.pipe(Layer.provideMerge(LearnProgress.layer), Layer.provideMerge(KeyValueStore.layerMemory));
     try {
       const first = await Effect.runPromise(
         Effect.gen(function* () {
           const progress = yield* ProgressChanges;
+          const kv = yield* KeyValueStore.KeyValueStore;
           const fiber = yield* progress.changes.pipe(Stream.take(1), Stream.runCollect, Effect.forkChild);
           yield* Effect.sleep("1 millis");
           // Another tab solves chapter 5: an unrelated key first (ignored), then the progress key.
-          store.set(LEARN_PROGRESS_KEY, JSON.stringify(["05-deadlock"]));
+          yield* kv.set(LEARN_PROGRESS_KEY, JSON.stringify(["05-deadlock"]));
           target.dispatchEvent(storage("theme"));
           target.dispatchEvent(storage(LEARN_PROGRESS_KEY));
           return yield* Fiber.join(fiber);
-        }).pipe(Effect.provide(ProgressChanges.layer)),
+        }).pipe(Effect.provide(layer)),
       );
       expect([...first]).toEqual([{ solved: ["05-deadlock"], viewed: [] }]);
     } finally {

@@ -36,11 +36,11 @@ import type { CardMeta, FigureContext, FigureDef, FigureModels, Point3, Pose, St
 import { TRACES } from "./trace.gen.ts";
 
 export const BUYERS = ["alice", "bob"] as const;
-export type Buyer = (typeof BUYERS)[number];
-export const STATUSES = ["browsing", "buying", "done"] as const;
-export type Status = (typeof STATUSES)[number];
+type Buyer = (typeof BUYERS)[number];
+const STATUSES = ["browsing", "buying", "done"] as const;
+type Status = (typeof STATUSES)[number];
 /** The counts the drawing can show: the counter has room for exactly these. */
-export const COUNTS = [1, 0, -1] as const;
+const COUNTS = [1, 0, -1] as const;
 
 /** Travel of the moving parts, in world units (shared with build.ts). */
 export const SINK = 18;

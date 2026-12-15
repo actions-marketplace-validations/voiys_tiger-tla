@@ -79,12 +79,13 @@ describe("a failed page or part", () => {
         yield* p.expect(Locator.text("counted 1")).toExist();
     }).pipe(Effect.scoped, Effect.provide(TestHost.layer()), Effect.runPromise));
 
-  test("a page that dies in its view says it stopped working", () =>
+  test("a page that dies in its view says it stopped working; its error is folded away for a bug report", () =>
     Effect.gen(function* () {
         const p = yield* HtmlPlay.make(Root("view"), {});
         yield* p.expect(Locator.text("This page stopped working")).toExist();
         yield* p.expect(Locator.text(DEFECT_WORDS)).toExist();
         yield* p.expect(Locator.text("the view read a step that is not there")).toExist();
+        yield* p.expect(Locator.text("Details for a bug report")).toExist();
     }).pipe(Effect.scoped, Effect.provide(TestHost.layer()), Effect.runPromise));
 
   test("a page that dies in a Command says it stopped working; the rest goes on", () =>

@@ -18,6 +18,7 @@ import { requestFor } from "./engine.ts";
 import { GEN_PATH, generate } from "./gen.ts";
 import { counterexampleOf } from "./runs.ts";
 import { realCheck } from "./testDriver.ts";
+import { WasmClient } from "../../../wasm/WasmClient.ts";
 
 let served = "";
 
@@ -40,7 +41,7 @@ beforeAll(async () => {
     delete globals.document;
   }
   const rendered = await Effect.runPromise(
-    HtmlServer.renderToHtml(lesson.Lesson, { slug: "02-nondeterminism" }),
+    HtmlServer.renderToHtml(lesson.Lesson, { slug: "02-nondeterminism" }).pipe(Effect.provide(WasmClient.layer)),
   );
   if (rendered.failures.length > 0) throw new Error(`the lesson failed on the server: ${JSON.stringify(rendered.failures)}`);
   served = rendered.html;

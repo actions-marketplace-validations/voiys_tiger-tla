@@ -28,8 +28,9 @@ const modelOf = (figure: FigureDef, id: string, spec: string, run: Run, kind: "b
     const candidate = modelFromTrace(figure, traceOfRun(run, id, spec, kind));
     for (let step = 0; step < candidate.count; step += 1) candidate.infoAt(step);
     model = candidate;
-  } catch {
+  } catch (error) {
     // The figure host reports it (`Failed { reason: "live" }`) and the box says so; the words fall back to the script's.
+    console.error(`[lesson] figure "${id}" cannot pose the ${kind} run of ${spec}, so the words fall back to the script's:`, error);
     model = null;
   }
   kinds.set(kind, model);
@@ -39,6 +40,6 @@ const modelOf = (figure: FigureDef, id: string, spec: string, run: Run, kind: "b
 /** The words of figure `id` for runs of `spec` (the spec's module name). Throws for a figure the lesson does not know. */
 export const figureWordsFor = (id: string, spec: string): FigureWords => {
   const figure = MODELS[id];
-  if (figure === undefined) throw new Error(`[lesson] no figure model "${id}" for the lesson's words (add it to words.ts)`);
+  if (figure === undefined) throw new Error(`[lesson] no figure model "${id}" for the lesson's words: the words module has no entry for it`);
   return (run, step, kind) => modelOf(figure, id, spec, run, kind)?.infoAt(step).spoken ?? null;
 };

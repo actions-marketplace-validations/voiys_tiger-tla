@@ -1,5 +1,5 @@
 /**
- * Diátaxis docs catalog (P-04a).
+ * Diátaxis docs catalog.
  *
  * This directory is imported by the Edge Worker (`seo.ts`, `markdown.ts`,
  * `og.ts`, the agent index) and by the client docs UI, so every file in it is
@@ -67,14 +67,6 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = FLAGS;
 
 /** Every exit code the binary returns, ascending (src/types.zig and the usage text of src/main.zig). */
 export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = CODES;
-
-/** The article at `/docs/<quadrant>/<slug>`, or `undefined` when there is none. */
-export const findDoc = (quadrant: string, slug: string): DocArticle | undefined =>
-  DOCS_CATALOG.find((entry) => entry.quadrant === quadrant && entry.slug === slug);
-
-/** The articles of one quadrant, in `order`. */
-export const docsInQuadrant = (quadrant: DocQuadrant): ReadonlyArray<DocArticle> =>
-  DOCS_CATALOG.filter((entry) => entry.quadrant === quadrant);
 
 /** Compile-time proof that the catalog is assignable to the frozen contract type. */
 const _contract: ReadonlyArray<DocEntry> = DOCS_CATALOG;

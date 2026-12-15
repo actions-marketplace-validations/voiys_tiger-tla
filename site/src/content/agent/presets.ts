@@ -10,7 +10,7 @@
  */
 import type { WorkerEnv } from "../../contracts.ts";
 
-export interface PresetSummary {
+interface PresetSummary {
   readonly id: string;
   readonly group: string;
   readonly name: string;
@@ -23,7 +23,7 @@ export interface PresetSummary {
   readonly cfg: string;
 }
 
-export interface PresetGroup {
+interface PresetGroup {
   readonly id: string;
   readonly label: string;
 }

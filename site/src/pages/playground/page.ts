@@ -10,13 +10,14 @@ import { Component } from "effect/ui";
 
 import { Announce } from "../../status/Announce.ts";
 import { Clipboard } from "../../ui/Clipboard.ts";
-import { CopyShareLink, CreateShare } from "./commands.ts";
+import { CopyShareLink, CreateShare, ReadLink } from "./commands.ts";
 import { PlaygroundPageNoDeps } from "./PlaygroundPage.ts";
 import { GetPreset, GetShare, ListPresets } from "./queries.ts";
 import { studioLayer } from "./studioService.ts";
 
 const pageLayer = Layer.mergeAll(
   CreateShare.layer,
+  ReadLink.layer,
   CopyShareLink.layer.pipe(Layer.provide(Clipboard.layer)),
   Announce.layer,
   GetShare.layer,

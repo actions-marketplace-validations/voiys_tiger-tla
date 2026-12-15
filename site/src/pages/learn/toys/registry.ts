@@ -3,9 +3,8 @@
  * studio mounts toys from here (never from `LearnChapterDef.mountToy`), and
  * the state graph takes its node labels and spoken sentences from here.
  *
- * Once chapter data stops importing toy modules (see the Learn rebuild
- * report), only the client bundle reaches this file, so the Worker no longer
- * ships toy code.
+ * Chapter data never imports a toy module, so only the client bundle reaches
+ * this file and the Worker ships no toy code.
  */
 import type { LearnChapterSlug, ToyController, ToyMountContext } from "../../../contracts.ts";
 import { describeTrafficLight, labelTrafficLight, mountTrafficLightToy } from "./ch01-traffic-light.ts";

@@ -8,7 +8,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const FIGURES_DIR = join(import.meta.dir, "..");
-export const FIXTURES_DIR = join(FIGURES_DIR, "runtime", "__fixtures__");
+const FIXTURES_DIR = join(FIGURES_DIR, "runtime", "__fixtures__");
 const NOT_FIGURES = new Set(["kit", "runtime", "build"]);
 
 export interface FigureDir {
@@ -42,6 +42,6 @@ export function traceDirs({ fixtures = true }: { fixtures?: boolean } = {}): Fig
 
 export function findFigure(id: string): FigureDir {
   const found = figureDirs().find((figure) => figure.id === id);
-  if (!found) throw new Error(`no figure "${id}" (looked in src/figures/<id>/build.ts and runtime/__fixtures__/<id>/build.ts)`);
+  if (!found) throw new Error(`no figure "${id}": no figure folder or lab fixture has that name`);
   return found;
 }

@@ -25,7 +25,7 @@ import { Button as KitButton } from "effect/ui/kit";
 import { cx } from "../../ui/cx.ts";
 import { kitFor, type Child } from "./kit.ts";
 
-export interface ButtonOptions<M> {
+interface ButtonOptions<M> {
   readonly variant: "solid" | "line" | "text" | "bare";
   readonly label: string | ReadonlyArray<Child<M>>;
   readonly onPress: M;

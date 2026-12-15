@@ -1,7 +1,6 @@
 /**
  * The Worker's HTML for every route, robots.txt and sitemap.xml. Exports (contracts.ts §10):
- * resolveRouteMeta, injectEdgeMeta, renderRobotsTxt, renderSitemapXml, plus escapeHtml and
- * safeJsonForScript.
+ * resolveRouteMeta, injectEdgeMeta, renderRobotsTxt, renderSitemapXml, plus escapeHtml.
  *
  * What is not a page's: the status (a missing share is a 404), the path the App renders (an unknown
  * `?preset=` is never reflected), the reader's chosen theme, and the site's two titled alternates. The
@@ -27,10 +26,12 @@ import { START_EXAMPLES, startExampleById } from "../pages/playground/examples.t
 import { DEFAULT_START_ID, playgroundRenderPath } from "../pages/playground/model.ts";
 import { Layer } from "effect";
 import { presetSourceForWorker, shareSourceFromKv } from "./dataSources.ts";
-import { ChosenTheme, themeFromCookie } from "../data/ChosenTheme.ts";
+import { ChosenTheme } from "../data/ChosenTheme.ts";
+import { themeFromCookie } from "../theme/theme.ts";
 import { SiteOrigin } from "../data/SiteOrigin.ts";
 import { renderApp } from "./render.ts";
 import { getShareRecord } from "./share.ts";
+import { WasmClient } from "../wasm/WasmClient.ts";
 
 // ----------------------------------------------------------------------------
 // Escaping (DESIGN_SPEC §1.4 security rules 1 + 2)
@@ -44,16 +45,7 @@ const HTML_ESCAPES: Readonly<Record<string, string>> = {
   "'": "&#39;",
 };
 
-export const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char] ?? char);
-
-/** JSON safe to inline in <script> (DESIGN_SPEC §1.4 security rule 2). */
-export const safeJsonForScript = (value: unknown): string =>
-  JSON.stringify(value)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
+const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char] ?? char);
 
 // ----------------------------------------------------------------------------
 // resolveRouteMeta
@@ -89,7 +81,8 @@ export const resolveRouteMeta: ResolveRouteMeta = async (edge, route) => {
   const resolved = await resolveRoute(edge, route);
   // The reader's chosen theme (the toggle's cookie): the page is rendered in it, `<html data-theme>` too.
   const theme = themeFromCookie(edge.request.headers.get("cookie"));
-  const data = Layer.mergeAll(shareSourceFromKv(edge.env), presetSourceForWorker(edge.env, edge.request.url), SiteOrigin.at(edge.origin), ChosenTheme.at(theme));
+  // The checker's Layer builds a host and starts nothing: the render never calls it.
+  const data = Layer.mergeAll(shareSourceFromKv(edge.env), presetSourceForWorker(edge.env, edge.request.url), SiteOrigin.at(edge.origin), ChosenTheme.at(theme), WasmClient.layer);
   // A missing share is the 404 page itself: the App draws it without the playground's code (`notFound`).
   const page = await renderApp(playgroundRenderPath(resolved.canonicalPath, edge.url.search), data, { notFound: resolved.notFound === true });
   const { notFound: _decided, ...meta } = resolved;
@@ -134,7 +127,7 @@ export const injectEdgeMeta: InjectEdgeMeta = (shellHtml, meta, origin) => {
 // robots.txt + sitemap.xml
 // ----------------------------------------------------------------------------
 
-/** Permissive by design (AgentReady AR-FIND-01): agents and search APIs are welcome. */
+/** Permissive by design: agents and search APIs are welcome. */
 export const renderRobotsTxt: RenderRobotsTxt = (origin) =>
   [
     "# tiger-tla: crawlers and AI agents welcome.",
@@ -156,9 +149,9 @@ const docsInOrder = (quadrant: DocQuadrant) =>
 /** Every indexable page (the Start here examples have their own titles and canonicals) plus the agent text files, in site order. */
 /**
  * Every page with its own canonical: every example (the Start here ones and the synced presets), except
- * the first, whose canonical is `/playground` (QA: 5 of 54 were listed, and one duplicated `/playground`).
+ * the first, whose canonical is `/playground` (every example is listed once, and `/playground` only once).
  */
-export const sitemapPaths = (presetIds: ReadonlyArray<string>): ReadonlyArray<string> => [
+const sitemapPaths = (presetIds: ReadonlyArray<string>): ReadonlyArray<string> => [
   "/",
   "/learn",
   ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}`),

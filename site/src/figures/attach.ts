@@ -16,6 +16,7 @@
  *   moves, so a run the figure cannot draw is `Failed { reason: "live" }`, and the figure stays as it was.
  * - Args that name another figure or another kind of host throw: the page keys a new host instead.
  */
+import { describeFailure } from "../ui/failure.ts";
 import { checkFigureArgs, type FigureHostArgs, type FigureTrace, type ServedFigureArgs } from "./hostArgs.ts";
 import { figureFrameHtml } from "./frame.ts";
 import { loadedFigureModule, loadFigureModule, loadFigureParts, providedParts } from "./parts.ts";
@@ -127,15 +128,16 @@ export function attachFigure(host: HTMLElement, first: FigureHostArgs, options: 
     if (destroyed) return;
     loading = false;
     host.setAttribute("data-figure-error", "");
-    const message = error instanceof Error ? error.message : String(error);
+    // The reader gets plain words; the raw cause (a file, a URL) goes to the console and the event only.
+    const { words, detail } = describeFailure(error);
     stage.insertAdjacentHTML(
       "beforeend",
-      `<div class="fig-error" role="alert"><p>The drawing did not load: ${escapeHtml(message)}. Reload the page to try again.</p>` +
+      `<div class="fig-error" role="alert"><p>The drawing did not load. ${escapeHtml(words)}</p>` +
         `<button type="button" class="ui-btn ui-btn--line fig-reload">Reload</button></div>`,
     );
     stage.querySelector(".fig-reload")?.addEventListener("click", () => window.location.reload());
     console.error(`[figure] ${id}: the drawing did not load`, error);
-    emit({ _tag: "Failed", reason: "load", message });
+    emit({ _tag: "Failed", reason: "load", message: detail });
   };
 
   /** The models to mount with: the page's run (if any) else the figure's own. Null: the run cannot be drawn. */

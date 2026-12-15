@@ -39,7 +39,7 @@ const linksLine = <M>(k: SiteKit<M>, channel: Channel): Node<M> | null =>
 
 /** One channel's row. */
 const row = <M>(k: SiteKit<M>, channel: Channel): ReadonlyArray<Child<M>> => [
-  // A sub-label is muted like every other label on the site (POLISH H11).
+  // A sub-label is muted like every other label on the site.
   k.label([channel.label], { as: "h3", id: channelAnchor(channel.id) }),
   ...channel.commands.map((command) => k.commandRow({ command, prompt: promptOf(channel) })),
   channel.note === undefined ? null : k.small(noteNodesWith(k, channel.note)),
@@ -61,7 +61,7 @@ const group = <M>(k: SiteKit<M>, id: ChannelGroup): Node<M> | null => {
   ]);
 };
 
-export interface DownloadsContentOptions<M> {
+interface DownloadsContentOptions<M> {
   /** The install tabs: the `InstallMethodTabs` component. */
   readonly installTabs: Child<M>;
 }

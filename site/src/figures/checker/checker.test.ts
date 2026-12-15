@@ -1,5 +1,5 @@
 /**
- * checker: every number the machine shows comes from the checker's own search statistics, and every word is COPY.md v5.
+ * checker: every number the machine shows comes from the checker's own search statistics, and every word is its WORDS (design/COPY.md "Fig 3 plate: `checker`").
  */
 import { describe, expect, test } from "bun:test";
 import { spokenText } from "../runtime/chrome.ts";

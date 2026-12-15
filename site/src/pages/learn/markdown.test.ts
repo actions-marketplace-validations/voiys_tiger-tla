@@ -24,12 +24,13 @@ import { LEARN_CHAPTERS } from "./chapters/index.ts";
 import { LEARN_INDEX_COPY } from "./copy.ts";
 import { hasLesson } from "./lesson/lessons.ts";
 import { Page } from "./page.ts";
+import { WasmClient } from "../../wasm/WasmClient.ts";
 
 const ORIGIN = "https://tiger-tla.test";
 
 const served = async (url: string): Promise<string> => {
   const route = Option.getOrThrow(AppRoute.parse(url));
-  const { html, failures } = await Effect.runPromise(HtmlServer.renderToHtml(Page, { route, origin: ORIGIN }).pipe(Effect.provide(Router.static({ routes: AppRoute, url }))));
+  const { html, failures } = await Effect.runPromise(HtmlServer.renderToHtml(Page, { route, origin: ORIGIN }).pipe(Effect.provide(Router.static({ routes: AppRoute, url })), Effect.provide(WasmClient.layer)));
   expect(failures).toEqual([]);
   return html;
 };

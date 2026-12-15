@@ -13,7 +13,7 @@
  *   ⌘/Ctrl+click and a middle click open it in a new tab and keep the search open, Escape closes.
  *   A ⌘/Ctrl+click is told from a plain one by the press before it (`PressedResult`), since the kit's
  *   pick carries no modifier keys.
- * - Strings: COPY.md "Shell".
+ * - Strings: design/COPY.md "Shell".
  */
 import { Effect, Layer, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -25,11 +25,11 @@ import { orderDocs } from "../../pages/docs/catalog.ts";
 import { CATEGORY_LABEL, SEARCH_CATEGORIES, type SearchCategory } from "../../pages/docs/searchIndex.ts";
 import { buildPageItems } from "../../pages/docs/searchIndex.ts";
 import { SearchResultRow, buildDocItems, buildLearnItems, buildPresetItems, searchItems, type SearchItem, type SearchResult } from "../../pages/docs/SearchResult.ts";
-import { PresetSource } from "../../data/PresetSource.ts";
+import { PresetLoadError, PresetSource } from "../../data/PresetSource.ts";
 import { Palette } from "../ui/Palette.ts";
 
-/** COPY.md "Shell": the dialog's name and the field's placeholder, and the no-result line. */
-export const SEARCH_LABEL = "Search docs, chapters and examples";
+/** design/COPY.md "Shell": the dialog's name and the field's placeholder, and the no-result line. */
+const SEARCH_LABEL = "Search docs, chapters and examples";
 const noMatch = (query: string): string => `Nothing matches "${query}".`;
 const COUNT = new Intl.NumberFormat("en-US");
 
@@ -39,16 +39,21 @@ const Item = Schema.Struct({
   category: Schema.Literals(["pages", "docs", "learn", "presets"]),
   title: Schema.String,
   subtitle: Schema.String,
-  subtitleRuns: Schema.optional(Schema.Array(Schema.Struct({ text: Schema.String, code: Schema.Boolean }))),
+  subtitleRuns: Schema.optionalKey(Schema.Array(Schema.Struct({ text: Schema.String, code: Schema.Boolean }))),
   tag: Schema.String,
   href: Schema.String,
   fields: Schema.Struct({ title: Schema.String, name: Schema.String, headings: Schema.String, keywords: Schema.String, subtitle: Schema.String, body: Schema.String }),
 });
 
+/** The chapters' chunk did not load (the cause goes to the console; the count line says it in words). */
+class LearnChaptersLoadError extends Schema.TaggedError<LearnChaptersLoadError>()("LearnChaptersLoadError", {
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
+
 /** The eight chapters, loaded on first open. */
-export class LearnSearchItems extends Query.Service<LearnSearchItems>()("tiger/shell/LearnSearchItems", {
+class LearnSearchItems extends Query.Service<LearnSearchItems>()("tiger/shell/LearnSearchItems", {
   success: Schema.Array(Item),
-  error: Schema.String,
+  error: LearnChaptersLoadError,
   // Loaded once per visit; a failure is not kept (see the module comment).
   staleTime: "Infinity",
   server: false,
@@ -56,9 +61,9 @@ export class LearnSearchItems extends Query.Service<LearnSearchItems>()("tiger/s
   static readonly layer = this.toLayer(() =>
     Effect.tryPromise({
       try: () => import("../../pages/learn/chapters/index.ts").then((mod) => buildLearnItems(mod.LEARN_CHAPTERS)),
-      catch: (error) => {
-        console.error("[search] could not load the Learn chapters:", error);
-        return String(error);
+      catch: (cause) => {
+        console.error("[search] could not load the Learn chapters:", cause);
+        return new LearnChaptersLoadError({ cause });
       },
     }),
   );
@@ -70,7 +75,7 @@ export class LearnSearchItems extends Query.Service<LearnSearchItems>()("tiger/s
  */
 export class PresetSearchItems extends Query.Service<PresetSearchItems>()("tiger/shell/PresetSearchItems", {
   success: Schema.Array(Item),
-  error: Schema.String,
+  error: PresetLoadError,
   staleTime: "Infinity",
   server: false,
 }) {
@@ -78,10 +83,7 @@ export class PresetSearchItems extends Query.Service<PresetSearchItems>()("tiger
     Effect.gen(function* () {
       const presets = yield* PresetSource;
       return () =>
-        presets.list.pipe(
-          Effect.map(buildPresetItems),
-          Effect.mapError((error) => error.message),
-        );
+        presets.list.pipe(Effect.map(buildPresetItems));
     }),
   );
 }
@@ -115,7 +117,7 @@ export const SearchEvents = UiSchema.TaggedEnum({
 
 const bundled: ReadonlyArray<SearchItem> = [...buildPageItems(), ...buildDocItems(orderDocs(DOCS_CATALOG))];
 
-type Loaded = AsyncResult.AsyncResult<ReadonlyArray<SearchItem>, string>;
+type Loaded = AsyncResult.AsyncResult<ReadonlyArray<SearchItem>, LearnChaptersLoadError | PresetLoadError>;
 const loading = (result: Loaded): boolean => !AsyncResult.isSuccess(result) && !AsyncResult.isFailure(result);
 
 /** Every item loaded so far: the pages and the docs, then the chapters and the examples once they arrive. */

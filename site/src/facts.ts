@@ -8,8 +8,7 @@
  *
  * Rules: DOM-free, no imports from the rest of the site. Numbers are numbers;
  * formatting lives in `fmt`. Each value names its source and the date it was
- * checked (all rows from the fact ledger,
- * /tmp/tiger-site-redesign/research/facts-and-product.md, checked 2026-12-15).
+ * checked (all checked 2026-12-15).
  * When the TLA+ Arena reruns, edit `FACTS.arena` once and every output follows.
  */
 
@@ -55,33 +54,33 @@ export type ChannelId =
   | "mcp"
   | "skill"
   | "editor";
-/** The three ruled groups of /downloads (COPY.md "Downloads"). */
+/** The three ruled groups of /downloads (design/COPY.md "Downloads"). */
 export type ChannelGroup = "install" | "code" | "tools";
 /** `live`: shown everywhere. `pending`: never rendered anywhere; flip it to "live" once `bun scripts/check-channels.ts` says so. */
-export type ChannelStatus = "live" | "pending";
-export type ChannelOs = "macos" | "windows" | "linux";
-/** What the visitor's browser reports, reduced (src/pages/downloads/os.ts); "other" covers phones, ChromeOS and unknowns. */
+type ChannelStatus = "live" | "pending";
+type ChannelOs = "macos" | "windows" | "linux";
+/** What the visitor's browser reports, reduced (src/ui/platform.ts); "other" covers phones, ChromeOS and unknowns. */
 export type VisitorOs = ChannelOs | "other";
 
-export interface ChannelLink {
+interface ChannelLink {
   readonly label: string;
   /** Absolute for external pages, root-relative for this site's own. */
   readonly url: string;
 }
 
-export interface ChannelSnippet {
+interface ChannelSnippet {
   /** Shown in the code block's title bar; the copy button says "Copy {title}". */
   readonly title: string;
   readonly lang: "yaml" | "json";
   readonly code: string;
 }
 
-export interface ChannelTab {
+interface ChannelTab {
   /** The tab's label in the install tabs (home and /downloads). */
   readonly label: string;
   /** The small line under the command in the tab. The tab shows the channel's first command only. */
   readonly note?: string;
-  /** Position in the tab row (COPY.md "Install": Homebrew, Shell, PowerShell, npm, Nix, MCP, WASM SDK, PyPI). */
+  /** Position in the tab row (design/COPY.md "Install": Homebrew, Shell, PowerShell, npm, Nix, MCP, WASM SDK, PyPI). */
   readonly order: number;
 }
 
@@ -95,7 +94,7 @@ export interface Channel {
   readonly commands: ReadonlyArray<string>;
   /** A multi-line block (the Action step, the MCP config). */
   readonly snippet?: ChannelSnippet;
-  /** The plain line from COPY.md. `code` in backticks, `[label](/path)` for a link. */
+  /** The plain line (design/COPY.md "Downloads"). `code` in backticks, `[label](/path)` for a link. */
   readonly note?: string;
   readonly links: ReadonlyArray<ChannelLink>;
   /** The operating systems it serves. */
@@ -113,7 +112,7 @@ const MCP_CONFIG = JSON.stringify({ mcpServers: { [CLI_NPM]: { command: "npx", a
 );
 
 /**
- * Every way to get ttla, in display order (COPY.md v6 "Downloads" and home cell 9 "Install").
+ * Every way to get ttla, in display order (design/COPY.md "Downloads" and home cell 9 "Install").
  * Each entry says where it was checked and when. `bun scripts/check-channels.ts` re-checks all
  * of them against the registries, GitHub and the running launcher before a deploy.
  */
@@ -130,7 +129,7 @@ const CHANNELS: ReadonlyArray<Channel> = [
     os: ["macos", "linux"],
     tab: { label: "Homebrew", note: "macOS and Linux.", order: 1 },
   },
-  /** install.sh on main answers 200 (checked 2026-12-15): latest release, SHA-256 checked, ~/.local/bin, macOS and Linux (ledger rows 46-54); README "Install". */
+  /** install.sh on main answers 200 (checked 2026-12-15): latest release, SHA-256 checked, ~/.local/bin, macOS and Linux; README "Install". */
   {
     id: "shell",
     label: "Shell installer",
@@ -309,7 +308,7 @@ const commandOf = (id: ChannelId): string => {
   return command;
 };
 
-/** The install tab picked for each operating system (COPY.md v6: macOS Homebrew, Windows PowerShell, Linux Shell, else npm). */
+/** The install tab picked for each operating system (design/COPY.md "Install": macOS Homebrew, Windows PowerShell, Linux Shell, else npm). */
 const DEFAULT_CHANNEL: Readonly<Record<VisitorOs, ChannelId>> = { macos: "homebrew", windows: "powershell", linux: "shell", other: "npm" };
 
 export const FACTS = {
@@ -325,7 +324,7 @@ export const FACTS = {
   /** LSP 3.17 server on stdio (`src/lsp.zig:1`; live `initialize` response, checked 2026-12-15). */
   lspVersion: "3.17",
   repo: {
-    /** `gh api repos/voiys/tiger-tla/contributors`: one human contributor plus a bot (ledger row 4, checked 2026-12-15). */
+    /** `gh api repos/voiys/tiger-tla/contributors`: one human contributor plus a bot (checked 2026-12-15). */
     maintainers: 1,
     slug: REPO_SLUG,
     url: REPO_URL,
@@ -360,14 +359,13 @@ export const FACTS = {
     /** GitHub Action at the release tag. */
     actionUses: ACTION_USES,
     /**
-     * action.yml at tag v0.12.1 has `version: default: 'v0.12.0'` (ledger row 53,
-     * `gh api …/contents/action.yml?ref=v0.12.1`, checked 2026-12-15), so a snippet
+     * action.yml at tag v0.12.1 has `version: default: 'v0.12.0'` (`gh api …/contents/action.yml?ref=v0.12.1`, checked 2026-12-15), so a snippet
      * must always set `with: version:` or it installs 0.12.0.
      */
     actionVersionInput: ACTION_VERSION_INPUT,
   },
   /**
-   * Independent TLA+ Arena run of 2026-12-14 (ledger rows 12-23). Pages
+   * Independent TLA+ Arena run of 2026-12-14. Pages
    * fetched 2026-12-15: overview, /checkers/ttla/, /performance/, /methodology/,
    * plus raw results/examples/*.json from soasme/tlaplus-arena@gh-pages.
    * ../BENCHMARKS.md:103-115 repeats the CPU, memory and results columns.
@@ -398,7 +396,7 @@ export const FACTS = {
      * The six timed checkers, in the order of total CPU time (/performance/:
      * "ttla 83.7 s tlx 140.5 s Manyan 277.1 s everystate 483.8 s WarpSpec 944.4 s
      * TLC 2379.1 s"; overview "N of 158"; /performance/ "Median peak memory").
-     * CPU recomputed from raw `cpu_seconds` in the ledger. Order is by this one
+     * CPU recomputed from raw `cpu_seconds`. Order is by this one
      * column only; the Arena itself is "not a leaderboard" and sorts by defects.
      */
     checkers: [
@@ -410,7 +408,7 @@ export const FACTS = {
       { id: "tlc", name: "TLC", cpuSeconds: 2379.1, solved: 157, medianPeakMemoryMb: 219 },
     ],
     /**
-     * Derived by the ledger from the Arena's raw results/examples/*.json (not an
+     * Derived here from the Arena's raw results/examples/*.json (not an
      * Arena figure): on the 154 shared models, tlx used less CPU than ttla on 19
      * models and Manyan on 14 (margin > 0.05 s). "Lowest total", never "fastest
      * on every model".
@@ -431,7 +429,7 @@ export const FACTS = {
     defaultOrder: { position: 5, checkersListed: 7, timedCheckers: 6 },
   },
   /**
-   * TLA+ Foundation FuzzTLA (tlaplus/model-checker-hardening), ledger rows 24-30,
+   * TLA+ Foundation FuzzTLA (tlaplus/model-checker-hardening),
    * `gh api …/contents/findings/ttla/ttla-00N.md` on main and `gh pr view`,
    * checked 2026-12-15.
    */
@@ -460,7 +458,7 @@ export const FACTS = {
   },
   /**
    * Online TraceSession.push(): ../BENCHMARKS.md:119-124 and tools/dst_sim_demo.zig
-   * (ledger row 41, checked 2026-12-15). Self-reported, native Zig API, no raw log
+   * (checked 2026-12-15). Self-reported, native Zig API, no raw log
    * committed. Does NOT apply to WASM.
    */
   traceSession: {
@@ -471,7 +469,7 @@ export const FACTS = {
     rssDeltaKiB: 0,
     conditions: "native Zig, 8-vCPU Linux VM, 2026-12-13",
   },
-  /** docs/EMBEDDING.md:21-215, include/, npm `@tiger-tla/core` (ledger row 40, checked 2026-12-15). */
+  /** docs/EMBEDDING.md:21-215, include/, npm `@tiger-tla/core` (checked 2026-12-15). */
   sdk: {
     npmPackage: SDK_NPM,
     cliNpmPackage: CLI_NPM,
@@ -483,7 +481,7 @@ export const FACTS = {
     /** `engines.node` of both npm packages. */
     nodeMin: 20,
   },
-  /** WebAssembly modules (ledger rows 39, 45; illustration README "Contradictions" 6; checked 2026-12-15). */
+  /** WebAssembly modules (checked 2026-12-15). */
   wasm: {
     /** Playground `tiger-tla.wasm`: `memory`, `__stack_pointer` and 7 functions, 0 imports. */
     playgroundExports: 9,
@@ -502,7 +500,7 @@ export const FACTS = {
   platforms: {
     /** src/jit_x64.zig:27 (x86_64 and linux); src/jit_a64.zig:25-26 (aarch64 and macos or linux). Elsewhere bytecode is interpreted. */
     jit: ["x86_64 Linux", "ARM64 macOS", "ARM64 Linux"],
-    /** v0.12.1 release assets (`gh api …/releases`, ledger row 8, checked 2026-12-15). No Windows ARM64, no BSD. */
+    /** v0.12.1 release assets (`gh api …/releases`, checked 2026-12-15). No Windows ARM64, no BSD. */
     releases: [
       { label: "macOS ARM64", asset: "tiger-tla-aarch64-macos.tar.gz" },
       { label: "macOS x86_64", asset: "tiger-tla-x86_64-macos.tar.gz" },
@@ -519,9 +517,9 @@ export const FACTS = {
     checksums: "SHA256SUMS.txt",
   },
   limits: {
-    /** src/liveness.zig:31 `const product_max: u64 = 1 << 31;` (ledger Part 5 item 5). */
+    /** src/liveness.zig:31 `const product_max: u64 = 1 << 31;` */
     livenessProductNodes: 2 ** 31,
-    /** src/bitpack_bfs.zig:16 `workers_max: u32 = 8`; general tier up to 16 (illustration README item 3). */
+    /** src/bitpack_bfs.zig:16 `workers_max: u32 = 8`; general tier up to 16. */
     bitpackWorkersMax: 8,
     generalWorkersMax: 16,
   },
@@ -535,7 +533,7 @@ export const FACTS = {
      * bench/PROGRESSION.md run 17 `w29-full-gates-aot`; raw artifact
      * bench/runs/2026-12-09_202004_w29-full-gates-aot.json records
      * `"git_sha": "1b071db", "git_dirty": true`, i.e. a dirty tree before the
-     * v0.10.1 tag (ledger Part 6 item 8). ../BENCHMARKS.md:19-30 labels it v0.10.1.
+     * v0.10.1 tag. ../BENCHMARKS.md:19-30 labels it v0.10.1.
      */
     selfBenchRun17: {
       label: "self-run, 2026-12-09, pre-v0.10.1 build, one 8-vCPU VM, 8 workers",
@@ -572,7 +570,7 @@ export const FACTS = {
     },
     /**
      * FuzzTLA docs/reports/corpus105-ttla-pbt.md (PR #516, merged 2026-12-11):
-     * ttla a4fd43b = v0.10.1 vs TLC 308bdb6 (ledger row 29).
+     * ttla a4fd43b = v0.10.1 vs TLC 308bdb6.
      */
     corpus105: {
       version: "0.10.1",
@@ -598,7 +596,7 @@ export const FACTS = {
   },
 } as const;
 
-export type ArenaCheckerId = (typeof FACTS.arena.checkers)[number]["id"];
+type ArenaCheckerId = (typeof FACTS.arena.checkers)[number]["id"];
 
 const en = (n: number): string => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
 
@@ -632,7 +630,7 @@ function longDate(iso: string): string {
 }
 
 /** One install path as a summary renders it (/index.md, /llms-full.txt, the Worker's home HTML). */
-export interface Installer {
+interface Installer {
   readonly id: ChannelId;
   readonly label: string;
   /** One line, or the snippet (several lines) for a channel that has no command. */
@@ -642,7 +640,7 @@ export interface Installer {
 }
 
 /** A live channel that is an install tab. */
-export type TabChannel = Channel & { readonly tab: ChannelTab };
+type TabChannel = Channel & { readonly tab: ChannelTab };
 
 const isLive = (channel: Channel): boolean => channel.status === "live";
 
@@ -746,35 +744,35 @@ export const fmt = {
 /**
  * Ready-made sentences that are literally true, built from FACTS, so the Worker
  * HTML, /index.md, /llms*.txt, /skill.md and the OG cards say the same thing in
- * the same words (DESIGN.md §7; ledger Part 2 for what may be claimed).
+ * the same words (DESIGN.md §7).
  */
 const ttlaArena = arenaChecker("ttla");
 const tlcArena = arenaChecker("tlc");
 const tlxArena = arenaChecker("tlx");
 
 const HEADLINE = "The fastest TLA+ model checker.";
-/** COPY.md v4, Home, Hero, Lead (the bold `ttla` is markup, not text). */
+/** The hero's lead, design/COPY.md "Home" (the bold `ttla` is markup, not text). */
 const LEAD =
   "One item left, two shoppers, and both get charged. ttla finds bugs like that. You write down the steps your app can take and a rule that must never break, in a small language called TLA+. ttla tries the steps in every order and shows you the shortest one that breaks the rule.";
 
 export const CLAIMS = {
   /**
-   * COPY.md v4 H1. The headline claim, in the project's own voice. It always
+   * The H1 (design/COPY.md "House rules"). The headline claim, in the project's own voice. It always
    * sits near a link to the benchmarks (`benchmarkPointer`). Never "#1 on the
    * Arena" or "ranked first": the Arena does not rank. Summaries (home, cards,
    * meta, /llms.txt, /skill.md) carry no Arena numerals; the numbers live on
    * /docs/explanation/benchmarks.
    */
   headline: HEADLINE,
-  /** COPY.md v4, second line of the H1. */
+  /** The second line of the H1 (design/COPY.md "Home"). */
   subhead: "One binary, no Java.",
-  /** COPY.md v4 hero lead, verbatim. */
+  /** The hero's lead. */
   lead: LEAD,
-  /** COPY.md v4 link under the lead; it goes to the benchmarks. */
+  /** The link under the lead; it goes to the benchmarks. */
   benchmarkPointer: "Don't take our word for it. Check the benchmarks.",
   /** The headline plus the lead: the top of /llms.txt, /index.md and the Worker HTML. */
   description: `${HEADLINE} ${LEAD}`,
-  /** COPY.md v4 home meta description, verbatim (143 characters). */
+  /** The home page's meta description (143 characters). */
   metaDescription:
     "The fastest TLA+ model checker. One binary, no Java. It tries your app's steps in every order and shows the shortest one that breaks your rule.",
   /** The plain answer to "is it really the fastest", without numerals. Opens the benchmarks article. */

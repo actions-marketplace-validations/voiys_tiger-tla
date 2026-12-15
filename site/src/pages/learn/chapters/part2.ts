@@ -1,5 +1,5 @@
 /**
- * Learn chapters 5–8 (owned by P-03b).
+ * Learn chapters 5–8.
  *
  * The Edge Worker reaches this module through LEARN_CHAPTERS (llms.txt,
  * /learn/*.md, sitemap, OG cards), so it is plain data: no toy module is

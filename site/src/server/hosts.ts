@@ -1,7 +1,7 @@
 /**
  * The host registry: how the Worker fills each host element the App's views
  * leave empty, the one place trusted HTML enters a page. Each filler is a pure function of the host's
- * attributes, owned by the region's code; the line that names it here is the architect's.
+ * attributes, owned by the region's code.
  *
  * - `fill`: the host's first frame, from its attributes.
  * - `view: true`: a host of this tag may be empty on purpose, with `data-first-frame="view"`: the view
@@ -15,11 +15,11 @@
 import { fillFigure } from "../figures/fill.ts";
 import type { HostTag } from "../hostTags.ts";
 import { TOY_FIRST_FRAMES } from "../pages/learn/firstFrames.gen.ts";
-import { graphPartSkeletonHtml } from "../pages/learn/studioTrees.ts";
+import { graphPartSkeletonHtml } from "../pages/learn/studioMarkup.ts";
 
-export type HostFiller = (attrs: Readonly<Record<string, string>>) => string;
+type HostFiller = (attrs: Readonly<Record<string, string>>) => string;
 
-export interface HostEntry {
+interface HostEntry {
   readonly fill?: HostFiller;
   readonly view?: true;
 }

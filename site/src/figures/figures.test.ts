@@ -189,7 +189,8 @@ describe("figures: card chrome", () => {
     expect(html).toContain('data-variant="fixed"');
   });
   test("older callers: `variants: { active }` renders the fallback labels and one caption; no fig means no label", () => {
-    const html = figureCardHtml({ ...base, fig: undefined, variants: { active: "default" }, step: 0, count: 3, interactive: true });
+    const { fig: _fig, ...unnumbered } = base;
+    const html = figureCardHtml({ ...unnumbered, variants: { active: "default" }, step: 0, count: 3, interactive: true });
     expect(html).toContain('aria-pressed="true">As written</button>');
     expect(html).toContain('aria-pressed="false">With the fix</button>');
     expect(html).not.toContain("data-for");

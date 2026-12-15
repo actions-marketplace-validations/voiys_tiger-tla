@@ -7,7 +7,7 @@
 import { mountStepper, type StepperController, type StepperOptions } from "./stepper.ts";
 import type { FigureArt, FigureModels, FigureVariant } from "./types.ts";
 
-export interface MountFigureOptions extends StepperOptions {
+interface MountFigureOptions extends StepperOptions {
   readonly art: FigureArt;
   readonly models: FigureModels;
   /** Which variant to show first. Default: the card's `data-variant`, else "default". */

@@ -5,14 +5,17 @@
  * - Model: the section in view, the "Copy page as Markdown" status, the "All docs" drawer, and `live`
  *   (false in the served page and the frame it hydrates; the scroll spy's first report sets it).
  * - Commands: copy the page's Markdown, announce the result, clear it after 2 s.
- * - A mount on the article reports the section in view (a scroll listener reading the headings' boxes,
- *   which only the browser can do); a subscription closes the drawer when the window widens past 1024.
+ * - The section in view: a mount on the article reads it first (the headings' boxes, which only the
+ *   browser has), then the window's scroll (a subscription) asks a Command to read it again; another
+ *   subscription closes the drawer when the window widens past 1024.
  * - The view is view.ts on the site's kit; the article's Markdown is markdown.ts (Effect UI's parser).
  */
-import { Effect, Layer, Queue, Schema, Stream } from "effect";
-import { Command, Component, Mount, UiSchema } from "effect/ui";
+import { Effect, Layer, Option, Queue, Schema, Stream } from "effect";
+import { Command, Component, Mount, Renderer, UiSchema } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 
+import { ReloadPage, failureFallback } from "../../components/shell/failure.ts";
+import { components } from "../../components/shell/pages.ts";
 import { NotFound } from "../../components/shell/Shell.ts";
 import { kitFor, type Node } from "../../components/ui/kit.ts";
 import { pageHead } from "../../head/pageHead.ts";
@@ -30,10 +33,11 @@ import { manifestOf } from "../../figures/parts.ts";
 import { FigureSteps } from "../../figures/steps.ts";
 
 /**
- * The command builder, drawn only on the CLI reference: its code (and its Field and Checkbox) loads with that page
- * alone. The server waits for it and hydration keeps its nodes while the module loads (`Component.lazy`).
+ * The command builder, drawn only on the CLI reference, from its own chunk (src/components/shell/pages.ts): the
+ * App loads it with the page before a navigation to the article renders (`lateParts`), the server waits for it,
+ * and hydration keeps its nodes while the module loads.
  */
-const CommandBuilder = Component.lazy("CommandBuilder", () => import("./CommandBuilder.ts").then((module) => module.CommandBuilder));
+const CommandBuilder = components.CommandBuilder;
 
 /** How long "Copied." stays beside the page actions. */
 export const COPY_STATUS_MS = 2000;
@@ -66,6 +70,8 @@ export type DocsModel = typeof DocsModel.Type;
 export const DocsMessage = UiSchema.TaggedEnum({
   /** The scroll spy's report: the article is live, and this section (or none yet) is in view. */
   ReportedSection: { id: Schema.NullOr(Schema.String) },
+  /** The window scrolled: read the section in view again. */
+  Scrolled: {},
   ClickedCopyPage: {},
   CompletedCopyPage: { ok: Schema.Boolean },
   ElapsedCopyStatus: { seq: Schema.Number },
@@ -77,6 +83,8 @@ export const DocsMessage = UiSchema.TaggedEnum({
   MovedFigure: { step: Schema.Number, variant: Schema.NullOr(FigureVariantSchema), ready: Schema.Boolean },
   PickedFigureStep: { step: Schema.Number },
   ToggledFigureSteps: {},
+  /** A failed part's Reload (the command builder whose code did not arrive). */
+  ClickedReload: {},
 });
 export type DocsMessage = typeof DocsMessage.Type;
 
@@ -136,9 +144,20 @@ const sectionInView = (doc: Document, ids: ReadonlyArray<string>): string | null
   return currentSection(headings, height, scroller.scrollTop > 0 && scroller.scrollTop + height >= scroller.scrollHeight - 2);
 };
 
+/** The article, which the scroll spy measures under. */
+export const DocsArticle = Html.ref("DocsArticle", "article");
+
+/** The section in view, read under the article; nothing while no article is rendered. */
+export const MeasureSection = Command.make("MeasureDocsSection", { args: { ids: Schema.Array(Schema.String) } }, ({ ids }) =>
+  Effect.flatMap(Renderer.Refs.use((refs) => refs.lookup(DocsArticle)), (article) =>
+    Effect.sync(() => (Option.isSome(article) ? DocsMessage.ReportedSection({ id: sectionInView(article.value.ownerDocument, ids) }) : Component.noop)),
+  ),
+);
+
 /**
- * The scroll spy: reports the section in view now (which also says the page is live), then each time
- * scrolling moves it. `ids` are the "On this page" targets; a new article sends new ones through `changes`.
+ * The scroll spy's first read: the section in view once the article is in the page (which also says the
+ * page is live), and again for a new article's targets (`changes`). Scrolling is the subscription's
+ * (`Scrolled`, then `MeasureSection`): a window `scroll` does not fire when the page arrives.
  */
 export const WatchSections = Mount.makeStream(
   "WatchDocsSections",
@@ -147,28 +166,8 @@ export const WatchSections = Mount.makeStream(
     Stream.callback<string | null>(
       Effect.fnUntraced(function* (queue) {
         const doc = node.ownerDocument;
-        const view = doc.defaultView;
-        if (view === null) return yield* Effect.die(new Error("[tiger-tla] docs: the article is in a document without a window"));
-        let current = ids;
-        let last: string | null | undefined = undefined;
-        const report = (): void => {
-          const id = sectionInView(doc, current);
-          if (id === last) return;
-          last = id;
-          Queue.offerUnsafe(queue, id);
-        };
-        yield* Effect.acquireRelease(
-          Effect.sync(() => view.addEventListener("scroll", report, { passive: true })),
-          () => Effect.sync(() => view.removeEventListener("scroll", report)),
-        );
-        report();
-        yield* Stream.runForEach(changes, (next) =>
-          Effect.sync(() => {
-            current = next.ids;
-            last = undefined;
-            report();
-          }),
-        ).pipe(Effect.forkScoped);
+        Queue.offerUnsafe(queue, sectionInView(doc, ids));
+        yield* Stream.runForEach(changes, (next) => Effect.sync(() => Queue.offerUnsafe(queue, sectionInView(doc, next.ids)))).pipe(Effect.forkScoped);
       }),
     ),
 );
@@ -209,7 +208,12 @@ export const DocsPage = Html.component({
     .make({
       init: () => initialModel(),
       update: {
-        ReportedSection: ($, { id }) => $.evolve({ live: true, activeSection: id }),
+        ReportedSection: ($, { id }) => ($.model.live && $.model.activeSection === id ? $.model : $.evolve({ live: true, activeSection: id })),
+        Scrolled: ($) => {
+          const route = $.props.route;
+          const article = route._tag === "DocsArticle" ? articleAt(route.params.quadrant, route.params.slug) : undefined;
+          return article === undefined ? $.model : $.run(MeasureSection.make({ ids: tocIds(tocOf(article)) }));
+        },
         ClickedCopyPage: ($) => {
           const route = $.props.route;
           const article = route._tag === "DocsArticle" ? articleAt(route.params.quadrant, route.params.slug) : undefined;
@@ -232,9 +236,13 @@ export const DocsPage = Html.component({
         MovedFigure: ($, { step, variant, ready }) => $.evolve({ figure: { ...$.model.figure, step, ready, variant: variant ?? $.model.figure.variant } }),
         PickedFigureStep: ($, { step }) => $.evolve({ figure: { ...$.model.figure, step } }),
         ToggledFigureSteps: ($) => $.evolve({ figure: { ...$.model.figure, stepsOpen: !$.model.figure.stepsOpen } }),
+        ClickedReload: ($) => $.run(ReloadPage.make()),
       },
       onPropsChange: (props, previous) => (AppRoute.print(props.route) === AppRoute.print(previous.route) ? undefined : DocsMessage.ChangedRoute()),
-      subscriptions: ($) => [$.model.drawerOpen && HtmlSubscription.onMediaQuery("(min-width: 1024px)", (wide) => (wide ? DocsMessage.WidenedPastDrawer() : undefined))],
+      subscriptions: ($) => [
+        $.model.live && $.props.route._tag === "DocsArticle" && HtmlSubscription.onWindow("scroll", DocsMessage.Scrolled()),
+        $.model.drawerOpen && HtmlSubscription.onMediaQuery("(min-width: 1024px)", (wide) => (wide ? DocsMessage.WidenedPastDrawer() : undefined)),
+      ],
       head: ($) => {
         const route = toSiteRoute($.props.route);
         if (route._tag !== "DocsIndex" && route._tag !== "DocsArticle") throw new Error(`[docs] the docs page got the route ${route._tag}`);
@@ -255,7 +263,10 @@ export const DocsPage = Html.component({
           onCopyPage: DocsMessage.ClickedCopyPage(),
           onAllDocs: DocsMessage.ClickedAllDocs(),
           onCloseDrawer: DocsMessage.ClosedDrawer(),
-          builder: isCliReference(article) ? CommandBuilder(h, { key: "cli-builder", props: { live: model.live } }) : null,
+          // A builder whose code did not arrive says so in its own box, with Reload (the rest of the page works).
+          builder: isCliReference(article)
+            ? CommandBuilder(h, { key: "cli-builder", props: { live: model.live }, fallback: failureFallback(h, DocsMessage.ClickedReload(), false) })
+            : null,
           // Served posed, the drawing in the page (readers without scripting see it too).
           figure: (figure) =>
             FigureHost(
@@ -279,6 +290,7 @@ export const DocsPage = Html.component({
             // requirement (Component.make excludes them): the kit erases them the same way for its mounts.
             h.article
               .attrs({ class: "docs-article", "aria-labelledby": DOCS_IDS.title })
+              .ref(DocsArticle)
               .onMount(WatchSections({ ids: tocIds(tocOf(article)) }).pipe(Mount.map((id) => DocsMessage.ReportedSection({ id }))))
               .children(...children) as unknown as Node<DocsMessage>,
         };

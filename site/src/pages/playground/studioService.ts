@@ -7,12 +7,12 @@
  *   steps, playback.
  * - The Commands that drive the widgets (go to a step, play, go to a line, clear, mark the fix) and the
  *   checker's Commands are Layers over this service.
- * - The checker is the `WasmClient` service (src/wasm), one per page instance like the Studio: the
- *   checker's Commands call it, and the editor's language server reaches it through `StudioLsp`.
+ * - The checker is the app's `WasmClient` service (src/wasm, provided once at the root): the checker's
+ *   Commands call it, and the editor's language server reaches it through `StudioLsp`.
  * - Building it touches no DOM and starts no worker (`WasmClient` is lazy), so the server builds it
  *   too and never uses it: mounts and Commands do not run on the server.
  */
-import { Context, Effect, Fiber, Layer, PubSub, Queue, Schema, Stream } from "effect";
+import { Context, Effect, Fiber, FiberSet, Layer, PubSub, Queue, Schema, Stream } from "effect";
 import { Component, Mount } from "effect/ui";
 
 import type { CheckResult as FigureCheckResult } from "../../figures/runtime/trace.ts";
@@ -26,29 +26,32 @@ import { Studio, type StudioEvent, type StudioLsp } from "./studio.ts";
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
- * The language server in the editor's callback shape, over the page's `WasmClient`. The server's
- * messages are read (one fiber, in this Layer's scope) from the first listener on, and a failed
- * session is reported once through `failed` (the next `ready` starts a fresh worker). Nothing runs
- * until the editor connects, so the server never starts a worker.
+ * The language server in the editor's callback shape, over the app's `WasmClient`. The editor calls back
+ * outside any Effect, so every Effect it starts runs in this Layer's scope (`FiberSet`): when the page
+ * goes, the reader and any send in flight are interrupted with it. The server's messages are read (one
+ * fiber) from the first listener on, and a failed session is reported once through `failed` (the next
+ * `ready` starts a fresh worker). Nothing runs until the editor connects, so the server never starts a worker.
  */
 const studioLsp = (wasm: typeof WasmClient.Service, failed: (error: WasmClientError) => void) =>
   Effect.gen(function* () {
+    const fibers = yield* FiberSet.make();
+    const run = yield* FiberSet.runtime(fibers)();
+    const runPromise = yield* FiberSet.runtimePromise(fibers)();
     const listeners = new Set<(message: string) => void>();
     let reader: Fiber.Fiber<void> | null = null;
-    yield* Effect.addFinalizer(() => (reader === null ? Effect.void : Fiber.interrupt(reader)));
     const read = wasm.lsp.messages.pipe(
       Stream.runForEach((message) => Effect.sync(() => listeners.forEach((listener) => listener(message)))),
       Effect.catch((error) => Effect.sync(() => failed(error))),
       Effect.ensuring(Effect.sync(() => (reader = null))),
     );
     const lsp: StudioLsp = {
-      ready: () => Effect.runPromise(wasm.whenReady),
+      ready: () => runPromise(wasm.whenReady),
       send: (message) => {
-        Effect.runFork(wasm.lsp.send(message).pipe(Effect.catch((error) => Effect.sync(() => failed(error)))));
+        run(wasm.lsp.send(message).pipe(Effect.catch((error) => Effect.sync(() => failed(error)))));
       },
       onMessage: (listener) => {
         listeners.add(listener);
-        reader ??= Effect.runFork(read);
+        reader ??= run(read);
         return () => listeners.delete(listener);
       },
     };
@@ -250,4 +253,4 @@ export const studioLayer = Layer.mergeAll(
         );
     }),
   ),
-).pipe(Layer.provideMerge(PlaygroundStudio.layer), Layer.provideMerge(WasmClient.layer));
+).pipe(Layer.provideMerge(PlaygroundStudio.layer));

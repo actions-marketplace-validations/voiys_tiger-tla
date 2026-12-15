@@ -3,7 +3,7 @@
  * (/editor.bundle.js), the selection bus (/bus.js) and the CsrGraph state
  * graph (/visualizer.js). One Studio per page mount.
  *
- * The page draws its own trace stepper and table (tree.ts) and drives the bus
+ * The page draws its own trace stepper and table (views.ts) and drives the bus
  * through `goStep` / `setPlaying`; the visualizer's own timeline and trace
  * list render into detached elements that never enter the document, so the
  * page shows one counter and one set of controls.

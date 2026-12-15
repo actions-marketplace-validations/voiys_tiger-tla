@@ -1,33 +1,65 @@
 /**
  * The theme in the browser: the document is the source of truth before the app runs (index.html's
- * first-paint script sets `:root[data-theme]` from the stored choice or the system), the App's Model
- * after. Browser-only functions; the App calls them from Commands.
+ * first-paint script sets `:root[data-theme]` by `firstPaintTheme`), the App's Model after. The rest are
+ * browser-only functions; the App calls them from Commands.
  *
- *   readTheme()                   // { theme, chosen } as the document has it
- *   applyTheme("dark", true)      // data-theme, one theme-color meta, the stored choice and its cookie
+ *   firstPaintTheme(stored, served, systemDark)   // the rule the first-paint script follows
+ *   readTheme()                                   // { theme, chosen } as the document has it
+ *   applyTheme("dark", true)                      // data-theme, one theme-color meta, the stored choice and its cookie
  */
 import { THEME_STORAGE_KEY, type ThemeMode } from "../contracts.ts";
 
+const isThemeMode = (value: string | null | undefined): value is ThemeMode => value === "light" || value === "dark";
+
+/**
+ * The theme a page opens in: the stored choice, else the one the Worker served (the toggle's cookie, on
+ * `<html data-theme>`), else the system's. index.html's inline script repeats this before any module
+ * loads (it cannot import one); firstPaint.test.ts runs that script against it.
+ */
+export const firstPaintTheme = (stored: string | null, served: string | undefined, systemDark: boolean): ThemeMode =>
+  isThemeMode(stored) ? stored : isThemeMode(served) ? served : systemDark ? "dark" : "light";
+
 export const readDocumentTheme = (): ThemeMode => (document.documentElement.dataset.theme === "light" ? "light" : "dark");
 
-/** The stored theme choice, or null when the page follows the system setting. */
+/** The cookie the toggle writes (the same name as the stored choice): the Worker serves the next page in it. */
+export const THEME_COOKIE = THEME_STORAGE_KEY;
+
+/** The chosen theme in a `Cookie` header, or `null` (no header, no such cookie, or not "light"/"dark"). */
+export const themeFromCookie = (header: string | null): ThemeMode | null => {
+  if (header === null) return null;
+  for (const part of header.split(";")) {
+    const [name, ...rest] = part.trim().split("=");
+    if (name !== THEME_COOKIE) continue;
+    const value = rest.join("=");
+    return isThemeMode(value) ? value : null;
+  }
+  return null;
+};
+
+/** The stored theme choice, or null when there is none (or storage is blocked). */
 export const storedTheme = (): ThemeMode | null => {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    return saved === "light" || saved === "dark" ? saved : null;
+    return isThemeMode(saved) ? saved : null;
   } catch (error) {
     console.warn("[theme] cannot read the stored theme (localStorage unavailable):", error);
     return null;
   }
 };
 
-export const readTheme = (): { readonly theme: ThemeMode; readonly chosen: boolean } => ({ theme: readDocumentTheme(), chosen: storedTheme() !== null });
+/**
+ * The reader's choice: the stored one, else the toggle's cookie (the page was served in it, and storage may be
+ * blocked or cleared while the cookie stays). Null when the page follows the system setting.
+ */
+export const chosenTheme = (): ThemeMode | null => storedTheme() ?? themeFromCookie(document.cookie);
+
+export const readTheme = (): { readonly theme: ThemeMode; readonly chosen: boolean } => ({ theme: readDocumentTheme(), chosen: chosenTheme() !== null });
 
 /** One <meta name="theme-color"> whose content is the computed --paper of the applied theme. */
 export const syncThemeColor = (): void => {
   const paper = getComputedStyle(document.documentElement).getPropertyValue("--paper").trim();
   if (paper === "") {
-    console.error("[theme] --paper is not defined; is src/tokens.css loaded? theme-color left as is");
+    console.error("[theme] --paper is not defined: the site stylesheet has not loaded, so theme-color is left as is");
     return;
   }
   const metas = [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')];

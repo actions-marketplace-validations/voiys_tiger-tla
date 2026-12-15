@@ -15,7 +15,7 @@ export type Lang = "tla" | "cfg" | "sh" | "json" | "yaml" | "ts" | "js" | "c" | 
 
 export const LANGS: ReadonlyArray<Lang> = ["tla", "cfg", "sh", "json", "yaml", "ts", "js", "c", "zig", "toml", "lua", "text"];
 
-export type TokenKind = "keyword" | "string" | "number" | "comment" | "operator" | "name" | "plain";
+type TokenKind = "keyword" | "string" | "number" | "comment" | "operator" | "name" | "plain";
 
 export interface Token {
   readonly kind: TokenKind;

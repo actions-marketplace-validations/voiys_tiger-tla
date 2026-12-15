@@ -1,12 +1,12 @@
 /**
- * V-02..V-08, V-10..V-14 (DS G-02..G-07): black-box HTTP checks against a LIVE
+ * Black-box HTTP checks (edge HTML, 404s, Markdown negotiation, discovery files, share API, OG cards) against a LIVE
  * `bunx alchemy dev` (zero JS, plain fetch like curl).
  *
- *   V01_BASE_URL=http://localhost:1337 bun test test/live-edge.test.ts
+ *   SITE_BASE_URL=http://localhost:1337 bun test test/live-edge.test.ts
  *
- * Skipped when V01_BASE_URL is unset so `bun test` stays hermetic.
- * Writes OG PNGs to $V01_ARTIFACTS (default /tmp/screenshots/v01) and the
- * created share ids to $V01_ARTIFACTS/share-ids.json for the browser audit.
+ * Skipped when SITE_BASE_URL is unset so `bun test` stays hermetic.
+ * Writes OG PNGs to $SITE_ARTIFACTS (default /tmp/screenshots/site) and the
+ * created share ids to $SITE_ARTIFACTS/share-ids.json for the browser audit.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -23,8 +23,8 @@ import { LEARN_CHAPTERS } from "../src/pages/learn/chapters/index.ts";
 import { START_EXAMPLES } from "../src/pages/playground/examples.ts";
 import { nameFromTitle } from "../src/pages/playground/model.ts";
 
-const BASE = process.env.V01_BASE_URL ?? "";
-const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
+const BASE = process.env.SITE_BASE_URL ?? "";
+const ARTIFACTS = process.env.SITE_ARTIFACTS ?? "/tmp/screenshots/site";
 const live = BASE !== "";
 
 const HTML_ROUTES = ["/", "/learn", "/learn/01-states", "/docs", "/docs/reference/cli", "/playground", "/downloads"] as const;
@@ -44,7 +44,7 @@ const TWITTERBOT = "Twitterbot/1.0";
 const SUBCOMMANDS = ["ttla", "mcp", "skill", "explain", "fix", "pcal", "conform", "mutate", "suite", "typecheck", "lsp", "debug", "java"] as const;
 /** Every exit status the binary returns, including 14, 75, 76 and 77, which the usage text omits. */
 const EXIT_CODES = ["0", "1", "10", "11", "12", "13", "14", "20", "21", "22", "23", "24", "75", "76", "77", "150", "151", "255"] as const;
-/** Old or false claims (fact ledger Part 6) that no served page may carry; the full list is in test/facts.test.ts. */
+/** Old or false claims that no served page may carry; the full list is in test/facts.test.ts. */
 const NEVER_SERVED = ["tlaplus-leaderboard", "7 open", "#1 in CPU", "Ranks #1", "ranked #1", "zero network", "nm -u", "otool", "telemetry", "outbound connection", "phone home"] as const;
 /** Arena numbers that belong on the benchmarks article only, never in a summary (DESIGN.md §6 v3). */
 const ARENA_NUMERALS: ReadonlyArray<string> = [
@@ -111,7 +111,7 @@ const pngInfo = (bytes: Uint8Array): { magic: string; ihdr: string; width: numbe
   };
 };
 
-const VALID_SPEC = `---- MODULE V01Share ----
+const VALID_SPEC = `---- MODULE LiveShare ----
 VARIABLE x
 Init == x = 0
 Next == x < 3 /\\ x' = x + 1
@@ -140,7 +140,7 @@ let xssShare: Created;
 describe.skipIf(!live)("live edge (alchemy dev)", () => {
   beforeAll(async () => {
     mkdirSync(ARTIFACTS, { recursive: true });
-    const res = await postShare({ title: "V-01 live share", spec: VALID_SPEC, cfg: VALID_CFG, flags: { deadlock: false, symbolic: false, symmetry: false } });
+    const res = await postShare({ title: "live share", spec: VALID_SPEC, cfg: VALID_CFG, flags: { deadlock: false, symbolic: false, symmetry: false } });
     if (res.status !== 201) throw new Error(`POST /api/share returned ${res.status}: ${await res.text()}`);
     share = (await res.json()) as Created;
     const xss = await postShare({
@@ -153,7 +153,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     writeFileSync(join(ARTIFACTS, "share-ids.json"), JSON.stringify({ share, xssShare }, null, 2));
   });
 
-  describe("V-02 G-02 edge HTML + crawler meta (no JS)", () => {
+  describe("edge HTML + crawler meta (no JS)", () => {
     const seenTitles = new Set<string>();
     for (const route of HTML_ROUTES) {
       test(route, async () => {
@@ -184,7 +184,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     }
   });
 
-  describe("V-03 G-02 Twitterbot sees complete cards, og:image is a live PNG", () => {
+  describe("Twitterbot sees complete cards, og:image is a live PNG", () => {
     const routes = (): Array<string> => [...HTML_ROUTES, "/learn/04-sets-functions", new URL(share.url).pathname];
     test("all routes + fresh /p/:id", async () => {
       for (const route of routes()) {
@@ -212,7 +212,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     });
   });
 
-  describe("V-04 G-03 real 404s", () => {
+  describe("real 404s", () => {
     for (const route of NOT_FOUND) {
       test(`${route} -> 404 + noindex`, async () => {
         const res = await get(route);
@@ -228,7 +228,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     }
   });
 
-  describe("V-05/V-06 G-04 markdown negotiation + .md mirrors", () => {
+  describe("markdown negotiation + .md mirrors", () => {
     const negotiated = ["/", "/learn", "/learn/01-states", "/docs/reference/cli", "/downloads"];
     for (const accept of ["text/markdown", "text/markdown, */*", "text/markdown, text/html;q=0.8"]) {
       test(`Accept: ${accept}`, async () => {
@@ -270,7 +270,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     }
   });
 
-  describe("V-07/V-08 G-05 agent + crawl discovery", () => {
+  describe("agent + crawl discovery", () => {
     const TYPES: Record<string, string> = {
       "/llms.txt": "text/plain; charset=utf-8",
       "/llms-full.txt": "text/plain; charset=utf-8",
@@ -319,7 +319,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
         expect({ path, status: res.status }).toEqual({ path, status: 200 });
         const raw = decodeEntities(await res.text());
         // An HTML page is its own tree now: what a reader sees counts, not drawings (SVG coordinates) or the
-        // bar table's visually hidden values (COPY.md "The benchmark": no numeral drawn).
+        // bar table's visually hidden values (design/COPY.md "The benchmark": no numeral drawn).
         const text = (res.headers.get("content-type") ?? "").startsWith("text/html")
           ? raw.replace(/<svg\b[\s\S]*?<\/svg>/g, "").replace(/<span class="sr-only">[^<]*<\/span>/g, "")
           : raw;
@@ -579,8 +579,8 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     });
   });
 
-  describe("V-10..V-13 G-06 share KV CRUD, caps, XSS", () => {
-    test("V-10 POST 201 -> GET /api/share/:id 200 -> GET /p/:id 200", async () => {
+  describe("share KV CRUD, caps, XSS", () => {
+    test("POST 201 -> GET /api/share/:id 200 -> GET /p/:id 200", async () => {
       expect(share.id).toMatch(/^[A-Za-z0-9_-]{8,16}$/);
       expect(new URL(share.url).pathname).toBe(`/p/${share.id}`);
       expect(new URL(share.ogUrl).pathname).toBe(`/og/p/${share.id}.png`);
@@ -589,13 +589,13 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       const api = await get(`/api/share/${share.id}`);
       expect(api.status).toBe(200);
       const record = (await api.json()) as { spec: string; cfg: string; title: string; id: string };
-      expect({ id: record.id, spec: record.spec, cfg: record.cfg, title: record.title }).toEqual({ id: share.id, spec: VALID_SPEC, cfg: VALID_CFG, title: "V-01 live share" });
+      expect({ id: record.id, spec: record.spec, cfg: record.cfg, title: record.title }).toEqual({ id: share.id, spec: VALID_SPEC, cfg: VALID_CFG, title: "live share" });
 
       const page = await get(`/p/${share.id}`);
       expect(page.status).toBe(200);
       const html = await page.text();
-      expect(titleOf(html) ?? "").toContain("V-01 live share");
-      expect(metaContent(html, "property", "og:title") ?? "").toContain("V-01 live share");
+      expect(titleOf(html) ?? "").toContain("live share");
+      expect(metaContent(html, "property", "og:title") ?? "").toContain("live share");
       expect(new URL(metaContent(html, "property", "og:image") ?? "").pathname).toBe(`/og/p/${share.id}.png`);
       expect(html).not.toContain("tiger-initial-share");
       const state = JSON.stringify(JSON.parse(/<script type="application\/json" id="app-state">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? ""));
@@ -603,7 +603,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       expect(state).toContain(JSON.stringify(VALID_CFG));
     });
 
-    test("V-11 size caps -> 413 PAYLOAD_TOO_LARGE", async () => {
+    test("size caps -> 413 PAYLOAD_TOO_LARGE", async () => {
       const cases: Array<[string, unknown, string | undefined]> = [
         ["spec 64KiB+1", { spec: "a".repeat(64 * 1024 + 1), cfg: "" }, undefined],
         ["cfg 16KiB+1", { spec: VALID_SPEC, cfg: "a".repeat(16 * 1024 + 1) }, undefined],
@@ -619,7 +619,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       expect(atCap.status).toBe(201);
     });
 
-    test("V-12 malformed JSON / missing spec -> 400", async () => {
+    test("malformed JSON / missing spec -> 400", async () => {
       for (const [label, raw] of [
         ["invalid json", "{not json"],
         ["missing spec", JSON.stringify({ cfg: VALID_CFG })],
@@ -631,7 +631,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       }
     });
 
-    test("V-13 hostile share is escaped on /p/:id (no breakout)", async () => {
+    test("hostile share is escaped on /p/:id (no breakout)", async () => {
       const page = await get(`/p/${xssShare.id}`);
       expect(page.status).toBe(200);
       const html = await page.text();
@@ -659,7 +659,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     });
   });
 
-  describe("V-14 G-07 1200x630 edge PNG OG cards", () => {
+  describe("1200x630 edge PNG OG cards", () => {
     const save: Record<string, string> = {
       "/og/page/home.png": "og-home-final.png",
       "/og/page/learn-01-states.png": "og-learn-01-states.png",

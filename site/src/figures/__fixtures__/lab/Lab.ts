@@ -1,6 +1,6 @@
 /**
- * The figure host lab: every way a page uses `FigureHost`, on one Effect UI page, for measuring on a Boat
- * until the pages that use it land (build.ts renders it as the Worker does and hydrates it as entry.ts does).
+ * The figure host lab: every way a page uses `FigureHost`, on one Effect UI page, for measuring in a real browser
+ * (build.ts renders it as the Worker does and hydrates it as entry.ts does).
  * A fixture: never registered, never imported by the app.
  *   home        Fig 1 eager (its drawing provided here, as home does), Figs 2 and 3 near, home's caption on Fig 2
  *   docs        the oracle near, driven by the page's step and variant, with its FigureSteps list

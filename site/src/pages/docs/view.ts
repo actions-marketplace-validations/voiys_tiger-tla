@@ -56,7 +56,7 @@ const QUADRANT_ORDER: ReadonlyArray<DocQuadrant> = ["tutorials", "guides", "refe
  * The docs list, grouped by quadrant; the page you are on is ink with a 2px bar and aria-current. In the
  * drawer, `currentLink` draws the current page's link (the drawer marks it to take focus as it opens).
  */
-export const docsNavList = <M>(
+const docsNavList = <M>(
   k: SiteKit<M>,
   current: DocArticle | null,
   idPrefix: string,
@@ -143,7 +143,7 @@ export interface ArticleState<M> {
   readonly onCloseDrawer: M;
   /** The CLI reference's command builder (a child component), after its first section. */
   readonly builder: Child<M> | null;
-  /** A figure the article places, and its step list (the figures owner's host and view). */
+  /** A figure the article places, and its step list (FigureHost and FigureSteps). */
   readonly figure: (figure: DocFigure) => Child<M>;
   readonly figureSteps: (figure: DocFigure) => Child<M>;
   /**

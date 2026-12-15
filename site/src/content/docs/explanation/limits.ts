@@ -6,8 +6,7 @@ const L = FACTS.limits;
 const releaseList = FACTS.platforms.releases.map((release) => release.label).join(", ");
 
 /**
- * What ttla does not do. Source: the fact ledger, Part 5 (all 14 items), plus
- * Part 3 where it states a limit of one feature. Plain statements, one per
+ * What ttla does not do. Source: the README and the Zig source. Plain statements, one per
  * bullet. A number appears only where it is the limit itself, from
  * src/facts.ts. Benchmark numbers stay on the benchmarks article
  * (test/facts.test.ts fails on an Arena numeral here).

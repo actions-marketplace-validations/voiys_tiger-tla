@@ -14,20 +14,21 @@
  *   announces the new page's title once a navigation settles (the page has rendered, a closed modal
  *   has given focus back); then the App moves focus (`FocusPage`, on `Router.settled`).
  */
-import { Effect, Option, Schema, Stream } from "effect";
+import { Effect, Layer, Option, Schema, Stream } from "effect";
 import { Command, Component, Router, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 
-import { components } from "./components/shell/pages.ts";
-import { ReloadPage, failureFallback } from "./components/shell/failure.ts";
+import { components, lateParts, loadPageModule } from "./components/shell/pages.ts";
+import { ReloadPage, failureFallback, overlayFailureFallback } from "./components/shell/failure.ts";
 import { Footer, Header, NotFound, SkipLink, StatusRegion } from "./components/shell/Shell.ts";
 import { kitFor } from "./components/ui/kit.ts";
 import { SHELL_IDS } from "./components/shell/nav.ts";
 import { THEME_STORAGE_KEY, sitePathFor, type ThemeMode } from "./contracts.ts";
 import { pageHead } from "./head/pageHead.ts";
-import { notFoundHead } from "./head/notFound.ts";
+import { failedPageHead, notFoundHead } from "./head/notFound.ts";
 import { AppRoute, pageOf, toSiteRoute, type PageProps } from "./routes.ts";
 import { applyTheme, readTheme } from "./theme/theme.ts";
+import { isApplePlatform } from "./ui/platform.ts";
 import { Announce } from "./status/Announce.ts";
 import { ChosenTheme } from "./data/ChosenTheme.ts";
 import { SiteOrigin } from "./data/SiteOrigin.ts";
@@ -47,7 +48,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   /** The search picked a result: close it and follow the link. */
   PickedSearchResult: { href: Schema.String },
   ClosedSearch: {},
-  CompletedFollowLink: {},
   ClickedMenu: {},
   ClosedDrawer: {},
   /** The drawer finished closing: open the search, or send focus to the page, if that waited on it. */
@@ -61,8 +61,10 @@ export const AppMessage = UiSchema.TaggedEnum({
   CompletedFocusPage: {},
   /** A failed page's Reload. */
   ClickedReload: {},
-  /** The new page's code arrived (or did not: its boundary says so). */
+  /** The new page's code arrived. */
   LoadedPage: {},
+  /** The new page's code did not arrive: its boundary shows it (src/components/shell/failure.ts). */
+  FailedLoadPage: {},
 });
 type AppMessage = typeof AppMessage.Type;
 
@@ -70,8 +72,7 @@ type AppMessage = typeof AppMessage.Type;
 export const ReadBrowser = Command.make("ReadBrowser", {}, () =>
   Effect.sync(() => {
     const { theme, chosen } = readTheme();
-    const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? "";
-    return AppMessage.ReadBrowser({ theme, chosen, apple: /mac|iphone|ipad|ipod/i.test(platform) });
+    return AppMessage.ReadBrowser({ theme, chosen, apple: isApplePlatform() });
   }),
 );
 
@@ -83,18 +84,20 @@ export const ApplyTheme = Command.make("ApplyTheme", { args: { theme: ThemeModeS
 );
 
 /**
- * A result the search picked is followed as a link, so BrowserRouter takes it as it takes a reader's click
- * (a page of the app: a client navigation; anything else: a full load).
+ * A result the search picked, followed through the Router as a reader's click would be: a page of the app
+ * is a client navigation (and its `#hash`), anything else a full load.
  */
-export const FollowLink = Command.make("FollowLink", { args: { href: Schema.String } }, ({ href }) =>
-  Effect.sync(() => {
-    const link = Object.assign(document.createElement("a"), { href });
-    document.body.append(link);
-    link.click();
-    link.remove();
-    return AppMessage.CompletedFollowLink();
-  }),
-);
+export class FollowLink extends Command.Service<FollowLink>()("tiger/app/FollowLink", {
+  args: { href: Schema.String },
+  success: Component.Noop,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const router = yield* Router.Router;
+      return ({ href }: { readonly href: string }) => router.navigate(href).pipe(Effect.as(Component.noop));
+    }),
+  );
+}
 
 /** How long a `#hash` target may take to appear (a page whose module or data is still loading). */
 const HASH_TARGET_WAIT = "2 seconds";
@@ -113,7 +116,17 @@ const hashTarget = (id: string) =>
   }).pipe(Effect.timeoutOption(HASH_TARGET_WAIT));
 
 /**
- * Where focus goes once a navigation settled, so the next Tab starts in the page:
+ * The next animation frame. A dialog closed by the navigation (a search pick) hands focus back to what opened
+ * it one frame after it goes (effect/ui/kit Dialog), so focus is placed after that, or the Search button wins.
+ */
+const nextFrame = Effect.callback<void>((resume) => {
+  const frame = requestAnimationFrame(() => resume(Effect.void));
+  return Effect.sync(() => cancelAnimationFrame(frame));
+});
+
+/**
+ * Where focus goes once a navigation settled, so the next Tab starts in the page (two frames later: see
+ * `nextFrame`):
  * - the URL names a `#hash`: its target, scrolled to and focused (made focusable if it is not), on this
  *   page or another, once it is in the document; the skip link's is main#page-host;
  * - otherwise main#page-host, unless a modal dialog is open over the page (the kit draws one as a popover
@@ -124,6 +137,8 @@ const hashTarget = (id: string) =>
 // "switch": a newer navigation's focus cancels an older one still waiting for its `#hash` target.
 export const FocusPage = Command.make("FocusPage", { args: { hash: Schema.String, samePage: Schema.Boolean }, mode: "switch" }, ({ hash, samePage }) =>
   Effect.gen(function* () {
+    yield* nextFrame;
+    yield* nextFrame;
     const main = document.getElementById(SHELL_IDS.main);
     if (main === null) throw new Error(`[app] no #${SHELL_IDS.main} to focus after a navigation`);
     if (hash !== "") {
@@ -153,11 +168,18 @@ const PAGE_COMPONENTS = {
   downloads: components.Downloads,
 } as const;
 
-/** Waits for a page's code (`Component.lazy` `preload`, the same load the page's child starts). A failed load is the page's boundary's to show. */
-export const LoadPage = Command.make("LoadPage", { args: { page: Schema.Literals(["home", "learn", "docs", "playground", "downloads"]) } }, ({ page }) =>
-  Effect.tryPromise(() => PAGE_COMPONENTS[page].preload()).pipe(
-    Effect.catch((error) => Effect.logWarning(`[app] the ${page} page's code did not load`, error)),
-    Effect.as(AppMessage.LoadedPage()),
+/**
+ * Waits for a page's code (`Component.lazy` `preload`, the same load the page's child starts, and the module
+ * itself, which rejects when it did not arrive), then for the route's late parts (`lateParts`), so the page
+ * renders whole before the navigation settles and scrolls to a `#hash`. A failed load is the Model's to know
+ * (`FailedLoadPage`: the tab's title says it) and the page's boundary's to show; its cause goes to the console.
+ */
+export const LoadPage = Command.make("LoadPage", { args: { page: Schema.Literals(["home", "learn", "docs", "playground", "downloads"]), route: AppRoute } }, ({ page, route }) =>
+  Effect.tryPromise(() =>
+    Promise.all([PAGE_COMPONENTS[page].preload(), loadPageModule(page)]).then(() => Promise.all(lateParts(route).map((part) => part.preload()))),
+  ).pipe(
+    Effect.tapError((cause) => Effect.logWarning(`[app] the ${page} page's code did not load`, cause)),
+    Effect.match({ onSuccess: () => AppMessage.LoadedPage(), onFailure: () => AppMessage.FailedLoadPage() }),
   ),
 );
 
@@ -189,21 +211,42 @@ const storedThemes = Subscription.make(
   ),
 );
 
-/** A followed link to a `#hash` (BrowserRouter delivers the location again; one to the page it is on never settles). */
+/**
+ * A followed link to a `#hash` on the page it is on (the skip link, "On this page"): the Router delivers the
+ * location again with the same path and never settles it. The location keeps the action that brought the
+ * page (`initial` on a cold load), so the path is what tells it from a navigation to another page, whose
+ * `#hash` the settle handles.
+ */
 const followedHashes = Subscription.make(
   "app/hash",
-  Stream.unwrap(Effect.map(router, (r) => r.changes)).pipe(
-    Stream.filter((location) => location.action === "push" && idOfHash(location.hash) !== ""),
-    Stream.map((location) => AppMessage.FollowedHash({ hash: idOfHash(location.hash) })),
+  Stream.unwrap(
+    Effect.map(router, (r) =>
+      r.changes.pipe(
+        Stream.mapAccum(
+          () => r.location().url,
+          (previous, location) =>
+            [location.url, location.url === previous && idOfHash(location.hash) !== "" ? [AppMessage.FollowedHash({ hash: idOfHash(location.hash) })] : []] as const,
+        ),
+      ),
+    ),
   ),
 );
 
-/** Focus on main#page-host: where it goes when the drawer closed as the window widened and the Menu button is hidden. */
+/**
+ * Focus on main#page-host after the window widened past 1024 with the Menu drawer in use: the drawer is hidden
+ * at once (CSS), and the Menu button it gives focus back to is hidden too, so focus would be left on `<body>`
+ * (or in the hidden drawer). Two frames on (`nextFrame`), after the drawer's own hand-back; focus anywhere
+ * else in the page stays where it is.
+ */
 export const FocusMain = Command.make("FocusMain", {}, () =>
-  Effect.sync(() => {
+  Effect.gen(function* () {
+    yield* nextFrame;
+    yield* nextFrame;
     const main = document.getElementById(SHELL_IDS.main);
     if (main === null) throw new Error(`[app] no #${SHELL_IDS.main} to focus`);
-    main.focus({ preventScroll: true });
+    const active = document.activeElement;
+    const lost = active === null || active === document.body || (document.getElementById(SHELL_IDS.drawer)?.contains(active) ?? false);
+    if (lost) main.focus({ preventScroll: true });
     return AppMessage.CompletedFocusMain();
   }),
 );
@@ -227,10 +270,9 @@ export const App = Html.component({
     drawerOpen: Schema.Boolean,
     /**
      * What waits for the drawer to finish closing: the search (asked for from the drawer, or with ⌘K
-     * while it was open: a modal opened under another one would be hidden by it), or focus on the page
-     * (the window widened past 1024, where the Menu button that takes focus back is hidden).
+     * while it was open: a modal opened under another one would be hidden by it).
      */
-    afterDrawer: Schema.Literals(["none", "search", "main"]),
+    afterDrawer: Schema.Literals(["none", "search"]),
     searchOpen: Schema.Boolean,
     /** False in the Worker's render and the first frame it hydrates; true once the app runs in the browser (ReadBrowser). */
     mounted: Schema.Boolean,
@@ -238,8 +280,8 @@ export const App = Html.component({
     notFound: Schema.Boolean,
     /** Menu has been pressed once: the drawer's code is loaded and it is drawn (MenuDrawer.ts). */
     menuLoaded: Schema.Boolean,
-    /** Another page's code is on its way: the navigation does not settle (scroll, announce, focus) before it is drawn. */
-    pageLoading: Schema.Boolean,
+    /** Another page's code: on its way (the navigation does not settle before it is drawn), here, or failed to arrive. */
+    pageLoad: Schema.Literals(["loaded", "loading", "failed"]),
   }),
   message: AppMessage,
 }).make({
@@ -258,20 +300,26 @@ export const App = Html.component({
       mounted: false,
       notFound: $.props.notFound,
       menuLoaded: false,
-      pageLoading: false,
+      pageLoad: "loaded",
     }).run(ReadBrowser.make()),
   update: {
     ChangedRoute: ($, { route }) => {
       const step = $.evolve({ route, drawerOpen: false, searchOpen: false, notFound: false });
-      // A route inside the page: nothing to load.
-      if (pageOf(route) === pageOf($.model.route)) return step;
-      // Another page swaps inside a View Transition (atomic: tokens.css animates nothing); the browser skips
-      // it under reduced motion. Until its code is here the navigation stays unsettled, so BrowserRouter
-      // scrolls, announces the title and the App moves focus over the drawn page, not an empty box.
       const page = pageOf(route);
-      return page === "not-found" ? step.viewTransition() : step.evolve({ pageLoading: true }).run(LoadPage.make({ page })).viewTransition();
+      const samePage = page === pageOf($.model.route);
+      // A route inside the page with no late part: nothing to load.
+      if (samePage && lateParts(route).length === 0) return step;
+      if (page === "not-found") return step.viewTransition();
+      // Until the page's code and the route's late parts are here the navigation stays unsettled, so
+      // BrowserRouter scrolls, announces the title and the App moves focus over the whole page, not over an
+      // empty box or above a part still to come. Another page swaps inside a View Transition (atomic:
+      // tokens.css animates nothing); the browser skips it under reduced motion.
+      const load = step.evolve({ pageLoad: "loading" }).run(LoadPage.make({ page, route }));
+      return samePage ? load : load.viewTransition();
     },
-    LoadedPage: ($) => $.evolve({ pageLoading: false }),
+    LoadedPage: ($) => $.evolve({ pageLoad: "loaded" }),
+    // The navigation settles over the page's failure (the boundary's words), not over nothing.
+    FailedLoadPage: ($) => $.evolve({ pageLoad: "failed" }),
     SettledNavigation: ($, { hash, from, to, initial }) => {
       // A cold load is the browser's: it scrolls to a `#hash` and leaves focus at the top.
       if (initial) return $.model;
@@ -298,18 +346,14 @@ export const App = Html.component({
     // opens once it has (SettledDrawer), so focus comes back to the Menu button when the search closes.
     ClickedSearch: ($) => ($.model.drawerOpen ? $.evolve({ drawerOpen: false, afterDrawer: "search" }) : $.evolve({ searchOpen: true })),
     PressedSearchShortcut: ($) => ($.model.drawerOpen ? $.evolve({ drawerOpen: false, afterDrawer: "search" }) : $.evolve({ searchOpen: true })),
-    PickedSearchResult: ($, { href }) => $.evolve({ searchOpen: false }).run(FollowLink.make({ href })),
+    PickedSearchResult: ($, { href }) => $.evolve({ searchOpen: false }).run(FollowLink.make({ href }).pipe(Command.asNoop)),
     ClosedSearch: ($) => $.evolve({ searchOpen: false }),
-    CompletedFollowLink: ($) => $.model,
     ClickedMenu: ($) => $.evolve({ drawerOpen: true, menuLoaded: true }),
     ClosedDrawer: ($) => ($.model.drawerOpen ? $.evolve({ drawerOpen: false }) : $.model),
-    WidenedPastDrawer: ($) => ($.model.drawerOpen ? $.evolve({ drawerOpen: false, afterDrawer: "main" }) : $.model),
-    SettledDrawer: ($) =>
-      $.model.afterDrawer === "search"
-        ? $.evolve({ afterDrawer: "none", searchOpen: true })
-        : $.model.afterDrawer === "main"
-          ? $.evolve({ afterDrawer: "none" }).run(FocusMain.make())
-          : $.model,
+    // Past 1024 the drawer is hidden at once (it may have closed itself as focus left it): once it has been
+    // opened, focus that it lost goes to the page (FocusMain). A drawer never opened has nothing to lose.
+    WidenedPastDrawer: ($) => ($.model.menuLoaded ? $.evolve({ drawerOpen: false }).run(FocusMain.make()) : $.model),
+    SettledDrawer: ($) => ($.model.afterDrawer === "search" ? $.evolve({ afterDrawer: "none", searchOpen: true }) : $.model),
     CompletedFocusMain: ($) => $.model,
     CompletedFocusPage: ($) => $.model,
     ClickedReload: ($) => $.run(ReloadPage.make()),
@@ -317,14 +361,16 @@ export const App = Html.component({
   head: ({ model }) => {
     const route = toSiteRoute(model.route);
     if (model.notFound) return pageHead(notFoundHead(model.origin, sitePathFor(route)));
-    return route._tag === "NotFound" ? pageHead(notFoundHead(model.origin, route.path)) : [];
+    if (route._tag === "NotFound") return pageHead(notFoundHead(model.origin, route.path));
+    // The page's code did not arrive, so its head never will: the tab says what the reader sees.
+    return model.pageLoad === "failed" ? pageHead(failedPageHead(model.origin, sitePathFor(route))) : [];
   },
   subscriptions: ({ model }) => [
     Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route })),
     settledNavigations,
     followedHashes,
     storedThemes,
-    model.pageLoading && Router.unsettled,
+    model.pageLoad === "loading" && Router.unsettled,
     // ⌘K works over the shell's own drawer (it closes the drawer, then opens the search); over any other
     // modal (a page's dialog or drawer) it stays off, since a palette opened under it would be hidden.
     HtmlSubscription.shortcuts([{ key: "k", mod: true, message: AppMessage.PressedSearchShortcut(), whileTyping: true, whileModal: model.drawerOpen }]),
@@ -382,7 +428,14 @@ export const App = Html.component({
               PressedSearch: () => AppMessage.ClickedSearch(),
               PressedTheme: () => AppMessage.ClickedThemeToggle(),
             },
-            fallback: failureFallback(h, AppMessage.ClickedReload(), false),
+            // Its code did not arrive: said over the page, where the drawer would be, with the drawer's id.
+            fallback: overlayFailureFallback(h, {
+              title: "The menu did not load",
+              open: model.drawerOpen,
+              id: SHELL_IDS.drawer,
+              onReload: AppMessage.ClickedReload(),
+              onClose: AppMessage.ClosedDrawer(),
+            }),
           })
         : h.div.attrs({ id: SHELL_IDS.drawer, hidden: "" }),
       model.searchOpen
@@ -390,7 +443,8 @@ export const App = Html.component({
             key: "search",
             props: {},
             onEmit: { Picked: ({ href }) => AppMessage.PickedSearchResult({ href }), Closed: () => AppMessage.ClosedSearch() },
-            fallback: failureFallback(h, AppMessage.ClickedReload(), false),
+            // Its code did not arrive: said over the page, where the search would be.
+            fallback: overlayFailureFallback(h, { title: "Search did not load", open: true, onReload: AppMessage.ClickedReload(), onClose: AppMessage.ClosedSearch() }),
           })
         : null,
       StatusRegion(k),
@@ -413,4 +467,4 @@ export const appProps = (notFound: boolean) =>
   });
 
 /** The pages' parts announce into the shell's live region (copy results): the App provides it. */
-export const SiteApp = App.pipe(Component.provide(Announce.layer));
+export const SiteApp = App.pipe(Component.provide(Layer.mergeAll(Announce.layer, FollowLink.layer)));

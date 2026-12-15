@@ -22,6 +22,7 @@ import { ChosenTheme } from "../data/ChosenTheme.ts";
 import { SiteOrigin } from "../data/SiteOrigin.ts";
 import { PresetSource } from "../data/PresetSource.ts";
 import { ShareSource } from "../data/ShareSource.ts";
+import { WasmClient } from "../wasm/WasmClient.ts";
 import { AppRoute } from "../routes.ts";
 import { fillHosts } from "./hosts.ts";
 
@@ -42,7 +43,7 @@ export class RenderFailure extends Error {}
  */
 export const renderApp = (url: string, data: RenderData, options: RenderOptions = {}): Promise<RenderedPage> => renderRoot(SiteApp, url, data, options);
 
-export interface RenderOptions {
+interface RenderOptions {
   /** The Worker found nothing for the route (a missing share): the App draws the 404 page, not the route's page. */
   readonly notFound?: boolean;
 }
@@ -50,7 +51,7 @@ export interface RenderOptions {
 /** The body alone (`renderApp(...).body`), for a caller that writes no head. */
 export const renderAppHtml = async (url: string, data: RenderData): Promise<string> => (await renderApp(url, data)).body;
 
-export interface RenderedPage {
+interface RenderedPage {
   /** The page's head tags, to go before `</head>`. */
   readonly head: string;
   /** `#app` with the App's markup, then its state. */
@@ -58,10 +59,10 @@ export interface RenderedPage {
 }
 
 /** The sources the App's pages read on the server (the browser's are provided by entry.ts). */
-export type RenderData = Layer.Layer<ShareSource | PresetSource | SiteOrigin | ChosenTheme>;
+type RenderData = Layer.Layer<ShareSource | PresetSource | SiteOrigin | ChosenTheme | WasmClient>;
 
 /** For a render whose pages read neither source (tests of other pages): both, empty, so a read is not found. */
-export const NO_SHARES_OR_PRESETS: RenderData = Layer.mergeAll(ShareSource.memory([]), PresetSource.memory({ groups: [], presets: [] }), SiteOrigin.at("https://tiger-tla.test"), ChosenTheme.at(null));
+export const NO_SHARES_OR_PRESETS: RenderData = Layer.mergeAll(ShareSource.memory([]), PresetSource.memory({ groups: [], presets: [] }), SiteOrigin.at("https://tiger-tla.test"), ChosenTheme.at(null), WasmClient.layer);
 
 /** The same for any routed root (tests pass a root whose view fails). */
 export const renderRootHtml = async (root: typeof SiteApp, url: string, data: RenderData): Promise<string> => (await renderRoot(root, url, data, {})).body;

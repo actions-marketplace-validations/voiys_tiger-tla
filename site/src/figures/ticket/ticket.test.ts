@@ -4,7 +4,7 @@
  * the real checker (WASM), each run with the rule taken out of the config so the whole graph is walked.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderArtModule } from "../../../scripts/build-figures.ts";
 import { check } from "../../../scripts/build-traces.ts";
@@ -18,12 +18,8 @@ import { TRACES } from "./trace.gen.ts";
 const SPEC = join(import.meta.dir, "spec");
 const read = (name: string): string => readFileSync(join(SPEC, name), "utf8");
 
-/**
- * The drawing's source: build.ts once ticket is registered (then `bun run figures` writes ticket.art.ts and
- * figures:check guards it), draw.ts until registry.ts lists the id (ticket.art.ts is written from it by the same
- * renderArtModule, and the test below guards it).
- */
-const SOURCE = existsSync(join(import.meta.dir, "build.ts")) ? "build.ts" : "draw.ts";
+/** The drawing's source: `bun run figures` writes ticket.art.ts from it, and figures:check guards it. */
+const SOURCE = "build.ts";
 const { ART } = (await import("./ticket.art.ts")) as { ART: FigureArt };
 
 /** The config without its INVARIANT line: the checker walks every reachable state. */

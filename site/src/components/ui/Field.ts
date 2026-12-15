@@ -1,6 +1,6 @@
 /**
- * Text fields and selects as controlled Effect UI fields: the markup of the site kit's `input()` / `select()`
- * (`.ui-field`: the label, the control, its hint and error linked by `aria-describedby`), with the value
+ * Text fields and selects as controlled Effect UI fields: the `.ui-field` markup
+ * (the label, the control, its hint and error linked by `aria-describedby`), with the value
  * in the Model and every edit sent as a Message.
  *
  *   Input(h, { id: "cli-spec", label: "Spec", value: model.spec, mono: true, placeholder: "Spec.tla", onInput: (spec) => Message.SetSpec({ spec }) })
@@ -29,7 +29,7 @@ interface ControlAria {
   readonly required?: boolean;
 }
 
-export interface InputControlOptions<M> extends ControlAria {
+interface InputControlOptions<M> extends ControlAria {
   readonly id?: string;
   readonly value: string;
   readonly onInput: (value: string) => M;
@@ -42,7 +42,7 @@ export interface InputControlOptions<M> extends ControlAria {
   readonly class?: string;
 }
 
-export interface SelectControlOptions<M> extends ControlAria {
+interface SelectControlOptions<M> extends ControlAria {
   readonly id?: string;
   readonly value: string;
   readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
@@ -110,14 +110,19 @@ const fieldShell = <M>(h: Html.H<M>, o: Shell, control: Child<M>): Node<M> => {
   ]);
 };
 
-export interface InputOptions<M> extends Shell, Omit<InputControlOptions<M>, "id" | "class" | "invalid" | "disabled" | "required" | "describedBy" | "ariaLabel"> {}
+interface InputOptions<M> extends Shell, Omit<InputControlOptions<M>, "id" | "class" | "invalid" | "disabled" | "required" | "describedBy" | "ariaLabel"> {}
 
-export interface SelectOptions<M> extends Shell, Omit<SelectControlOptions<M>, "id" | "class" | "invalid" | "disabled" | "required" | "describedBy" | "ariaLabel"> {}
+interface SelectOptions<M> extends Shell, Omit<SelectControlOptions<M>, "id" | "class" | "invalid" | "disabled" | "required" | "describedBy" | "ariaLabel"> {}
 
 /** A labelled text field. */
-export const Input = <M>(h: Html.H<M>, o: InputOptions<M>): Node<M> =>
-  fieldShell(h, o, InputControl(h, { ...o, class: undefined, invalid: o.error !== undefined, describedBy: describedByOf(o) }));
+export const Input = <M>(h: Html.H<M>, o: InputOptions<M>): Node<M> => {
+  // The field's class is the shell's; the control takes the rest.
+  const { class: _shell, ...control } = o;
+  return fieldShell(h, o, InputControl(h, { ...control, invalid: o.error !== undefined, describedBy: describedByOf(o) }));
+};
 
 /** A labelled select. */
-export const Select = <M>(h: Html.H<M>, o: SelectOptions<M>): Node<M> =>
-  fieldShell(h, o, SelectControl(h, { ...o, class: undefined, invalid: o.error !== undefined, describedBy: describedByOf(o) }));
+export const Select = <M>(h: Html.H<M>, o: SelectOptions<M>): Node<M> => {
+  const { class: _shell, ...control } = o;
+  return fieldShell(h, o, SelectControl(h, { ...control, invalid: o.error !== undefined, describedBy: describedByOf(o) }));
+};

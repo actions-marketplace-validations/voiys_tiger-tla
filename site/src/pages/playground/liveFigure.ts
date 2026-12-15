@@ -17,7 +17,7 @@ import type { FigureState } from "./model.ts";
 export const FIGURE_STATUSES: ReadonlySet<string> = new Set(["invariant", "deadlock", "property"]);
 
 /** Which example's drawing a run may feed, and whether it is the version with the bug or the fixed one. */
-export interface FigureRun {
+interface FigureRun {
   readonly id: string;
   readonly kind: "buggy" | "fixed";
 }

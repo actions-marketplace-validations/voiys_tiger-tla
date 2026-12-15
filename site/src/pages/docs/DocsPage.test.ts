@@ -15,10 +15,10 @@ import { figuresOf } from "./articleFigures.ts";
 import { INITIAL_BUILDER, exitCodesFor } from "./cliBuilder.ts";
 import { BuilderMessage, CommandBuilder, isGroupOpen } from "./CommandBuilder.ts";
 import { DOCS_COPY } from "./copy.ts";
-import { COPY_STATUS_MS, CopyPageMarkdown, DocsMessage, DocsPage, ElapseCopyStatus, currentSection } from "./DocsPage.ts";
+import { COPY_STATUS_MS, CopyPageMarkdown, DocsMessage, DocsPage, ElapseCopyStatus, MeasureSection, currentSection } from "./DocsPage.ts";
 import headingIds from "./headingIds.golden.json" with { type: "json" };
 import { codeTitle, fenceOf, inlineOf, numericColumns, parseDoc, singleCommand, splitSentences } from "./markdown.ts";
-import { outlineOf, tocIds, tocOf } from "./outline.ts";
+import { articleAt, outlineOf, tocIds, tocOf } from "./outline.ts";
 import { docTwin } from "./twin.ts";
 import { docsHead } from "./head.ts";
 import { metaDescription } from "../../head/site.ts";
@@ -119,11 +119,11 @@ describe("docs outline", () => {
     }
   });
 
-  // QA: the copy said "snapshot" where the page and the .md say "state", and lacked the steps, the front matter,
+  // the copy said "snapshot" where the page and the .md say "state", and lacked the steps, the front matter,
   // the agents' line and Related. One builder now: the twin the Worker serves is what the button copies.
-  // QA: PowerShell's one-line install was a code block under an empty bar ("Copy commands") beside the macOS
+  // PowerShell's one-line install was a code block under an empty bar ("Copy commands") beside the macOS
   // command row, output blocks had empty bars too, and pages held two buttons named "Copy text".
-  // QA: the rail kept the previous section until its heading was within about 60 px of the top.
+  // the rail kept the previous section until its heading was within about 60 px of the top.
   test("the current section is the last whose heading has passed the top third of the viewport", () => {
     const headings = [{ id: "a", top: -400 }, { id: "b", top: 250 }, { id: "c", top: 700 }];
     expect(currentSection(headings, 900, false)).toBe("b"); // 250 is above 300, a third of 900
@@ -133,7 +133,7 @@ describe("docs outline", () => {
     expect(currentSection([], 900, false)).toBeNull();
   });
 
-  // QA: /docs's meta description was the page's lead cut mid-sentence with "…".
+  // /docs's meta description was the page's lead cut mid-sentence with "…".
   test("/docs has a written meta description, short enough that no head cuts it", () => {
     const description = docsHead({ _tag: "DocsIndex" }, "https://tiger-tla.test").description;
     expect(description.length).toBeLessThanOrEqual(155);
@@ -163,7 +163,7 @@ describe("docs outline", () => {
       const edge = { origin } as unknown as Parameters<typeof handleMarkdownRoute>[0];
       const served = await (await handleMarkdownRoute(edge, parseSitePath(doc.path, ""))).text();
       expect(served).toStartWith("---\n");
-      // QA: the twin said "Explanation: …" where the page's meta did not: one sentence in both.
+      // the twin said "Explanation: …" where the page's meta did not: one sentence in both.
       const route = parseSitePath(doc.path, "");
       if (route._tag !== "DocsArticle") throw new Error(`${doc.path} is not an article route`);
       expect(served).toContain(`\ndescription: ${JSON.stringify(docsHead(route, origin).description)}\n`);
@@ -217,7 +217,7 @@ describe("CommandBuilder", () => {
       }),
     ));
 
-  // QA: the fold said "All 13 exit codes" while the page lists 18; it lists the codes this command can return.
+  // the fold said "All 13 exit codes" while the page lists 18; it lists the codes this command can return.
   test("the exit-code fold says how many codes this command can return, the rows it holds", async () => {
     const html = await render("/docs/reference/cli");
     const exits = html.slice(html.indexOf('class="docs-builder-exits"'), html.indexOf("</table>", html.indexOf('class="docs-builder-exits"')));
@@ -286,6 +286,21 @@ describe("DocsPage", () => {
         expect(story.model.drawerOpen).toBe(false);
         story.send(DocsMessage.ChangedRoute());
         expect([story.model.live, story.model.activeSection]).toEqual([true, null]);
+      }),
+    ));
+
+  test("a scroll reads the section in view again, under the article's own targets", () =>
+    run(
+      Effect.gen(function* () {
+        const story = yield* Story.make(DocsPage, cli);
+        story.send(DocsMessage.ReportedSection({ id: "synopsis" }));
+        const route = cli.route;
+        if (route._tag !== "DocsArticle") throw new Error("the cli fixture is not an article");
+        const article = articleAt(route.params.quadrant, route.params.slug);
+        if (article === undefined) throw new Error("the cli fixture's article is missing");
+        story.send(DocsMessage.Scrolled()).expectExact(MeasureSection.make({ ids: tocIds(tocOf(article)) }));
+        story.resolve(MeasureSection, DocsMessage.ReportedSection({ id: "exit-codes" }));
+        expect([story.model.live, story.model.activeSection]).toEqual([true, "exit-codes"]);
       }),
     ));
 });

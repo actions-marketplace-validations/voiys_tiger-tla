@@ -1,6 +1,6 @@
 /**
- * Gates for the Learn rebuild (the curriculum gates stay in engine/learn.test.ts
- * and toys/ch05to08.test.ts, unchanged):
+ * Gates for the Learn pages (the curriculum gates are in engine/learn.test.ts
+ * and toys/ch05to08.test.ts):
  *  - the page and what it draws import without touching the DOM (the Worker imports every page);
  *  - each example's first frame (firstFrames.gen.ts) is current, and Check sits in its lead row;
  *  - the state graph is one tab stop, arrow keys move it, Enter selects, and it
@@ -351,7 +351,7 @@ describe("Ch 2 vs the oversell figure", () => {
 });
 
 // ---------------------------------------------------------------------------
-// LEARN.md rule 7: the challenge checks judge the goal, not the author's answer
+// design/LEARN.md rule 7: the challenge checks judge the goal, not the author's answer
 // ---------------------------------------------------------------------------
 
 describe("challenge checks judge the goal (real checker)", () => {

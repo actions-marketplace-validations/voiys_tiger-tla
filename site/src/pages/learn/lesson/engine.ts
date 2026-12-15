@@ -1,7 +1,7 @@
 /**
  * The lesson engine: `step(script, state, event) -> { state, effects }`. Pure and DOM-free.
  *
- * Written to the model in the report (LessonEngine.tla, checked with ttla, kept in /tmp): every edit of the
+ * The rules it keeps: every edit of the
  * spec drops the check in flight and clears the result on screen, a result is accepted only for the id
  * the engine is waiting for, "Let Bob buy first" replays only a counterexample of the spec in force, and
  * every state has a way forward (a button, a check that will answer, or a timer).

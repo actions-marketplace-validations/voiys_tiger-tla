@@ -68,6 +68,13 @@ describe("one rule for every missing page", () => {
     }
   });
 
+  test("a Markdown 404 says the path that was requested, with or without `.md`", async () => {
+    for (const path of ["/nope", "/nope.md", "/p/missing1234", "/docs/reference/missing", "/docs/reference/missing.md", "/learn/99-nope", "/learn/99-nope.md"]) {
+      const res = await request(path, markdown);
+      expect(await res.text()).toContain(`Nothing lives at \`${path}\`.`);
+    }
+  });
+
   test("a missing page answers an HTML 404 when Markdown was not asked for", async () => {
     for (const path of ["/nope", "/p/missing1234", "/docs/reference/missing"]) {
       const res = await request(path, { headers: { accept: "text/html" } });

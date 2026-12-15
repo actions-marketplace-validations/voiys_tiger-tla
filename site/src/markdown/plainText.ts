@@ -45,7 +45,7 @@ export const inlineRuns = (source: string): ReadonlyArray<InlineRun> => {
     const other = OTHER_MARKDOWN.exec(words);
     if (other !== null || edgeUnderscore(words, line[from - 1] ?? "", line[to] ?? "")) {
       throw new Error(
-        `[markdown] ${JSON.stringify(line.slice(0, 80))}: plainText reads code spans only, and this has other Markdown (${other === null ? "_" : JSON.stringify(other[0])}). Take its words from ./parse.ts inlineOf + inlineText, or write it without.`,
+        `[markdown] ${JSON.stringify(line.slice(0, 80))}: plainText reads code spans only, and this has other Markdown (${other === null ? "_" : JSON.stringify(other[0])}). Take its words from inlineOf + inlineText of the Markdown parser, or write it without.`,
       );
     }
     const last = runs[runs.length - 1];
@@ -97,13 +97,4 @@ export const stripFrontmatter = (source: string): string => {
   if (end === -1) return normalized;
   const after = normalized.indexOf("\n", end + 4);
   return after === -1 ? "" : normalized.slice(after + 1);
-};
-
-/** Words in Markdown prose, roughly (frontmatter, fenced code and syntax left out): what a reading time counts. */
-export const countWords = (source: string): number => {
-  const text = stripFrontmatter(source)
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/[#>*_`|[\]()~-]/g, " ");
-  const words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’.]*/gu);
-  return words === null ? 0 : words.length;
 };

@@ -6,7 +6,7 @@
  *   in `init` by a browser Command; the server renders none) and the prediction picks of this visit.
  * - /learn is `learnIndexContent` (content.ts) over the Effect UI kit.
  * - An exercise chapter is `ExerciseChapter` (chapter.ts), keyed by its slug.
- * - A lesson chapter is the frame (content.ts) around the lesson engineer's `Lesson` component; its
+ * - A lesson chapter is the frame (content.ts) around the `Lesson` component (lesson/Lesson.ts); its
  *   Viewed and Solved mark progress, its Next goes to the next chapter.
  */
 import { Effect, Layer, Option, Schema, Stream } from "effect";
@@ -95,15 +95,19 @@ export const LearnPage = Html.component({
         const slug = route.params.slug;
         const chapter = chapterOf(slug);
         if (hasLesson(slug)) {
-          return learnLessonChapterContent(k, chapter, { chapters: LEARN_CHAPTERS, progress: progress(slug) }, [
-            k.el("div", { class: "learn-lesson-host", "data-lesson": slug }, [
+          return learnLessonChapterContent(
+            h,
+            k,
+            chapter,
+            { chapters: LEARN_CHAPTERS, progress: progress(slug) },
+            h.div.attrs({ class: "learn-lesson-host", "data-lesson": slug }).children(
               Lesson(h, {
                 key: slug,
                 props: { slug },
                 onEmit: { Viewed: () => M.ViewedLesson({ slug }), Solved: () => M.SolvedLesson({ slug }), Next: () => M.RequestedNextChapter({ slug }) },
               }),
-            ]),
-          ]);
+            ),
+          );
         }
         return ExerciseChapter(h, {
           key: slug,

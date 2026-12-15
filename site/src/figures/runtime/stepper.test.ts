@@ -230,7 +230,7 @@ describe("stepper: mid-tween", () => {
     expect(stage.getAttribute("aria-valuetext")).toBe("Start: The token is at stop 0.");
     expect(button(root, "first").getAttribute("aria-disabled")).toBe("true");
     expect(button(root, "play").textContent).toBe("Play");
-    // QA: "Step 4 of 4" and the readout stayed for a second after First while the slider said Start.
+    // "Step 4 of 4" and the readout stayed for a second after First while the slider said Start.
     expect(counter(root)).toBe("Start");
     expect(readout(root)).toBe("at 0");
     expect(sentence(root)).toBe("The token is at stop 0.");

@@ -1,7 +1,7 @@
 /**
- * Rules from the shell, accessibility and designer QA, held in tokens.css (and docs.css): deep links
+ * Rules from the shell, accessibility and design review, held in tokens.css (and docs.css): deep links
  * stop short of the top, phone tab rows wrap, forced colours keep every state, nothing scrolls the
- * page sideways, a command wraps only between its units, the docs head has one rule. The browser proof is in the QA
+ * page sideways, a command wraps only between its units, the docs head has one rule. The browser proof is a separate
  * run; these keep the rules from silently going away.
  */
 import { describe, expect, test } from "bun:test";
@@ -39,7 +39,7 @@ const rule = (css: string, selector: string): string => {
   return css.slice(css.indexOf("{", start) + 1, css.indexOf("}", start));
 };
 
-describe("tokens.css, shell QA", () => {
+describe("tokens.css, shell", () => {
   test("a heading or an anchor target a link scrolls to keeps a margin from the spacing scale above it", () => {
     expect(CSS).toMatch(/h1, h2, h3, h4, h5, h6, :target \{ scroll-margin-top: var\(--s\d\); \}/);
   });
@@ -85,7 +85,7 @@ describe("reflow: nothing scrolls the page sideways (WCAG 1.4.10)", () => {
   });
 });
 
-describe("commands and the docs head (designer QA)", () => {
+describe("commands and the docs head (design review)", () => {
   test("a command's units (an argument, `| sh`, a URL's scheme and host) are boxes that never break while they fit", () => {
     const unit = rule(CSS, ".ui-cmd-arg, .ui-cmd-host");
     expect(unit).toContain("display: inline-block");

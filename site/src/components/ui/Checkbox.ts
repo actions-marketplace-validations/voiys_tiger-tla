@@ -1,5 +1,5 @@
 /**
- * Checkbox: the site's `.ui-check` (a native checkbox with its label, the markup of the site kit's `checkbox()`)
+ * Checkbox: the site's `.ui-check` (a native checkbox with its label)
  * as a controlled Effect UI field. The Model owns `checked`; a change sends `onToggle(next)`.
  *
  *   Checkbox(h, { id: "pg-opt-deadlock", label: "Check for deadlock", checked: model.flags.deadlock,
@@ -11,14 +11,14 @@
  *   `checked` is controlled (Effect UI puts the Model's value back after every event).
  * - `hint` draws `<p class="ui-small …" id>` after the label and names it in `aria-describedby`. Leave it
  *   out to draw your own text (with `describedBy` pointing at it, or not).
- * - `disabled` writes `disabled` and `aria-disabled="true"` and `.ui-check--disabled`, as the site kit's `checkbox()` does.
+ * - `disabled` writes `disabled` and `aria-disabled="true"` and `.ui-check--disabled`.
  */
 import type { Html } from "effect/ui/html";
 
 import { cx } from "../../ui/cx.ts";
 import { kitFor, type Child, type Node } from "./kit.ts";
 
-export interface CheckboxOptions<M> {
+interface CheckboxOptions<M> {
   readonly id: string;
   /** Text, or markup when the label is code. */
   readonly label: string | ReadonlyArray<Child<M>>;

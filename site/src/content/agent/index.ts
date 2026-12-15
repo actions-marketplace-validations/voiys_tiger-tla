@@ -1,5 +1,5 @@
 /**
- * Agent-facing text: /skill.md, /llms.txt, /llms-full.txt. Owned by P-06.
+ * Agent-facing text: /skill.md, /llms.txt, /llms-full.txt.
  * Exports (contracts.ts §10): SKILL_MD, buildLlmsTxt(origin), buildLlmsFullTxt(origin, presets).
  *
  * Both indexes are composed per request from SKILL_MD, LEARN_CHAPTERS and
@@ -119,7 +119,7 @@ export const buildLlmsFullTxt = (origin: string, presets: PresetCatalog): string
   return [
     `# tiger-tla: complete documentation (v${FACTS.version})`,
     "",
-    `> ${CLAIMS.headline} ${CLAIMS.subhead} Generated from the live site at ${origin}. Sections are separated by \`<!-- source: URL -->\` comments. Index: ${origin}/llms.txt. Every benchmark number, with its date, version and conditions: ${origin}${BENCHMARKS_PATH}.md`,
+    `> ${CLAIMS.headline} ${CLAIMS.subhead} Generated from the live site at ${origin}. Index: ${origin}/llms.txt. Every benchmark number, with its date, version and conditions: ${origin}${BENCHMARKS_PATH}.md. Sections are separated by \`<!-- source: URL -->\` comments.`,
     "",
     // Drop the skill's frontmatter and its own `# tiger-tla` H1: part() supplies the heading.
     part(origin, "/skill.md", "Agent skill (skill.md)", SKILL_MD.replace(/^---\n[\s\S]*?\n---\n+/, "").replace(/^# tiger-tla\n+/, "")),

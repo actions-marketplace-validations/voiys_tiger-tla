@@ -3,7 +3,7 @@
  * where things sit and the gaps between them, from the 8px scale. No colours, no type, no component
  * restyling (those live in src/tokens.css).
  *
- * router.ts imports this file (as well as the page), so Vite puts it in the entry stylesheet that
+ * entry.ts imports this file (as well as the page), so Vite puts it in the entry stylesheet that
  * index.html links: the Worker's no-JS HTML for /downloads and for the home page gets it without a
  * script, the same way it gets tokens.css.
  */

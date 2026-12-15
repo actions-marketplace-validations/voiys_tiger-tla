@@ -28,10 +28,10 @@ const [firstTab, ...otherTabs] = tabIds;
 if (firstTab === undefined) throw new Error("[downloads] no live install tabs");
 
 /** A live install tab (FACTS.channels, tab order). */
-export const InstallTab = Schema.Literals([firstTab, ...otherTabs]);
-export type InstallTab = typeof InstallTab.Type;
+const InstallTab = Schema.Literals([firstTab, ...otherTabs]);
+type InstallTab = typeof InstallTab.Type;
 
-export const isInstallTab = (value: string): value is InstallTab => (tabIds as ReadonlyArray<string>).includes(value);
+const isInstallTab = (value: string): value is InstallTab => (tabIds as ReadonlyArray<string>).includes(value);
 
 export const InstallMethodTabsMessage = UiSchema.TaggedEnum({
   SelectedInstallTab: { tab: InstallTab },

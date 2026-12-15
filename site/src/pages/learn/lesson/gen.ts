@@ -99,7 +99,7 @@ if (import.meta.main) {
   if (process.argv.includes("--check")) {
     const disk = readFileSync(GEN_PATH, "utf8");
     if (disk !== fresh) {
-      console.error(`${GEN_PATH} differs from a fresh run: run \`bun src/pages/learn/lesson/gen.ts\``);
+      console.error("[lesson] the generated lesson walks are out of date: run the lesson generator again");
       process.exit(1);
     }
     console.log(`${GEN_PATH} is current`);

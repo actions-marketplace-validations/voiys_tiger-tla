@@ -9,7 +9,7 @@ import { RUNS } from "../../figures/oracle/session.gen.ts";
 import { inlineOf, inlineText } from "../../markdown/parse.ts";
 import { LEARN_CHAPTERS } from "../learn/chapters/index.ts";
 import { figuresOf } from "./articleFigures.ts";
-import { neighboursOf, orderDocs, pageMarkdown, readingMinutes } from "./catalog.ts";
+import { neighboursOf, orderDocs } from "./catalog.ts";
 import {
   BUILDER_OPTIONS,
   CHECK_MODES,
@@ -17,7 +17,6 @@ import {
   SUBCOMMANDS,
   buildCommand,
   exitCodesFor,
-  filterExitCodes,
   shellQuote,
   toggleOption,
   setOptionValue,
@@ -142,14 +141,6 @@ describe("cli builder", () => {
     expect(exitCodesFor({ ...INITIAL_BUILDER, mode: "prove" })).toEqual([0, 1, 12, 255]);
     expect(exitCodesFor({ ...INITIAL_BUILDER, mode: "trace" })).toEqual([0, 1, 12, 20, 21, 150, 151, 255]);
     expect(exitCodesFor(withOn({ ...INITIAL_BUILDER, mode: "trace" }, "requireActions"))).toEqual([0, 1, 12, 20, 21, 23, 150, 151, 255]);
-    const codes = [
-      { code: 0, name: "ok", meaning: "Success" },
-      { code: 11, name: "deadlock", meaning: "Deadlock reached" },
-      { code: 12, name: "safety", meaning: "Safety violation" },
-      { code: 150, name: "parse", meaning: "parse error" },
-    ];
-    expect(filterExitCodes(codes, "1").map((entry) => entry.code)).toEqual([11, 12, 150]);
-    expect(filterExitCodes(codes, "deadlock").map((entry) => entry.code)).toEqual([11]);
   });
   test("every code a command line can return is a real exit status with a row in the docs table", () => {
     const states: BuilderState[] = [
@@ -231,14 +222,6 @@ describe("catalog", () => {
     markdown: "word ".repeat(500),
   });
 
-  test("copy-as-Markdown adds title + direct answer to a body-only page, once", () => {
-    const doc = { title: "T", directAnswer: "Answer with `code`.", markdown: "## Section\n\nBody." };
-    expect(pageMarkdown(doc)).toBe("# T\n\nAnswer with `code`.\n\n## Section\n\nBody.");
-    expect(pageMarkdown({ ...doc, markdown: "# T\n\nBody." })).toBe("# T\n\nBody.");
-    expect(pageMarkdown({ ...doc, markdown: "---\ntitle: T\n---\n# T" })).toBe("---\ntitle: T\n---\n# T");
-    for (const entry of DOCS_CATALOG) expect(pageMarkdown(entry).match(/^# /gm)?.length ?? 0).toBeGreaterThanOrEqual(1);
-  });
-
   test("orders by quadrant then order, neighbours cross quadrants", () => {
     const catalog = [doc("reference", "cli", 1), doc("tutorials", "first", 1), doc("guides", "b", 2), doc("guides", "a", 1)];
     expect(orderDocs(catalog).map((entry) => entry.slug)).toEqual(["first", "a", "b", "cli"]);
@@ -247,7 +230,6 @@ describe("catalog", () => {
     const { prev, next } = neighboursOf(catalog, middle);
     expect(prev?.slug).toBe("a");
     expect(next?.slug).toBe("cli");
-    expect(readingMinutes(middle)).toBe(2);
   });
 });
 

@@ -111,7 +111,7 @@ for (const spec of ["buggy", "fixed"] as const) {
   });
 }
 
-describe("oversell: the canned traces say exactly the COPY.md v5 sentences", () => {
+describe("oversell: the canned traces say exactly their WORDS", () => {
   const spoken = (model: typeof MODELS.default): string[] => Array.from({ length: model.count }, (_, step) => model.infoAt(step).spoken);
   const shared = [
     "One item is left and nobody has paid yet.",

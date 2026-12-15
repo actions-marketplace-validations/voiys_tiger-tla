@@ -1,7 +1,7 @@
 /**
- * A failure as a reader reads it: plain words for what happened, and the technical detail kept apart
- * (for the console, or a "details for a bug report" disclosure). One place decides the words, so a
- * blocked chunk, an offline navigation and a failed fetch all say the same.
+ * A failure as a reader reads it: plain words for what happened, and the technical detail kept apart (for
+ * the console, or a closed "Details for a bug report" disclosure: never visible by default). One place
+ * decides the words, so a blocked chunk, an offline navigation and a failed fetch all say the same.
  *
  *   describeFailure(failure.cause)   // { kind: "load", words: "Its code did not arrive. Check your connection…", detail: "Failed to fetch dynamically imported module: …" }
  */
@@ -12,7 +12,7 @@ export interface DescribedFailure {
   readonly kind: "load" | "defect";
   /** What a reader is told. Never a file, a URL or an error class. */
   readonly words: string;
-  /** The error's own message, for the console and a bug report. */
+  /** The error's own message, for the console and a closed bug-report disclosure. */
   readonly detail: string;
 }
 
@@ -21,6 +21,9 @@ const LOAD_FAILURE = /dynamically imported module|importing a module script fail
 
 export const LOAD_WORDS = "Its code did not arrive. Check your connection, then reload.";
 export const DEFECT_WORDS = "Something went wrong in it. Reload to start it again; if it happens again, the details below help a bug report.";
+
+/** The summary of the closed disclosure that holds a failure's detail. */
+export const BUG_REPORT_SUMMARY = "Details for a bug report";
 
 const messageOf = (error: unknown): string => {
   if (error instanceof Error) return error.message;

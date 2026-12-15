@@ -4,7 +4,7 @@
  */
 
 export type Point3 = readonly [number, number, number];
-export type Flat = readonly [number, number];
+type Flat = readonly [number, number];
 
 /** What one step looks like. Keys are `data-part` (move, on) and `data-text` (text) ids in the art. */
 export interface Pose {
@@ -49,7 +49,7 @@ export interface FigureArt {
   readonly axes: { readonly x: Flat; readonly y: Flat; readonly z: Flat };
 }
 
-/** Words of one variant of a figure (COPY.md): the switch label, and the legend and caption shown with it. */
+/** Words of one variant of a figure (design/COPY.md "Figure plates"): the switch label, and the legend and caption shown with it. */
 export interface CardVariant {
   /** The variant switch's button label ("Read, then write"). */
   readonly label: string;

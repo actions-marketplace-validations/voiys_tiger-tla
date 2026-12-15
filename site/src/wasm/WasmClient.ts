@@ -9,7 +9,7 @@
  *         Effect.catchTag("WasmClientError", (error) => Effect.succeed(Message.FailedCheck({ reason: error.reason }))),
  *       );
  *     }));
- *   export const Page = PageNoDeps.pipe(Component.provide(WasmClient.layer));
+ *   // The root provides it once (entry.ts): `WasmClient.layer`. A page provides nothing.
  *
  * - Nothing starts until a method is called. Building the Layer (on the server too) touches no `Worker`,
  *   `window` or `document`; `whenReady`, `check` and the LSP calls start the worker, `isReady` never does.
@@ -22,8 +22,9 @@
  *   (once), and the next session starts on a fresh worker: subscribe again and send `initialize` again.
  *   `lsp.send` into a worker that has failed since the last call fails with that reason instead of being
  *   dropped (the raw client drops it).
- * - The Layer's scope owns the lease: closing it ends the streams and releases the page's hold on the
- *   shared worker (the worker itself stays up for other pages).
+ * - One instance for the app, at the root: its Layer owns the worker (`WasmWorker`), started on first use
+ *   and terminated when the app goes. An LSP session ends when its last listener goes (the editor closed),
+ *   so the next one starts clean.
  * - Interrupting a `check` STOPS its run: the fiber's interruption (a Stop button that interrupts the
  *   Command, a newer check that replaces it, the page going) stops the worker, the only way to end a
  *   wasm run, and the next call starts a fresh one. Nothing to remember to call: the runtime interrupts.
@@ -33,24 +34,19 @@
  *   send `initialize` again). Modelled in ttla before it was written (a naive stop hands the queued
  *   check of another page the stop; reposting does not).
  *
+ * - The implementation is live.ts, its own chunk: the root's Layer is a facade that loads it on the first call
+ *   (`whenReady`, `check`, the LSP), so the entry carries none of it. Code that did not arrive is a
+ *   `WasmClientError` with `reason: "boot"`, like a worker that could not start.
+ *
  * Tests provide `WasmClient.memory({...})` (canned results, no worker) or `WasmClient.layerWith(create)`
  * (the real service over a fake worker, to test its failure handling).
  */
-import { Cause, Context, Effect, Layer, Queue, Result, type Scope, Stream } from "effect";
+import { Context, Effect, Layer, Stream } from "effect";
 
 import type { WasmClient as WasmClientHandle } from "../contracts.ts";
-import {
-  leaseWasmClient,
-  onWasmEngineStop,
-  stopWasmEngine,
-  wasmEngineStops,
-  onWasmEngineFailure,
-  peekWasmEngine,
-  resetFailedWasmEngine,
-  WasmClientError,
-  type WasmEngineState,
-} from "./client.ts";
-import { decodeWasmCheckResult, type WasmCheckRequest, type WasmCheckResult } from "./schema.ts";
+import type { WasmEngineState } from "./client.ts";
+import { WasmClientError } from "./error.ts";
+import type { WasmCheckRequest, WasmCheckResult } from "./schema.ts";
 
 export { WasmClientError };
 export type { WasmEngineState };
@@ -66,8 +62,12 @@ export interface WasmBackend {
   readonly stop?: () => void;
   readonly stops?: () => number;
   readonly onStop?: (listener: () => void) => () => void;
-  /** The promise surface of `src/contracts.ts`. `check` is decoded by the service, whatever it resolves to. */
-  readonly client: Pick<WasmClientHandle, "whenReady" | "check" | "sendLsp" | "onLspMessage" | "dispose">;
+  /**
+   * The promise surface of `src/contracts.ts`. `check` is decoded by the service, whatever it resolves to.
+   * `resetLsp` (the browser's has it) ends the language server's session when the last listener goes, so
+   * the next one starts clean.
+   */
+  readonly client: Pick<WasmClientHandle, "whenReady" | "check" | "sendLsp" | "onLspMessage" | "dispose"> & { readonly resetLsp?: () => void };
   /** The worker's state, without starting it. `failed` retires this backend. */
   readonly state: () => WasmEngineState;
   /** Calls the listener when the worker fails (boot failure, crash, bad message). Returns an unsubscribe. */
@@ -89,192 +89,41 @@ export interface WasmClientApi {
   };
 }
 
-/** The shared worker, through a page-scoped lease; a failed worker is reset before a new lease is handed out. */
-export const browserBackend = (): WasmBackend => {
-  resetFailedWasmEngine();
-  return {
-    client: leaseWasmClient(),
-    state: peekWasmEngine,
-    onFailure: onWasmEngineFailure,
-    stop: stopWasmEngine,
-    stops: wasmEngineStops,
-    onStop: onWasmEngineStop,
-  };
-};
+export class WasmClient extends Context.Service<WasmClient, WasmClientApi>()("tiger/wasm/WasmClient") {
+  /** The service over any worker (live.ts, loaded here): `create` runs on first use and again after the worker fails. */
+  static readonly layerWith = (create: () => WasmBackend) => Layer.unwrap(Effect.promise(() => import("./live.ts")).pipe(Effect.map((live) => live.layerWith(create))));
 
-/** A check is posted again at most this often after other callers' stops took its worker (a bug guard, not a policy). */
-const MAX_REPOSTS = 8;
-
-interface Slot {
-  readonly backend: WasmBackend;
-  readonly streams: Set<(error: WasmClientError) => void>;
-  unsubscribe: () => void;
-  /** Spoke LSP: the worker holds a session that dies with it. */
-  usedLsp: boolean;
-}
-
-const disposedError = (): WasmClientError =>
-  WasmClientError.because("disposed", "the WasmClient service was closed");
-
-const asWasmClientError = (cause: unknown): WasmClientError =>
-  cause instanceof WasmClientError
-    ? cause
-    : WasmClientError.because("protocol", cause);
-
-const make = (create: () => WasmBackend): Effect.Effect<WasmClientApi, never, Scope.Scope> =>
-  Effect.gen(function* () {
-    let current: Slot | undefined;
-    let closed = false;
-    /** Why the last LSP session ended, until someone is told (a new subscription starts a new session). */
-    let lspLoss: WasmClientError | undefined;
-
-    /** Forgets a slot (once) and tells its streams why. Does not dispose: pending promises keep their own reason. */
-    const retire = (slot: Slot, error: WasmClientError): void => {
-      if (current === slot) current = undefined;
-      if (slot.usedLsp && !closed) lspLoss = error;
-      slot.unsubscribe();
-      const streams = [...slot.streams];
-      slot.streams.clear();
-      for (const fail of streams) fail(error);
-    };
-
-    const failedError = (): WasmClientError =>
-      WasmClientError.because("crashed", "the tiger-tla worker failed");
-
-    const stoppedError = (): WasmClientError => WasmClientError.because("stopped", "a check was interrupted, so its worker was stopped");
-
-    /**
-     * One call that a stop may take down: interrupting it while its call is out stops the worker (unless a
-     * stop already took that worker), and a call another caller's stop took is made again on the fresh
-     * worker, so the stop reaches only the run it belongs to.
-     */
-    const stoppable = <A>(run: (slot: Slot) => Promise<A>): Effect.Effect<A, WasmClientError> =>
-      Effect.gen(function* () {
-        for (let posts = 0; ; posts++) {
-          const slot = yield* open;
-          const stops = slot.backend.stops ?? (() => 0);
-          const before = stops();
-          const outcome = yield* call(slot, () => run(slot)).pipe(
-            Effect.onInterrupt(() =>
-              Effect.sync(() => {
-                if (stops() === before) slot.backend.stop?.();
-              }),
-            ),
-            Effect.result,
-          );
-          if (Result.isSuccess(outcome)) return outcome.success;
-          const error = outcome.failure;
-          const takenByAStop = stops() !== before && (error.reason === "disposed" || error.reason === "stopped");
-          if (!takenByAStop) return yield* Effect.fail(error);
-          if (posts >= MAX_REPOSTS) return yield* Effect.fail(WasmClientError.because("stopped", `the worker was stopped ${posts + 1} times under one call`));
-        }
-      });
-
-    /** The live slot; a failed one is retired and replaced. `create` runs here, lazily. */
-    const open = Effect.suspend((): Effect.Effect<Slot, WasmClientError> => {
-      if (closed) return Effect.fail(disposedError());
-      if (current !== undefined && current.backend.state() === "failed") retire(current, failedError());
-      if (current === undefined) {
-        const backend = create();
-        const slot: Slot = { backend, streams: new Set(), unsubscribe: () => undefined, usedLsp: false };
-        const offFailure = backend.onFailure((error) => retire(slot, error));
-        // The shared worker was stopped (here or by another caller): this slot's session died with it.
-        const offStop = (backend.onStop ?? (() => () => undefined))(() => {
-          retire(slot, stoppedError());
-          slot.backend.client.dispose();
-        });
-        slot.unsubscribe = () => {
-          offFailure();
-          offStop();
-        };
-        current = slot;
-      }
-      return Effect.succeed(current);
-    });
-
-    /** A call into the worker: a failure of the worker retires the slot, so the next call starts a fresh one. */
-    const call = <A>(slot: Slot, run: () => Promise<A>): Effect.Effect<A, WasmClientError> =>
-      Effect.tryPromise({ try: run, catch: asWasmClientError }).pipe(
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            if (error.reason !== "disposed" || slot.backend.state() === "failed") retire(slot, error);
+  /**
+   * The browser's checker (`/worker.js`), with the worker it owns: provided ONCE, at the root (entry.ts,
+   * and the Worker's render, which builds it and never calls it). Pages ask for `WasmClient` and provide
+   * nothing. Builds without starting or loading anything: the first call loads live.ts and builds its
+   * Layer in this one's scope, so the worker is terminated when the app goes.
+   */
+  static readonly layer = Layer.effect(
+    WasmClient,
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope;
+      let loaded: WasmClientApi | undefined;
+      const live = yield* Effect.cached(
+        Effect.tryPromise({ try: () => import("./live.ts"), catch: (cause) => WasmClientError.because("boot", cause) }).pipe(
+          Effect.flatMap((module) => Layer.buildWithScope(module.liveLayer, scope)),
+          Effect.map((context) => {
+            loaded = Context.get(context, WasmClient);
+            return loaded;
           }),
         ),
       );
-
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        closed = true;
-        const slot = current;
-        if (slot === undefined) return;
-        retire(slot, disposedError());
-        slot.backend.client.dispose();
-      }),
-    );
-
-    const whenReady = stoppable((slot) => slot.backend.client.whenReady()).pipe(Effect.asVoid);
-
-    const isReady = Effect.suspend(() => {
-      if (closed) return Effect.succeed(false);
-      return Effect.map(Effect.orDie(open), (slot) => slot.backend.state() === "ready");
-    });
-
-    const check = (request: WasmCheckRequest): Effect.Effect<WasmCheckResult, WasmClientError> =>
-      Effect.gen(function* () {
-        const raw = yield* stoppable((slot) => slot.backend.client.check(request) as Promise<unknown>);
-        return yield* decodeWasmCheckResult(raw).pipe(
-          Effect.mapError((error) => WasmClientError.because("protocol", `the tiger-tla checker sent a result that does not fit its schema: ${error.message}`)),
-          Effect.tapError((error) => Effect.logError(`[tiger-tla] wasm ${error.reason}:`, error.cause)),
-        );
+      return WasmClient.of({
+        whenReady: Effect.flatMap(live, (client) => client.whenReady),
+        isReady: Effect.suspend(() => (loaded === undefined ? Effect.succeed(false) : loaded.isReady)),
+        check: (request) => Effect.flatMap(live, (client) => client.check(request)),
+        lsp: {
+          send: (message) => Effect.flatMap(live, (client) => client.lsp.send(message)),
+          messages: Stream.unwrap(Effect.map(live, (client) => client.lsp.messages)),
+        },
       });
-
-    const send = (message: string): Effect.Effect<void, WasmClientError> =>
-      Effect.suspend(() => {
-        if (closed) return Effect.fail(disposedError());
-        // A worker that failed took the LSP session with it: say so once, never drop the message silently.
-        if (current !== undefined && current.backend.state() === "failed") retire(current, failedError());
-        if (lspLoss !== undefined) {
-          const error = lspLoss;
-          lspLoss = undefined;
-          return Effect.fail(error);
-        }
-        return Effect.flatMap(open, (slot) =>
-          Effect.try({
-            try: () => {
-              slot.usedLsp = true;
-              slot.backend.client.sendLsp(message);
-            },
-            catch: asWasmClientError,
-          }),
-        );
-      });
-
-    const messages = Stream.callback<string, WasmClientError>((queue) =>
-      Effect.gen(function* () {
-        const slot = yield* open;
-        slot.usedLsp = true;
-        lspLoss = undefined;
-        const fail = (error: WasmClientError): void => void Queue.failCauseUnsafe(queue, Cause.fail(error));
-        slot.streams.add(fail);
-        const stop = slot.backend.client.onLspMessage((payload) => void Queue.offerUnsafe(queue, payload));
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            stop();
-            slot.streams.delete(fail);
-          }),
-        );
-      }),
-    );
-
-    return { whenReady, isReady, check, lsp: { send, messages } };
-  });
-
-export class WasmClient extends Context.Service<WasmClient, WasmClientApi>()("tiger/wasm/WasmClient") {
-  /** The service over any worker: `create` runs on first use and again after the worker fails. */
-  static readonly layerWith = (create: () => WasmBackend) => Layer.effect(WasmClient, make(create));
-
-  /** The browser's checker (`/worker.js`). Builds without starting anything. */
-  static readonly layer = WasmClient.layerWith(browserBackend);
+    }),
+  );
 
   /**
    * A checker that answers from the test, with no worker. `check` defaults to failing loudly (a test that

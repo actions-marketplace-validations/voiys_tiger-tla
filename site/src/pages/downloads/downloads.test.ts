@@ -3,10 +3,10 @@
  * and as the Worker serves it), the install tabs component (InstallMethodTabs.ts, its behaviour in
  * a scene), the notes (installTabs.ts), the words (copy.ts, FACTS.channels), the operating-system
  * detection (os.ts) and the Markdown mirror.
- * Pins COPY.md v6 "Downloads" and home cell 9 "Install":
+ * Pins design/COPY.md "Downloads" and home cell 9 "Install":
  *  - one h1, the three groups in order, every section labelled, one row per live channel;
  *  - a pending channel (PyPI) is never rendered: not its command, not its link, not its tab;
- *  - the install tabs: "Install method", COPY.md's order, one selected, every panel the same height
+ *  - the install tabs: "Install method", design/COPY.md's order, one selected, every panel the same height
  *    (`ui-tabs--equal`), the neutral tab in the Worker's HTML (the visitor's tab: InstallMethodTabs.test.ts);
  *  - detection from real user-agent strings (macOS, iPadOS, Windows, Linux, Android, ChromeOS);
  *  - every link points at a route the router knows, a docs page that exists or an https URL;
@@ -31,8 +31,8 @@ import { AppRoute } from "../../routes.ts";
 import { SPECS } from "../../figures/specs.gen.ts";
 import { DOWNLOADS, INSTALL_TABS, channelAnchor, exampleHref, exampleName, plain } from "./copy.ts";
 import { DetectInstallTab, InstallMethodTabs, InstallMethodTabsMessage, RememberInstallTab } from "./InstallMethodTabs.ts";
-import { INSTALL_TABS_ID, NEUTRAL_INSTALL_TAB, noteNodesWith, notePlain } from "./installTabs.ts";
-import { detectOs, type OsProbe } from "./os.ts";
+import { INSTALL_TABS_ID, NEUTRAL_INSTALL_TAB, noteNodesWith } from "./installTabs.ts";
+import { detectOs, type PlatformProbe } from "../../ui/platform.ts";
 import { Page } from "./page.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -120,7 +120,7 @@ const selectedOf = (root: ElementNode): ReadonlyArray<string> => tabsOf(root).fi
 // ============================================================================
 
 describe("downloads structure", () => {
-  test("one h1, then the three groups' h2s in COPY.md's order", () => {
+  test("one h1, then the three groups' h2s in design/COPY.md's order", () => {
     const h1 = ALL.filter((node) => node.tag === "h1");
     expect(h1.map((node) => textOf(node))).toEqual([DOWNLOADS.h1]);
     expect(ALL.filter((node) => node.tag === "h2").map((node) => textOf(node))).toEqual(DOWNLOADS.groupOrder.map((group) => DOWNLOADS.groups[group].h2));
@@ -259,7 +259,7 @@ describe("only channels that really exist", () => {
 describe("install tabs", () => {
   const root = elements(edge).find((node) => node.attrs.id === INSTALL_TABS_ID)!;
 
-  test("labelled \"Install method\", in COPY.md's order, built from live channels only", () => {
+  test("labelled \"Install method\", in design/COPY.md's order, built from live channels only", () => {
     const list = elements(edge).find((node) => node.attrs.role === "tablist");
     expect(list?.attrs["aria-label"]).toBe(INSTALL_TABS.label);
     expect(tabsOf(edge).map((tab) => textOf(tab))).toEqual(["Homebrew", "Shell", "PowerShell", "npm", "Nix", "MCP", "WASM SDK"]);
@@ -322,7 +322,7 @@ describe("install tabs", () => {
     await expect(tabsRendered("pypi")).rejects.toThrow();
   });
 
-  test("the tab for each system (COPY.md v6), and each serves that system", () => {
+  test('the tab for each system (design/COPY.md "Install"), and each serves that system', () => {
     const expected: ReadonlyArray<readonly [VisitorOs, ChannelId]> = [
       ["macos", "homebrew"],
       ["windows", "powershell"],
@@ -382,7 +382,6 @@ describe("channel notes", () => {
     });
     expect(html).toContain('<code class="ui-inline-code">ttla</code>');
     expect(html).toContain('<a class="ui-link" href="/downloads#channel-mcp">the page</a>');
-    expect(notePlain("Puts `ttla` in [here](/x).")).toBe("Puts ttla in here.");
     // The view's own failure is reported as a render failure; the helper's message is read where it throws.
     let thrown: unknown;
     await renderView((h) => {
@@ -426,7 +425,7 @@ const CHROMEOS = "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (K
 const FREEBSD = "Mozilla/5.0 (X11; FreeBSD amd64; rv:133.0) Gecko/20100101 Firefox/133.0";
 
 describe("detectOs", () => {
-  const cases: ReadonlyArray<readonly [string, OsProbe, VisitorOs]> = [
+  const cases: ReadonlyArray<readonly [string, PlatformProbe, VisitorOs]> = [
     ["macOS Chrome (client hints)", { userAgentData: { platform: "macOS" }, platform: "MacIntel", userAgent: MAC_CHROME, maxTouchPoints: 0 }, "macos"],
     ["macOS Safari", { platform: "MacIntel", userAgent: MAC_SAFARI, maxTouchPoints: 0 }, "macos"],
     ["macOS Firefox", { platform: "MacIntel", userAgent: MAC_FIREFOX, maxTouchPoints: 0 }, "macos"],

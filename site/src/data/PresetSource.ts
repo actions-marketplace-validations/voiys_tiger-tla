@@ -27,7 +27,7 @@
 import { Context, Effect, Layer, Schema } from "effect";
 
 
-export const PresetFlags = Schema.Struct({ deadlock: Schema.Boolean, symbolic: Schema.Boolean, symmetry: Schema.Boolean });
+const PresetFlags = Schema.Struct({ deadlock: Schema.Boolean, symbolic: Schema.Boolean, symmetry: Schema.Boolean });
 
 /** One synced preset, with its files: what `?preset=<id>` opens. */
 export const SyncedPreset = Schema.Struct({
@@ -117,7 +117,7 @@ export interface PresetBrowser {
 const pageBrowser: PresetBrowser = {
   origin: () => {
     if (typeof window === "undefined") {
-      throw new Error("PresetSource.layer is the browser's: there is no window here (the server uses presetSourceForWorker, src/server/dataSources.ts)");
+      throw new Error("PresetSource.layer is the browser's: there is no window here (the server uses presetSourceForWorker)");
     }
     return window.location.origin;
   },

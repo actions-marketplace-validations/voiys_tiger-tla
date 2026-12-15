@@ -75,7 +75,7 @@ export const breadcrumbList = (origin: string, items: ReadonlyArray<readonly [na
 });
 
 /** What a page says about itself; `pageHeadFor` adds the rest. */
-export interface PageFields {
+interface PageFields {
   readonly title: string;
   /** Cut to one line near 160 chars here. */
   readonly description: string;

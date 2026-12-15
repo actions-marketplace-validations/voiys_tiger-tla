@@ -1,5 +1,5 @@
 /**
- * Every word on /downloads and in the install tabs (COPY.md v6 "Downloads" and home cell 9
+ * Every word on /downloads and in the install tabs (design/COPY.md "Downloads" and home cell 9
  * "Install"), DOM-free so the client view, the Worker's no-JS page, the Markdown mirror and the OG
  * card all read the same strings. Every value comes from src/facts.ts; channel names, commands,
  * notes and links come from FACTS.channels. Nothing here is typed twice.
@@ -33,7 +33,7 @@ export const exampleName = (ext: "tla" | "cfg"): string => `${EXAMPLE.module}.${
 export const exampleHref = (ext: "tla" | "cfg"): string => `/specs/${exampleName(ext)}`;
 
 /**
- * What a tab's reader runs next (POLISH H11), or null where it does not apply:
+ * What a tab's reader runs next, or null where it does not apply:
  * - a channel whose command already runs a spec (npm, Nix) runs the example the same way;
  * - an install channel (Homebrew, Shell, PowerShell) has put `ttla` on the machine: `ttla Oversell.tla`;
  * - the library and the agent tabs (WASM SDK, MCP) installed no command, so they show only their own note.
@@ -56,7 +56,7 @@ export const INSTALL_TABS = {
   allDownloads: { label: "All downloads", href: DOWNLOADS_PATH },
   /** The placeholder file name in the tab commands. */
   placeholder: PLACEHOLDER,
-  /** The next step inside a tab, before its command (POLISH H11; not in COPY.md). */
+  /** The next step inside a tab, before its command . */
   nextStep: "Then run the example:",
   /** Under that command: the two files the example needs (the hero's two links). */
   exampleFiles: [
@@ -67,11 +67,11 @@ export const INSTALL_TABS = {
   ] as Rich,
 } as const;
 
-export interface GroupWords {
+interface GroupWords {
   readonly h2: string;
   /** Heading id; the section is labelled by it. */
   readonly id: string;
-  /** One line under the heading (POLISH H11; not in COPY.md). */
+  /** One line under the heading . */
   readonly lead: Rich;
 }
 

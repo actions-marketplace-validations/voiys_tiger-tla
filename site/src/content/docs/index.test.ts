@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DocQuadrant } from "../../contracts.ts";
-import { CLI_FLAGS, DOCS_CATALOG, DOC_QUADRANTS, EXIT_CODES, findDoc } from "./index.ts";
+import { CLI_FLAGS, DOCS_CATALOG, DOC_QUADRANTS, EXIT_CODES } from "./index.ts";
 import { headingId } from "./support.ts";
 import { fmt } from "../../facts.ts";
+
+/** The article at `/docs/<quadrant>/<slug>`, or undefined. */
+const findDoc = (quadrant: string, slug: string) => DOCS_CATALOG.find((entry) => entry.quadrant === quadrant && entry.slug === slug);
 
 const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const mainZig = readFileSync(join(REPO, "src", "main.zig"), "utf8");
@@ -193,7 +196,7 @@ describe("DOCS_CATALOG", () => {
       expect({ path: doc.path, escapes: doc.markdown.match(/\\u(?:\{[0-9A-Fa-f]+\}|[0-9A-Fa-f]{4})/g) ?? [] }).toEqual({ path: doc.path, escapes: [] });
       expect({ path: doc.path, entities: withoutFences(doc.markdown).match(/&(?:[a-z]+|#[0-9]+|#x[0-9a-f]+);/gi) ?? [] }).toEqual({ path: doc.path, entities: [] });
     }
-    expect(findDoc("explanation", "por-and-symbolic")?.markdown).toContain("all 4 × 4 × 4 = 64 combinations");
+    expect(DOCS_CATALOG.find((doc) => doc.path === "/docs/explanation/por-and-symbolic")?.markdown).toContain("all 4 × 4 × 4 = 64 combinations");
   });
 
   test("internal links and relatedPaths resolve", () => {
@@ -218,19 +221,6 @@ describe("DOCS_CATALOG", () => {
         expect({ from: doc.path, anchor, ok: doc.sections.some((section) => section.id === anchor) }).toEqual({ from: doc.path, anchor, ok: true });
       }
     }
-  });
-});
-
-describe("findDoc", () => {
-  test("finds every catalog entry", () => {
-    for (const doc of DOCS_CATALOG) expect(findDoc(doc.quadrant, doc.slug)).toBe(doc);
-  });
-
-  test("returns undefined for unknown input", () => {
-    expect(findDoc("reference", "nope")).toBeUndefined();
-    expect(findDoc("nope", "cli")).toBeUndefined();
-    expect(findDoc("", "")).toBeUndefined();
-    expect(findDoc("guides", "cli")).toBeUndefined();
   });
 });
 
@@ -289,7 +279,7 @@ describe("ground truth", () => {
   });
 });
 
-describe("QA, 2026-12-15", () => {
+describe("article prose and tables", () => {
   /** Prose only: fenced code and code spans are TLA+, tool output and identifiers, which keep their own spelling. */
   const prose = (markdown: string): string => withoutFences(markdown).replace(/`[^`\n]*`/g, " ");
 

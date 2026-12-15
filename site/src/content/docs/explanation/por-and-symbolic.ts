@@ -2,8 +2,8 @@ import { defineDoc, md, table } from "../support.ts";
 
 /**
  * Every output line is real output that was already in this article. Limits
- * of the symbolic modes follow the fact ledger, Part 5 item 4; `--prove` exit
- * codes follow Part 3 ("Inductive proof") and the CLI reference.
+ * of the symbolic modes follow the Zig source; `--prove` exit
+ * codes follow the CLI reference.
  */
 export const porAndSymbolic = defineDoc({
   quadrant: "explanation",

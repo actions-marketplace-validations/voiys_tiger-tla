@@ -27,10 +27,10 @@ export const FigureIdSchema = Schema.Literals(FIGURE_IDS as readonly [FigureId, 
  * `none`: the server leaves the host empty on purpose (`data-first-frame="view"`): the mount draws the card
  * when the view first shows it, e.g. the playground's figure after a check. It loads at once.
  */
-export const FigureLoadSchema = Schema.Literals(["eager", "near", "none"]);
-export type FigureLoad = typeof FigureLoadSchema.Type;
+const FigureLoadSchema = Schema.Literals(["eager", "near", "none"]);
+type FigureLoad = typeof FigureLoadSchema.Type;
 
-export const FigureVariantSchema = Schema.Literals(["default", "fixed"]);
+const FigureVariantSchema = Schema.Literals(["default", "fixed"]);
 
 /** runtime/types.ts `Trace` as data: a run the page shows (`traceFromLive`, a lesson's `traceOfRun`). */
 export const FigureTraceSchema = Schema.Struct({

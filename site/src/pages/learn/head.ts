@@ -6,7 +6,7 @@ import { plainText } from "../../markdown/plainText.ts";
 import { LEARN_CHAPTERS } from "./chapters/index.ts";
 import { LEARN_INDEX_COPY } from "./copy.ts";
 
-/** The learn index in one breath (COPY.md "Learn index"): short enough that no link preview cuts it. The page's lead is longer. */
+/** The learn index in one breath (design/COPY.md "Learn index"): short enough that no link preview cuts it. The page's lead is longer. */
 export const LEARN_META_DESCRIPTION =
   "Eight chapters, each a small system with a bug in it. You fix the faulty step and check the same rule again. The checker runs in the page: nothing to install.";
 

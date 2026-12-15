@@ -10,7 +10,8 @@ import type { Lang } from "../../../ui/highlight.ts";
 /**
  * What a kit child may require: only what the runtime gives every instance (its Scope, refs, the query
  * cache), which components drop from their requirements, so it never needs providing. A kit headless
- * part (`Tabs`) needs Scope. A child that needs one of the app's services is still a compile error.
+ * part (`Tabs`) needs Scope. A child that needs one of the app's services is a compile error: place it
+ * with `h` (its requirement then reaches its page and the root), as the Learn page places the lesson.
  */
 type Provided = Command.FrameworkService;
 
@@ -211,48 +212,6 @@ export interface FieldOptions {
   readonly disabled?: boolean;
   readonly required?: boolean;
   readonly class?: string;
-}
-
-export interface InputOptions extends FieldOptions {
-  readonly type?: "text" | "search" | "email" | "url" | "number";
-  readonly name?: string;
-  readonly value?: string;
-  readonly placeholder?: string;
-  readonly autocomplete?: string;
-  readonly mono?: boolean;
-}
-
-export interface SelectOptions extends FieldOptions {
-  readonly name?: string;
-  readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
-  readonly value: string;
-}
-
-export interface CheckOptions<M = any> {
-  readonly id: string;
-  /** Text, or markup when the label is code (`[code("--diff-trace")]`). */
-  readonly label: string | ReadonlyArray<Child<M>>;
-  readonly name?: string;
-  readonly value?: string;
-  readonly checked: boolean;
-  readonly disabled?: boolean;
-  /** ids of the text that describes the control (a hint, an error): its `aria-describedby`. Empty ids are dropped. */
-  readonly describedBy?: string | ReadonlyArray<string>;
-}
-
-export interface RadioOptions {
-  readonly name: string;
-  readonly legend: string;
-  readonly value: string;
-  readonly options: ReadonlyArray<{ readonly id: string; readonly value: string; readonly label: string; readonly disabled?: boolean }>;
-}
-
-export interface RangeOptions extends FieldOptions {
-  readonly min: number;
-  readonly max: number;
-  readonly step?: number;
-  readonly value: number;
-  readonly name?: string;
 }
 
 export interface DetailsOptions<M = any> {

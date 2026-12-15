@@ -17,6 +17,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
-    "types": ["bun"]
+    "types": ["bun"],
+    "exactOptionalPropertyTypes": true
   }
 }

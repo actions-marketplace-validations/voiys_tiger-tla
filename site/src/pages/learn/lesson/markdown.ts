@@ -50,7 +50,7 @@ export const hasLessonTwin = (slug: string): boolean => WALKS.has(slug);
 
 export const lessonTwin = (slug: string): LessonTwin => {
   const walk = WALKS.get(slug);
-  if (walk === undefined) throw new Error(`[lesson] no recorded walk for "${slug}" (run gen.ts)`);
+  if (walk === undefined) throw new Error(`[lesson] no recorded walk for "${slug}": the lesson generator has not recorded one`);
   const question = walk.presses.at(-1)?.rest ?? walk.start;
   // The "Pick a condition" button, when the question offers it.
   const pick = question.secondary.includes(scriptFor(slug).pick) ? scriptFor(slug).pick : null;

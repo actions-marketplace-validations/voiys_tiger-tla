@@ -1,13 +1,13 @@
 /**
- * Share API tests (P-05). Lives under the page dir because P-05 owns no file in
- * src/server besides share.ts. Run: `bun test src/pages/playground`.
+ * Share API tests (server/share.ts and the share-link source in source.ts). Run: `bun test src/pages/playground`.
  */
 import { describe, expect, test } from "bun:test";
+import * as Result from "effect/Result";
 import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
 
 import { SHARE_LIMITS, type EdgeContext, type ShareCreateResponse, type ShareRecord, type WorkerEnv } from "../../contracts.ts";
 import { fallbackTitle, getShareRecord, handleShareGet, handleSharePost, shareKey } from "../../server/share.ts";
-import { SHARE_FAILURE, createShare, decodeHashSpec, encodeHashSpec, measureShare, readHashSource, shareOverLimit } from "./source.ts";
+import { BAD_HASH_SPEC_MESSAGE, decodeHashSpec, encodeHashSpec, measureShare, readHashSource, shareOverLimit } from "./source.ts";
 
 const ORIGIN = "https://tiger.test";
 
@@ -266,32 +266,38 @@ describe("GET /api/share/:id", () => {
 // source.ts (browser side)
 // ---------------------------------------------------------------------------
 
-const RECORD: ShareRecord = {
-  id: "abcdefghij",
-  title: "Counter",
-  spec: SPEC,
-  cfg: CFG,
-  flags: { deadlock: true, symbolic: false, symmetry: false },
-  createdAt: "2026-12-01T00:00:00.000Z",
-};
-
-const fakeFetch = (respond: (url: string, init?: RequestInit) => Response | Promise<Response>) => {
-  const calls: string[] = [];
-  const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    calls.push(url);
-    return respond(url, init);
-  }) as typeof fetch;
-  return { impl, calls };
-};
-
-const jsonResponse = (status: number, body: unknown): Response =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
 describe("source.ts hash links", () => {
   test("encode/decode round-trips text and flags (incl. non-ASCII)", () => {
     const spec = { tla: "---- MODULE Ünï ----\n====", cfg: "INIT Init", flags: { deadlock: false, symbolic: true, symmetry: true } };
-    expect(decodeHashSpec(encodeHashSpec(spec))).toEqual(spec);
+    expect(decodeHashSpec(encodeHashSpec(spec))).toEqual(Result.succeed(spec));
+  });
+
+  test("encodeHashSpec writes the format links have always used: base64url of { tla, cfg, d, s, y }, no padding", () => {
+    const spec = { tla: "---- MODULE Ünï ----\n====", cfg: "INIT Init", flags: { deadlock: false, symbolic: true, symmetry: true } };
+    expect(encodeHashSpec(spec)).toBe(Buffer.from(JSON.stringify({ tla: spec.tla, cfg: spec.cfg, d: 0, s: 1, y: 1 })).toString("base64url"));
+  });
+
+  test("decodeHashSpec keeps accepting every link already shared: only tla is required, cfg that is not text is empty, d !== 0 is deadlock on, other keys are ignored", () => {
+    const link = (payload: unknown) => Buffer.from(JSON.stringify(payload)).toString("base64url");
+    const ok = (payload: unknown) => {
+      const decoded = decodeHashSpec(link(payload));
+      if (Result.isFailure(decoded)) throw new Error(`expected a spec: ${decoded.failure.message}`);
+      return decoded.success;
+    };
+    expect(ok({ tla: "x" })).toEqual({ tla: "x", cfg: "", flags: { deadlock: true, symbolic: false, symmetry: false } });
+    expect(ok({ tla: "x", cfg: 5, d: 0, s: 1, y: 1, extra: true })).toEqual({ tla: "x", cfg: "", flags: { deadlock: false, symbolic: true, symmetry: true } });
+    expect(ok({ tla: "x", d: "0", s: true, y: 2 })).toEqual({ tla: "x", cfg: "", flags: { deadlock: true, symbolic: false, symmetry: false } });
+  });
+
+  test("decodeHashSpec: what is not a spec is BadHashSpec with the reader's sentence and the Schema's words as the cause", () => {
+    const text = (value: string) => Buffer.from(value).toString("base64url");
+    const invalidUtf8 = Buffer.concat([Buffer.from('{"tla":"a'), Buffer.from([0xff]), Buffer.from('b"}')]).toString("base64url");
+    for (const encoded of ["!!!", "", text("{not json"), text("[]"), text("null"), text('"tla"'), text('{"cfg":""}'), text('{"tla":5}'), invalidUtf8]) {
+      const decoded = decodeHashSpec(encoded);
+      if (Result.isSuccess(decoded)) throw new Error(`expected a failure for ${encoded}`);
+      expect(decoded.failure.message).toBe(BAD_HASH_SPEC_MESSAGE);
+      expect(decoded.failure.cause).toBeDefined();
+    }
   });
 
   test("readHashSource: none, preset, spec and bad spec", () => {
@@ -299,7 +305,7 @@ describe("source.ts hash links", () => {
     expect(readHashSource("#preset=diehard")).toEqual({ _tag: "Preset", id: "diehard" });
     const spec = { tla: "x", cfg: "", flags: { deadlock: true, symbolic: false, symmetry: false } };
     expect(readHashSource(`#spec=${encodeHashSpec(spec)}`)).toEqual({ _tag: "Spec", spec });
-    expect(readHashSource("#spec=!!!")._tag).toBe("BadSpec");
+    expect(readHashSource("#spec=!!!")).toEqual({ _tag: "BadSpec", reason: BAD_HASH_SPEC_MESSAGE });
     expect(readHashSource(`#spec=${btoa(JSON.stringify({ cfg: "" })).replace(/=+$/, "")}`)._tag).toBe("BadSpec");
   });
 
@@ -309,23 +315,5 @@ describe("source.ts hash links", () => {
     expect(shareOverLimit({ specBytes: SHARE_LIMITS.MAX_SPEC_BYTES + 1, cfgBytes: 0, titleChars: 0 })).toContain("spec");
     expect(shareOverLimit({ specBytes: 0, cfgBytes: SHARE_LIMITS.MAX_CFG_BYTES + 1, titleChars: 0 })).toContain("config");
     expect(shareOverLimit({ specBytes: 0, cfgBytes: 0, titleChars: SHARE_LIMITS.MAX_TITLE_CHARS + 1 })).toContain("title");
-  });
-});
-
-describe("source.ts share client (reading a share is ShareSource's: src/data)", () => {
-  test("createShare: 201 -> Created; a failure is plain words for the reader, the API's reason only in `detail` (QA: raw error text on screen)", async () => {
-    const created = { id: RECORD.id, url: `${ORIGIN}/p/${RECORD.id}`, ogUrl: `${ORIGIN}/og/p/${RECORD.id}.png`, createdAt: RECORD.createdAt };
-    const input = { title: "Counter", spec: SPEC, cfg: CFG, flags: RECORD.flags };
-    expect(await createShare(input, fakeFetch(() => jsonResponse(201, created)).impl)).toEqual({ _tag: "Created", response: created });
-    const tooBig = await createShare(input, fakeFetch(() => jsonResponse(413, { error: "Payload too large: spec" })).impl);
-    expect(tooBig).toEqual({ _tag: "Failed", message: SHARE_FAILURE.tooBig, detail: "Payload too large: spec (HTTP 413)" });
-    const down = await createShare(input, fakeFetch(() => jsonResponse(503, { error: "Share storage is unavailable", code: "KV_UNAVAILABLE" })).impl);
-    expect(down).toEqual({ _tag: "Failed", message: SHARE_FAILURE.unavailable, detail: "Share storage is unavailable (HTTP 503)" });
-    const offline = await createShare(input, fakeFetch(() => Promise.reject(new Error("offline"))).impl);
-    expect(offline).toMatchObject({ _tag: "Failed", message: SHARE_FAILURE.unavailable });
-    const malformed = await createShare(input, fakeFetch(() => jsonResponse(201, { id: "nope" })).impl);
-    expect(malformed).toMatchObject({ _tag: "Failed", message: SHARE_FAILURE.unavailable });
-    // No reader-facing message carries a status code, a field name or the API's words.
-    for (const outcome of [tooBig, down, offline, malformed]) if (outcome._tag === "Failed") expect(outcome.message).not.toMatch(/HTTP|\{|network|API|Payload/i);
   });
 });

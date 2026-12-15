@@ -1,5 +1,5 @@
 /**
- * Authoring helpers for the Diátaxis docs (P-04a).
+ * Authoring helpers for the Diátaxis docs.
  *
  * Everything here is plain string/array code: this directory is imported by
  * the Edge Worker (seo, markdown, og, agent index) and by the client docs UI,
@@ -35,12 +35,12 @@ export interface DocArticle extends DocEntry {
   readonly updatedAt: string;
 }
 
-export interface DocSectionSource {
+interface DocSectionSource {
   readonly heading: string;
   readonly body: string;
 }
 
-export interface DocSource {
+interface DocSource {
   readonly quadrant: DocQuadrant;
   readonly slug: string;
   readonly title: string;

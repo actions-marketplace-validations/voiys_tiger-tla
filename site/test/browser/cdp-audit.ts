@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 /**
- * V-19 / V-20 (DS G-10): headless Chromium audit over raw CDP (no Playwright
+ * Headless Chromium audit over raw CDP (no Playwright
  * dependency) against a LIVE `alchemy dev`.
  *
- *   V01_BASE_URL=http://localhost:1337 bun run test/browser/cdp-audit.ts
+ *   SITE_BASE_URL=http://localhost:1337 bun run test/browser/cdp-audit.ts
  *
- * Needs `$V01_ARTIFACTS/share-ids.json` from test/live-edge.test.ts (the
- * created /p/:id). Writes `$V01_ARTIFACTS/cdp-audit.json` + screenshots and
+ * Needs `$SITE_ARTIFACTS/share-ids.json` from test/live-edge.test.ts (the
+ * created /p/:id). Writes `$SITE_ARTIFACTS/cdp-audit.json` + screenshots and
  * exits 1 on any failed check. The browser process is always killed, even on
  * failure or SIGINT.
  *
@@ -24,8 +24,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, type Subprocess } from "bun";
 
-const BASE = process.env.V01_BASE_URL ?? "http://localhost:1337";
-const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
+const BASE = process.env.SITE_BASE_URL ?? "http://localhost:1337";
+const ARTIFACTS = process.env.SITE_ARTIFACTS ?? "/tmp/screenshots/site";
 mkdirSync(ARTIFACTS, { recursive: true });
 
 const shareIds = JSON.parse(readFileSync(join(ARTIFACTS, "share-ids.json"), "utf8")) as { share: { id: string } };
@@ -39,7 +39,7 @@ const MORPH_ROUTES = new Set(["/", "/learn/01-states", "/learn/02-nondeterminism
 
 const findChrome = (): string => {
   const candidates = [
-    process.env.V01_CHROME,
+    process.env.SITE_CHROME,
     join(homedir(), "Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell"),
     join(homedir(), "Library/Caches/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-mac-arm64/chrome-headless-shell"),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",

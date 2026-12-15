@@ -1,19 +1,19 @@
 /**
  * Home page: the page as the Worker serves it (`HomePage`, server-rendered with every child: the file
  * tabs, the install tabs, every copy button), its parts (`FileTabs`), the words (copy.ts), the captured
- * CLI output it shows (fixtures/) and its Markdown mirror (markdown.ts). Pins DESIGN.md 4-7 and COPY.md
- * v5 "Home":
+ * CLI output it shows (fixtures/) and its Markdown mirror (markdown.ts). Pins DESIGN.md 4-7 and
+ * design/COPY.md "Home":
  *  - one h1, the nine cells' headings in order, no skipped level, every section labelled;
  *  - no Arena numeral, run date or measured version anywhere a reader can see (the bar values are
- *    visually hidden words inside the bar table, as COPY.md asks);
+ *    visually hidden words inside the bar table, as design/COPY.md "The benchmark" asks);
  *  - none of DESIGN.md 7's banned words in any string of copy.ts or on the page;
  *  - the terminal output agrees with the generated traces, and the log with its source file;
  *  - every link points at a route the router knows, a docs page that exists, an id on the page or a
  *    spec file sync-assets publishes;
  *  - the phone order of the hero, the write cell and the late-save pair; a figure that is not ready
  *    keeps its story; the page keeps no copy of a figure's words;
- *  - `/index.md` is byte-equal to fixtures/index.md (the mirror as reviewed after QA at fb4ffc1);
- *  - the QA fixes of fb4ffc1, each pinned below ("QA fb4ffc1").
+ *  - `/index.md` is byte-equal to fixtures/index.md (the mirror as reviewed);
+ *  - the regression fixes, each pinned below ("regression fixes").
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -184,7 +184,7 @@ describe("phone order", () => {
     const benchmarks = order((node) => node.tag === "a" && node.attrs.href === "#benchmarks");
     const command = order((node) => hasClass(node, "ui-cmd"));
     expect([h1 < button, button < benchmarks, benchmarks < figure, figure < command]).toEqual([true, true, true, true]);
-    // Five things (POLISH H1): no TLC line and no "Install ttla" in the hero any more.
+    // Five things: no TLC line and no "Install ttla" in the hero any more.
     const hero = elements(ALL.find((node) => node.tag === "section" && hasClass(node, "home-hero"))!);
     expect(hero.filter((node) => node.tag === "a").map((node) => node.attrs.href)).toEqual([
       HERO.primary.href,
@@ -375,7 +375,7 @@ const containsNeedle = (haystack: string, text: string): boolean => {
 describe("no benchmark numerals on the home page", () => {
   const needles = arenaNeedles();
   // Drawings are geometry: their coordinates are not text a reader sees. The whole page is checked,
-  // the bar table's visually hidden text included (POLISH H8: it carries no number either).
+  // the bar table's visually hidden text included.
   const visible = HTML.replace(/<svg[\s\S]*?<\/svg>/g, "");
 
   test("the needles cover the Arena run", () => {
@@ -411,7 +411,7 @@ const BANNED: ReadonlyArray<string> = [
   "unleash", "elevate", "empower", "leverage", "delve", "effortless", "magic", "beautiful", "elegant", "rich",
   "comprehensive", "state of the art", "at scale", "production-ready", "battle-tested", "developer experience",
   "built for", "designed to", "to the next level", "say goodbye to", "not just", "whether you are",
-  // COPY.md v4/v5: nothing about networking or telemetry; the Arena does not rank.
+  // design/COPY.md "House rules": nothing about networking or telemetry; the Arena does not rank.
   "telemetry", "outbound", "phone home", "phones home", "#1", "ranked first",
 ];
 
@@ -441,7 +441,7 @@ describe("words", () => {
     for (const heading of HEADINGS) expect(page).toContain(heading);
   });
 
-  test("a heading that is not a full sentence carries no full stop (POLISH site-wide)", () => {
+  test("a heading that is not a full sentence carries no full stop", () => {
     const h = headings.filter((node) => node.tag === "h2" || node.tag === "h3").map((node) => textOf(node));
     const bare = ["More bugs you can try in your browser", "Other commands", "Coming from TLC", "Install", "Double charge", "Stale price", "Lost transfer", "Late save"];
     for (const text of bare) expect(h).toContain(text);
@@ -471,7 +471,7 @@ describe("words", () => {
     expect(hits).toEqual([]);
   });
 
-  test("no exclamation marks; questions only where COPY.md lets the reader ask", () => {
+  test("no exclamation marks; questions only where design/COPY.md lets the reader ask", () => {
     const prose = (node: MarkupNode): string =>
       node.kind === "text" ? node.text : node.tag === "code" || node.tag === "pre" ? " " : node.children.map(prose).join("");
     expect(prose(tree).includes("!")).toBe(false);
@@ -632,7 +632,7 @@ describe("links", () => {
     expect(inside.find((node) => node.attrs.role === "tablist")?.attrs["aria-label"]).toBe("Install method");
     expect(inside.some((node) => node.tag === "details")).toBe(false);
     expect(inside.some((node) => node.tag === "a" && node.attrs.href === "/downloads" && textOf(node) === "All downloads")).toBe(true);
-    // Each install tab ends with its next step (POLISH H11), not a line about Spec.tla.
+    // Each install tab ends with its next step, not a line about Spec.tla.
     expect(textOf(cell)).toContain("Then run the example:");
     expect(textOf(cell)).not.toContain("where Spec.tla is");
     // The server selects Shell (it knows no visitor); the browser then selects the visitor's tab
@@ -689,7 +689,7 @@ const mirrorLinks = (): ReadonlyArray<{ readonly label: string; readonly url: st
   [...MIRROR.body.matchAll(/\[((?:[^\]`]|`[^`]*`)+)\]\(([^)\s]+)\)/g)].map((match) => ({ label: match[1]!, url: match[2]! }));
 
 describe("markdown mirror", () => {
-  test("/index.md is fixtures/index.md byte for byte (reviewed after QA at fb4ffc1), full figure captions included", () => {
+  test("/index.md is fixtures/index.md byte for byte (as reviewed), full figure captions included", () => {
     expect(`# ${MIRROR.title}\n\n${MIRROR.body}`).toBe(readFileSync(new URL("./fixtures/index.md", import.meta.url), "utf8"));
     // An agent cannot see a drawing: the mirror keeps each card's whole caption where the page shortens it.
     for (const id of ["lease", "checker", "oracle"] as const) expect(MIRROR.body).toContain(MANIFEST[id]!.card.caption);
@@ -697,12 +697,12 @@ describe("markdown mirror", () => {
 });
 
 // ============================================================================
-// QA fb4ffc1: each fix, pinned
+// Regression fixes, each pinned
 // ============================================================================
 
 const BENCH_NAMES = COPY.BENCH.rows.map((row) => row.name);
 
-describe("QA fb4ffc1", () => {
+describe("regression fixes", () => {
   test("[P1] the mirror's bar table carries, per checker, the words the page gives a screen reader", () => {
     const rows = MIRROR.body.split("\n").filter((line) => /^\| /.test(line) && BENCH_NAMES.some((name) => line.startsWith(`| ${name} |`)));
     expect(rows).toEqual(COPY.BENCH.rows.map((row) => `| ${row.name} | ${row.valueText} |`));

@@ -1,6 +1,5 @@
 /**
- * Chapter 7 — Real-World Protocols: Two-Phase Commit (`TwoPhaseCommit`). Owned by P-03b.
- * Specs transcribed verbatim from refs/motion-and-curriculum-blueprint.md §4.
+ * Chapter 7 — Real-World Protocols: Two-Phase Commit (`TwoPhaseCommit`).
  * Module scope is DOM-free (the Edge Worker imports it via chapters/index.ts).
  */
 import type { LearnChapterDef } from "../../../contracts.ts";

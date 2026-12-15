@@ -1,21 +1,21 @@
 /**
- * Edge Worker dispatcher (owned by P-01). DESIGN_SPEC §1.4.
+ * Edge Worker dispatcher.
  *
  * Only the paths in alchemy.run.ts `runWorkerFirst` plus requests that match
  * no static asset (`notFoundHandling: "none"`) reach this Worker; everything
  * else is served straight from env.ASSETS with public/_headers.
  *
  *   /api/health                 GET   -> JSON health
- *   /api/share                  POST  -> P-05 handleSharePost
- *   /api/share/:id              GET   -> P-05 handleShareGet
+ *   /api/share                  POST  -> handleSharePost (server/share.ts)
+ *   /api/share/:id              GET   -> handleShareGet (server/share.ts)
  *   /api/*  (anything else)           -> JSON 404
- *   /og/*                       GET   -> P-06 handleOgRequest (owns its own 404s)
- *   /skill.md /llms.txt /llms-full.txt /robots.txt /sitemap.xml -> P-06 text
+ *   /og/*                       GET   -> handleOgRequest (server/og.ts; owns its own 404s)
+ *   /skill.md /llms.txt /llms-full.txt /robots.txt /sitemap.xml -> text (content/agent, server/seo.ts)
  *   /install.sh /install.ps1    GET   -> 302 to the raw installer scripts on GitHub (FACTS.installScripts)
- *   *.md mirrors (/index.md, /learn/01-states.md, ...)          -> P-06 markdown
- *   page routes (Accept prefers text/markdown)                  -> P-06 markdown + Vary
- *   page routes (HTML)          -> SPA shell from ASSETS + P-06 injectEdgeMeta
- *                                  (status from RouteMeta: real 404s, AR-READ-02)
+ *   *.md mirrors (/index.md, /learn/01-states.md, ...)          -> markdown (server/markdown.ts)
+ *   page routes (Accept prefers text/markdown)                  -> markdown (server/markdown.ts) + Vary
+ *   page routes (HTML)          -> SPA shell from ASSETS + injectEdgeMeta (server/seo.ts)
+ *                                  (status from RouteMeta: real 404s)
  *   a missing page: a Markdown 404 when Markdown was asked for (a `.md` path or Accept), an HTML 404 otherwise
  *   a known docs slug under the wrong quadrant (/docs/guides/cli, with or without `.md`) -> 301 to its real path
  *   missing files (/x.js, /favicon.ico)                         -> text/plain 404
@@ -137,7 +137,7 @@ const handleApi = async (edge: EdgeContext, method: string, path: string): Promi
   return jsonResponse(404, { error: "Not found", code: "NOT_FOUND", path });
 };
 
-/** Routes that answer Markdown to `Accept: text/markdown` (DESIGN_SPEC §1.4). */
+/** Routes that answer Markdown to `Accept: text/markdown` */
 const isNegotiable = (route: SiteRoute): boolean => {
   switch (route._tag) {
     case "Home":

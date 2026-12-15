@@ -10,7 +10,7 @@ export interface LoggedFields {
   readonly charges: number;
 }
 
-export interface VarDiff {
+interface VarDiff {
   readonly variable: string;
   readonly expected: string;
   readonly observed: string;

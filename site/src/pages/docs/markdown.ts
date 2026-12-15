@@ -1,7 +1,7 @@
 /**
  * The docs' Markdown on Effect UI: `MarkdownParser` reads the articles, `Markdown.viewBlocks` draws them
- * with view overrides that call the site's kit, so an article looks and reads as it did on the site's
- * own parser (16 of 16 articles come out identical token for token).
+ * with view overrides that call the site's kit. The articles are TS modules parsed at runtime, not `.md`
+ * compiled by Effect UI's Vite plugin, because they interpolate src/facts.ts values.
  *
  *   const doc = parseDoc(section.bodyMarkdown);                  // outline.ts keeps one per article
  *   Markdown.viewBlocks(h, doc, docsViews(h, k, render))       // the kit's markup, in reading order
@@ -14,7 +14,7 @@
  * - A table cell's column: the cell view gets no index (Markdown.d.ts `TableCell`), so `Table` draws
  *   its rows itself from the node.
  * - Tight lists: no flag in the AST. Every list on the site is tight, so an item's lone paragraph sits
- *   in the `<li>` (no paragraph margins), as before.
+ *   in the `<li>` (no paragraph margins).
  * - The raised plus: `Text` may return one node only (Markdown.d.ts `Views.Text`), so the block views
  *   draw their inline content themselves (`inlineNodes`).
  *
@@ -35,7 +35,7 @@ export { inlineOf, inlineText };
 // Parsing
 // ---------------------------------------------------------------------------------------------
 
-export type CalloutKind = "note" | "tip" | "important" | "warning";
+type CalloutKind = "note" | "tip" | "important" | "warning";
 
 const ALERT = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|PITFALL)\]\s*/i;
 const LEAD_WORD = /^(Note|Tip|Pitfall|Warning|Caution|Important|Heads up)[:.]?$/i;
@@ -107,7 +107,7 @@ export const parseDoc = (source: string): Markdown.Document => ({ blocks: withCa
 // Ids, region names, sentences (pure helpers the outline and the views share)
 // ---------------------------------------------------------------------------------------------
 
-export const slugify = (text: string): string => {
+const slugify = (text: string): string => {
   const slug = text
     .toLowerCase()
     .normalize("NFKD")
@@ -207,7 +207,7 @@ const POWERSHELL_LANGS: ReadonlySet<string> = new Set(["powershell", "ps1", "pws
 
 /**
  * A block's language as a word: it names the block's scroll region ("JSON, Exit codes") when the block has no
- * file name. It is never a bar's title (POLISH D3: a bar says a file name or nothing).
+ * file name. It is never a bar's title.
  */
 const LANG_TITLE: Readonly<Record<string, string>> = {
   tla: "TLA+",
@@ -257,7 +257,7 @@ const LANG_TITLE: Readonly<Record<string, string>> = {
   "": "Text",
 };
 
-export const langOf = (fenceLang: string): Lang => (PLAIN_LANGS.has(fenceLang) ? "text" : langFromFence(fenceLang));
+const langOf = (fenceLang: string): Lang => (PLAIN_LANGS.has(fenceLang) ? "text" : langFromFence(fenceLang));
 
 /** A code block's fence language (lower case, "" for none) and its `title="…"`, the only thing after the language. */
 export const fenceOf = (block: Markdown.CodeBlock): { readonly lang: string; readonly title: string | null } => {
@@ -285,7 +285,7 @@ export const codeTitle = (lang: string, title: string | null, text: string): str
 };
 
 /** The block's language as a word ("JSON", "Shell"): its region's and copy button's name when the bar has no title. */
-export const codeLanguageName = (lang: string): string => {
+const codeLanguageName = (lang: string): string => {
   const word = LANG_TITLE[lang];
   if (word === undefined) throw new Error(`[docs/markdown] no name for fence language "${lang}"`);
   return word;
@@ -336,7 +336,7 @@ export const inlineNodes = <M>(k: SiteKit<M>, nodes: ReadonlyArray<Markdown.Inli
   nodes.flatMap((node): ReadonlyArray<Child<M>> => {
     switch (node._tag) {
       case "Text":
-        // Visible text sets TLA+ with the raised plus (POLISH "The plus"); code keeps it as typed.
+        // Visible text sets TLA+ with the raised plus; code keeps it as typed.
         return k.withTlaPlus(node.value, { plain: true });
       case "InlineCode":
         return [k.code(node.value)];
@@ -379,7 +379,7 @@ export const codeBlockView = <M>(
 ): Node<M> => {
   const command = block.numbered === undefined && block.violated === undefined ? singleCommand(block.lang, block.title, block.text) : null;
   if (command !== null) return k.commandRow(command);
-  // A bar says a file name or nothing (POLISH D3), and a bar with only a button is an empty bar (QA): a block
+  // A bar says a file name or nothing, and a bar with only a button is an empty bar: a block
   // with a file name has its bar and "Copy <file>"; any other block (output, a fragment, a sample) has neither,
   // and the language names its region ("JSON, Exit codes").
   const file = codeTitle(block.lang, block.title, block.text);
@@ -401,7 +401,7 @@ export const codeBlockView = <M>(
  * The view overrides for `Markdown.viewBlocks`: every block drawn with the kit, as the site's own
  * renderer drew it. `render` is the page's, made fresh for each view.
  */
-export const docsViews = <M>(h: Html.H<M>, k: SiteKit<M>, render: DocRender): Markdown.ViewConfig<M> => ({
+const docsViews = <M>(h: Html.H<M>, k: SiteKit<M>, render: DocRender): Markdown.ViewConfig<M> => ({
   views: {
     Heading: (_h, heading) => {
       if (heading.level < 2 || heading.level > 4) throw new Error(`[docs/markdown] a level-${heading.level} heading: the page owns h1, and the kit draws h2 to h4`);

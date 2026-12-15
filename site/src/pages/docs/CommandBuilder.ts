@@ -48,9 +48,9 @@ import { BUILDER_ID } from "./outline.ts";
 
 const C = DOCS_COPY.builder;
 
-export type OptionGroup = BuilderOption["group"];
+type OptionGroup = BuilderOption["group"];
 
-export const OPTION_GROUP_ORDER: ReadonlyArray<OptionGroup> = ["Inputs", "Search", "Storage", "Mode", "Coverage", "Translation", "Output"];
+const OPTION_GROUP_ORDER: ReadonlyArray<OptionGroup> = ["Inputs", "Search", "Storage", "Mode", "Coverage", "Translation", "Output"];
 
 const EXIT_TABLE_ID = "cb-exit-codes";
 
@@ -58,7 +58,7 @@ const SubcommandSchema = Schema.Literals(SUBCOMMANDS.map((entry) => entry.id) as
 const CheckModeSchema = Schema.Literals(CHECK_MODES.map((entry) => entry.id) as [CheckMode, ...CheckMode[]]);
 const GroupSchema = Schema.Literals(OPTION_GROUP_ORDER as [OptionGroup, ...OptionGroup[]]);
 
-export const BuilderModel = Schema.Struct({
+const BuilderModel = Schema.Struct({
   sub: SubcommandSchema,
   mode: CheckModeSchema,
   spec: Schema.String,
@@ -74,7 +74,7 @@ export const BuilderModel = Schema.Struct({
   /** The exit codes' fold on a phone: closed until the reader opens it (it is most of the builder there). */
   exitCodesOpen: Schema.Boolean,
 });
-export type BuilderModel = typeof BuilderModel.Type;
+type BuilderModel = typeof BuilderModel.Type;
 
 export const BuilderMessage = UiSchema.TaggedEnum({
   SelectedSubcommand: { sub: SubcommandSchema },
@@ -91,7 +91,7 @@ export const BuilderMessage = UiSchema.TaggedEnum({
 export type BuilderMessage = typeof BuilderMessage.Type;
 
 /** The group an option belongs to (what the builder remembers as "worked in"). */
-export const groupOfOption = (key: string): OptionGroup => {
+const groupOfOption = (key: string): OptionGroup => {
   const group = BUILDER_OPTIONS.find((option) => option.key === key)?.group;
   if (group === undefined) throw new Error(`[docs/builder] option "${key}" has no group`);
   return group;
@@ -121,7 +121,7 @@ const fromState = (state: BuilderState): Omit<BuilderModel, "groupOpen" | "exitC
   values: { ...state.values },
 });
 
-export const initialBuilderModel = (): BuilderModel => ({ ...fromState(INITIAL_BUILDER), groupOpen: {}, exitCodesOpen: false });
+const initialBuilderModel = (): BuilderModel => ({ ...fromState(INITIAL_BUILDER), groupOpen: {}, exitCodesOpen: false });
 
 /** The group of an option the reader just worked in stays open from now on. */
 const remember = (model: BuilderModel, key: string): Readonly<Record<string, boolean>> => {

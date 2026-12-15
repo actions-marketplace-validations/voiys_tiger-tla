@@ -4,12 +4,14 @@ import { Layer } from "effect";
 import { PresetSource } from "./PresetSource.ts";
 import { ShareSource } from "./ShareSource.ts";
 import { SiteOrigin } from "./SiteOrigin.ts";
-import { ChosenTheme, THEME_COOKIE, themeFromCookie } from "./ChosenTheme.ts";
+import { ChosenTheme } from "./ChosenTheme.ts";
+import { THEME_COOKIE, themeFromCookie } from "../theme/theme.ts";
 import { renderAppHtml } from "../server/render.ts";
 import { serve } from "../../test/support/golden.ts";
+import { WasmClient } from "../wasm/WasmClient.ts";
 
 const data = (theme: "light" | "dark" | null) =>
-  Layer.mergeAll(ShareSource.memory([]), PresetSource.memory({ groups: [], presets: [] }), SiteOrigin.at("https://tiger-tla.test"), ChosenTheme.at(theme));
+  Layer.mergeAll(ShareSource.memory([]), PresetSource.memory({ groups: [], presets: [] }), SiteOrigin.at("https://tiger-tla.test"), ChosenTheme.at(theme), WasmClient.layer);
 
 describe("the chosen theme", () => {
   test("is read from the Cookie header, and nothing else is a choice", () => {

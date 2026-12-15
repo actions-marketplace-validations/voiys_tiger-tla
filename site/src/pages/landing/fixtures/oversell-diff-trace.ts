@@ -9,7 +9,7 @@
  *   exit code 12 (a rule was broken)
  *
  * The output starts at the `Error:` line: the banner above it names the capturing machine's worker
- * and core count, so it is left out (COPY.md, Notes for builders). For the same reason it stops before
+ * and core count, so it is left out (design/COPY.md "Rules for builders"). For the same reason it stops before
  * the last line, `Finished in 00s at (<the capture's date and time>)`.
  *
  * landing.test.ts checks that every state printed here agrees with TRACES.buggy in

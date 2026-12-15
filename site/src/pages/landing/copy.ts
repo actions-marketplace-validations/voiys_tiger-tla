@@ -1,10 +1,10 @@
 /**
- * Every word on the home page (COPY.md v5, "Home"), DOM-free, so the page view and the Worker's
- * no-JS HTML render the same text from one place (DESIGN.md 6). Values in COPY.md braces come from
- * src/facts.ts, a generated trace module or src/figures/specs.gen.ts, never typed here.
+ * Every word on the home page (design/COPY.md "Home"), DOM-free, so the page view and the Worker's
+ * no-JS HTML render the same text from one place (DESIGN.md 6). Every value comes from src/facts.ts,
+ * a generated trace module or src/figures/specs.gen.ts, never typed here.
  *
  * Rich text is a list of inline parts: a string, `{ code }` (mono), `{ strong }` (ink 500) or
- * `{ link }`. tree.ts turns it into ui nodes; landing.test.ts reads every string in this module.
+ * `{ link }`. content.ts turns it into ui nodes; landing.test.ts reads every string in this module.
  */
 import { LEARN_CHAPTER_SLUGS, sitePathFor } from "../../contracts.ts";
 import { CLAIMS, FACTS, fmt } from "../../facts.ts";
@@ -24,7 +24,7 @@ import { RUN_LOG } from "./fixtures/run-log.gen.ts";
 // Rich text
 // ---------------------------------------------------------------------------------------------
 
-export interface InlineLink {
+interface InlineLink {
   readonly href: string;
   readonly label: Rich;
   /** A file to save (the `/specs/*` downloads), not a page. */
@@ -53,7 +53,7 @@ export const plain = (rich: Rich): string =>
 // ---------------------------------------------------------------------------------------------
 
 /** Steps of a counterexample: states minus the starting one. */
-export const stepsOf = (trace: Trace): number => {
+const stepsOf = (trace: Trace): number => {
   if (trace.purpose !== "counterexample" || trace.violated === null) throw new Error(`[home] ${trace.id} is not a counterexample`);
   return trace.states.length - 1;
 };
@@ -85,7 +85,7 @@ const DIVERGED = RUN.lines.find((line) => line.status === "diverged");
 if (DIVERGED === undefined) throw new Error("[home] RUNS.diverging never diverges");
 const DIFF = DIVERGED.diffs[0];
 if (DIFF === undefined) throw new Error("[home] the diverged line has no variable diff");
-if (RUN_LOG.split("\n").length - 1 !== RUN_LINES) throw new Error("[home] run-log.gen.ts and RUNS.diverging disagree on the number of lines");
+if (RUN_LOG.split("\n").length - 1 !== RUN_LINES) throw new Error("[home] the generated run log and RUNS.diverging disagree on the number of lines");
 
 // ---------------------------------------------------------------------------------------------
 // Links and files
@@ -95,7 +95,7 @@ export const SPEC_FILES = {
   oversell: SPECS.oversell.buggy,
   lease: SPECS.lease.buggy,
 } as const;
-export type SpecFileId = keyof typeof SPEC_FILES;
+type SpecFileId = keyof typeof SPEC_FILES;
 
 /** `/specs/Oversell.tla`: written by scripts/sync-assets.ts; the name must match the module. */
 export const specHref = (id: SpecFileId, ext: "tla" | "cfg"): string => `/specs/${SPEC_FILES[id].module}.${ext}`;
@@ -106,7 +106,7 @@ const preset = (presetId: string): string => sitePathFor({ _tag: "Playground", p
 /** In-page anchors (ids of cells). */
 export const ANCHORS = { benchmarks: "benchmarks", install: "install", harder: "a-harder-one" } as const;
 
-export const LINKS = {
+const LINKS = {
   tryOversell: preset("oversell"),
   lease: preset("lease"),
   retry: preset("retry"),
@@ -123,10 +123,10 @@ export const LINKS = {
 } as const;
 
 /** The one command on the page: run the example the page explains. */
-export const HERO_COMMAND = `npx ${FACTS.sdk.cliNpmPackage} -workers auto --diff-trace ${specName("oversell", "tla")}`;
+const HERO_COMMAND = `npx ${FACTS.sdk.cliNpmPackage} -workers auto --diff-trace ${specName("oversell", "tla")}`;
 
 // ---------------------------------------------------------------------------------------------
-// Figures (labels are given by this page: COPY.md "Figures are numbered by their place")
+// Figures (labels are given by this page: design/COPY.md "Figures are numbered by their place")
 // ---------------------------------------------------------------------------------------------
 
 export type HomeFigureId = "oversell" | "lease" | "checker" | "oracle";
@@ -136,11 +136,11 @@ export type HomeFigureId = "oversell" | "lease" | "checker" | "oracle";
  * caption) lives in the figure's own model and reaches the page through src/figures/manifest.gen.ts:
  * one copy, read wherever the page needs a sentence.
  */
-export interface FigureWords {
+interface FigureWords {
   readonly id: HomeFigureId;
   /** The page's label for the figure (`Fig 1`), by its place on the page. */
   readonly fig: string;
-  /** This page's caption for the card, in place of the figure's own (POLISH H13: the page tells the rest). */
+  /** This page's caption for the card, in place of the figure's own. */
   readonly pageCaption?: string;
 }
 
@@ -181,7 +181,7 @@ export const HERO = {
   primary: { label: "Try this bug in your browser", href: LINKS.tryOversell },
   benchmarks: a(`#${ANCHORS.benchmarks}`, CLAIMS.benchmarkPointer),
   command: HERO_COMMAND,
-  // POLISH H1: the hero carries five things. "Install ttla" and the TLC line left it (cells 8 and 9 say them).
+  // The hero carries five things. "Install ttla" and the TLC line left it (cells 8 and 9 say them).
   files: [
     "Get ",
     a(specHref("oversell", "tla"), [c(specName("oversell", "tla"))], true),
@@ -191,7 +191,7 @@ export const HERO = {
 } as const;
 
 /**
- * "What ttla printed" (POLISH H3): the real output's first line (`Error: ...`), then the last state
+ * "What ttla printed": the real output's first line (`Error: ...`), then the last state
  * block ("State 5: <Checkout(bob) ...>") to the end. Ranges of real lines, 1-based and inclusive.
  */
 const printedRanges = (): ReadonlyArray<readonly [number, number]> => {
@@ -205,7 +205,7 @@ const printedRanges = (): ReadonlyArray<readonly [number, number]> => {
   ];
 };
 
-/** The code tab's excerpt (POLISH H2): the step that breaks the rule and the rule's line, at their real line numbers. */
+/** The code tab's excerpt: the step that breaks the rule and the rule's line, at their real line numbers. */
 const specExcerpt = (source: string, step: string, rule: string): ReadonlyArray<readonly [number, number]> => {
   const stepLines = definitionLines(source, step);
   const first = stepLines[0];
@@ -255,7 +255,7 @@ const BUG_LINE = (() => {
 
 export const WRITE = {
   h2: "You write the steps and one rule.",
-  /** POLISH H4: moved here from the closing block, where the reader needs it. */
+  /** Here, not in the closing block: where the reader needs it. */
   lead: "You don't paste in your code. You describe the part you want to check.",
   points: [
     { lead: "The rule.", body: ["Never charge more people than there are items. In the file it is one line, named ", c(ruleOf(OVERSELL_TRACE)), "."] as Rich },
@@ -300,19 +300,19 @@ export const WRITE = {
   },
   files: SPEC_FILES.oversell,
   excerpt: specExcerpt(SPEC_FILES.oversell.tla, actionName(OVERSELL_TRACE, OVERSELL_STEPS), ruleOf(OVERSELL_TRACE)),
-  /** The excerpt's region name (the whole file's is the file name): not in COPY.md. */
+  /** The excerpt's region name (the whole file's is the file name). */
   excerptRegion: `Part of ${specName("oversell", "tla")}`,
-  /** The control that opens the whole file in place (POLISH H2). */
+  /** The control that opens the whole file in place. */
   showAll: `Show all ${SPEC_FILES.oversell.tla.split("\n").length - 1} lines`,
-  /** The same control while the whole file is open (QA: the label follows the state). */
+  /** The same control while the whole file is open (the label follows the state). */
   showFewer: "Show fewer lines",
   fullOutput: OVERSELL_DIFF_TRACE,
-  /** Names the example, as every playground link on the page does (QA: five links, one name). */
+  /** Names the example, as every playground link on the page does (five links, one name). */
   open: a(LINKS.tryOversell, ["Open ", c(specName("oversell", "tla")), " in the playground"]),
   runNote: `To run it yourself, save both files in one folder and run the command at the top of the page. The command exits with code ${OVERSELL_DIFF_TRACE.exitCode} when a rule is broken, so an automated check fails on it.`,
 } as const;
 
-export interface BugCard {
+interface BugCard {
   readonly id: string;
   readonly title: string;
   readonly body: string;
@@ -409,8 +409,8 @@ export const RUN_CELL = {
 
 /**
  * The bars, shortest first, as the chart draws them. A sighted reader sees lengths and no numbers, so
- * the hidden text says the same thing in words (POLISH H8): which bar is shortest, which is longest,
- * and the order between them. The owner's rule is no benchmark numbers on this page.
+ * the hidden text says the same thing in words: which bar is shortest, which is longest,
+ * and the order between them. The rule (design/COPY.md "House rules") is no benchmark numbers on this page.
  */
 const BAR_ORDER = ["Shortest bar", "Second shortest bar", "Third shortest bar", "Fourth shortest bar", "Fifth shortest bar"] as const;
 const benchRows = (): ReadonlyArray<{ readonly name: string; readonly value: number; readonly valueText: string; readonly ours: boolean }> => {
@@ -426,7 +426,7 @@ const benchRows = (): ReadonlyArray<{ readonly name: string; readonly value: num
 export const BENCH = {
   h2: "ttla used the least CPU time.",
   text: "The TLA⁺ Arena is an independent test. It runs the checkers on the same examples and adds up the CPU time. A shorter bar is less time.",
-  // Not in COPY.md (listed in the report): the bar table's caption and its two hidden column heads.
+  // The bar table's caption and its two hidden column heads.
   caption: "CPU time per checker",
   nameHeader: "Checker",
   valueHeader: "CPU time",
@@ -472,7 +472,7 @@ export const TLC = {
 } as const;
 
 /**
- * The install half of cell 9 (COPY.md v6): the heading here; the tabs, the "All downloads" link and the
+ * The install half of cell 9 (design/COPY.md "Install"): the heading here; the tabs, the "All downloads" link and the
  * line under them are the shared install block (src/pages/downloads/installTabs.ts, words in
  * src/pages/downloads/copy.ts), built from FACTS.channels.
  */

@@ -1,15 +1,15 @@
 /**
  * Renders each chapter example's first frame (the toy at its starting state, before the checker
- * has run) to HTML, for the Worker to serve inside the chapter page (tree.ts). The toy code runs
+ * has run) to HTML, for the Worker to serve inside the chapter page (chapter.ts). The toy code runs
  * against the fake document (testing/fakeDom.ts) with the context the studio gives it on mount.
  *
  *   bun src/pages/learn/testing/genFirstFrames.ts     writes src/pages/learn/firstFrames.gen.ts
  *
- * learn-rebuild.test.ts fails when the file is not what this renders now.
+ * learn-pages.test.ts fails when the file is not what this renders now.
  */
 import type { LearnChapterDef, ToyMountContext } from "../../../contracts.ts";
 import { checkLabel } from "../copy.ts";
-import { TOY_HOST_ID } from "../studioTrees.ts";
+import { TOY_HOST_ID } from "../studioMarkup.ts";
 import { installFakeDom, outerHtml, type FakeElement } from "./fakeDom.ts";
 
 export const GEN_PATH = new URL("../firstFrames.gen.ts", import.meta.url).pathname;

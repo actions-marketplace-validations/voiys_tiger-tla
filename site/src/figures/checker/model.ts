@@ -82,10 +82,9 @@ if (FAIL_LEVEL !== LAST_LEVEL) throw new Error(`checker: the failing state is at
 
 const running = (values: ReadonlyArray<number>): number[] => values.reduce<number[]>((acc, v) => [...acc, (acc[acc.length - 1] ?? 0) + v], []);
 /** States on file after each level (1, 4, 11, …). */
-export const FILED = running(LEVELS.map((l) => l.fresh));
+const FILED = running(LEVELS.map((l) => l.fresh));
 /** States sent to the bin after each level (0, 2, 4, …). */
-export const BINNED = running(LEVELS.map((l) => l.repeats));
-export const GENERATED = running(LEVELS.map((l) => l.generated));
+const BINNED = running(LEVELS.map((l) => l.repeats));
 /** Steps back from the failing state to the start: the trace in Fig 1. */
 export const BACK = CHAIN.length - 1;
 
@@ -111,7 +110,7 @@ export const STROKE = 7.4;
 if (LEVELS[1]!.fresh !== 3) throw new Error(`checker: step 2's sentence names three first moves, the search found ${LEVELS[1]!.fresh}`);
 
 /**
- * Every user-visible string (COPY.md v5, "Fig 3 plate: `checker`"). Numbers are filled in from SEARCH.
+ * Every user-visible string (design/COPY.md "Fig 3 plate: `checker`"). Numbers are filled in from SEARCH.
  * The figure label ("Fig 3") belongs to the page that shows the figure, so it is not here. The one word
  * home and docs say differently is a slot, `{{snapshot}}` (runtime/terms.ts): home "snapshot", docs "state".
  */

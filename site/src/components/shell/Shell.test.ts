@@ -1,5 +1,5 @@
 /**
- * The shell's footer and 404 (COPY.md "Shell" and "404"): words and links from facts, TLA⁺ written one
+ * The shell's footer and 404 (design/COPY.md "Shell" and "404"): words and links from facts, TLA⁺ written one
  * way, the 404's path escaped and broken only after a slash. The header and drawer are drawn in the
  * App's tests and the served pages' goldens (test/pages.test.ts).
  */

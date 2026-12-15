@@ -1,6 +1,6 @@
 /**
  * Chapter 8 toy: two ATMs on one account, then a recorded log checked line by
- * line. Owned by the Learn rebuild.
+ * line.
  *
  * Panel 1 shows the PlusCal labels of the spec on screen (each label is one
  * atomic step) and lets you interleave two ATMs against a shared balance
@@ -404,13 +404,16 @@ export const mountTraceConformanceToy = (host: HTMLElement, initialCtx: ToyMount
     atmButtons = [];
     const steps: ReadonlyArray<Step> = atomic ? ["withdraw"] : ["check", "deduct"];
     PROCS.forEach((p, i) => {
+      // One button group per ATM, built with the actors: a missing one is a build bug.
+      const group = atmGroups[i];
+      if (group === undefined) throw new Error(`[toy ch08] no button group for ATM ${p}`);
       for (const step of steps) {
         const tag = `${step}(${p})`;
         const node = chrome.button(STEP_WORD[step], () => {
           gate.cancel();
           clearTimers();
           fireAtm(step, p);
-        }, { group: atmGroups[i], action: tag, ariaLabel: `${STEP_WORD[step]} (${tag})` });
+        }, { group, action: tag, ariaLabel: `${STEP_WORD[step]} (${tag})` });
         atmButtons.push({ node, tag, step, p });
       }
     });

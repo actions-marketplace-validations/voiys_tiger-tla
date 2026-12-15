@@ -113,13 +113,13 @@ describe("contrast", () => {
     expect(LIGHT["--signal"]).toBe("#b3131f");
     expect(LIGHT["--signal-fill"]).toBe("#d92534");
     expect(DARK["--rule"]).toBe("#c9c5ba");
-    // Round 4: #ff6b6b read pink beside the red fill; #ff5c66 is 6.26:1 on paper, 5.78:1 on panel, 5.15:1 on panel-2.
+    // #ff6b6b read pink beside the red fill; #ff5c66 is 6.26:1 on paper, 5.78:1 on panel, 5.15:1 on panel-2.
     expect(DARK["--signal"]).toBe("#ff5c66");
     expect(DARK["--signal-fill"]).toBe("#e5484d");
   });
 
   test("the ink block is never the brightest thing on a dark page", () => {
-    // Round 4 (Opus #4): inverted, the dark block was cream (#f3f0e9). Composed, it is darker than any text.
+    // Inverted: the dark block was cream (#f3f0e9). Composed, it is darker than any text.
     const block = luminance(resolve(DARK, "--block"));
     expect(block).toBeLessThan(luminance(resolve(DARK, "--muted")));
     expect(block).toBeGreaterThan(luminance(resolve(DARK, "--paper")));

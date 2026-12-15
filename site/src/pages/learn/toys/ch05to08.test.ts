@@ -1,5 +1,5 @@
 /**
- * P-03b gate for Learn Chapters 5–8: line-lock invariants, real-WASM results
+ * Gate for Learn Chapters 5–8: line-lock invariants, real-WASM results
  * for every starter/fixed spec, challenge.verify on both (plus adversarial
  * bypass attempts), toy state parsers against real `states_text`, related
  * preset ids, and the Ch 8 conformance presets (whose exit codes were checked

@@ -74,7 +74,7 @@ export const PG_IDS = {
 // Toolbar
 // ============================================================================
 
-export interface ToolbarView {
+interface ToolbarView {
   readonly title: string | null;
   readonly caption: string | null;
   readonly marks: ReadonlyArray<"fixed" | "edited">;
@@ -104,7 +104,7 @@ export const toolbarView = (h: H, k: K, v: ToolbarView): Node<M> => {
         ...(why === undefined ? {} : { describedBy: why }),
         attrs: { "aria-haspopup": "dialog", "aria-expanded": v.pickerOpen ? "true" : "false" },
         label: [
-          // (not in COPY.md) The button's name: "Example: Sold twice".
+          // The button's name: "Example: Sold twice".
           k.srOnly([EXAMPLE_PREFIX]),
           k.el("span", { class: "pg-example-name" }, [v.title ?? NO_EXAMPLE]),
           ...v.marks.map((mark) => k.el("span", { class: "pg-title-mark" }, [` · ${TITLE_MARKS[mark]}`])),
@@ -193,7 +193,7 @@ const staticFile = (k: K, file: EditorFile, name: string, source: string): Node<
   ]);
 };
 
-export interface EditorPaneView {
+interface EditorPaneView {
   readonly tab: EditorFile;
   readonly diagTla: string | null;
   readonly diagCfg: string | null;
@@ -282,7 +282,7 @@ const stepIcon = (k: K, name: StepKey): Node<M> =>
     STEP_ICONS[name].map((d) => k.el("path", { d, "vector-effect": "non-scaling-stroke" })),
   );
 
-/** Arrow keys step, Home and End jump to the ends (COPY.md, Fig 1 plate), on every control of the stepper. */
+/** Arrow keys step, Home and End jump to the ends (design/COPY.md "Figure plates"), on every control of the stepper. */
 const STEPPER_KEYS = [
   { key: "ArrowLeft", message: Msg.PressedStepKey({ key: "prev" }) },
   { key: "ArrowUp", message: Msg.PressedStepKey({ key: "prev" }) },
@@ -292,7 +292,7 @@ const STEPPER_KEYS = [
   { key: "End", message: Msg.PressedStepKey({ key: "last" }) },
 ] as const;
 
-export interface StepperKeys {
+interface StepperKeys {
   readonly handler: (payload: Html.KeyPayload) => M | undefined;
   /** The trace table's: Up and Down step, Home and End jump (Left and Right still scroll a wide table). */
   readonly table: (payload: Html.KeyPayload) => M | undefined;
@@ -424,7 +424,7 @@ const traceView = <R>(h: H, k: K, keys: StepperKeys, t: TraceView, figure: View.
 // Result pane
 // ============================================================================
 
-export interface Counts {
+interface Counts {
   readonly distinct: number | null;
   readonly generated: number | null;
   readonly depth: number | null;
@@ -432,14 +432,14 @@ export interface Counts {
   readonly time: string | null;
 }
 
-export interface StoryView {
+interface StoryView {
   readonly sentence: string;
   /** The version the button loads and checks: "fixed" after the bug, "buggy" after the fix. */
   readonly next: Variant;
   readonly detailsOpen: boolean;
 }
 
-export interface ResultView {
+interface ResultView {
   readonly state: ResultState;
   readonly stale: boolean;
   readonly counts: Counts | null;
@@ -566,7 +566,7 @@ export const resultView = <R>(h: H, k: K, v: ResultView, figure: View.Content<M,
 // State graph pane
 // ============================================================================
 
-export interface GraphView {
+interface GraphView {
   readonly state: ResultState;
   readonly distinct: number | null;
   readonly drawn: boolean;

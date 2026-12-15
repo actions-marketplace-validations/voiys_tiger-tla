@@ -28,7 +28,7 @@ const LEASE = AppRoute.Playground({ search: { preset: "lease" } });
 const N = {
   PeekChecker: "playground/PeekChecker",
   WatchChecker: "playground/WatchChecker",
-  ReadLink: "ReadLink",
+  ReadLink: "playground/ReadLink",
   RunCheck: "playground/RunCheck",
   GoStep: "playground/GoStep",
   SetPlaying: "playground/SetPlaying",

@@ -23,7 +23,7 @@ import { stepsSummary } from "./runtime/chrome.ts";
 import type { FigureTerms } from "./runtime/terms.ts";
 import type { FigureVariant } from "./runtime/types.ts";
 
-export interface FigureStepsOptions<M> {
+interface FigureStepsOptions<M> {
   readonly id: FigureId;
   /** The figure's step (0-based) in `variant`'s run: the item with `aria-current`. */
   readonly step: number;

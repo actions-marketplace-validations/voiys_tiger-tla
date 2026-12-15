@@ -3,19 +3,20 @@
  * page's `Studio`), the share API, the clipboard, the hash link and bringing the result into
  * view. `update` issues them as data, so a Story resolves them by hand.
  *
- * The checker's Commands need the root's `WasmClient` and the widget Commands the page's `Studio`; their
- * Layers live with those services (studioLayer.ts). The rest are complete here.
+ * The checker service `WasmClient` is provided once at the app's root (src/entry.ts); the widget Commands
+ * need the page's `Studio`, and their Layers (`studioLayer`) live in studioService.ts. The rest are complete here.
  */
 import { Effect, Schema } from "effect";
-import { Command, Component } from "effect/ui";
+import { Command, Component, Router } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 
+import { ShareSource } from "../../data/ShareSource.ts";
 import { Clipboard } from "../../ui/Clipboard.ts";
 import { SHARE } from "./copy.ts";
 import { EditorFile, FlagsSchema, Variant } from "./model.ts";
-import { PlaygroundMessage as Msg, type PlaygroundMessage } from "./messages.ts";
+import { PlaygroundMessage as Msg } from "./messages.ts";
 import { GetShare } from "./queries.ts";
-import { createShare, readHashSource } from "./source.ts";
+import { readHashSource } from "./source.ts";
 
 // ---------------------------------------------------------------------------
 // The checker (WasmClient)
@@ -77,18 +78,20 @@ export class CreateShare extends Command.Service<CreateShare>()("playground/Crea
   args: { title: Schema.String, flags: FlagsSchema, presetId: Schema.NullOr(Schema.String), tla: Schema.String, cfg: Schema.String },
   success: Msg,
 }) {
-  /** POST /api/share (source.ts `createShare`, which turns every failure into a sentence). */
+  /** Makes the share through `ShareSource.create`: the link, or the reader's sentence for why not (the API's own reason goes to the console). */
   static readonly layer = this.toLayer(
-    Effect.succeed(({ title, flags, presetId, tla, cfg }: { readonly title: string; readonly flags: typeof FlagsSchema.Type; readonly presetId: string | null; readonly tla: string; readonly cfg: string }) =>
-      Effect.promise(() => createShare({ title, spec: tla, cfg, flags, ...(presetId === null ? {} : { presetId }) })).pipe(
-        Effect.flatMap((outcome): Effect.Effect<PlaygroundMessage> =>
-          outcome._tag === "Created"
-            ? Effect.succeed(Msg.CreatedShare({ id: outcome.response.id, url: outcome.response.url, title }))
-            : // The reader gets plain words; the API's own reason goes to the console.
-              Effect.logError(`[playground] the share link could not be made: ${outcome.detail}`).pipe(Effect.as(Msg.FailedCreateShare({ message: outcome.message }))),
-        ),
-      ),
-    ),
+    Effect.gen(function* () {
+      const shares = yield* ShareSource;
+      return ({ title, flags, presetId, tla, cfg }) =>
+        shares.create({ title, spec: tla, cfg, flags, ...(presetId === null ? {} : { presetId }) }).pipe(
+          Effect.map((created) => Msg.CreatedShare({ id: created.id, url: created.url, title })),
+          Effect.catchTag("ShareCreateError", (error) =>
+            Effect.logError(`[playground] the share link could not be made: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`).pipe(
+              Effect.as(Msg.FailedCreateShare({ message: error.message })),
+            ),
+          ),
+        );
+    }),
   );
 }
 
@@ -111,29 +114,35 @@ export class CopyShareLink extends Command.Service<CopyShareLink>()("playground/
   );
 }
 
-/** (not in COPY.md) The share API refuses an empty spec; the page says it before asking. */
+/** The share API refuses an empty spec; the page says it before asking. */
 export const EMPTY_SPEC = SHARE.empty;
 
 // ---------------------------------------------------------------------------
 // The browser
 // ---------------------------------------------------------------------------
 
-/** A `#preset=` / `#spec=` link (only the browser has the hash). */
-export const ReadLink = Command.make("ReadLink", {}, () =>
-  Effect.sync(() => {
-    const parsed = readHashSource(window.location.hash);
-    switch (parsed._tag) {
-      case "None":
-        return Msg.ReadLink({ link: { _tag: "None" } });
-      case "Preset":
-        return Msg.ReadLink({ link: { _tag: "Preset", id: parsed.id } });
-      case "Spec":
-        return Msg.ReadLink({ link: { _tag: "Spec", tla: parsed.spec.tla, cfg: parsed.spec.cfg, flags: parsed.spec.flags } });
-      case "BadSpec":
-        return Msg.ReadLink({ link: { _tag: "BadSpec", reason: parsed.reason } });
-    }
-  }),
-);
+/** A `#preset=` / `#spec=` link: the hash is the Router's location's, so this needs no `window`. */
+export class ReadLink extends Command.Service<ReadLink>()("playground/ReadLink", { success: Msg }) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const router = yield* Router.Router;
+      return () =>
+        Effect.sync(() => {
+          const parsed = readHashSource(router.location().hash);
+          switch (parsed._tag) {
+            case "None":
+              return Msg.ReadLink({ link: { _tag: "None" } });
+            case "Preset":
+              return Msg.ReadLink({ link: { _tag: "Preset", id: parsed.id } });
+            case "Spec":
+              return Msg.ReadLink({ link: { _tag: "Spec", tla: parsed.spec.tla, cfg: parsed.spec.cfg, flags: parsed.spec.flags } });
+            case "BadSpec":
+              return Msg.ReadLink({ link: { _tag: "BadSpec", reason: parsed.reason } });
+          }
+        });
+    }),
+  );
+}
 
 /** The result pane and its heading: a phone scrolls to it after Check, and focus goes to its heading. */
 export const ResultPane = Html.ref("pg-result", "section");

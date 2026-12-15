@@ -7,7 +7,7 @@
  *   (PyPI) never gets a tab.
  * - `NEUTRAL_INSTALL_TAB` is the tab the Worker's page selects (Shell); the browser then selects the
  *   visitor's tab (installChoice.ts).
- * - Each panel ends with its next step (POLISH H11): "Then run the example:", the command that runs
+ * - Each panel ends with its next step: "Then run the example:", the command that runs
  *   Oversell.tla for that channel, and the two files. The library and agent tabs install no command, so
  *   they show only their own note (copy.ts `nextStepCommand`).
  */
@@ -41,10 +41,6 @@ export const noteNodesWith = <M>(k: SiteKit<M>, note: string): ReadonlyArray<Chi
   if (rest.includes("`") || /\]\(/.test(rest)) throw new Error(`[downloads] unbalanced mark in note: ${note}`);
   return out;
 };
-
-/** A note as plain text (for accessible names, OG text and tests). */
-export const notePlain = (note: string): string =>
-  note.replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1");
 
 /** The step after installing: run the example, and the two files it needs. */
 const nextStepWith = <M>(k: SiteKit<M>, command: string, prompt: "$" | "PS>"): Node<M> =>

@@ -55,14 +55,18 @@ describe("the drawer and the search", () => {
       }),
     ));
 
-  test("widened past 1024 with the drawer open: once it has closed, focus goes to the page", () =>
+  test("widened past 1024 with the drawer open: it closes and focus goes to the page at once (a hidden drawer never settles)", () =>
     run(
       Effect.gen(function* () {
         const story = yield* appWithDrawerOpen;
-        story.send(AppMessage.WidenedPastDrawer());
-        expect(story.model).toMatchObject({ drawerOpen: false, afterDrawer: "main" });
-        story.send(AppMessage.SettledDrawer()).expectExact(FocusMain.make()).resolve(FocusMain, AppMessage.CompletedFocusMain());
-        expect(story.model.afterDrawer).toBe("none");
+        story.send(AppMessage.WidenedPastDrawer()).expectExact(FocusMain.make());
+        expect(story.model).toMatchObject({ drawerOpen: false, afterDrawer: "none" });
+        story.resolve(FocusMain, AppMessage.CompletedFocusMain());
+        // A settle that does come later changes nothing.
+        story.send(AppMessage.SettledDrawer()).expectExact();
+        // The drawer closed itself first (focus left it as it was hidden): the widen still sends focus home.
+        story.send(AppMessage.WidenedPastDrawer()).expectExact(FocusMain.make());
+        story.resolve(FocusMain, AppMessage.CompletedFocusMain());
       }),
     ));
 

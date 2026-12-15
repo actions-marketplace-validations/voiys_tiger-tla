@@ -1,9 +1,11 @@
 /** The App's update and Commands (a Story): the route, the theme, the search, and focus after a navigation. */
 import { describe, expect, test } from "bun:test";
 import { Effect, Option, type Scope } from "effect";
+import { Component } from "effect/ui";
 import { Story } from "effect/ui/testing";
 
 import { App, AppMessage, ApplyTheme, FocusPage, FollowLink, LoadPage, ReadBrowser } from "./App.ts";
+import { components, lateParts } from "./components/shell/pages.ts";
 import { AppRoute } from "./routes.ts";
 
 const run = <A>(effect: Effect.Effect<A, never, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
@@ -35,15 +37,48 @@ describe("App", () => {
         const story = yield* appAt("/");
         story.send(AppMessage.ClickedMenu());
         expect(story.model.drawerOpen).toBe(true);
-        story.send(AppMessage.ChangedRoute({ route: routeOf("/docs") })).expectExact(LoadPage.make({ page: "docs" }));
-        expect(story.model).toMatchObject({ route: routeOf("/docs"), drawerOpen: false, searchOpen: false, pageLoading: true });
+        story.send(AppMessage.ChangedRoute({ route: routeOf("/docs") })).expectExact(LoadPage.make({ page: "docs", route: routeOf("/docs") }));
+        expect(story.model).toMatchObject({ route: routeOf("/docs"), drawerOpen: false, searchOpen: false, pageLoad: "loading" });
         story.resolve(LoadPage, AppMessage.LoadedPage());
-        expect(story.model.pageLoading).toBe(false);
-        // Inside the same page there is nothing to load.
-        story.send(AppMessage.ChangedRoute({ route: routeOf("/docs/reference/cli") })).expectExact();
-        expect(story.model.pageLoading).toBe(false);
+        expect(story.model.pageLoad).toBe("loaded");
+        // Inside the same page there is nothing to load, unless the route has a late part.
+        story.send(AppMessage.ChangedRoute({ route: routeOf("/docs/guides/pluscal") })).expectExact();
+        expect(story.model.pageLoad).toBe("loaded");
       }),
     ));
+
+  test("a route whose late part sits above a #hash target holds the navigation until the part is here, from any page", () =>
+    run(
+      Effect.gen(function* () {
+        const cli = routeOf("/docs/reference/cli");
+        expect(lateParts(cli)).toEqual([components.CommandBuilder]);
+        expect(lateParts(routeOf("/docs/guides/pluscal"))).toEqual([]);
+        // From another page.
+        const story = yield* appAt("/");
+        story.send(AppMessage.ChangedRoute({ route: cli })).expectExact(LoadPage.make({ page: "docs", route: cli }));
+        story.resolve(LoadPage, AppMessage.LoadedPage());
+        // From the same page (/docs, then the CLI reference).
+        story.send(AppMessage.ChangedRoute({ route: routeOf("/docs") })).expectExact();
+        story.send(AppMessage.ChangedRoute({ route: cli })).expectExact(LoadPage.make({ page: "docs", route: cli }));
+        expect(story.model.pageLoad).toBe("loading");
+        story.resolve(LoadPage, AppMessage.LoadedPage());
+        expect(story.model.pageLoad).toBe("loaded");
+      }),
+    ));
+
+  test("a window that is wide from the start (the drawer never opened) moves no focus", () =>
+    run(
+      Effect.gen(function* () {
+        const story = yield* appAt("/docs");
+        story.send(AppMessage.WidenedPastDrawer()).expectExact();
+      }),
+    ));
+
+  test("LoadPage loads the page's code and the route's late parts", async () => {
+    const cli = routeOf("/docs/reference/cli");
+    const loaded = await Effect.runPromise(LoadPage.make({ page: "docs", route: cli }).effect);
+    expect(loaded).toEqual(AppMessage.LoadedPage());
+  });
 
   test("once a navigation settles, focus goes to the page, to a #hash target, or stays in the page", () =>
     run(
@@ -93,7 +128,7 @@ describe("App", () => {
         expect(story.model.searchOpen).toBe(true);
         story.send(AppMessage.PickedSearchResult({ href: "/docs/reference/cli" })).expectExact(FollowLink.make({ href: "/docs/reference/cli" }));
         expect(story.model.searchOpen).toBe(false);
-        story.resolve(FollowLink, AppMessage.CompletedFollowLink());
+        story.resolve(FollowLink, Component.noop);
       }),
     ));
 
@@ -116,6 +151,16 @@ describe("App", () => {
         story.resolve(ApplyTheme, AppMessage.CompletedApplyTheme());
         expect(story.model).toMatchObject({ theme: "dark", themeChosen: true });
         story.send(AppMessage.ChangedStoredTheme({ theme: "dark" })).expectExact();
+      }),
+    ));
+
+  test("a page whose code did not arrive: the Model knows, and the navigation settles over its boundary", () =>
+    run(
+      Effect.gen(function* () {
+        const story = yield* appAt("/");
+        story.send(AppMessage.ChangedRoute({ route: routeOf("/learn") })).expectExact(LoadPage.make({ page: "learn", route: routeOf("/learn") }));
+        story.resolve(LoadPage, AppMessage.FailedLoadPage());
+        expect(story.model.pageLoad).toBe("failed");
       }),
     ));
 });

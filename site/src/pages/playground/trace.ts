@@ -6,7 +6,7 @@
 import { GRAPH_BEFORE, STEP_THROUGH } from "./copy.ts";
 import { formatCount, stepsOf, type ResultState } from "./states.ts";
 
-export interface TraceRow {
+interface TraceRow {
   /** The action that led here; null for the start. */
   readonly action: string | null;
   readonly values: Readonly<Record<string, string>>;
@@ -87,7 +87,7 @@ export const columnOrder = (tla: string, vars: ReadonlyArray<string>, rule: stri
   return [...declared.filter((name) => inRule.has(name)), ...declared.filter((name) => !inRule.has(name))];
 };
 
-/** "Start" for the first row, then "Step n of N": the one counter (COPY.md, Fig 1 plate). */
+/** "Start" for the first row, then "Step n of N": the one counter (design/COPY.md "Figure plates"). */
 export const positionText = (step: number, rows: number): string =>
   step === 0 ? "Start" : `Step ${formatCount(step)} of ${formatCount(stepsOf(rows))}`;
 
@@ -129,7 +129,7 @@ export const valuePieces = (value: string): ReadonlyArray<string> => value.split
 /** "States", as the result pane counts them and the docs define them: one word for one thing on this page. */
 const statesFound = (n: number): string => `${formatCount(n)} ${n === 1 ? "state" : "states"}`;
 
-/** The text summary above the drawing (the brief's words for a broken rule; the rest not in COPY.md). */
+/** The text summary above the drawing (the words for a broken rule, and a line for each other state). */
 export const graphSummary = (input: {
   readonly state: ResultState;
   readonly distinct: number | null;
@@ -149,7 +149,7 @@ export const graphSummary = (input: {
     case "checking":
       return GRAPH_BEFORE;
     default:
-      // (not in COPY.md) A symbolic run did check the spec: it just keeps no states to draw.
+      // A symbolic run did check the spec: it just keeps no states to draw.
       if (input.symbolic === true && (input.state.kind === "passed" || input.state.kind === "proved" || input.state.kind === "violated" || input.state.kind === "deadlock" || input.state.kind === "liveness"))
         return "Nothing to draw: a symbolic run checks with a solver and lists no states.";
       return "Nothing to draw: the spec was not checked.";

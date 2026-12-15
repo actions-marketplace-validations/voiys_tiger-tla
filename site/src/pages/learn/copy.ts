@@ -2,7 +2,7 @@
  * Every visible word of the Learn section that is not chapter data. DOM-free
  * (the Worker and the client both render from it, DESIGN.md section 6).
  *
- * From COPY.md v5 ("Learn index", "Shell", "Playground"): the index title,
+ * From design/COPY.md ("Learn index", "Shell", "Playground"): the index title,
  * H1, lead, table caption and heads, progress values, "Open in the
  * playground", "Previous", "Next", and the checker's loading and failure
  * sentences. Everything marked NEW is written for this rebuild and listed in
@@ -13,7 +13,7 @@ export const LEARN_INDEX_COPY = {
   lead: "TLA+ is a small language for writing down what your app can do at each step and what must always stay true. Each chapter is one example with a bug in it. You fix the faulty step and check the same rule again. The checker runs in this page, so there is nothing to install.",
   caption: "Chapters",
   head: ["No.", "Chapter", "The system that breaks", "Minutes", "Progress"] as const,
-  /** LEARN.md rule 11 (supersedes COPY.md's "In progress" / "Done"). */
+  /** design/LEARN.md rule 11. */
   progress: { solved: "Solved", viewed: "Viewed", none: "Not started" } as const,
 } as const;
 
@@ -53,9 +53,9 @@ export const LEARN_CHAPTER_COPY = {
   backToStart: "Back to the starting spec",
   /** NEW */
   runLocally: "Run it on your machine",
-  /** COPY.md (home "More bugs"). */
+  /** design/COPY.md "Home". */
   playground: "Open in the playground",
-  /** COPY.md (docs pagination labels). */
+  /** design/COPY.md "Docs index". */
   previous: "Previous",
   next: "Next",
   /** NEW: the pager's other end. */

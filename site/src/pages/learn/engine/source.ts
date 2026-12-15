@@ -3,10 +3,8 @@
  * share: spec rows, TLA+ source inspection for `challenge.verify`, checker
  * problem sentences, and the studio-state sync the toys use.
  *
- * They used to live in `toys/ch05to08-kit.ts`, which made chapter data import
- * a toy module. The kit still re-exports every name, so existing imports keep
- * working; chapter modules should import from here (see the report of the
- * Learn rebuild: that is what keeps toy code out of the Worker bundle).
+ * `toys/ch05to08-kit.ts` re-exports every name for the toys; chapter modules
+ * import from here, which keeps toy code out of the Worker bundle.
  */
 import type { BilingualSpec, ToyMountContext, WasmCheckResult } from "../../../contracts.ts";
 import { checkerWords } from "../../../wasm/words.ts";

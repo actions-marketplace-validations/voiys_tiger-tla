@@ -35,10 +35,10 @@ import { inlineWith } from "../pages/learn/content.ts";
 import { LEARN_CHAPTER_COPY } from "../pages/learn/copy.ts";
 import { ChapterSlug, SpecFlash } from "../pages/learn/schemas.ts";
 
-export const SpecMode = Schema.Literals(["en", "tla"]);
-export type SpecMode = typeof SpecMode.Type;
+const SpecMode = Schema.Literals(["en", "tla"]);
+type SpecMode = typeof SpecMode.Type;
 
-export const MODE_LABEL: Readonly<Record<SpecMode, string>> = LEARN_CHAPTER_COPY.specModes;
+const MODE_LABEL: Readonly<Record<SpecMode, string>> = LEARN_CHAPTER_COPY.specModes;
 
 
 export const BilingualSpecProps = Schema.Struct({
@@ -56,15 +56,13 @@ export const BilingualSpecProps = Schema.Struct({
 });
 export type BilingualSpecProps = typeof BilingualSpecProps.Type;
 
-export const BilingualSpecModel = Schema.Struct({
+const BilingualSpecModel = Schema.Struct({
   mode: SpecMode,
   /** The step under the pointer or holding focus here, and the rule under the pointer. */
   hoverAction: Schema.NullOr(Schema.String),
   hoverRule: Schema.NullOr(Schema.String),
   focusAction: Schema.NullOr(Schema.String),
 });
-export type BilingualSpecModel = typeof BilingualSpecModel.Type;
-
 export const BilingualSpecMessage = UiSchema.TaggedEnum({
   SelectedMode: { mode: SpecMode },
   PointedRow: { action: Schema.NullOr(Schema.String), rule: Schema.NullOr(Schema.String) },
@@ -83,7 +81,7 @@ export const BilingualSpecEvents = UiSchema.TaggedEnum({
 });
 
 /** The spec a chapter shows: its starting version or its fix. */
-export const specOf = (slug: string, which: "starter" | "fixed"): Spec => {
+const specOf = (slug: string, which: "starter" | "fixed"): Spec => {
   const chapter = LEARN_CHAPTERS.find((entry) => entry.slug === slug);
   if (chapter === undefined) throw new Error(`[BilingualSpec] no chapter "${slug}"`);
   return which === "starter" ? chapter.starterSpec : chapter.fixedSpec;
@@ -94,11 +92,11 @@ const baseAction = (label: string): string => {
   const paren = label.indexOf("(");
   return (paren === -1 ? label : label.slice(0, paren)).trim();
 };
-export const sameAction = (rowTag: string | undefined, action: string | null | undefined): boolean =>
+const sameAction = (rowTag: string | undefined, action: string | null | undefined): boolean =>
   rowTag !== undefined && action !== null && action !== undefined && action !== "" && baseAction(rowTag) === baseAction(action);
 
 /** The number of the first line of each step (the row that holds the step button). */
-export const stepLeadLines = (spec: Spec): ReadonlySet<number> => {
+const stepLeadLines = (spec: Spec): ReadonlySet<number> => {
   const seen = new Set<string>();
   const out = new Set<number>();
   for (const line of spec.lines) {
@@ -110,7 +108,7 @@ export const stepLeadLines = (spec: Spec): ReadonlySet<number> => {
 };
 
 /** Scrolls the broken rule's line into the panel's view (instantly) when it changes. */
-export const RevealLine = Mount.make("RevealLine", { args: { line: Schema.NullOr(Schema.Number) } }, (node: HTMLElement, _args, changes) =>
+const RevealLine = Mount.make("RevealLine", { args: { line: Schema.NullOr(Schema.Number) } }, (node: HTMLElement, _args, changes) =>
   Stream.runForEach(changes, ({ line }) =>
     Effect.sync(() => {
       if (line === null) return;

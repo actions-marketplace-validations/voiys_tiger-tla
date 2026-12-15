@@ -57,7 +57,7 @@ const ease = (t: number): number => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) 
 const fine = (value: number): number => Math.round(value * 100) / 100;
 const ZERO: Point3 = [0, 0, 0];
 
-export const lerpMove = (from: Pose, to: Pose, t: number): Pose["move"] => {
+const lerpMove = (from: Pose, to: Pose, t: number): Pose["move"] => {
   const out: Record<string, Point3> = {};
   for (const key of new Set([...Object.keys(from.move), ...Object.keys(to.move)])) {
     const a = from.move[key] ?? ZERO;
@@ -68,7 +68,7 @@ export const lerpMove = (from: Pose, to: Pose, t: number): Pose["move"] => {
 };
 
 /** Pure: the screen translate for a world offset ("" for none). */
-export const translateFor = (axes: FigureArt["axes"], [dx, dy, dz]: Point3): string => {
+const translateFor = (axes: FigureArt["axes"], [dx, dy, dz]: Point3): string => {
   const x = axes.x[0] * dx + axes.y[0] * dy + axes.z[0] * dz;
   const y = axes.x[1] * dx + axes.y[1] * dy + axes.z[1] * dz;
   return fine(x) === 0 && fine(y) === 0 ? "" : `translate(${fine(x)} ${fine(y)})`;
@@ -182,7 +182,7 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
    * The step's value and words, written the moment the step changes, with the slider's value: what assistive
    * tech hears, the controls' ends, the counter, the readout and the sentence. Only the drawing (its parts,
    * lamps and digits) moves to the step over the tween, so no word on the card ever trails the slider, through
-   * interrupted moves, Replay and reduced motion (QA: "Step 4 of 4" showed for a second after First).
+   * interrupted moves, Replay and reduced motion ("Step 4 of 4" showed for a second after First).
    */
   const writeAria = (step: number): void => {
     const info = wordsAt(model, step);

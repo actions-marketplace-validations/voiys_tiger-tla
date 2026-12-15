@@ -153,11 +153,7 @@ export function asInt(value: TlaValue | undefined, what: string): number {
   if (typeof value !== "number") throw new Error(`${what}: expected an integer, got ${shape(value)}`);
   return value;
 }
-export function asBool(value: TlaValue | undefined, what: string): boolean {
-  if (typeof value !== "boolean") throw new Error(`${what}: expected TRUE or FALSE, got ${shape(value)}`);
-  return value;
-}
-export function asString(value: TlaValue | undefined, what: string): string {
+function asString(value: TlaValue | undefined, what: string): string {
   if (typeof value !== "string") throw new Error(`${what}: expected a string or model value, got ${shape(value)}`);
   return value;
 }

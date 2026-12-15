@@ -17,7 +17,7 @@
  * labelled region, so nothing is shrunk below a usable size or clipped.
  */
 import type { WasmCheckResult } from "../../../contracts.ts";
-import { graphPartSkeletonHtml } from "../studioTrees.ts";
+import { graphPartSkeletonHtml } from "../studioMarkup.ts";
 import { html, r2, svg } from "./motion.ts";
 import { actionMatches, parseStateText } from "./spec.ts";
 import type { WalkStep } from "./trace.ts";
@@ -176,7 +176,7 @@ export const mountStateGraph = (host: HTMLElement, options: StateGraphOptions): 
   let rovingId = -1;
   let destroyed = false;
 
-  // The skeleton is what the Worker filled the host with (studioTrees.ts): adopt it, or write it after a
+  // The skeleton is what the Worker filled the host with (studioMarkup.ts): adopt it, or write it after a
   // client navigation (the same string, so nothing moves).
   if (host.querySelector(".lg-svg") === null) host.innerHTML = graphPartSkeletonHtml(uid);
   const part = <T extends Element>(selector: string): T => {

@@ -15,7 +15,7 @@ export type FigureId = "lease" | "checker" | "oracle" | "oversell" | "ticket";
 export const FIGURE_IDS: ReadonlyArray<FigureId> = ["lease", "checker", "oracle", "oversell", "ticket"];
 export const isFigureId = (value: string): value is FigureId => (FIGURE_IDS as ReadonlyArray<string>).includes(value);
 
-for (const id of Object.keys(MANIFEST)) if (!isFigureId(id)) throw new Error(`[figure] manifest.gen.ts lists "${id}", which is not a FigureId: add it to FIGURE_IDS in src/figures/parts.ts`);
+for (const id of Object.keys(MANIFEST)) if (!isFigureId(id)) throw new Error(`[figure] the generated manifest lists "${id}", which is not a FigureId: add it to FIGURE_IDS`);
 
 /** False while a figure's art or model is not in the tree yet (it is then absent from manifest.gen.ts). */
 export function isFigureReady(id: FigureId): boolean {
@@ -52,7 +52,7 @@ export async function loadFigureModule(id: FigureId): Promise<FigureModule> {
   const known = modules.get(id);
   if (known !== undefined) return known;
   const entry = FIGURES[id];
-  if (entry === undefined) throw new Error(`[figure] ${id} is not in registry.ts`);
+  if (entry === undefined) throw new Error(`[figure] ${id} is not in the figure registry`);
   const module = await entry.module();
   modules.set(id, module);
   return module;
@@ -63,7 +63,7 @@ export async function loadFigureParts(id: FigureId): Promise<FigureParts> {
   const known = provided.get(id);
   if (known !== undefined) return known;
   const entry = FIGURES[id];
-  if (entry === undefined) throw new Error(`[figure] ${id} is not in registry.ts`);
+  if (entry === undefined) throw new Error(`[figure] ${id} is not in the figure registry`);
   const [art, module] = await Promise.all([entry.art(), loadFigureModule(id)]);
   const parts: FigureParts = { art, card: module.CARD, models: module.MODELS };
   provided.set(id, parts);

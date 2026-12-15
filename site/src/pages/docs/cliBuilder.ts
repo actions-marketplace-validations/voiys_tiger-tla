@@ -16,10 +16,10 @@
  *     An invalid value is reported and left out of the command.
  *   - `-fpmem` only does anything with `-store`; `-fair` / `-noFair` are a
  *     single choice.
- * Human summaries come from CLI_FLAGS (P-04a) when it documents the flag;
+ * Human summaries come from CLI_FLAGS when it documents the flag;
  * the fallback strings are the usage text in `src/main.zig`.
  */
-import type { CliFlagDef, ExitCodeEntry } from "../../contracts.ts";
+import type { CliFlagDef } from "../../contracts.ts";
 import { EXIT_STATUS } from "../../content/agent/facts.ts";
 import { FACTS } from "../../facts.ts";
 
@@ -41,7 +41,7 @@ export const CHECK_MODES: ReadonlyArray<{ readonly id: CheckMode; readonly label
   { id: "trace", label: "Trace", flag: "--trace", blurb: "Check a recorded trace (a log of a real run) against the spec." },
 ];
 
-export type OptionKind = "toggle" | "value" | "choice";
+type OptionKind = "toggle" | "value" | "choice";
 
 export interface BuilderOption {
   /** Unique key in builder state. */
@@ -69,7 +69,7 @@ export interface BuilderOption {
 // Validators (same rules as main.zig)
 // ---------------------------------------------------------------------------
 
-export const WORKERS_MAX = 1024;
+const WORKERS_MAX = 1024;
 const FPMEM_MIB_MAX = 1024 * 1024;
 
 const positiveInt = (value: string): string | null =>
@@ -80,7 +80,7 @@ const nonNegativeInt = (value: string): string | null => (/^\d+$/.test(value) ? 
 const signedInt = (value: string): string | null => (/^-?\d+$/.test(value) ? null : "Expected an integer.");
 
 /** `--triage-depth` / `--max-hidden-steps`: `parseUnsigned` then `> 1024` is `error.BadNumber` (main.zig `apply_ext_valued`). */
-export const DEPTH_MAX = 1024;
+const DEPTH_MAX = 1024;
 export const validateDepth = (value: string): string | null => {
   if (!/^\d+$/.test(value)) return `Expected a whole number 0..${DEPTH_MAX}.`;
   return Number(value) <= DEPTH_MAX ? null : `At most ${DEPTH_MAX}.`;
@@ -97,7 +97,7 @@ export const validateWorkers = (value: string): string | null => {
   return null;
 };
 
-export const validateFpmem = (value: string): string | null => {
+const validateFpmem = (value: string): string | null => {
   if (/^\d+$/.test(value)) {
     const n = Number(value);
     return n >= 1 && n <= FPMEM_MIB_MAX ? null : `MiB must be 1..${FPMEM_MIB_MAX}.`;
@@ -176,7 +176,7 @@ export const BUILDER_OPTIONS: ReadonlyArray<BuilderOption> = [
   { key: "conformJson", flag: "-json", sub: "conform", kind: "toggle", group: "Output", fallbackSummary: "Print one JSON object instead of text." },
 ];
 
-export const optionByKey = (key: string): BuilderOption | undefined => BUILDER_OPTIONS.find((option) => option.key === key);
+const optionByKey = (key: string): BuilderOption | undefined => BUILDER_OPTIONS.find((option) => option.key === key);
 
 // ---------------------------------------------------------------------------
 // State + assembly
@@ -233,14 +233,14 @@ export interface BuilderIssue {
   readonly message: string;
 }
 
-export interface ActiveFlag {
+interface ActiveFlag {
   readonly key: string;
   readonly flag: string;
   readonly display: string;
   readonly summary: string;
 }
 
-export interface BuiltCommand {
+interface BuiltCommand {
   readonly argv: ReadonlyArray<string>;
   readonly text: string;
   readonly active: ReadonlyArray<ActiveFlag>;
@@ -253,8 +253,8 @@ export interface BuiltCommand {
 
 const normalizeFlag = (flag: string): string => flag.trim().split(/[\s=]/)[0]?.toLowerCase() ?? "";
 
-/** Summary from CLI_FLAGS (P-04a) when it documents the flag, else the main.zig usage text. */
-export const summaryFor = (flag: string, fallback: string, flags: ReadonlyArray<CliFlagDef>): string => {
+/** Summary from CLI_FLAGS when it documents the flag, else the main.zig usage text. */
+const summaryFor = (flag: string, fallback: string, flags: ReadonlyArray<CliFlagDef>): string => {
   const needle = normalizeFlag(flag);
   const match = flags.find((entry) => normalizeFlag(entry.flag) === needle);
   return match?.summary ?? fallback;
@@ -394,14 +394,3 @@ export const buildCommand = (state: BuilderState, flags: ReadonlyArray<CliFlagDe
   return { argv, text: argv.join(" "), active, issues, hints, exitCodes: exitCodesFor(state) };
 };
 
-/** Exit-code table filter: numbers match by prefix, words match name/meaning. */
-export const filterExitCodes = (codes: ReadonlyArray<ExitCodeEntry>, query: string): ReadonlyArray<ExitCodeEntry> => {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return codes;
-  if (/^\d+$/.test(needle)) return codes.filter((entry) => String(entry.code).startsWith(needle));
-  const tokens = needle.split(/\s+/);
-  return codes.filter((entry) => {
-    const hay = `${entry.code} ${entry.name} ${entry.meaning}`.toLowerCase();
-    return tokens.every((token) => hay.includes(token));
-  });
-};

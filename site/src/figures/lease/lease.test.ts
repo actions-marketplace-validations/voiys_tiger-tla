@@ -113,7 +113,7 @@ describe("lease: read refuses what the bench cannot show", () => {
 });
 
 describe("lease: words", () => {
-  test("canned traces speak COPY.md; a live trace gets the templates", () => {
+  test("canned traces speak their WORDS; a live trace gets the templates", () => {
     expect(MODELS.default.infoAt(7).spoken).toBe(WORDS.buggy[7]!.sentence);
     expect(MODELS.fixed!.infoAt(7).spoken).toBe(WORDS.fixed[7].sentence);
     expect(MODELS.fixed!.infoAt(3).spoken).toBe(WORDS.buggy[3]!.sentence);
@@ -161,7 +161,7 @@ describe("lease: in-flight paths", () => {
   });
 });
 
-describe("lease: the card (COPY.md v5, Fig 2 plate)", () => {
+describe('lease: the card (design/COPY.md "Fig 2 plate")', () => {
   test("one counter: Start, then Step n of 7, spoken `position: sentence`; readouts carry no counter", () => {
     for (const model of [MODELS.default, MODELS.fixed!]) {
       expect(Array.from({ length: model.count }, (_, step) => model.infoAt(step).position)).toEqual(["Start", ...Array.from({ length: 7 }, (_, i) => `Step ${i + 1} of 7`)]);

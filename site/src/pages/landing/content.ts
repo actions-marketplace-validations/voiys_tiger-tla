@@ -5,7 +5,7 @@
  *
  *   view: (h) => homeContent(h, kitFor(h), { figure: (id) => ... })
  *
- * Nine cells (DESIGN.md 4 "Home", v4): hero with Fig 1 · what you write · more bugs · a harder one
+ * Nine cells (DESIGN.md 4 "Home"): hero with Fig 1 · what you write · more bugs · a harder one
  * with Fig 2 beside how the search works with Fig 3 · a real run with Fig 4 · the benchmark · other
  * commands · coming from TLC · install | the closing ink block.
  *
@@ -43,13 +43,13 @@ import {
 import { FileTabs } from "./FileTabs.ts";
 
 /** What the content needs from its page. */
-export interface HomeSlots<M> {
+interface HomeSlots<M> {
   /** The figure for a figure cell: its host, or `figureFallback` when the figure is not ready. */
   readonly figure: (id: HomeFigureId) => Child<M>;
 }
 
 /** Heading ids: every section is labelled by its heading. */
-export const HOME_IDS = {
+const HOME_IDS = {
   hero: "home-title",
   write: "home-write",
   bugs: "home-bugs",
@@ -100,7 +100,7 @@ const slot = <M>(k: SiteKit<M>, id: HomeFigureId, child: Child<M>) => k.el("div"
  */
 export const figureFallback = <M>(k: SiteKit<M>, id: HomeFigureId): Child<M> => {
   const entry = MANIFEST[id];
-  if (entry === undefined) throw new Error(`[home] figure ${id} has no words: it is not in src/figures/manifest.gen.ts (run \`bun run figures\`)`);
+  if (entry === undefined) throw new Error(`[home] figure ${id} has no words: it is not in the generated figure manifest (run \`bun run figures\`)`);
   const fig = FIGURES[id].fig;
   return k.flow([
     k.label([`${fig} · ${entry.card.title}`]),
@@ -118,10 +118,10 @@ export const figureFallback = <M>(k: SiteKit<M>, id: HomeFigureId): Child<M> => 
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Five things (POLISH H1): label, headline, lead, the button with the benchmarks line under it, then
+ * Five things: label, headline, lead, the button with the benchmarks line under it, then
  * the command row with the two file links. Three cells in one row: the intro and Fig 1 side by side,
  * the command under the intro. Below 1024 they stack in DOM order, so on a phone the figure comes right
- * after the button and its line (COPY.md v5 "Order on a phone").
+ * after the button and its line (design/COPY.md "Order on a phone").
  */
 const hero = <M>(k: SiteKit<M>, slots: HomeSlots<M>) =>
   section(k, HOME_IDS.hero, "home-hero", [
@@ -172,7 +172,7 @@ const write = <M>(h: Html.H<M>, k: SiteKit<M>) => {
       7,
       [
         k.label([WRITE.printedLabel]),
-        // POLISH H3: the Error: line, then the last state block to the end, real lines only.
+        // The Error: line, then the last state block to the end, real lines only.
         k.terminalBlock({
           command: printed.command,
           output: printed.output,
@@ -218,7 +218,7 @@ const bugs = <M>(k: SiteKit<M>) =>
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Cells 4 and 5 share one row (POLISH H5, no holes): the late save (heading, lead, Fig 2, its link)
+ * Cells 4 and 5 share one row: the late save (heading, lead, Fig 2, its link)
  * beside the search that found it (heading, the three points, Fig 3, its link). The two halves share
  * their rows (landing.css: subgrid), so the plates start on one line. Below 1024 they stack: on a phone
  * the points still come before Fig 3.
@@ -252,7 +252,7 @@ const run = <M>(k: SiteKit<M>, slots: HomeSlots<M>) => {
     k.col(1, 5, [
       k.heading(2, [RUN_CELL.h2], { id: HOME_IDS.run }),
       k.lead(t(k, RUN_CELL.lead)),
-      // The body follows the lead's tone (POLISH H7): never darker than the lead above it.
+      // The body follows the lead's tone: never darker than the lead above it.
       k.el("p", { class: "ui-muted" }, [RUN_CELL.setup]),
       k.codeBlock({
         title: RUN_CELL.log.title,
@@ -265,7 +265,7 @@ const run = <M>(k: SiteKit<M>, slots: HomeSlots<M>) => {
       k.terminalBlock({ command: terminal.command, output: terminal.output, violated: [{ line: lineOf(terminal.output, terminal.markLine), note: RUN_CELL.log.note }] }),
       k.points(RUN_CELL.points.map((point) => ({ lead: point.lead, body: rich(k, point.body) }))),
     ]),
-    // Fig 4 takes seven columns so the plate is about as tall as the copy beside it (POLISH H5).
+    // Fig 4 takes seven columns so the plate is about as tall as the copy beside it.
     k.col(6, 12, [slot(k, "oracle", slots.figure("oracle"))]),
   ]);
 };
@@ -289,7 +289,7 @@ const bench = <M>(k: SiteKit<M>) =>
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Two full-width rows (POLISH H5): "Other commands" (the heading, its note and the table across the
+ * Two full-width rows: "Other commands" (the heading, its note and the table across the
  * cell), then "Coming from TLC" (heading left, text and buttons right). No half runs empty beside the other.
  */
 const commandsAndTlc = <M>(k: SiteKit<M>) => [

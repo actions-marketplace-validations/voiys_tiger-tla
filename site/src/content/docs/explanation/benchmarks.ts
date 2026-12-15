@@ -14,7 +14,7 @@ const F = FACTS.fuzztla;
  * the direct answer and the first section say what the claim rests on, who
  * measured it, and what it does not mean.
  *
- * Order of evidence (fact ledger, Part 2 and Part 6 item 8): the independent
+ * Order of evidence: the independent
  * TLA+ Arena numbers first, with their date, measured version and conditions,
  * then the Arena's own ordering and its conformance counts including the
  * crashes; FuzzTLA second; what the numbers do not say third; everything this

@@ -53,7 +53,7 @@ const needle = (text: string, from: string, flags = ""): Needle => {
 };
 
 /**
- * Old or false claims that must never be typed again (fact ledger Part 6).
+ * Old or false claims that must never be typed again.
  * `v0.10.1` and the self-run numbers live only in FACTS.history.
  */
 const STALE: ReadonlyArray<string> = [
@@ -72,7 +72,7 @@ const STALE: ReadonlyArray<string> = [
   "nm -u",
   "fonts.googleapis.com",
   "fonts.gstatic.com",
-  // (v4) Nothing about telemetry, network symbols or outbound connections, anywhere.
+  // design/COPY.md "House rules": nothing about telemetry, network symbols or outbound connections, anywhere.
   "zero network",
   "otool",
   "telemetry",
@@ -520,7 +520,7 @@ describe("facts match the product's own sources", () => {
     // The long date round-trips to the ISO run date.
     const parsed = new Date(`${fmt.arenaDate()} UTC`);
     expect(parsed.toISOString().slice(0, 10)).toBe(FACTS.arena.runDate);
-    // COPY.md v4: the description is the headline plus the lead; the meta description opens with headline and subhead.
+    // design/COPY.md "Home": the description is the headline plus the lead; the meta description opens with headline and subhead.
     expect(CLAIMS.description).toBe(`${CLAIMS.headline} ${CLAIMS.lead}`);
     expect(CLAIMS.metaDescription.startsWith(`${CLAIMS.headline} ${CLAIMS.subhead} `)).toBe(true);
     expect(CLAIMS.metaDescription.length).toBeLessThanOrEqual(160);
@@ -553,8 +553,7 @@ const edgeFor = (path: string): EdgeContext => {
 const SHELL = `<!doctype html><html><head>${SHELL_MARKERS.HEAD_START}<title>x</title>${SHELL_MARKERS.HEAD_END}</head><body><div id="root">${SHELL_MARKERS.ROOT_FALLBACK}</div></body></html>`;
 
 /**
- * Claims forbidden in anything a crawler or an agent reads (ledger Part 2;
- * DESIGN.md §6 v3). "Fastest" is allowed: it is the headline, in the
+ * Claims forbidden in anything a crawler or an agent reads (DESIGN.md §6 v3). "Fastest" is allowed: it is the headline, in the
  * project's own voice. A rank, or anything about telemetry or networking, is not.
  */
 const FORBIDDEN_CLAIMS: ReadonlyArray<RegExp> = [
@@ -679,7 +678,7 @@ describe("served outputs carry the current facts and nothing stale", () => {
   /**
    * What a reader of a served HTML page sees: the home page is its own tree now, whose drawings are
    * SVG coordinates (not claims) and whose bar table carries each checker's CPU time as visually
-   * hidden text (COPY.md "The benchmark": no numeral drawn). Both are dropped before the check.
+   * hidden text (design/COPY.md "The benchmark": no numeral drawn). Both are dropped before the check.
    */
   const readerVisible = (name: string, text: string): string =>
     name.endsWith("(Worker HTML)") ? text.replace(/<svg\b[\s\S]*?<\/svg>/g, "").replace(/<span class="sr-only">[^<]*<\/span>/g, "") : text;
@@ -783,7 +782,7 @@ describe("served outputs carry the current facts and nothing stale", () => {
         numerals: [],
       });
     }
-    // The home card carries the headline (COPY.md v4).
+    // The home card carries the headline (design/COPY.md "House rules").
     expect(pageCardFor("home")?.card.title).toBe(CLAIMS.headline);
   });
 });

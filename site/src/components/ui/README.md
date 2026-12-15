@@ -60,6 +60,10 @@ are components of their own over `effect/ui/kit`: `Button`, `Tabs`, `Checkbox`, 
 (Field.ts), `CopyButton`, `Dialog`, `Palette`, `Drawer`, `FigureHost`, `TrackOverflow`. DESIGN.md
 "Components" says what each looks like and when to use it.
 
+Form controls are the browser's own (`<input>`, `<select>`, `<textarea>`, the checkbox and the theme
+toggle), not `effect/ui/kit`'s headless ones: every page has to work with scripting off, and a native
+control does, served as it is. The kit has no `input`/`select` helpers for that reason; use Field.ts.
+
 ## What never goes in a view
 
 - Reading or writing the DOM, `document`, `window`, storage, timers, `fetch`. I/O is a `Command`
@@ -67,9 +71,14 @@ are components of their own over `effect/ui/kit`: `Button`, `Tabs`, `Checkbox`, 
   Subscription; a region drawn by an imperative library (CodeMirror, the state graph, a figure, a toy) is a
   `Mount` on a host element that gives everything back in its finalizer.
 - State outside the Model, including module-level `let`s. The view is a function of the Model and props.
-- `innerHTML` or an HTML string: Effect UI has none, and the kit refuses unknown attributes.
-- A raw error message in front of a reader: `describeFailure` (src/ui/failure.ts) gives the words, the
-  detail goes to the console or a "Details for a bug report" disclosure.
+- `innerHTML` or an HTML string: Effect UI has none, and the kit refuses unknown attributes. The one
+  trusted-HTML seam is the Worker's: its document shell (src/server/render.ts, seo.ts) and the host
+  registry (src/server/hosts.ts), whose fillers serve the first frame of the regions the App leaves empty
+  (figures' frame.ts, the learn trees, the toys' first frames). An imperative host writes its own inside
+  from the same builders (figures' attach.ts, the state graph); nothing else builds an HTML string.
+- A raw error message in front of a reader: `describeFailure` (src/ui/failure.ts) gives the words; the
+  error itself goes to the console, or into a closed "Details for a bug report" disclosure. A message
+  that names the site's own `src/` files is for the console only.
 
 ## Tests
 
@@ -80,7 +89,7 @@ are components of their own over `effect/ui/kit`: `Button`, `Tabs`, `Checkbox`, 
 - **test/pages.test.ts** compares every route with its golden (test/golden, captured from this app by
   scripts/golden/capture.ts): head, header, page and footer as the Worker serves them. A change you meant
   is a re-capture of that route, said in the commit.
-- **test/live-edge.test.ts** (`V01_BASE_URL`) runs against a running Worker.
+- **test/live-edge.test.ts** (`SITE_BASE_URL`) runs against a running Worker.
 
 ## Upgrading effect
 

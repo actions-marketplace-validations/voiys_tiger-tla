@@ -7,7 +7,7 @@
  * A press writes the clipboard (`WriteClipboard`, a service, so a test provides its own) and shows
  * "Copied." in the tip and the live region for 2 s. When the clipboard refuses, the text next to the
  * button is selected and the tip says to press ⌘C / Ctrl+C, for 4 s. Each press counts: a timer from
- * an earlier press never clears a newer tip. Strings: COPY.md "Copy buttons".
+ * an earlier press never clears a newer tip. Strings: design/COPY.md "Copy buttons".
  *
  * The text to select is found from the pressed button itself (a ref, which resolves within the
  * instance that issued the Command): two buttons with one label, one of them hidden, never select
@@ -24,9 +24,9 @@ import { isApplePlatform } from "../../ui/platform.ts";
 import { cx } from "../../ui/cx.ts";
 import { kitFor } from "./kit.ts";
 
-/** COPY.md "Copy buttons": the tip after a copy, and the sentence when the clipboard refuses (this platform's keys). */
+/** design/COPY.md "Copy buttons": the tip after a copy, and the sentence when the clipboard refuses (this platform's keys). */
 export const COPIED_MESSAGE = "Copied.";
-export const manualCopyHint = (): string =>
+const manualCopyHint = (): string =>
   isApplePlatform() ? "Not copied. The text is selected: press ⌘C." : "Not copied. The text is selected: press Ctrl+C.";
 
 /** How long the tip stays: "Copied." 2 s, the manual-copy sentence twice as long (it asks for a key press). */
@@ -89,7 +89,7 @@ export const WaitBeforeHidingTip = Command.make("WaitBeforeHidingTip", { args: {
   Effect.sleep(millis).pipe(Effect.as(CopyMessage.ElapsedCopyTip({ press }))),
 );
 
-export const CopyButtonProps = Schema.Struct({
+const CopyButtonProps = Schema.Struct({
   text: Schema.String,
   label: Schema.String,
   className: Schema.optional(Schema.String),

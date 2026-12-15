@@ -30,7 +30,7 @@ import { LEARN_CHAPTERS } from "./chapters/index.ts";
 import { CheckFailure, CheckSpec, LoadChecker } from "./check.ts";
 import { inlineWith, learnExerciseChapterContent, predictionVerdict, type LearnChapterPage } from "./content.ts";
 import { LEARN_CHAPTER_COPY as C, checkLabel } from "./copy.ts";
-import type { ChapterProgress } from "./engine/progress.ts";
+import type { ChapterProgress } from "./progress.ts";
 import { STEP_PACE_MS } from "./engine/motion.ts";
 import { AttachStateGraph, AttachToy, GraphEvent, StateGraphHost, ToyEvent, ToyHost } from "./mounts.ts";
 import { ChapterSlug } from "./schemas.ts";
@@ -62,7 +62,7 @@ import {
   type Verdict,
   refusedEmpty,
 } from "./studio.ts";
-import { CHALLENGE_IDLE_SENTENCE, GRAPH_HEADING_ID, GRAPH_IDLE_SENTENCE, TOY_HOST_ID, editorId, editorRows, graphIdBase, specIdBase } from "./studioTrees.ts";
+import { CHALLENGE_IDLE_SENTENCE, GRAPH_HEADING_ID, GRAPH_IDLE_SENTENCE, TOY_HOST_ID, editorId, editorRows, graphIdBase, specIdBase } from "./studioMarkup.ts";
 import { TOYS } from "./toys/registry.ts";
 import { specTla } from "./engine/spec.ts";
 

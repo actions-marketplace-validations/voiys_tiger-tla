@@ -5,9 +5,7 @@ import { defineDoc, md, table } from "../support.ts";
 const L = FACTS.limits;
 
 /**
- * Sources: fact ledger Part 3 ("Execution tiers", "AOT mode", "GPU", "Browser
- * playground"), Part 5 items 5, 7 and 8, and the Zig source for the parts the
- * ledger does not cover (src/pipeline.zig for the tier order, src/aot.zig for
+ * Sources: the README and the Zig source (src/pipeline.zig for the tier order, src/aot.zig for
  * the automatic x86_64 path). No timings here: they live in the benchmarks
  * article.
  */

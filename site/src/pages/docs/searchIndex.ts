@@ -32,13 +32,13 @@ export const CATEGORY_LABEL: Readonly<Record<SearchCategory, string>> = {
 };
 
 /** A run of a subtitle: plain words, or code drawn in mono. Their texts join to `SearchItem.subtitle`. */
-export interface SubtitleRun {
+interface SubtitleRun {
   readonly text: string;
   readonly code: boolean;
 }
 
 /** A description's runs of text and code (inline Markdown: code spans only, src/markdown/plainText.ts). */
-export const subtitleRuns = (markdown: string): ReadonlyArray<SubtitleRun> => inlineRuns(markdown);
+const subtitleRuns = (markdown: string): ReadonlyArray<SubtitleRun> => inlineRuns(markdown);
 
 export interface SearchItem {
   readonly key: string;
@@ -70,7 +70,7 @@ const lower = (text: string): string => text.toLowerCase();
 // Builders
 // ---------------------------------------------------------------------------
 
-/** The site's own pages, so "playground" or "downloads" finds the page first. Subtitles: COPY.md. */
+/** The site's own pages, so "playground" or "downloads" finds the page first. Subtitles: design/COPY.md "Shell". */
 export const buildPageItems = (): ReadonlyArray<SearchItem> =>
   [
     { slug: "learn", title: "Learn TLA+", subtitle: "Eight chapters, each a small system with a bug in it.", keywords: "learn course chapters tutorial" },
@@ -146,19 +146,19 @@ export const buildLearnItems = (chapters: ReadonlyArray<LearnChapterDef>): Reado
     };
   });
 
-export interface PresetRecord {
+interface PresetRecord {
   readonly id: string;
   readonly group: string;
   readonly name: string;
   readonly note: string;
 }
 
-export interface PresetGroupRecord {
+interface PresetGroupRecord {
   readonly id: string;
   readonly label: string;
 }
 
-export interface PresetCatalog {
+interface PresetCatalog {
   readonly presets: ReadonlyArray<PresetRecord>;
   readonly groups: ReadonlyArray<PresetGroupRecord>;
 }
@@ -228,7 +228,7 @@ export const buildPresetItems = (catalog: PresetCatalog): ReadonlyArray<SearchIt
 // Ranking
 // ---------------------------------------------------------------------------
 
-export const tokenize = (query: string): ReadonlyArray<string> =>
+const tokenize = (query: string): ReadonlyArray<string> =>
   query
     .toLowerCase()
     .split(/\s+/)
@@ -247,7 +247,7 @@ const wordStartIndex = (haystack: string, needle: string): number => {
 };
 
 /** Ordered-subsequence match (`dlk` ~ `deadlock`), with a compactness bonus. */
-export const fuzzyScore = (haystack: string, needle: string): number => {
+const fuzzyScore = (haystack: string, needle: string): number => {
   if (needle.length < 2) return 0;
   let position = -1;
   let first = -1;
@@ -362,17 +362,6 @@ export const searchItems = (
   });
   results.sort((a, b) => b.score - a.score || a.order - b.order);
   return results.map(({ item, score }) => ({ item, score }));
-};
-
-/** First case-insensitive occurrence of any token in `text`, for `<mark>` highlighting. */
-export const highlightRange = (text: string, query: string): readonly [number, number] | null => {
-  const haystack = text.toLowerCase();
-  let best: readonly [number, number] | null = null;
-  for (const token of tokenize(query)) {
-    const at = haystack.indexOf(token);
-    if (at !== -1 && (best === null || at < best[0])) best = [at, at + token.length];
-  }
-  return best;
 };
 
 /**

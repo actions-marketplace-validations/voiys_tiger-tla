@@ -2,10 +2,10 @@
  * Markdown bodies for every negotiable route (DESIGN_SPEC §1.4), shared by the
  * `.md` mirrors / `Accept: text/markdown` responses (src/server/markdown.ts)
  * and /llms-full.txt. Composed from LEARN_CHAPTERS, DOCS_CATALOG, the preset
- * catalog and the verified fact ledger, so nothing here can drift from the
+ * catalog and src/facts.ts, so nothing here can drift from the
  * site. Plain data in, strings out: Worker-safe, no DOM.
  */
-import { LEARN_CHAPTER_SLUGS, type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
+import { type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
 import { DOCS_CATALOG, type DocArticle } from "../docs/index.ts";
 import { LEARN_CHAPTERS } from "../../pages/learn/chapters/index.ts";
 import { LEARN_CHAPTER_COPY } from "../../pages/learn/copy.ts";
@@ -70,8 +70,6 @@ const linkFor = (origin: string, page: string) => (href: string): string =>
 /** The home page's own words (src/pages/landing/markdown.ts): its H1 as `title`, the rest as `body`. */
 export const homePage = (origin: string): { readonly title: string; readonly body: string } => homePageMarkdown(linkFor(origin, "/"));
 
-export const homeMarkdown = (origin: string): string => homePage(origin).body;
-
 /** /learn as its page shows it (src/pages/learn/markdown.ts): the lead and the chapter table. */
 export const learnIndexMarkdown = (origin: string): string => learnIndexPageMarkdown(linkFor(origin, "/learn"));
 
@@ -108,10 +106,6 @@ export const chapterMarkdown = (origin: string, slug: string): string => {
 /** /docs as its page shows it (src/pages/docs/indexMarkdown.ts): the lead and the catalog table, links to the mirrors. */
 export const docsIndexPage = (origin: string): { readonly title: string; readonly body: string } => docsIndexPageMarkdown(linkFor(origin, "/docs"));
 
-export const docsIndexMarkdown = (origin: string): string => docsIndexPage(origin).body;
-
-
-
 /** The playground as its page opens (the first Start here example and its files), then every example it can open. */
 export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): string =>
   [
@@ -121,7 +115,7 @@ export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): stri
     "",
     ...START_EXAMPLES.map((example) => `- [${cell(example.title)}](${origin}/playground?preset=${example.id}): ${example.description}`),
     "",
-    // The Start here examples are listed above: this heading counts the list under it (QA: "All 54" over 59).
+    // The Start here examples are listed above: this heading counts the list under it, not every example.
     `## ${catalog.presets.length} more examples`,
     "",
     ...catalog.groups.flatMap((group) => {
