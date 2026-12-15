@@ -1,12 +1,17 @@
 /**
- * The CLI dataset: every flag in the usage text of `src/main.zig` and
- * the 14 exit codes it lists. The interactive command builder (P-04b), the
- * `/docs/reference/cli` article and the agent skill all read from here.
+ * The CLI dataset: every flag in the usage text of `src/main.zig` and every
+ * exit code the binary can return: the 14 the usage text lists plus 14, 75,
+ * 76 and 77, which it omits (`CheckStatus.exit_code` and
+ * `CheckResult.exit_code` in `src/types.zig`). The interactive command
+ * builder, the `/docs/reference/cli` article and the agent skill all
+ * read from here.
  *
- * Checked against `ttla 0.12.1 (tiger-tla)`: each `example` parses, and every exit
- * code below was produced by a real run.
+ * Checked against the release named by FACTS.version: each `example` parses,
+ * and every exit code below was produced by a real run or is asserted by a
+ * unit test in `src/types.zig`.
  */
 import type { CliFlagDef, ExitCodeEntry } from "../../contracts.ts";
+import { FACTS } from "../../facts.ts";
 
 export type CliFlagCategory = CliFlagDef["category"];
 
@@ -25,20 +30,20 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     flag: "-config",
     arg: "FILE",
     category: "core",
-    summary: "Configuration file. Default: `SPEC.cfg` next to the spec. `.cfg` is appended when the name lacks it.",
+    summary: "The configuration file to use: it names the rules to check and gives the constants their values. Default: `SPEC.cfg` next to the spec. `.cfg` is appended when the name lacks it.",
     example: "ttla -config Small.cfg Spec.tla",
   },
   {
     flag: "-workers",
     arg: "N|auto",
     category: "core",
-    summary: "Number of worker threads, 1 to 1024. `auto` uses one per core. Default: 1.",
+    summary: `Run the search on N threads, 1 to 1024. \`auto\` uses one per core. Default: 1. A run uses at most ${FACTS.limits.generalWorkersMax}, and at most ${FACTS.limits.bitpackWorkersMax} on the \`bitpack\` tier.`,
     example: "ttla -workers auto Spec.tla",
   },
   {
     flag: "-deadlock",
     category: "core",
-    summary: "Do not check for deadlock. Same effect as `CHECK_DEADLOCK FALSE` in the `.cfg`.",
+    summary: "Do not report a deadlock (a state where no step can run). Same effect as `CHECK_DEADLOCK FALSE` in the `.cfg`.",
     example: "ttla -deadlock Spec.tla",
   },
   {
@@ -46,35 +51,35 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     arg: "[PARAMS]",
     category: "core",
     summary:
-      "Random simulation instead of exhaustive search. Optional comma-separated PARAMS: `num=N`, `file=PREFIX`, `stats=none|basic|full`.",
+      "Follow random runs of the spec instead of visiting every state. Optional comma-separated PARAMS: `num=N`, `file=PREFIX`, `stats=none|basic|full`.",
     example: "ttla -simulate num=1000 -depth 50 Spec.tla",
   },
   {
     flag: "-depth",
     arg: "N",
     category: "core",
-    summary: "Maximum length of each simulated behaviour. Default: 100. Used with `-simulate`.",
+    summary: "Stop each random run of `-simulate` after N steps. Default: 100.",
     example: "ttla -simulate -depth 50 Spec.tla",
   },
   {
     flag: "-seed",
     arg: "N",
     category: "core",
-    summary: "PRNG seed for `-simulate`. The same seed reproduces the same run.",
+    summary: "Seed for the random choices of `-simulate`. The same seed reproduces the same run.",
     example: "ttla -simulate num=100 -seed 7 Spec.tla",
   },
   {
     flag: "-aril",
     arg: "N",
     category: "core",
-    summary: "PRNG aril for `-simulate`.",
+    summary: "Adjusts the seed of `-simulate`, as TLC's `-aril` does.",
     example: "ttla -simulate -seed 7 -aril 3 Spec.tla",
   },
   {
     flag: "-dfid",
     arg: "N",
     category: "core",
-    summary: "Bound the breadth-first search at depth N.",
+    summary: "Stop the search N steps from the start.",
     example: "ttla -dfid 20 Spec.tla",
   },
   {
@@ -82,21 +87,21 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     arg: "auto|general|bitpack|compare",
     category: "core",
     summary:
-      "State-storage tier. `auto` (default) picks one, `general` and `bitpack` force one, `compare` runs both and reports a mismatch.",
+      "How states are stored. `auto` (default) picks a tier, `general` and `bitpack` force one, `compare` runs both and reports a mismatch.",
     example: "ttla --tier general Spec.tla",
   },
   {
     flag: "--cache",
     category: "core",
     summary:
-      "Opt-in verification cache. Returns the stored result when nothing changed, and reuses the stored state space when only invariants changed.",
+      "Remember the result of a check. An unchanged spec returns its stored result, and when only invariants changed the stored state space is reused.",
     example: "ttla --cache Spec.tla",
   },
   {
     flag: "--cache-dir",
     arg: "DIR",
     category: "core",
-    summary: "Cache directory. Default: `.tgr_cache`. Implies `--cache`.",
+    summary: "Directory for `--cache`. Default: `.tgr_cache`. Implies `--cache`.",
     example: "ttla --cache-dir .ci/tgr_cache Spec.tla",
   },
   {
@@ -110,38 +115,58 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "--exact-keys",
     category: "core",
-    summary: "Compare full states on a fingerprint hit instead of trusting the fingerprint alone.",
+    summary: "Compare whole states when two have the same fingerprint (the hash stored for each state), instead of trusting the fingerprint alone.",
     example: "ttla --exact-keys Spec.tla",
   },
   {
     flag: "--gpu",
     category: "core",
-    summary: "Opt-in Apple Silicon Metal 3.1 GPU BFS for bit-packed safety models. Falls back automatically to CPU JIT.",
+    summary: "Run the breadth-first search on an Apple Silicon GPU through Metal. No liveness checking. Falls back to the CPU engine.",
     example: "ttla --gpu Spec.tla",
   },
   {
     flag: "--gpu-sim",
     category: "core",
-    summary: "Run the bit-exact pure-Zig GPU BFS kernel simulator on CPU.",
+    summary: "Run the GPU search kernel in a CPU simulator that produces the same bits.",
     example: "ttla --gpu-sim Spec.tla",
   },
   {
     flag: "--dump-gpu-kernel",
     arg: "msl|cuda [FILE]",
     category: "core",
-    summary: "Emit the generated MSL 3.1 or CUDA C++ GPU BFS compute kernel to FILE or stdout.",
+    summary: "Write the generated GPU search kernel, as MSL 3.1 or CUDA C++, to FILE or stdout.",
     example: "ttla --dump-gpu-kernel msl Spec.tla",
+  },
+  {
+    flag: "--aot",
+    category: "core",
+    summary:
+      "Compile the spec to native code before checking it: ttla generates C, compiles it with the system C compiler (`cc -O3`) and caches the module by BLAKE3 hash. Falls back to the default engine when it declines. Needs a C compiler.",
+    example: "ttla --aot Spec.tla",
+  },
+  {
+    flag: "--aot-cache-dir",
+    arg: "DIR",
+    category: "core",
+    summary: "Cache directory for `--aot` modules. Default: `$XDG_CACHE_HOME/ttla/aot`. Implies `--aot`.",
+    example: "ttla --aot-cache-dir .ci/aot Spec.tla",
+  },
+  {
+    flag: "--no-aot-cache",
+    category: "core",
+    summary: "Recompile the `--aot` module and ignore the cached one. Implies `--aot`.",
+    example: "ttla --no-aot-cache Spec.tla",
   },
   {
     flag: "--unicode",
     category: "core",
-    summary: "Normalize RFC-5 Unicode TLA+ operators (such as `∧`, `∨`, `∈`, `∀`, `∃`) in memory before checking.",
+    summary: "Accept Unicode TLA+ operators such as `∧`, `∨`, `∈`, `∀` and `∃`. They are normalized in memory before checking; the file is not changed.",
     example: "ttla --unicode Spec.tla",
   },
   {
     flag: "--auto-cfg",
     category: "core",
-    summary: "Infer a configuration automatically when `SPEC.cfg` is missing.",
+    summary: "Infer a configuration when `SPEC.cfg` is missing.",
     example: "ttla --auto-cfg Spec.tla",
   },
   {
@@ -153,7 +178,7 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "-version",
     category: "core",
-    summary: "Print `ttla 0.12.1 (tiger-tla)` and exit 0. Alias: `--version`.",
+    summary: `Print \`ttla ${FACTS.version} (tiger-tla)\` and exit 0. Alias: \`--version\`.`,
     example: "ttla -version",
   },
 
@@ -167,42 +192,42 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "--diff-trace",
     category: "output",
-    summary: "In a counterexample, print only the variables that changed from state 2 on.",
+    summary: "In a trace, print only the variables that changed at each step. State 1 is printed in full.",
     example: "ttla --diff-trace Spec.tla",
   },
   {
     flag: "-dump",
     arg: "[dot] FILE",
     category: "output",
-    summary: "Write every distinct reachable state as text, or with `dot` the state graph as Graphviz DOT.",
+    summary: "Write every distinct state the check reached to FILE as text. With `dot`, write the state graph as Graphviz DOT.",
     example: "ttla -dump dot graph.dot Spec.tla",
   },
   {
     flag: "-dumpTrace",
     arg: "FMT FILE",
     category: "output",
-    summary: "Write a counterexample trace in `json`, `tla`, `cbor`, `dot`, `tlcaction`, or `tlc` format.",
+    summary: "Write the trace of a broken rule to FILE in `json`, `tla`, `cbor`, `dot`, `tlcaction` or `tlc` format.",
     example: "ttla -dumpTrace cbor trace.cbor Spec.tla",
   },
   {
     flag: "-loadTrace",
     arg: "FMT FILE",
     category: "output",
-    summary: "Constrain BFS to follow a loaded `json` or `tlc` trace file.",
+    summary: "Check only the trace in FILE (`json` or `tlc` format) instead of searching the whole spec.",
     example: "ttla -loadTrace json trace.json Spec.tla",
   },
   {
     flag: "--dump-itf",
     arg: "FILE",
     category: "output",
-    summary: "Write a counterexample trace in Apalache/Quint ADR-015 ITF JSON format.",
+    summary: "Write the trace of a broken rule to FILE as ITF JSON, the trace format of Apalache and Quint (ADR-015).",
     example: "ttla --dump-itf trace.itf.json Spec.tla",
   },
   {
     flag: "--dump-mermaid",
     arg: "FILE",
     category: "output",
-    summary: "Export a counterexample trace as a Mermaid `stateDiagram-v2` or `sequenceDiagram`.",
+    summary: "Write the trace of a broken rule to FILE as a Mermaid `stateDiagram-v2` or `sequenceDiagram`.",
     example: "ttla --dump-mermaid trace.mmd Spec.tla",
   },
   {
@@ -216,7 +241,7 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     flag: "--dump-svg",
     arg: "FILE",
     category: "output",
-    summary: "Export a counterexample trace (or `AnimView` / `SVG.tla` frames) as standalone SVG.",
+    summary: "Write the trace of a broken rule (or `AnimView` / `SVG.tla` frames) to FILE as standalone SVG.",
     example: "ttla --dump-svg trace.svg Spec.tla",
   },
   {
@@ -241,13 +266,13 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "-nowarning",
     category: "output",
-    summary: "Suppress warnings.",
+    summary: "Print no warnings.",
     example: "ttla -nowarning Spec.tla",
   },
   {
     flag: "--perf-report",
     category: "output",
-    summary: "Print a local-only sanitized performance summary and pre-filled GitHub issue URL (zero network calls, zero spec source).",
+    summary: "Print a performance summary of the run and a GitHub issue URL to attach it to. The summary contains no spec source.",
     example: "ttla --perf-report Spec.tla",
   },
 
@@ -256,7 +281,7 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     flag: "-store",
     arg: "DIR",
     category: "storage",
-    summary: "Spill the BFS frontier to checksummed 64 KiB chunks in DIR instead of holding it all in RAM.",
+    summary: "Keep the queue of unexplored states on disk, in DIR, instead of in RAM. It is written in checksummed 64 KiB chunks.",
     example: "ttla -workers auto -store /tmp/tla-state Spec.tla",
   },
   {
@@ -264,28 +289,28 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     arg: "N|F",
     category: "storage",
     summary:
-      "Fingerprint RAM cap with `-store`: N in MiB, or a fraction 0 < F < 1 read as F × 4096 MiB. Alias: `--fp-mem`.",
+      "Cap the RAM used for fingerprints (the hashes of states already seen) when `-store` is on. N is MiB; a fraction 0 < F < 1 is read as F × 4096 MiB. Alias: `--fp-mem`.",
     example: "ttla -store /tmp/tla-state -fpmem 64 Spec.tla",
   },
   {
     flag: "-checkpoint",
     arg: "M",
     category: "storage",
-    summary: "Write an atomic checkpoint every M minutes. `0` disables.",
+    summary: "Save the state of the search every M minutes, so a stopped run can resume with `-recover`. Checkpoints are written atomically. `0` disables.",
     example: "ttla -store /tmp/tla-state -checkpoint 15 Spec.tla",
   },
   {
     flag: "--checkpoint-levels",
     arg: "N",
     category: "storage",
-    summary: "Write an atomic checkpoint every N BFS levels.",
+    summary: "Save the state of the search every N levels of the breadth-first search. Checkpoints are written atomically.",
     example: "ttla -store /tmp/tla-state --checkpoint-levels 2 Spec.tla",
   },
   {
     flag: "-recover",
     arg: "DIR",
     category: "storage",
-    summary: "Resume checking from the verified checkpoint in DIR.",
+    summary: "Resume a check from the checkpoint in DIR, after verifying it.",
     example: "ttla -workers auto -recover /tmp/tla-state Spec.tla",
   },
 
@@ -294,40 +319,40 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     flag: "--por",
     category: "proof",
     summary:
-      "Opt-in Mode B partial-order reduction for safety and deadlock checks. Reports why it fell back to the full search when it cannot be certified.",
+      "Skip orders of independent steps that end in the same state (partial-order reduction, Mode B). For invariant and deadlock checks. Prints the reason when it falls back to the full search.",
     example: "ttla --por Spec.tla",
   },
   {
     flag: "--auto-symmetry",
     category: "proof",
     summary:
-      "Opt-in automatic symmetry reduction: finds interchangeable model-value sets and stores one state per orbit. Safety checks only.",
+      "Store one state for each group of states that differ only by swapping interchangeable values (symmetry reduction). ttla finds the sets of interchangeable model values itself. For invariant and deadlock checks.",
     example: "ttla --auto-symmetry Spec.tla",
   },
   {
     flag: "--symbolic",
     category: "proof",
-    summary: "Opt-in symbolic backend: bounded model checking plus k-induction over linear integer arithmetic and Booleans.",
+    summary: "Reason about the rules with a solver instead of visiting states one by one: bounded model checking plus k-induction over linear integer arithmetic and Booleans. The solver is part of the binary.",
     example: "ttla --symbolic Spec.tla",
   },
   {
     flag: "--symbolic=ic3",
     category: "proof",
-    summary: "Export finite-domain spec to BTOR2 and verify with an external IC3/PDR solver (`rIC3`, `pono`, `bitwuzla`, `avr`, `btormc`).",
+    summary: "Check the spec with an external IC3/PDR solver that you install yourself: `rIC3`, `pono`, `bitwuzla`, `avr` or `btormc`. ttla exports a finite-domain spec to BTOR2 for it.",
     example: "ttla --symbolic=ic3 Spec.tla",
   },
   {
     flag: "--symbolic-depth",
     arg: "N",
     category: "proof",
-    summary: "Maximum BMC / k-induction unrolling depth for `--symbolic`. Default: 32.",
+    summary: "How many steps `--symbolic` unrolls at most (its BMC and k-induction depth). Default: 32.",
     example: "ttla --symbolic --symbolic-depth 64 Spec.tla",
   },
   {
     flag: "--export-btor2",
     arg: "FILE",
     category: "proof",
-    summary: "Export a finite-domain specification to hardware model-checking BTOR2 format.",
+    summary: "Write a finite-domain spec to FILE in BTOR2, a hardware model-checking format.",
     example: "ttla --export-btor2 model.btor2 Spec.tla",
   },
   {
@@ -340,41 +365,41 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
   {
     flag: "--portfolio",
     category: "proof",
-    summary: "Race guided bug-hunters against exhaustive BFS (and optional IC3) in parallel.",
+    summary: "Look for a bug several ways at once: guided bug-hunter threads race the exhaustive search, and IC3 as well when `--symbolic=ic3` is also given.",
     example: "ttla --portfolio -workers auto Spec.tla",
   },
   {
     flag: "--hunters",
     arg: "N",
     category: "proof",
-    summary: "Number of guided bug-hunter threads for `--portfolio` (default: 2 when `-workers >= 2`).",
+    summary: "Number of guided bug-hunter threads for `--portfolio`. Default: 2 when `-workers` is 2 or more.",
     example: "ttla --portfolio --hunters 4 -workers 8 Spec.tla",
   },
   {
     flag: "--prove",
     category: "proof",
     summary:
-      "Inductive invariant prover: checks `Init => Inv` and `Inv /\\ Next => Inv'`, and classifies a counterexample to induction as reachable or not.",
+      "Try to prove an invariant without visiting every state. It checks that the invariant holds at the start (`Init => Inv`) and that every step keeps it (`Inv /\\ Next => Inv'`), and says whether a step that breaks it can be reached.",
     example: "ttla --prove Spec.tla",
   },
   {
     flag: "--triage-depth",
     arg: "N",
     category: "proof",
-    summary: "Steps from `Init` searched when `--prove` decides whether a counterexample is reachable. Default: 8, maximum 1024.",
+    summary: "How many steps from `Init` `--prove` searches to decide whether a counterexample can be reached. Default: 8, maximum 1024.",
     example: "ttla --prove --triage-depth 16 Spec.tla",
   },
   {
     flag: "--vacuity",
     category: "proof",
-    summary: "Detect dead `Init`, vacuous invariants, and dead `Next` actions (exits 24 if any check fails).",
+    summary: "Catch a check that passes for the wrong reason: an `Init` that allows no state, an invariant that is vacuous (its condition never applies) and `Next` actions that never run. Exits 24 when it finds one.",
     example: "ttla --vacuity Spec.tla",
   },
   {
     flag: "--observation",
     arg: "OP",
     category: "proof",
-    summary: "Verify that state predicate `OP` is reachable at least once (repeatable; exits 24 if unreachable).",
+    summary: "Check that some reachable state satisfies the predicate `OP`. Repeatable. Exits 24 when none does.",
     example: "ttla --observation ReachedCommit Spec.tla",
   },
 
@@ -383,7 +408,7 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     flag: "--trace",
     arg: "FILE|-",
     category: "trace",
-    summary: "Validate an NDJSON or ITF execution trace against the spec. `-` reads the trace from stdin.",
+    summary: "Check a recorded trace (a log of a real run, as NDJSON or ITF) against the spec. `-` reads it from stdin.",
     example: "ttla --trace trace.ndjson Spec.tla",
   },
   {
@@ -397,26 +422,26 @@ export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = [
     flag: "--max-hidden-steps",
     arg: "N",
     category: "trace",
-    summary: "Allow up to N unlogged spec steps between two trace lines. Default: 0, maximum 1024.",
+    summary: "Allow up to N spec steps the trace does not show between two of its lines. Default: 0, maximum 1024.",
     example: "ttla --trace trace.ndjson --max-hidden-steps 2 Spec.tla",
   },
   {
     flag: "--require-all-actions",
     category: "trace",
-    summary: "Exit 23 when the trace never exercises some action of `Next`.",
+    summary: "Fail with exit code 23 when some action of `Next` never runs in the trace.",
     example: "ttla --trace trace.ndjson --require-all-actions Spec.tla",
   },
   {
     flag: "--require-all-fields",
     category: "trace",
-    summary: "Exit 23 when some spec variable is never observed anywhere in the trace.",
+    summary: "Fail with exit code 23 when some spec variable never appears in the trace.",
     example: "ttla --trace trace.ndjson --require-all-fields Spec.tla",
   },
   {
     flag: "--max-stutters",
     arg: "N",
     category: "trace",
-    summary: "Exit 23 when the trace has more than N stuttering steps (consecutive lines with no state change).",
+    summary: "Fail with exit code 23 when the trace has more than N stuttering steps (consecutive lines with no state change).",
     example: "ttla --trace trace.ndjson --max-stutters 0 Spec.tla",
   },
 
@@ -485,7 +510,7 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
   {
     code: 1,
     name: "usage error",
-    meaning: "The command line could not be parsed: unknown option, missing value, bad number, no spec, or two specs.",
+    meaning: "The command line could not be parsed: unknown option, missing value, bad number, no spec, or two specs. Also `typecheck` when it finds a type error.",
   },
   {
     code: 10,
@@ -506,12 +531,17 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
   {
     code: 13,
     name: "liveness",
-    meaning: "A temporal `PROPERTY` is violated, with a lasso counterexample. Action properties such as `[][A]_v` also exit 13.",
+    meaning: "A `PROPERTY` is violated, for example a liveness rule (one that says something eventually happens). Its trace is a lasso: a path to a cycle, then the cycle. Action properties such as `[][A]_v` also exit 13.",
+  },
+  {
+    code: 14,
+    name: "assertion",
+    meaning: "An `Assert(...)` in the spec evaluated to `FALSE`. Not listed in the usage text.",
   },
   {
     code: 20,
     name: "conform/trace divergence",
-    meaning: "`conform` or `--trace`: the recorded execution is not a behaviour of the spec.",
+    meaning: "`conform` or `--trace`: the recorded execution is not a behavior of the spec.",
   },
   {
     code: 21,
@@ -535,6 +565,22 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
     meaning: "`mutate`, `quality`, `suite`, `--vacuity`, or `--observation`: a spec quality or manifest gate failed.",
   },
   {
+    code: 75,
+    name: "evaluation error",
+    meaning:
+      "Evaluating the spec, `Init`, `Next`, a property or a constraint failed, or an error was raised inside a nested call (TLC error code 2100). Not listed in the usage text.",
+  },
+  {
+    code: 76,
+    name: "invariant evaluation error",
+    meaning: "Evaluating an invariant directly failed, for example a type error inside `INVARIANT` (TLC error code 2111). Not listed in the usage text.",
+  },
+  {
+    code: 77,
+    name: "tautology",
+    meaning: "A `PROPERTY` is a tautology, so it can never fail. Not listed in the usage text.",
+  },
+  {
     code: 150,
     name: "parse error",
     meaning: "The TLA+ module or a PlusCal algorithm failed to parse or resolve, or the module file was not found.",
@@ -547,7 +593,7 @@ export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = [
   {
     code: 255,
     name: "runtime error",
-    meaning: "Evaluation failed while checking (for example a type error in an expression), or a checkpoint could not be recovered.",
+    meaning: "Any other runtime error: an inconclusive `--prove`, a `conform` run whose module fails to load, or a checkpoint that could not be recovered. Evaluation errors in a check exit 75 or 76.",
   },
 ];
 

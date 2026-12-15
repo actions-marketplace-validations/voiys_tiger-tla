@@ -55,7 +55,7 @@ export const defineSpec = (head: SpecHead, rows: ReadonlyArray<SpecRow>): Biling
 export const specTla = (spec: BilingualSpec): string => spec.lines.map((line) => line.tla).join("\n");
 
 /** `Grant("c1")` -> `Grant`; `AliceChecks` -> `AliceChecks`. */
-export const baseActionName = (label: string): string => {
+const baseActionName = (label: string): string => {
   const paren = label.indexOf("(");
   return (paren === -1 ? label : label.slice(0, paren)).trim();
 };

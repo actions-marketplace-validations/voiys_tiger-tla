@@ -1,11 +1,8 @@
 /**
- * FROZEN shared contracts for the tiger-tla site (owned by P-01).
- *
- * Sections 1–8 are the exact interfaces from DESIGN_SPEC.md §3.3. Section 9
- * adds the shared route grammar (used by BOTH the Edge Worker and the Foldkit
- * client router so they can never disagree) and section 10 the Edge module
- * signatures that src/worker.ts dispatches to. Wave 3 workers consume these
- * types; they never edit this file.
+ * The site's shared contracts: the shapes the Worker, the pages and the agent text files agree on
+ * (bilingual specs, chapters, docs, shares, OG cards, the checker), the Worker's route grammar
+ * (section 9: `SiteRoute`; the App routes with src/routes.ts, which converts), the Worker's module
+ * signatures (section 10) and the titles (section 11).
  */
 // Worker-only types come from the MODULE form of @cloudflare/workers-types on
 // purpose: tsconfig does not load its ambient globals, whose HTMLRewriter
@@ -13,6 +10,7 @@
 // `el.append(...)`, `prepend`, `before` and `after` in every page.
 import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
 import * as Schema from "effect/Schema";
+
 
 // ============================================================================
 // 1. Bilingual [ TLA+ <-> Plain English ] Line-Locked Spec Contract
@@ -36,8 +34,6 @@ export type BilingualLineRole =
   | "pluscal"
   | "blank"
   | "footer";
-
-export type SpecMode = "tla" | "en";
 
 export interface BilingualLine {
   /** 1-based line number matching TLA+ source line index + 1 */
@@ -85,7 +81,7 @@ export type LearnChapterSlug =
   | "07-protocols"
   | "08-closing-the-loop";
 
-export interface LearnPredictionCheckpoint {
+interface LearnPredictionCheckpoint {
   readonly prompt: string;
   readonly options: ReadonlyArray<{
     readonly id: string;
@@ -95,7 +91,7 @@ export interface LearnPredictionCheckpoint {
   }>;
 }
 
-export interface LearnChallengeSpec {
+interface LearnChallengeSpec {
   readonly goal: string;
   readonly hint: string;
   /** Drop-in fixed TLA+ used by the 1-click "Apply fix" button (Svelte 5 escape hatch) */
@@ -106,11 +102,6 @@ export interface LearnChallengeSpec {
     readonly passed: boolean;
     readonly feedback: string;
   };
-}
-
-export interface ToyActionEvent {
-  readonly actionTag: string;
-  readonly nextStateIndex?: number;
 }
 
 export interface ToyMountContext {
@@ -134,6 +125,8 @@ export interface LearnChapterDef {
   readonly slug: LearnChapterSlug;
   readonly title: string;
   readonly subtitle: string;
+  /** One written sentence, under 155 characters, no ellipsis: the meta description, the OG card's sentence and the Markdown twin's. */
+  readonly description: string;
   readonly estimatedMinutes: number;
   readonly toyName: string;
   readonly prerequisites: ReadonlyArray<LearnChapterSlug>;
@@ -150,8 +143,8 @@ export interface LearnChapterDef {
   readonly challenge: LearnChallengeSpec;
   readonly relatedPresetIds: ReadonlyArray<string>;
   readonly cliBridgeCommand: string;
-  /** Mounts the chapter's interactive physical toy with spring physics */
-  readonly mountToy: (host: HTMLElement, ctx: ToyMountContext) => ToyController;
+  // No `mountToy`: chapter data is plain data the Worker renders; the studio takes each chapter's toy
+  // from src/pages/learn/toys/registry.ts, so no toy module is in the Worker bundle.
 }
 
 // ============================================================================
@@ -245,7 +238,7 @@ export interface ShareCreateResponse {
 // 5. Edge OG PNG & SEO/AEO Metadata Contract
 // ============================================================================
 
-export type OgCardKind = "landing" | "learn" | "chapter" | "docs" | "playground" | "share";
+type OgCardKind = "landing" | "learn" | "chapter" | "docs" | "playground" | "downloads" | "share";
 
 export interface OgCardSpec {
   readonly kind: OgCardKind;
@@ -260,26 +253,21 @@ export interface OgCardSpec {
 
 export interface RouteMeta {
   readonly status: 200 | 404;
+  /** The path the App renders the route at (an unknown `?preset=` is `/playground`). */
   readonly canonicalPath: string;
-  readonly title: string;
-  readonly description: string;
-  readonly ogType: "website" | "article";
-  readonly ogImagePath: string;
-  readonly markdownAlternatePath?: string;
-  readonly jsonLd: Readonly<Record<string, unknown>>;
-  /** Optional BreadcrumbList JSON-LD emitted alongside the primary entity */
-  readonly breadcrumbJsonLd?: Readonly<Record<string, unknown>>;
-  /** Clean semantic HTML rendered inside <div id="root"> before JS boots (AR-READ-01) */
-  readonly semanticFallbackHtml: string;
-  /** Optional embedded initial ShareRecord for /p/:id */
-  readonly initialShare?: ShareRecord;
+  /** The page's head tags, as the App's render folds them (src/head/pageHead.ts). */
+  readonly head: string;
+  /** The page: `#app` with the App's markup, then its state (server/render.ts). */
+  readonly body: string;
+  /** The reader's chosen theme (the toggle's cookie, src/data/ChosenTheme.ts): written on `<html data-theme>`. */
+  readonly theme?: ThemeMode;
 }
 
 // ============================================================================
 // 6. WASM Checker & Visualizer Contract
 // ============================================================================
 
-export type WasmCheckStatus =
+type WasmCheckStatus =
   | "ok"
   | "invariant"
   | "deadlock"
@@ -292,7 +280,7 @@ export type WasmCheckStatus =
   | "config_error"
   | "runtime_error";
 
-export interface WasmCsrGraph {
+interface WasmCsrGraph {
   readonly state_count: number;
   readonly init_indices: ReadonlyArray<number>;
   readonly offsets: ReadonlyArray<number>;
@@ -347,7 +335,7 @@ export interface WasmClient {
 }
 
 // ============================================================================
-// 7. Site Router & PageView Contract (Zero-Conflict Page Mounting)
+// 7. Site routes (the Worker's; the App's are src/routes.ts)
 // ============================================================================
 
 export type SiteRoute =
@@ -358,29 +346,10 @@ export type SiteRoute =
   | { readonly _tag: "DocsArticle"; readonly quadrant: DocQuadrant; readonly slug: string }
   | { readonly _tag: "Playground"; readonly presetId?: string }
   | { readonly _tag: "SharedPlayground"; readonly id: string }
+  | { readonly _tag: "Downloads" }
   | { readonly _tag: "NotFound"; readonly path: string };
 
 export type ThemeMode = "light" | "dark";
-
-export interface PageContext {
-  readonly route: SiteRoute;
-  readonly theme: ThemeMode;
-  readonly wasm: WasmClient;
-  readonly navigate: (href: string) => void;
-  readonly setTheme: (theme: ThemeMode) => void;
-  readonly openSearch: () => void;
-  readonly onThemeChange: (listener: (theme: ThemeMode) => void) => () => void;
-}
-
-export interface PageMountHandle {
-  readonly updateRoute?: (route: SiteRoute) => void;
-  readonly dispose: () => void;
-}
-
-export interface PageView {
-  readonly id: "landing" | "learn" | "docs" | "playground";
-  readonly mount: (container: HTMLElement, ctx: PageContext) => PageMountHandle;
-}
 
 // ============================================================================
 // 8. Cloudflare Worker Environment Bindings
@@ -391,7 +360,7 @@ export interface PageView {
  * `Request`/`Response` the whole site compiles against. Pass a `Request`, a
  * URL string or a `URL`; read the `Response` like any other.
  */
-export interface AssetsFetcher {
+interface AssetsFetcher {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
 }
 
@@ -402,11 +371,11 @@ export interface WorkerEnv {
 }
 
 // ============================================================================
-// 9. Shared Route Grammar (Edge Worker + Foldkit client router)
+// 9. Shared Route Grammar (Edge Worker; the App routes with src/routes.ts)
 // ============================================================================
 
-export const SITE_VERSION = "0.12.1" as const;
-export const GITHUB_REPO_URL = "https://github.com/voiys/tiger-tla" as const;
+/** Re-exported from the site's identity (src/facts/identity.ts, part of src/facts.ts). */
+export { GITHUB_REPO_URL, SITE_VERSION } from "./facts/identity.ts";
 export const THEME_STORAGE_KEY = "tiger-tla-theme" as const;
 
 export const LEARN_CHAPTER_SLUGS: ReadonlyArray<LearnChapterSlug> = [
@@ -422,10 +391,34 @@ export const LEARN_CHAPTER_SLUGS: ReadonlyArray<LearnChapterSlug> = [
 
 export const DOC_QUADRANTS: ReadonlyArray<DocQuadrant> = ["tutorials", "guides", "reference", "explanation"];
 
-export const isLearnChapterSlug = (value: string): value is LearnChapterSlug =>
+/**
+ * The sixteen docs articles' slugs, unique across the quadrants: the route grammar's (src/routes.ts), so a
+ * mistyped slug is a 404 route. Listed here, not read from DOCS_CATALOG, so the routes do not pull every
+ * article's text into the browser's first chunk; src/routes.test.ts holds the two equal.
+ */
+export const DOC_SLUGS = [
+  "first-spec",
+  "ci-verification",
+  "migrate-from-tlc",
+  "pluscal",
+  "trace-conformance",
+  "editor-lsp",
+  "large-state-spaces",
+  "embed-sdk",
+  "cli",
+  "tla-syntax",
+  "lsp",
+  "wasm-api",
+  "architecture",
+  "benchmarks",
+  "por-and-symbolic",
+  "limits",
+] as const;
+
+const isLearnChapterSlug = (value: string): value is LearnChapterSlug =>
   (LEARN_CHAPTER_SLUGS as ReadonlyArray<string>).includes(value);
 
-export const isDocQuadrant = (value: string): value is DocQuadrant =>
+const isDocQuadrant = (value: string): value is DocQuadrant =>
   (DOC_QUADRANTS as ReadonlyArray<string>).includes(value);
 
 /** Doc slugs and preset ids: lowercase kebab-case only (no dots, so never a file path). */
@@ -446,9 +439,8 @@ const readPresetParam = (search: string | undefined): string | undefined => {
 };
 
 /**
- * Parses an HTML page path into a SiteRoute. Pure and DOM-free: the Edge Worker
- * uses it for meta/status decisions and the Foldkit router uses it for client
- * navigation, so both always agree. Learn slugs are validated against the
+ * Parses an HTML page path into a SiteRoute. Pure and DOM-free: the Worker uses it
+ * for the status, the page it renders and the agent files. Learn slugs are validated against the
  * closed chapter set; doc slugs are only shape-checked (DOCS_CATALOG decides
  * existence). Anything else, including `*.md` mirrors, is NotFound.
  */
@@ -475,6 +467,7 @@ export const parseSitePath = (pathname: string, search?: string): SiteRoute => {
   if (first === "p" && second !== undefined && third === undefined && SHARE_LIMITS.ID_PATTERN.test(second)) {
     return { _tag: "SharedPlayground", id: second };
   }
+  if (first === "downloads" && second === undefined) return { _tag: "Downloads" };
   return { _tag: "NotFound", path };
 };
 
@@ -495,6 +488,8 @@ export const sitePathFor = (route: SiteRoute): string => {
       return route.presetId === undefined ? "/playground" : `/playground?preset=${encodeURIComponent(route.presetId)}`;
     case "SharedPlayground":
       return `/p/${route.id}`;
+    case "Downloads":
+      return "/downloads";
     case "NotFound":
       return route.path;
   }
@@ -515,23 +510,28 @@ export const markdownPathFor = (route: SiteRoute): string | null => {
       return `/docs/${route.quadrant}/${route.slug}.md`;
     case "Playground":
       return "/playground.md";
+    case "Downloads":
+      return "/downloads.md";
     case "SharedPlayground":
     case "NotFound":
       return null;
   }
 };
 
-/** Inverse of markdownPathFor: `/learn/01-states.md` -> LearnChapter. Null when not a mirror. */
+/** Inverse of markdownPathFor: `/learn/01-states.md` -> LearnChapter. Null when not a mirror (`/.md` and `/learn/.md` are not). */
 export const parseMarkdownPath = (pathname: string): SiteRoute | null => {
   const path = normalizeSitePath(pathname);
   if (path === "/index.md") return { _tag: "Home" };
   if (!path.endsWith(".md")) return null;
-  const route = parseSitePath(path.slice(0, -".md".length));
+  const stem = path.slice(0, -".md".length);
+  if (stem === "" || stem.endsWith("/")) return null;
+  const route = parseSitePath(stem);
   switch (route._tag) {
     case "LearnIndex":
     case "LearnChapter":
     case "DocsIndex":
     case "DocsArticle":
+    case "Downloads":
       return route;
     case "Playground":
       return route.presetId === undefined ? route : { _tag: "Playground" };
@@ -540,29 +540,10 @@ export const parseMarkdownPath = (pathname: string): SiteRoute | null => {
   }
 };
 
-/** Which PageView owns a route (null = rendered by the shell itself, i.e. NotFound). */
-export const pageIdForRoute = (route: SiteRoute): PageView["id"] | null => {
-  switch (route._tag) {
-    case "Home":
-      return "landing";
-    case "LearnIndex":
-    case "LearnChapter":
-      return "learn";
-    case "DocsIndex":
-    case "DocsArticle":
-      return "docs";
-    case "Playground":
-    case "SharedPlayground":
-      return "playground";
-    case "NotFound":
-      return null;
-  }
-};
-
 /**
- * True for paths the client router may handle without a full page load.
- * Files (`/skill.md`, `/llms.txt`, `/tiger-tla.wasm`), `/api/*` and `/og/*`
- * always go to the network.
+ * True for paths the App's pages own, which BrowserRouter follows without a full
+ * page load. Files (`/skill.md`, `/llms.txt`, `/tiger-tla.wasm`), `/api/*` and
+ * `/og/*` always go to the network (the kit marks links to them `rel="external"`).
  */
 export const isClientRoutablePath = (pathname: string): boolean => {
   const path = normalizeSitePath(pathname);
@@ -572,7 +553,7 @@ export const isClientRoutablePath = (pathname: string): boolean => {
 };
 
 // ============================================================================
-// 10. Edge Worker Module Contracts (src/worker.ts -> P-05 / P-06 modules)
+// 10. Worker module contracts (src/worker.ts -> src/server/*)
 // ============================================================================
 
 /** Per-request context handed from src/worker.ts to every Edge module. */
@@ -585,129 +566,57 @@ export interface EdgeContext {
   readonly origin: string;
 }
 
-/** P-05 `src/server/share.ts` */
+/** `src/server/share.ts` */
 export type HandleSharePost = (edge: EdgeContext) => Promise<Response>;
 export type HandleShareGet = (edge: EdgeContext, id: string) => Promise<Response>;
 export type GetShareRecord = (env: WorkerEnv, id: string) => Promise<ShareRecord | null>;
 
-/** P-06 `src/server/og.ts`: owns every `/og/*` path, returns its own 404s. */
+/** `src/server/og.ts`: owns every `/og/*` path, returns its own 404s. */
 export type HandleOgRequest = (edge: EdgeContext) => Promise<Response>;
 
-/** P-06 `src/server/seo.ts` */
+/** `src/server/seo.ts` */
 export type ResolveRouteMeta = (edge: EdgeContext, route: SiteRoute) => Promise<RouteMeta>;
 export type InjectEdgeMeta = (shellHtml: string, meta: RouteMeta, origin: string) => string;
 export type RenderRobotsTxt = (origin: string) => string;
-export type RenderSitemapXml = (origin: string) => string;
+/** `presetIds`: the synced presets (the Worker's catalog), each a page with its own canonical. */
+export type RenderSitemapXml = (origin: string, presetIds: ReadonlyArray<string>) => string;
 
-/** P-06 `src/server/markdown.ts` */
+/** `src/server/markdown.ts` */
 export type WantsMarkdown = (request: Request) => boolean;
 /** Returns the Markdown body for a route (200) or a Markdown 404; src/worker.ts adds `Vary: Accept`. */
 export type HandleMarkdownRoute = (edge: EdgeContext, route: SiteRoute) => Promise<Response>;
 
-/** P-06 `src/content/agent/index.ts` */
+/** `src/content/agent/index.ts` */
 export type BuildAgentText = (origin: string) => string;
 
 // ============================================================================
-// 11. Client module contracts (src/router.ts -> P-04b)
+// 11. Titles
 // ============================================================================
 
-/** P-04b `src/pages/docs/index.ts`: opens the global ⌘K palette (docs, chapters, all presets). */
-export type OpenGlobalSearch = (ctx: PageContext) => void;
-
 /**
- * window CustomEvents from mounted pages to the root router. Pages normally go
- * through PageContext (`navigate`, `setTheme`, `openSearch`), which dispatches
- * these; `setPageTitle` below is the one helper with no PageContext method.
- */
-export const SITE_EVENTS = {
-  NAVIGATE: "tiger:navigate",
-  SET_THEME: "tiger:set-theme",
-  OPEN_SEARCH: "tiger:open-search",
-  SET_TITLE: "tiger:set-title",
-} as const;
-
-export interface SiteEventMap {
-  readonly "tiger:navigate": CustomEvent<{ readonly href: string }>;
-  readonly "tiger:set-theme": CustomEvent<{ readonly theme: ThemeMode }>;
-  readonly "tiger:open-search": CustomEvent<null>;
-  readonly "tiger:set-title": CustomEvent<{ readonly title: string; readonly path: string }>;
-}
-
-/**
- * The ONE place `<title>` text is built. The Edge (P-06 resolveRouteMeta) and
- * the client (router fallback + pages calling setPageTitle) both use it, so a
- * cold load and a client navigation to the same URL show the same title.
- * Data-backed routes pass the human title of what they show (chapter, doc,
- * preset, share); `fallbackTitleForRoute` covers the no-data case.
+ * The ONE place `<title>` text is built: each page's head (its `head.ts`) and the
+ * Markdown mirrors use it, so the served page, a client navigation and a mirror
+ * say the same. Data-backed routes pass the human title of what they show
+ * (chapter, doc, preset, share).
  */
 export const SITE_TITLES = {
-  home: "tiger-tla — a fast TLA+ model checker",
-  learnIndex: "Learn TLA+ interactively — tiger-tla",
-  chapter: (chapterTitle: string): string => `${chapterTitle} — Learn TLA+ — tiger-tla`,
-  docsIndex: "Documentation — tiger-tla",
-  doc: (docTitle: string): string => `${docTitle} — tiger-tla docs`,
-  playground: "Playground — tiger-tla",
-  preset: (presetTitle: string): string => `${presetTitle} — Playground — tiger-tla`,
-  share: (shareTitle: string): string => `${shareTitle} — tiger-tla playground`,
-  notFound: "Page not found — tiger-tla",
+  home: "tiger-tla: the fastest TLA+ model checker",
+  learnIndex: "Learn TLA+ in eight chapters · tiger-tla",
+  chapter: (chapterTitle: string): string => `${chapterTitle} · Learn TLA+ · tiger-tla`,
+  docsIndex: "Documentation · tiger-tla",
+  doc: (docTitle: string): string => `${docTitle} · tiger-tla docs`,
+  playground: "Playground · tiger-tla",
+  preset: (presetTitle: string): string => `${presetTitle} · Playground · tiger-tla`,
+  // One pattern for every page the playground opens: a share reads as a preset does.
+  share: (shareTitle: string): string => `${shareTitle} · Playground · tiger-tla`,
+  downloads: "Downloads · tiger-tla",
+  notFound: "Page not found · tiger-tla",
 } as const;
 
-const DOC_QUADRANT_LABEL: Readonly<Record<DocQuadrant, string>> = {
-  tutorials: "Tutorials",
-  guides: "Guides",
-  reference: "Reference",
-  explanation: "Explanation",
-};
-
-const humanizeSlug = (slug: string): string => {
-  const text = slug.replace(/^\d+-/, "").split("-").filter((word) => word !== "").join(" ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-};
-
 /**
- * Title from the route alone. The router shows it right after a client
- * navigation (until the page calls setPageTitle); the Edge uses it when it has
- * no data for the route either.
- */
-export const fallbackTitleForRoute = (route: SiteRoute): string => {
-  switch (route._tag) {
-    case "Home":
-      return SITE_TITLES.home;
-    case "LearnIndex":
-      return SITE_TITLES.learnIndex;
-    case "LearnChapter":
-      return SITE_TITLES.chapter(`Chapter ${Number.parseInt(route.slug, 10)}: ${humanizeSlug(route.slug)}`);
-    case "DocsIndex":
-      return SITE_TITLES.docsIndex;
-    case "DocsArticle":
-      return SITE_TITLES.doc(`${humanizeSlug(route.slug)} (${DOC_QUADRANT_LABEL[route.quadrant]})`);
-    case "Playground":
-      return route.presetId === undefined ? SITE_TITLES.playground : SITE_TITLES.preset(route.presetId);
-    case "SharedPlayground":
-      return SITE_TITLES.share(`Shared spec ${route.id}`);
-    case "NotFound":
-      return SITE_TITLES.notFound;
-  }
-};
-
-/**
- * Refines `document.title` for the page on screen. The Edge already sets the
- * precise title on a full load; after client navigation the router shows
- * `fallbackTitleForRoute` until the page calls this. Pass the complete title,
- * built with SITE_TITLES so it matches the Edge's. Ignored when the user has
- * navigated away from `window.location.pathname` by the time it arrives.
- * Never set `document.title` directly: Foldkit re-applies the router's title.
- */
-export const setPageTitle = (title: string): void => {
-  window.dispatchEvent(
-    new CustomEvent(SITE_EVENTS.SET_TITLE, { detail: { title, path: window.location.pathname } }),
-  );
-};
-
-/**
- * index.html markers that injectEdgeMeta replaces. The head block between
- * HEAD_START/HEAD_END holds the default title/meta; ROOT_FALLBACK sits inside
- * <div id="root"> and is replaced by RouteMeta.semanticFallbackHtml.
+ * index.html markers that injectEdgeMeta fills. The block between HEAD_START and
+ * HEAD_END (a bare `<title>` in the shell) becomes the page's head; ROOT_FALLBACK
+ * sits inside `<div id="root">` and becomes RouteMeta.body.
  */
 export const SHELL_MARKERS = {
   HEAD_START: "<!--tiger:head:start-->",

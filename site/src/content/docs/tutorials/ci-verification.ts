@@ -1,14 +1,28 @@
-import { FACTS } from "../facts.ts";
+import { FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md } from "../support.ts";
+
+const indent = (text: string, spaces: number): string =>
+  text
+    .split("\n")
+    .map((line) => `${" ".repeat(spaces)}${line}`)
+    .join("\n");
+
+/** The action step that installs ttla and checks the spec. `version:` is always set (see FACTS.install.actionVersionInput). */
+const CHECK_STEP = indent(fmt.actionSnippet("specs/LostUpdate.tla"), 6);
+
+/** The action step that only installs ttla. */
+const INSTALL_STEP = indent(
+  [`- uses: ${FACTS.install.actionUses}`, `  with:`, `    version: ${FACTS.install.actionVersionInput}`].join("\n"),
+  6,
+);
 
 export const ciVerification = defineDoc({
   quadrant: "tutorials",
   slug: "ci-verification",
-  title: "Verify specs in CI with GitHub Actions",
+  title: "Check specs in CI with GitHub Actions",
   description:
-    "Build a GitHub Actions workflow step by step: check a spec on every push, fail the build on a violation, report with -json and reuse work with --cache.",
-  directAnswer:
-    `In this tutorial you add a GitHub Actions workflow that runs tiger-tla on every push using the ${FACTS.install.action} action. You watch a violation turn the build red through exit code 12, then switch to -json for a one-line job summary and add --cache so unchanged specs finish without re-exploring.`,
+    "Add a GitHub Actions job that checks a TLA+ spec on every push, fails on a broken rule, writes a one-line summary from `-json` and reuses work with `--cache`.",
+  directAnswer: `Add a workflow that uses the \`${FACTS.install.actionUses}\` action with \`version\`, \`spec\` and \`args\` set. The job fails when ttla exits non-zero, and exit code 12 means a rule was broken. Then switch to \`-json\` to write a one-line job summary, and add \`--cache\` so an unchanged spec returns its stored result.`,
   keywords: ["tutorial", "ci", "github actions", "workflow", "json", "cache", "exit code", "jq", "pull request"],
   order: 2,
   relatedPaths: ["/docs/tutorials/first-spec", "/docs/reference/cli", "/docs/guides/migrate-from-tlc", "/docs/guides/large-state-spaces"],
@@ -16,7 +30,7 @@ export const ciVerification = defineDoc({
     {
       heading: "Before you start",
       body: md`
-You need a GitHub repository and the two files from [Your first spec](/docs/tutorials/first-spec): the fixed \`LostUpdate.tla\` and \`LostUpdate.cfg\`.
+You need a GitHub repository and the two files from [Your first spec](/docs/tutorials/first-spec): the fixed \`LostUpdate.tla\` and \`LostUpdate.cfg\`. The first is a spec, a short file that lists the steps and the rules. The second names the rule to check.
 
 Put them in a \`specs/\` folder at the root of the repository:
 
@@ -31,7 +45,7 @@ specs/LostUpdate.cfg
       body: md`
 Create \`.github/workflows/tla.yml\`:
 
-\`\`\`yaml
+\`\`\`yaml title=".github/workflows/tla.yml"
 name: TLA+
 on: [push, pull_request]
 
@@ -40,16 +54,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: ${FACTS.install.action}
-        with:
-          version: ${FACTS.release}
-          spec: specs/LostUpdate.tla
-          args: -workers auto --diff-trace
+${CHECK_STEP}
 \`\`\`
 
-The action downloads the release binary, verifies its SHA-256 checksum, puts \`tiger-tla\` on the \`PATH\`, and runs it on \`spec\` with \`args\`. It finds \`specs/LostUpdate.cfg\` by itself because it sits next to the spec.
+The action downloads the release named by \`version\`, checks its SHA-256, and puts \`ttla\` on the \`PATH\`. Then it runs \`ttla\` on \`spec\` with \`args\`. It reads \`specs/LostUpdate.cfg\` because that file sits next to the spec.
 
-Commit and push. Open the **Actions** tab: the \`check\` job is green, and its log ends with
+Always set \`version\`. The action's own default installs an older release.
+
+Commit and push. In the **Actions** tab the \`check\` job passes. Its log contains:
 
 \`\`\`text
 15 states generated, 13 distinct states found, 0 states left on queue.
@@ -59,32 +71,32 @@ Commit and push. Open the **Actions** tab: the \`check\` job is green, and its l
     {
       heading: "2. Break it on purpose",
       body: md`
-A check that cannot fail proves nothing, so make it fail once. On a branch, put the bug back in \`Write(w)\`:
+Make the job fail once, to confirm that a broken rule turns it red. On a branch, put the bug back in \`Write(w)\`:
 
 \`\`\`tla
   /\ counter' = local[w] + 1
 \`\`\`
 
-Push the branch. The job turns red. The log shows the five-state counterexample and ends with
+Push the branch. The job fails. The log shows the trace, the five states from the start to the one that breaks the rule, and ends with:
 
 \`\`\`text
 Error: Process completed with exit code 12.
 \`\`\`
 
-You did not write any pass/fail logic. tiger-tla exits 0 when everything holds and non-zero otherwise, and a non-zero exit fails the step. Restore the fix before you continue.
+The workflow has no pass or fail logic of its own. ttla exits 0 when every rule holds and non-zero otherwise, and GitHub fails a step that exits non-zero. Exit code 12 means a rule that must hold in every state (an invariant) was broken.
+
+Restore the fix before you continue.
 `,
     },
     {
       heading: "3. Report with -json",
       body: md`
-Now make the result readable without opening the log. Replace the \`steps\` with an install-only use of the action (no \`spec\`) followed by your own run step:
+This step puts the result on the run's summary page. Replace \`steps\` with an install-only use of the action (no \`spec\`) and a run step of your own:
 
 \`\`\`yaml
     steps:
       - uses: actions/checkout@v7
-      - uses: ${FACTS.install.action}
-        with:
-          version: ${FACTS.release}
+${INSTALL_STEP}
       - name: Check LostUpdate
         run: |
           code=0
@@ -105,7 +117,9 @@ Push. The run's summary page now shows:
 LostUpdate: ok, 13 distinct states, depth 5
 \`\`\`
 
-The \`|| code=$?\` and \`exit "$code"\` pair keeps the real exit code, so the step still fails on a violation, after the summary line is written.
+\`|| code=$?\` and \`exit "$code"\` keep ttla's exit code. The step writes the summary line first and then fails on a violation.
+
+The JSON object does not contain the trace. To keep one from a failed run, add \`-dumpTrace json trace.json\` to the command and upload \`trace.json\` as an artifact.
 `,
     },
     {
@@ -129,21 +143,22 @@ Add \`--cache\` to the command and keep the cache directory between runs:
 
 Put the \`actions/cache\` step before the check step. Push twice.
 
-On the first push tiger-tla explores the state space and writes two files into \`.tgr_cache\`. On the second push nothing in \`specs/\` changed, so the stored result comes back without a search. If you later edit only an invariant, the stored state space is reused and just the new invariant is evaluated.
+On the first push ttla searches the states and writes two files into \`.tgr_cache\`. On the second push nothing in \`specs/\` changed, so ttla returns the stored result without searching. If you later change only an \`INVARIANT\` entry, ttla reuses the stored states and evaluates only that invariant.
 
-One thing to know when you read the JSON from a cached run: the \`outdegree\` numbers are reported as 0. The counts and the verdict are the real ones.
+On a cache hit the \`outdegree\` numbers in the JSON are all 0. The counts and the verdict are the stored ones from the real search.
 `,
     },
     {
       heading: "What you built",
       body: md`
-Every push and pull request now model-checks your spec, a violation blocks the merge with the counterexample in the log, and the summary page shows the state count.
+Every push and pull request now checks the spec. A broken rule fails the job, and the summary page shows the verdict and the state count.
 
 Next steps:
 
 - Check several specs: repeat the run step, or loop over \`specs/*.tla\` in one step.
 - Look up every field of the JSON object and every exit code: [CLI reference](/docs/reference/cli).
-- Replacing an existing Java TLC job instead: [Migrate from Java TLC](/docs/guides/migrate-from-tlc).
+- Replace an existing TLC job: [Migrate from Java TLC](/docs/guides/migrate-from-tlc).
+- Speed up a check that takes minutes: [Check large state spaces](/docs/guides/large-state-spaces).
 `,
     },
   ],

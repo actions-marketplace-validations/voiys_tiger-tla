@@ -1,6 +1,5 @@
 /**
- * /skill.md: the cold-start skill for coding agents (DESIGN_SPEC §4.5,
- * refs/skills-and-docs-playbook.md §3). Hard ceiling 3,500 tokens; aim for
+ * /skill.md: the cold-start skill for coding agents. Hard ceiling 3,500 tokens; aim for
  * ~2,500-3,100. Mirrors `src/skill.zig` (`ttla skill` / `ttla://skill`).
  * Every flag, field and exit code was checked against src/main.zig,
  * src/mutate.zig, src/vacuity.zig, and src/types.zig, and the example
@@ -14,19 +13,19 @@
  * exit_gate_failed (src/mutate.zig).
  * JSON fields named here are the CLI `-json` keys, never the WASM ones.
  */
-import { SITE_VERSION } from "../../contracts.ts";
+import { CLAIMS, FACTS } from "../../facts.ts";
 
 export const SKILL_MD = `---
 name: tiger-tla
 description: Use ttla to find subtle edge cases, races, and broken state transitions in real code (async flows, optimistic UI, auth/session lifecycles, retries, webhooks, cancellations, caches, queues, locks, partial failures, distributed protocols) or to write, check, debug, mutate, and validate TLA+ / PlusCal specs and execution traces without Java.
-version: ${SITE_VERSION}
+version: ${FACTS.version}
 ---
 
 # tiger-tla
 
-Fast single-binary TLA+ model checker for finding real-code edge cases before they ship. Model any stateful flow with interleavings, retries, timeouts, stale callbacks, or partial failures, search its state space without Java, and read minimal counterexample traces. Also ships a PlusCal translator, MCP server, DAP time-travel debugger, Snowcat typechecker, mutation/vacuity checks, trace validation (NDJSON + ITF), symbolic k-induction / BTOR2 IC3 bridge, Apple Silicon Metal GPU BFS, and an LSP 3.17 server.
+${CLAIMS.headline} ${CLAIMS.subhead} Use it to check a design for an order of events that breaks a rule. Model any stateful flow with interleavings, retries, timeouts, stale callbacks, or partial failures, search its state space without Java, and read minimal counterexample traces. Also ships a PlusCal translator, MCP server, DAP time-travel debugger, Snowcat typechecker, mutation/vacuity checks, trace validation (NDJSON + ITF), symbolic k-induction / BTOR2 IC3 bridge, Apple Silicon Metal GPU BFS, and an LSP ${FACTS.lspVersion} server.
 
-## 1. Fast edge-case workflow
+## 1. Edge-case workflow
 
 1. **Write a tiny throwaway spec in \`/tmp\`.** Model one concrete promise from the code with 2-3 actors, keys, or queue slots (\`/tmp/Flow.tla\`). Keep specs ephemeral in \`/tmp\` by default so they do not drift from the codebase.
 2. **Repair and typecheck.** Run \`ttla fix --auto-cfg --write /tmp/Flow.tla\` to normalize Unicode/syntax and generate \`/tmp/Flow.cfg\`, then \`ttla typecheck /tmp/Flow.tla\` to catch structural or \`@type:\` issues before searching.
@@ -49,15 +48,14 @@ Fast single-binary TLA+ model checker for finding real-code edge cases before th
 ## 3. Install (cold start)
 
 \`\`\`sh
-command -v ttla || curl -fsSL https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh | sh
+command -v ttla || ${FACTS.install.unix}
 ttla -version
 \`\`\`
 
-- Windows (PowerShell): \`irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex\`
-- npx (no install): \`npx tiger-tla -workers auto Spec.tla\` · JS/WASM SDK: \`npm i @tiger-tla/core\`
-- Nix, no install: \`nix run github:voiys/tiger-tla -- -workers auto Spec.tla\`
-- mise: \`mise use github:voiys/tiger-tla\`
-- GitHub Actions: \`uses: voiys/tiger-tla@v${SITE_VERSION}\`
+- Windows (PowerShell): \`${FACTS.install.windows}\`
+- npx (no install): \`${FACTS.install.npx}\` · JS/WASM SDK: \`${FACTS.install.npmSdk}\`
+- Nix, no install: \`${FACTS.install.nix}\`
+- GitHub Actions: \`uses: ${FACTS.install.actionUses}\` with \`version: ${FACTS.install.actionVersionInput}\` set (the action's default installs an older release)
 
 ## 4. Commands
 
@@ -69,11 +67,11 @@ ttla quality [options] SPEC[.tla]                          vacuity, dead-action 
 ttla mutate [options] SPEC[.tla]                           spec mutation testing (--min-score P)
 ttla conform [options] SPEC[.tla] TRACE                    trace conformance
 ttla suite [options] SUITE.(json|toml|cfg)                 multi-spec test manifest
-ttla explain <CODE|EXIT|--list> [-json]                    explain RFC #15 / exit code
+ttla explain <CODE|EXIT|SLUG|--list> [-json]               explain RFC #15 code, exit code or slug
 ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]  translate PlusCal
-ttla debug [--stdio | --port 4712] [SPEC[.tla]]            time-travel DAP debugger
-ttla mcp                                                   MCP server on stdio (7 tools)
-ttla lsp                                                   LSP 3.17 on stdio
+ttla debug [--stdio | --port ${FACTS.debugger.port}] [SPEC[.tla]]            time-travel DAP debugger
+ttla mcp                                                   MCP server on stdio (${FACTS.mcp.tools} tools)
+ttla lsp                                                   LSP ${FACTS.lspVersion} on stdio
 ttla skill [--json]                                        emit built-in agent skill
 ttla java [jvm options] tlc2.TLC [options] SPEC[.tla]      Java TLC command line, unchanged
 \`\`\`
@@ -92,7 +90,7 @@ ttla java [jvm options] tlc2.TLC [options] SPEC[.tla]      Java TLC command line
 | State space larger than RAM / GPU / AOT | \`-store /tmp/st -fpmem 64 -checkpoint 15\` (\`-recover\`), \`--gpu\`, \`--aot\`, \`-simulate num=1000 -depth 100\` |
 | Check a real NDJSON or ITF log | \`--trace trace.ndjson Spec.tla\` (\`--trace-format auto|ndjson|itf\`, \`--require-all-actions\`, \`--require-all-fields\`, \`--max-stutters N\`) |
 | Catch vacuous specs / test witnesses | \`ttla quality --observation Op Spec.tla\`, \`--vacuity --observation Op\`, or \`ttla mutate Spec.tla\` |
-| Export diagrams / traces | \`--dump-itf\`, \`--dump-mermaid\`, \`--dump-svg\`, \`-dumpTrace cbor\`, \`--perf-report\` (local-only, 0 network) |
+| Export diagrams / traces | \`--dump-itf\`, \`--dump-mermaid\`, \`--dump-svg\`, \`-dumpTrace cbor\`, \`--perf-report\` (local summary + issue URL) |
 
 ## 6. Output contract & exit codes
 
@@ -116,7 +114,7 @@ JSON carries no trace; re-run with \`--diff-trace\` to read a counterexample. \`
 | 14 | \`assertion\`: an \`Assert(...)\` failed |
 | 20 | trace diverges from the spec (\`conform\`, \`--trace\`) |
 | 21 | trace file parse or input error |
-| 22 | \`conform\` state or depth limit exceeded |
+| 22 | \`conform\` candidate state limit exceeded (\`-limit N\`) |
 | 23 | trace coverage gate failed |
 | 24 | \`quality\`, \`mutate\`, \`--vacuity\`, \`--observation\`, or \`suite\` gate failed |
 | 75 | \`runtime_error\` evaluating spec or nested expression |
@@ -163,4 +161,16 @@ CHECK_DEADLOCK FALSE
 - \`/llms.txt\`: index of every page as Markdown; \`/llms-full.txt\`: all of it in one file
 - \`/docs/reference/cli.md\`: every flag, exit code and JSON field
 - \`/learn/01-states.md\`: the interactive course, chapter 1 of 8
+- Benchmarks: ${CLAIMS.benchmarkPointer} \`/docs/explanation/benchmarks.md\` (results: ${FACTS.arena.url})
 `;
+
+/** The skill's own front matter: the one place its name and description are written. */
+const frontMatterField = (field: "name" | "description"): string => {
+  const block = /^---\n([\s\S]*?)\n---\n/.exec(SKILL_MD)?.[1];
+  const value = block === undefined ? undefined : new RegExp(`^${field}: (.+)$`, "m").exec(block)?.[1]?.trim();
+  if (value === undefined || value === "") throw new Error(`[skill] SKILL_MD front matter has no \`${field}:\` line`);
+  return value;
+};
+
+export const SKILL_NAME: string = frontMatterField("name");
+export const SKILL_DESCRIPTION: string = frontMatterField("description");

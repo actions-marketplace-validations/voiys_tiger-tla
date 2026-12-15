@@ -1,0 +1,135 @@
+/*
+ * The third-party state graph (/visualizer.js + /visualizer.css, synced from docs/, not editable here)
+ * restyled for the design system. Two levers only: its bridge tokens, set on our host, and rules
+ * scoped under `.pg-graph-host` (one class more than the asset's own, so they win wherever the sheets
+ * load). Ink lines on a panel ground; the failing path in the signal colour with two more cues, a
+ * heavier line and filled discs with an ink outline; every other situation grey and unlabelled.
+ */
+
+.pg-graph-host {
+  --bg: var(--panel);
+  --surface: var(--paper);
+  --surface-2: var(--panel-2);
+  --line: var(--rule-soft);
+  --line-strong: var(--rule);
+  --accent-soft: var(--panel-2);
+  --graph-node: var(--panel);
+  --graph-node-stroke: var(--faint);
+  --graph-edge: var(--faint);
+  --graph-label: var(--ink);
+  --graph-path: var(--signal-fill);
+  --graph-selected: var(--ink);
+  --radius-s: 0;
+  --radius-m: 0;
+  --dur-fast: 0s;
+}
+
+.pg-graph-host .viz { font-family: var(--sans); font-size: 14px; line-height: 20px; color: var(--ink); }
+
+/* No decorative motion: nodes, edges and overlays appear at once. */
+.pg-graph-host :is(.viz-node, .viz-edge, .viz-arrow, .viz-key, .viz-inspector) { animation: none !important; }
+.pg-graph-host .viz-btn { transition: none; scale: none !important; }
+
+/* --- nodes ----------------------------------------------------------------------------------- */
+
+.pg-graph-host .viz-mark { fill: var(--panel); stroke: var(--faint); stroke-width: 1.5; }
+.pg-graph-host .viz-ring-init { stroke: var(--faint); }
+.pg-graph-host .viz-node.is-path .viz-mark,
+.pg-graph-host .viz-node.is-path.is-selected .viz-mark { fill: var(--signal-fill); stroke: var(--ink); stroke-width: 1.25; }
+.pg-graph-host .viz-node.is-path .viz-ring-init { stroke: var(--ink); }
+.pg-graph-host .viz-node.is-selected:not(.is-path) .viz-mark { fill: var(--paper); stroke: var(--ink); }
+/* The step on screen: a solid ink ring around its disc (it moves with the trace stepper). */
+.pg-graph-host .viz-node.is-selected .viz-ring-sel { stroke: var(--ink); stroke-width: 2; }
+.pg-graph-host .viz-bar { fill: var(--ink); }
+.pg-graph-host .viz-bar.is-accent { fill: var(--signal-fill); }
+@media (hover: hover) {
+  .pg-graph-host .viz-node:hover:not(.is-path):not(.is-walk) .viz-mark { fill: var(--panel-2); stroke: var(--ink); }
+}
+
+/* Step numerals would be a second counter that disagrees with the trace's ("Start", "Step 1 of 4"). */
+.pg-graph-host :is(.viz-numeral, .viz-walknum) { display: none !important; }
+
+/* Focus: the asset's dashed ring, made solid and ink, plus the standard outline the keyboard walk sees. */
+.pg-graph-host .viz .viz-node:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pg-graph-host .viz-node:focus-visible .viz-ring-focus { stroke: var(--focus); stroke-width: 2; stroke-dasharray: none; }
+.pg-graph-host .viz-graph:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.pg-graph-host .viz :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* --- edges ----------------------------------------------------------------------------------- */
+
+.pg-graph-host .viz-edge { stroke: var(--faint); stroke-width: 1.25; }
+.pg-graph-host .viz-arrow { fill: var(--faint); }
+.pg-graph-host .viz-edge.is-path { stroke: var(--signal-fill); stroke-width: 3; }
+.pg-graph-host .viz-edge.is-path.is-hl { stroke-width: 4; }
+.pg-graph-host .viz-arrow.is-path { fill: var(--signal-fill); }
+.pg-graph-host :is(.viz-edge.is-out, .viz-edge.is-revealed, .viz-edge.is-hl, .viz-edge.is-walk):not(.is-path) { stroke: var(--ink); }
+.pg-graph-host :is(.viz-arrow.is-out, .viz-arrow.is-revealed, .viz-arrow.is-hl, .viz-arrow.is-walk):not(.is-path) { fill: var(--ink); }
+
+/* --- labels: a halo in the panel colour -------------------------------------------------------- */
+
+/* The asset places labels from widths it measures at a fixed 11px (graph/dom.js, labels.js constants),
+   so they stay 11px here: drawn any larger they collide. Below the site's 12px floor; reported. */
+.pg-graph-host :is(.viz-caption, .viz-elabel) { fill: var(--ink); stroke: var(--panel); }
+.pg-graph-host .viz-elabel.is-accent { fill: var(--signal); font-weight: 500; }
+.pg-graph-host .viz-caption.is-strong { font-weight: 500; }
+/* With a failing path, the other situations are grey dots without words (the legend names them). */
+.pg-graph[data-has-path] .pg-graph-host :is(.viz-caption, .viz-elabel):not(.is-accent) { display: none; }
+
+/* --- overlays -------------------------------------------------------------------------------- */
+
+/* The step pill repeats the trace's counter in other words; the key dialog repeats our legend. */
+.pg-graph-host .viz-inspector[data-state="pill"],
+.pg-graph-host .viz-key,
+.pg-graph-host .viz-btn[data-action="key"] { display: none !important; }
+
+.pg-graph-host .viz-btn {
+  min-height: 32px;
+  padding: 0 var(--s2);
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 400;
+}
+.pg-graph-host .viz-btn-icon { width: 32px; padding: 0; font-weight: 400; }
+.pg-graph-host .viz-btn[aria-pressed="true"] { background: var(--panel-2); border-color: var(--ink); }
+.pg-graph-host :is(.viz-btn:disabled, .viz-btn[aria-disabled="true"]) { border-style: dashed; border-color: var(--rule-soft); color: var(--faint); background: transparent; }
+@media (hover: hover) {
+  .pg-graph-host .viz-btn:hover { background: var(--panel); }
+}
+@media (pointer: coarse) {
+  .pg-graph-host .viz-btn { min-height: 44px; padding: 0 12px; }
+  .pg-graph-host .viz-btn-icon { width: 44px; padding: 0; }
+}
+.pg-graph-host .viz-controls { right: var(--s2); bottom: var(--s2); }
+/* When the drawing is wider than its region it scrolls sideways (studio.followStep marks the region):
+   zoom buttons at its far edge would sit off screen, so they go. */
+.pg-graph-scroll[data-scrolls] .pg-graph-host .viz-controls { display: none; }
+
+.pg-graph-host .viz-inspector {
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: var(--paper);
+  font-size: 14px;
+  line-height: 20px;
+}
+.pg-graph-host .viz-insp-btn { border-radius: 0; font-weight: 500; }
+.pg-graph-host .viz-insp-head strong { font-weight: 500; }
+.pg-graph-host .viz-kv { font-size: 12px; border-radius: 0; }
+.pg-graph-host .viz-insp-vals .viz-kv.is-changed { background: transparent; box-shadow: inset 0 0 0 1px var(--rule); }
+
+.pg-graph-host .viz-readout { font-size: 12px; line-height: 16px; color: var(--muted); }
+/* "Select a next state to walk from Init" promises the asset's own walk readout, which the page does not show. */
+.pg-graph-host .viz-cue { display: none; }
+.pg-graph-host .viz-sym { border-radius: 0; }
+/* The small states-per-level histogram it pins over a large graph has no words: an unlabeled ink block. */
+.pg-graph-host .viz-readout .viz-wave.is-compact { display: none; }
+.pg-graph-host .viz-wave-bar { background: var(--rule); }
+.pg-graph-host :is(.viz-wave-bar.is-mark, .viz-wave-bar.is-current) { background: var(--ink); }
+
+/* Message views (a summary when the graph is too large to draw). */
+.pg-graph-host .viz-title { font-size: 16px; line-height: 24px; font-weight: 500; }
+.pg-graph-host .viz-error-msg { border-radius: 0; font-size: 12px; }
+.pg-graph-host .viz-empty { color: var(--muted); }

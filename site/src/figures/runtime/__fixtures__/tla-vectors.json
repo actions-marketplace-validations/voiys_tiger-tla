@@ -1,0 +1,525 @@
+{
+ "source": "tiger-tla.wasm v0.12.1 outputs: illustration-material/*/trace*.json and raw-*.json (states_text, trace_text), 2026-12-15",
+ "values": [
+  {
+   "value": "\"$10\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "\"$20\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "\"done\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "\"empty\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "\"idle\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "\"loaded\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "\"missed\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "\"none\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "\"updated\"",
+   "from": "cache/trace.json"
+  },
+  {
+   "value": "20",
+   "from": "crash/raw-fixed-naive.json"
+  },
+  {
+   "value": "FALSE",
+   "from": "crash/raw-fixed.json"
+  },
+  {
+   "value": "TRUE",
+   "from": "crash/raw-fixed.json"
+  },
+  {
+   "value": "\"accepted\"",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "\"credited\"",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "\"debited\"",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "\"down\"",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "\"pending\"",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "\"up\"",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "0",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "10",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "100",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "80",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "90",
+   "from": "crash/trace-fixed-naive.json"
+  },
+  {
+   "value": "\"restarted\"",
+   "from": "crash/trace.json"
+  },
+  {
+   "value": "(n1 :> \"done\" @@ n2 :> \"idle\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"done\" @@ n2 :> \"leased\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"done\" @@ n2 :> \"writing\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"idle\" @@ n2 :> \"done\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"idle\" @@ n2 :> \"leased\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"idle\" @@ n2 :> \"writing\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"leased\" @@ n2 :> \"done\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"leased\" @@ n2 :> \"leased\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"leased\" @@ n2 :> \"writing\")",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> 0 @@ n2 :> 1)",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> 2 @@ n2 :> 1)",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "4",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "<<1, 2>>",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "<<1>>",
+   "from": "lease/raw-buggy.json"
+  },
+  {
+   "value": "(n1 :> \"done\" @@ n2 :> \"rejected\")",
+   "from": "lease/raw-fixed.json"
+  },
+  {
+   "value": "(n1 :> \"rejected\" @@ n2 :> \"done\")",
+   "from": "lease/raw-fixed.json"
+  },
+  {
+   "value": "(n1 :> \"done\" @@ n2 :> \"done\")",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> \"idle\" @@ n2 :> \"idle\")",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> \"leased\" @@ n2 :> \"idle\")",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> \"writing\" @@ n2 :> \"done\")",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> \"writing\" @@ n2 :> \"idle\")",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> \"writing\" @@ n2 :> \"leased\")",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> \"writing\" @@ n2 :> \"writing\")",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> 0 @@ n2 :> 0)",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> 1 @@ n2 :> 0)",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(n1 :> 1 @@ n2 :> 2)",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "1",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "2",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "<<2, 1>>",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "<<2>>",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "<<>>",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "n1",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "n2",
+   "from": "lease/trace.json"
+  },
+  {
+   "value": "(alice :> \"browsing\" @@ bob :> \"paid\")",
+   "from": "oversell/raw-buggy.json"
+  },
+  {
+   "value": "(alice :> \"browsing\" @@ bob :> \"read\")",
+   "from": "oversell/raw-buggy.json"
+  },
+  {
+   "value": "(alice :> \"paid\" @@ bob :> \"browsing\")",
+   "from": "oversell/raw-buggy.json"
+  },
+  {
+   "value": "(alice :> \"paid\" @@ bob :> \"sold out\")",
+   "from": "oversell/raw-buggy.json"
+  },
+  {
+   "value": "(alice :> \"read\" @@ bob :> \"paid\")",
+   "from": "oversell/raw-buggy.json"
+  },
+  {
+   "value": "(alice :> 0 @@ bob :> 1)",
+   "from": "oversell/raw-buggy.json"
+  },
+  {
+   "value": "{bob}",
+   "from": "oversell/raw-buggy.json"
+  },
+  {
+   "value": "(alice :> \"sold out\" @@ bob :> \"paid\")",
+   "from": "oversell/raw-fixed.json"
+  },
+  {
+   "value": "(b1 :> \"browsing\" @@ b2 :> \"browsing\" @@ b3 :> \"browsing\" @@ b4 :> \"browsing\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> \"paid\" @@ b2 :> \"browsing\" @@ b3 :> \"browsing\" @@ b4 :> \"browsing\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> \"paid\" @@ b2 :> \"paid\" @@ b3 :> \"browsing\" @@ b4 :> \"browsing\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> \"paid\" @@ b2 :> \"paid\" @@ b3 :> \"paid\" @@ b4 :> \"paid\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> \"paid\" @@ b2 :> \"paid\" @@ b3 :> \"paid\" @@ b4 :> \"read\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> \"paid\" @@ b2 :> \"paid\" @@ b3 :> \"read\" @@ b4 :> \"browsing\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> \"paid\" @@ b2 :> \"paid\" @@ b3 :> \"read\" @@ b4 :> \"read\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> \"paid\" @@ b2 :> \"read\" @@ b3 :> \"browsing\" @@ b4 :> \"browsing\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> \"read\" @@ b2 :> \"browsing\" @@ b3 :> \"browsing\" @@ b4 :> \"browsing\" @@ b5 :> \"browsing\" @@ b6 :> \"browsing\" @@ b7 :> \"browsing\")",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> 0 @@ b2 :> 0 @@ b3 :> 0 @@ b4 :> 0 @@ b5 :> 0 @@ b6 :> 0 @@ b7 :> 0)",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> 3 @@ b2 :> 0 @@ b3 :> 0 @@ b4 :> 0 @@ b5 :> 0 @@ b6 :> 0 @@ b7 :> 0)",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> 3 @@ b2 :> 2 @@ b3 :> 0 @@ b4 :> 0 @@ b5 :> 0 @@ b6 :> 0 @@ b7 :> 0)",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> 3 @@ b2 :> 2 @@ b3 :> 1 @@ b4 :> 0 @@ b5 :> 0 @@ b6 :> 0 @@ b7 :> 0)",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(b1 :> 3 @@ b2 :> 2 @@ b3 :> 1 @@ b4 :> 1 @@ b5 :> 0 @@ b6 :> 0 @@ b7 :> 0)",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "3",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "{b1, b2, b3, b4}",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "{b1, b2, b3}",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "{b1, b2}",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "{b1}",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "{}",
+   "from": "oversell/trace-crowd.json"
+  },
+  {
+   "value": "(alice :> \"browsing\" @@ bob :> \"browsing\")",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "(alice :> \"paid\" @@ bob :> \"paid\")",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "(alice :> \"paid\" @@ bob :> \"read\")",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "(alice :> \"read\" @@ bob :> \"browsing\")",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "(alice :> \"read\" @@ bob :> \"read\")",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "(alice :> 0 @@ bob :> 0)",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "(alice :> 1 @@ bob :> 0)",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "(alice :> 1 @@ bob :> 1)",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "{alice, bob}",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "{alice}",
+   "from": "oversell/trace.json"
+  },
+  {
+   "value": "\"paid\"",
+   "from": "retry/raw-buggy.json"
+  },
+  {
+   "value": "{[type |-> \"ok\", try |-> 1]}",
+   "from": "retry/raw-buggy.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1], [type |-> \"ok\", try |-> 2]}",
+   "from": "retry/raw-buggy.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1], [type |-> \"pay\", try |-> 2], [type |-> \"pay\", try |-> 3]}",
+   "from": "retry/raw-buggy.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 2]}",
+   "from": "retry/raw-buggy.json"
+  },
+  {
+   "value": "{\"k1\"}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"ok\", try |-> 1, key |-> \"k1\"], [type |-> \"ok\", try |-> 2, key |-> \"k1\"], [type |-> \"ok\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"ok\", try |-> 1, key |-> \"k1\"], [type |-> \"ok\", try |-> 2, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"ok\", try |-> 1, key |-> \"k1\"], [type |-> \"ok\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"ok\", try |-> 1, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"ok\", try |-> 2, key |-> \"k1\"], [type |-> \"ok\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"ok\", try |-> 2, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"], [type |-> \"ok\", try |-> 2, key |-> \"k1\"], [type |-> \"ok\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"], [type |-> \"ok\", try |-> 2, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"], [type |-> \"ok\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"], [type |-> \"pay\", try |-> 2, key |-> \"k1\"], [type |-> \"ok\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"], [type |-> \"pay\", try |-> 2, key |-> \"k1\"], [type |-> \"pay\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"], [type |-> \"pay\", try |-> 2, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"], [type |-> \"pay\", try |-> 3, key |-> \"k1\"], [type |-> \"ok\", try |-> 2, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"], [type |-> \"pay\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 2, key |-> \"k1\"], [type |-> \"ok\", try |-> 1, key |-> \"k1\"], [type |-> \"ok\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 2, key |-> \"k1\"], [type |-> \"ok\", try |-> 1, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 2, key |-> \"k1\"], [type |-> \"ok\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 2, key |-> \"k1\"], [type |-> \"pay\", try |-> 3, key |-> \"k1\"], [type |-> \"ok\", try |-> 1, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 2, key |-> \"k1\"], [type |-> \"pay\", try |-> 3, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 2, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 3, key |-> \"k1\"], [type |-> \"ok\", try |-> 1, key |-> \"k1\"], [type |-> \"ok\", try |-> 2, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 3, key |-> \"k1\"], [type |-> \"ok\", try |-> 1, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 3, key |-> \"k1\"], [type |-> \"ok\", try |-> 2, key |-> \"k1\"]}",
+   "from": "retry/raw-fixed.json"
+  },
+  {
+   "value": "\"waiting\"",
+   "from": "retry/trace.json"
+  },
+  {
+   "value": "{[type |-> \"ok\", try |-> 1], [type |-> \"ok\", try |-> 2]}",
+   "from": "retry/trace.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1], [type |-> \"pay\", try |-> 2]}",
+   "from": "retry/trace.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 1]}",
+   "from": "retry/trace.json"
+  },
+  {
+   "value": "{[type |-> \"pay\", try |-> 2], [type |-> \"ok\", try |-> 1]}",
+   "from": "retry/trace.json"
+  }
+ ]
+}

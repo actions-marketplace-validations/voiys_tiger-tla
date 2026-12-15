@@ -1,0 +1,183 @@
+/*
+ * Lesson (src/pages/learn/lesson): layout only. Type, colour, buttons, tags, code and inputs are the kit's
+ * (src/tokens.css); the drawing's tones are figures.css's (the `.iso` wrapper).
+ *
+ * The panel is one grid. Phone: title, drawing, the row under it (step buttons, counter, values line), body,
+ * one column. From 1024 px: the drawing and its row on the left across every row, the words and buttons on
+ * the right. Same DOM.
+ *
+ * The body is ONE grid cell holding the live layer and an invisible sizer per arrangement (view.ts), so it
+ * is as tall as its tallest arrangement at the current width, and replacing what it says never moves
+ * anything below it. Nothing here is measured in JavaScript.
+ *
+ * The served page is the first frame (POLISH.md): every rule here holds with scripting on whether or not
+ * the lesson has mounted; the page without scripting is only ever `@media (scripting: none)`.
+ */
+
+.ls-root {
+  padding: var(--s3) var(--inset) var(--s5);
+}
+/* The kit's components set their own display; a hidden part of the lesson is gone, whatever it is. */
+.ls-root [hidden] { display: none; }
+
+.ls-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "title"
+    "stage"
+    "body"
+    "nojs";
+  row-gap: var(--s2);
+  align-items: start;
+}
+
+.ls-title { grid-area: title; margin: 0; }
+.ls-stage { grid-area: stage; display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--s2); min-width: 0; }
+.ls-body { grid-area: body; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.ls-actions { display: grid; row-gap: var(--s2); margin-top: var(--s2); }
+.ls-act-main { display: flex; align-items: center; gap: var(--s3); min-height: 44px; }
+.ls-act-main > .ls-primary { flex: none; }
+.ls-why { margin: 0; min-width: 0; }
+/* Reserved even when empty, so a beat with no secondary action is as tall as one with two. */
+.ls-act-more { min-height: 44px; column-gap: var(--s4); }
+.ls-panel > .ls-nojs { grid-area: nojs; }
+.ls-layer > .ls-full { margin-top: var(--s2); min-width: 0; }
+.ls-picks { column-gap: var(--s4); }
+
+/* Every arrangement in the same cell; the sizers hold the space and are never seen or read. */
+.ls-body > .ls-layer {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  align-self: start;
+}
+.ls-sizer { visibility: hidden; }
+.ls-layer > [hidden] { display: none; }
+.ls-layer p { margin: 0; }
+
+/* The drawing: a 3:2 box. On phones it runs from rule to rule of the cell (about 360 by 240). */
+.ls-figure {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  margin-inline: calc(-1 * var(--inset));
+  background: var(--panel);
+  overflow: hidden;
+}
+/* The shared figure host, the stage alone (plate: false), fills the box. */
+.ls-figure > .fig-host, .ls-figure .fig-root, .ls-figure .fig-stage { width: 100%; height: 100%; margin: 0; }
+.ls-figure .fig-stage .iso-svg { width: 100%; height: 100%; }
+/* The stage is the stepper's slider: its ring sits inside the box (the box clips what spills out). */
+.ls-figure .fig-stage:focus-visible { outline-offset: -2px; }
+.ls-figure-note {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: var(--s4);
+  text-align: center;
+}
+
+/* The row under the drawing: [previous] counter [next], then the values line (it wraps between values). */
+.ls-steps {
+  display: grid;
+  grid-template-columns: 44px auto 44px minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--s2);
+  min-height: 44px;
+}
+.ls-step { width: 44px; padding: 0; }
+/* Before a run exists the buttons keep their box (nothing moves when the first run arrives). */
+.ls-step[data-off] { visibility: hidden; }
+/* A button's markup label (kit Button wraps it in one span): box-less, so the chevron and the code are the flex items. */
+.ls-step .ui-btn-label, .ls-picks .ui-btn-label { display: contents; }
+.ls-counter { min-width: 6ch; text-align: center; white-space: nowrap; }
+.ls-values-cell { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; padding-left: var(--s2); }
+.ls-values-cell > .ls-values { grid-area: 1 / 1; margin: 0; min-width: 0; }
+.ls-values-size { visibility: hidden; }
+/* One value never breaks inside itself, and its dot travels with it (view.ts valuesOf). */
+.ls-value-item { white-space: nowrap; }
+/* Phones: the values take the full width under the step buttons, so they read as one line, not a column. */
+@media (max-width: 639px) {
+  .ls-steps { grid-template-columns: 44px max-content 44px minmax(0, 1fr); row-gap: var(--s1); }
+  .ls-values-cell { grid-column: 1 / -1; padding-left: 0; }
+}
+
+/* The spec lines: the kit's code frame, a tighter block padding, the blank inline on its line. */
+.ls-code { min-height: 0; padding-block: var(--s1); }
+.ls-lines-part { display: block; }
+.ls-blank-row { display: flex; align-items: center; }
+.ls-blank-row > .ls-blank { flex: 1 1 auto; min-width: 0; width: auto; }
+.ls-mark { margin-left: var(--s2); }
+/* The checker's message, whole: it keeps its own line breaks and wraps at the cell's width. */
+.ls-detail samp { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ls-claims { display: grid; gap: var(--s2); }
+
+/* Phones: the button follows its words at the layer's own gap, and the panel starts close under the cell's rule. */
+@media (max-width: 1023px) {
+  .ls-root { padding-top: var(--s2); }
+  .ls-actions { margin-top: 0; }
+}
+
+/* The drawing gives way before the primary button does (it is always on the first screen of a phone).
+   It folds to its row (step buttons, counter, values) and the body takes the box's height below
+   everything, so nothing after the lesson moves:
+   - on any phone while the checker's message shows (it can run to six lines);
+   - on a short phone (under 800 px tall), where the box is 168 px, on the arrangements with the most words
+     (`data-tall`: a result with its lines and task, the blank, the pass, the failure).
+   While the three candidates are open it folds too (a disclosure the reader opened: what follows may move). */
+@media (max-width: 1023px) {
+  .ls-panel[data-detail] .ls-figure { display: none; }
+  .ls-panel[data-detail] .ls-body { padding-bottom: calc((100% + 2 * var(--inset)) * 2 / 3 + var(--s2)); }
+  .ls-root[data-picking] .ls-figure { display: none; }
+}
+/* A phone: the drawing's box is a little shorter (16:9; the drawing scales to fit, the whole machine in frame), so
+   the button stays on the first screen under the chapter's header. The message fold takes that box's height. */
+@media (max-width: 639px) {
+  .ls-root { padding-top: var(--s1); }
+  .ls-steps { row-gap: 0; }
+  .ls-figure { aspect-ratio: 16 / 9; }
+  .ls-panel[data-detail] .ls-body { padding-bottom: calc((100% + 2 * var(--inset)) * 9 / 16 + var(--s2)); }
+}
+@media (max-width: 1023px) and (max-height: 799px) {
+  .ls-figure { aspect-ratio: auto; height: 168px; }
+  .ls-panel[data-tall] .ls-figure { display: none; }
+  .ls-panel:is([data-tall], [data-detail]) .ls-body { padding-bottom: calc(168px + var(--s2)); }
+  /* The question the candidates answer steps aside while they are open (back once one is picked). */
+  .ls-root[data-picking] .ls-live > .ls-task { display: none; }
+}
+
+/* The on-screen keyboard is open over the blank: the drawing folds away to its row. */
+.ls-root[data-keyboard] .ls-figure { display: none; }
+/* While typing, the body holds only what it says (no reserve), so the button sits right under the blank. */
+.ls-root[data-keyboard] .ls-sizer { display: none; }
+.ls-root[data-keyboard] .ls-body { padding-bottom: 0; }
+
+/* Without scripting: the start state, the rule and the worked example; nothing that needs the client. */
+.ls-nojs { display: none; }
+.ls-root > .ls-nojs { margin-top: var(--s5); }
+.ls-panel > .ls-nojs > * + * { margin-top: var(--s2); }
+.ls-worked { margin: var(--s3) 0 0; padding-left: 1.25em; display: grid; gap: var(--s2); max-width: var(--measure); }
+@media (scripting: none) {
+  .ls-nojs { display: block; }
+  .ls-js { display: none; }
+  .ls-steps { display: block; }
+  .ls-values-cell { padding-left: 0; }
+}
+
+@media (min-width: 1024px) {
+  .ls-root { padding: var(--s6) var(--inset); }
+  .ls-panel {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas:
+      "stage title"
+      "stage body"
+      "stage nojs";
+    column-gap: calc(var(--inset) * 2);
+  }
+  .ls-figure { margin-inline: 0; }
+}

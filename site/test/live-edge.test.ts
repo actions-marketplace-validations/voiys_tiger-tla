@@ -1,22 +1,33 @@
 /**
- * V-02..V-08, V-10..V-14 (DS G-02..G-07): black-box HTTP checks against a LIVE
+ * Black-box HTTP checks (edge HTML, 404s, Markdown negotiation, discovery files, share API, OG cards) against a LIVE
  * `bunx alchemy dev` (zero JS, plain fetch like curl).
  *
- *   V01_BASE_URL=http://localhost:1337 bun test test/live-edge.test.ts
+ *   SITE_BASE_URL=http://localhost:1337 bun test test/live-edge.test.ts
  *
- * Skipped when V01_BASE_URL is unset so `bun test` stays hermetic.
- * Writes OG PNGs to $V01_ARTIFACTS (default /tmp/screenshots/v01) and the
- * created share ids to $V01_ARTIFACTS/share-ids.json for the browser audit.
+ * Skipped when SITE_BASE_URL is unset so `bun test` stays hermetic.
+ * Writes OG PNGs to $SITE_ARTIFACTS (default /tmp/screenshots/site) and the
+ * created share ids to $SITE_ARTIFACTS/share-ids.json for the browser audit.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const BASE = process.env.V01_BASE_URL ?? "";
-const ARTIFACTS = process.env.V01_ARTIFACTS ?? "/tmp/screenshots/v01";
+import { CLAIMS, FACTS, fmt } from "../src/facts.ts";
+// The pages' own trees, rendered here the way the Worker renders them (server/seo.ts), for the parity checks.
+import "../src/figures/static.ts";
+import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS } from "../src/contracts.ts";
+import { parsePresetCatalog } from "../src/content/agent/presets.ts";
+import { DOCS_CATALOG } from "../src/content/docs/index.ts";
+import { NO_SHARES_OR_PRESETS, renderAppHtml } from "../src/server/render.ts";
+import { LEARN_CHAPTERS } from "../src/pages/learn/chapters/index.ts";
+import { START_EXAMPLES } from "../src/pages/playground/examples.ts";
+import { nameFromTitle } from "../src/pages/playground/model.ts";
+
+const BASE = process.env.SITE_BASE_URL ?? "";
+const ARTIFACTS = process.env.SITE_ARTIFACTS ?? "/tmp/screenshots/site";
 const live = BASE !== "";
 
-const HTML_ROUTES = ["/", "/learn", "/learn/01-states", "/docs", "/docs/reference/cli", "/playground"] as const;
+const HTML_ROUTES = ["/", "/learn", "/learn/01-states", "/docs", "/docs/reference/cli", "/playground", "/downloads"] as const;
 const NOT_FOUND = [
   "/nonexistent",
   "/nonexistent-page",
@@ -31,7 +42,19 @@ const NOT_FOUND_NON_HTML = ["/api/share/nonexistent1", "/og/p/nonexistent1.png"]
 const BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const TWITTERBOT = "Twitterbot/1.0";
 const SUBCOMMANDS = ["ttla", "mcp", "skill", "explain", "fix", "pcal", "conform", "mutate", "suite", "typecheck", "lsp", "debug", "java"] as const;
-const EXIT_CODES = ["0", "1", "10", "11", "12", "13", "20", "21", "22", "23", "24", "150", "151", "255"] as const;
+/** Every exit status the binary returns, including 14, 75, 76 and 77, which the usage text omits. */
+const EXIT_CODES = ["0", "1", "10", "11", "12", "13", "14", "20", "21", "22", "23", "24", "75", "76", "77", "150", "151", "255"] as const;
+/** Old or false claims that no served page may carry; the full list is in test/facts.test.ts. */
+const NEVER_SERVED = ["tlaplus-leaderboard", "7 open", "#1 in CPU", "Ranks #1", "ranked #1", "zero network", "nm -u", "otool", "telemetry", "outbound connection", "phone home"] as const;
+/** Arena numbers that belong on the benchmarks article only, never in a summary (DESIGN.md §6 v3). */
+const ARENA_NUMERALS: ReadonlyArray<string> = [
+  FACTS.arena.runDate,
+  fmt.arenaDate(),
+  `${FACTS.arena.sharedModels} shared`,
+  ...FACTS.arena.checkers.flatMap((checker) => [fmt.seconds(checker.cpuSeconds), fmt.arenaSolved(checker.id)]),
+];
+/** The old self-run numbers: allowed only in the benchmarks article's provenance sections. */
+const OLD_SELF_RUN = ["27.5×", "51.2 ms", "3.46 s", "3,463.7", "v0.10.1"] as const;
 
 const url = (path: string): string => new URL(path, BASE).href;
 /** Same path on the live server, whatever origin the page printed. */
@@ -68,15 +91,15 @@ const jsonLdBlocks = (html: string): Array<unknown> =>
   [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1] ?? "") as unknown);
 
 /** Text inside `<div id="root">` up to the first script tag after it. */
+/** The served page body: the App's markup in `<div id="app">`, up to its state script. */
 const rootFallback = (html: string): string => {
-  const start = html.indexOf('<div id="root">');
+  const start = html.indexOf('<div id="app">');
   if (start === -1) return "";
   const rest = html.slice(start);
-  const end = rest.search(/<script\b/);
+  const end = rest.indexOf('<script type="application/json" id="app-state">');
   return end === -1 ? rest : rest.slice(0, end);
 };
 
-const visibleText = (fragment: string): string => fragment.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
 const pngInfo = (bytes: Uint8Array): { magic: string; ihdr: string; width: number; height: number } => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -88,7 +111,7 @@ const pngInfo = (bytes: Uint8Array): { magic: string; ihdr: string; width: numbe
   };
 };
 
-const VALID_SPEC = `---- MODULE V01Share ----
+const VALID_SPEC = `---- MODULE LiveShare ----
 VARIABLE x
 Init == x = 0
 Next == x < 3 /\\ x' = x + 1
@@ -117,7 +140,7 @@ let xssShare: Created;
 describe.skipIf(!live)("live edge (alchemy dev)", () => {
   beforeAll(async () => {
     mkdirSync(ARTIFACTS, { recursive: true });
-    const res = await postShare({ title: "V-01 live share", spec: VALID_SPEC, cfg: VALID_CFG, flags: { deadlock: false, symbolic: false, symmetry: false } });
+    const res = await postShare({ title: "live share", spec: VALID_SPEC, cfg: VALID_CFG, flags: { deadlock: false, symbolic: false, symmetry: false } });
     if (res.status !== 201) throw new Error(`POST /api/share returned ${res.status}: ${await res.text()}`);
     share = (await res.json()) as Created;
     const xss = await postShare({
@@ -130,7 +153,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     writeFileSync(join(ARTIFACTS, "share-ids.json"), JSON.stringify({ share, xssShare }, null, 2));
   });
 
-  describe("V-02 G-02 edge HTML + crawler meta (no JS)", () => {
+  describe("edge HTML + crawler meta (no JS)", () => {
     const seenTitles = new Set<string>();
     for (const route of HTML_ROUTES) {
       test(route, async () => {
@@ -155,13 +178,13 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
         for (const block of ld) expect((block as Record<string, unknown>)["@context"]).toBe("https://schema.org");
         const fallback = rootFallback(html);
         expect(fallback).toMatch(/<main\b/);
-        const mainText = visibleText(/<main\b[\s\S]*?<\/main>/.exec(fallback)?.[0] ?? "");
-        expect(mainText.length).toBeGreaterThan(80);
+        // Every page has its heading.
+        expect(/<main\b[\s\S]*?<h1\b[^>]*>[^<]+/.test(fallback)).toBe(true);
       });
     }
   });
 
-  describe("V-03 G-02 Twitterbot sees complete cards, og:image is a live PNG", () => {
+  describe("Twitterbot sees complete cards, og:image is a live PNG", () => {
     const routes = (): Array<string> => [...HTML_ROUTES, "/learn/04-sets-functions", new URL(share.url).pathname];
     test("all routes + fresh /p/:id", async () => {
       for (const route of routes()) {
@@ -189,7 +212,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     });
   });
 
-  describe("V-04 G-03 real 404s", () => {
+  describe("real 404s", () => {
     for (const route of NOT_FOUND) {
       test(`${route} -> 404 + noindex`, async () => {
         const res = await get(route);
@@ -205,8 +228,8 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     }
   });
 
-  describe("V-05/V-06 G-04 markdown negotiation + .md mirrors", () => {
-    const negotiated = ["/", "/learn", "/learn/01-states", "/docs/reference/cli"];
+  describe("markdown negotiation + .md mirrors", () => {
+    const negotiated = ["/", "/learn", "/learn/01-states", "/docs/reference/cli", "/downloads"];
     for (const accept of ["text/markdown", "text/markdown, */*", "text/markdown, text/html;q=0.8"]) {
       test(`Accept: ${accept}`, async () => {
         for (const route of negotiated) {
@@ -229,7 +252,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
         }
       });
     }
-    for (const mirror of ["/index.md", "/learn.md", "/learn/01-states.md", "/docs/reference/cli.md", "/playground.md", "/docs.md"]) {
+    for (const mirror of ["/index.md", "/learn.md", "/learn/01-states.md", "/docs/reference/cli.md", "/playground.md", "/docs.md", "/downloads.md"]) {
       test(`${mirror} 200 text/markdown, single frontmatter`, async () => {
         const res = await get(mirror);
         expect(res.status).toBe(200);
@@ -247,7 +270,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     }
   });
 
-  describe("V-07/V-08 G-05 agent + crawl discovery", () => {
+  describe("agent + crawl discovery", () => {
     const TYPES: Record<string, string> = {
       "/llms.txt": "text/plain; charset=utf-8",
       "/llms-full.txt": "text/plain; charset=utf-8",
@@ -264,7 +287,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       });
     }
 
-    test("/skill.md <= 3500 tokens (3 estimators), all subcommands and 14 exit codes", async () => {
+    test("/skill.md <= 3500 tokens (3 estimators), all subcommands and 18 exit codes", async () => {
       const text = await (await get("/skill.md")).text();
       const byChars = Math.ceil(text.length / 4);
       const words = text.split(/\s+/).filter(Boolean).length;
@@ -277,6 +300,46 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       expect(byPretok).toBeLessThanOrEqual(3500);
       for (const sub of SUBCOMMANDS) expect({ sub, present: new RegExp(`\\b${sub}\\b`).test(text) }).toEqual({ sub, present: true });
       for (const code of EXIT_CODES) expect({ code, present: new RegExp(`(^|[^0-9])${code}([^0-9]|$)`, "m").test(text) }).toEqual({ code, present: true });
+    });
+
+    test("summaries carry the headline and a benchmarks link; the receipts live on the benchmarks article", async () => {
+      const md = { headers: { Accept: "text/markdown" } };
+      // [path, init, summary]: a summary has the headline and no Arena numeral; the others carry the numbers.
+      const pages: ReadonlyArray<readonly [string, RequestInit, boolean]> = [
+        ["/", { headers: { Accept: BROWSER_ACCEPT } }, true],
+        ["/", md, true],
+        ["/index.md", {}, true],
+        ["/llms.txt", {}, true],
+        ["/skill.md", {}, true],
+        ["/llms-full.txt", {}, false],
+        ["/docs/explanation/benchmarks.md", {}, false],
+      ];
+      for (const [path, init, summary] of pages) {
+        const res = await get(path, init);
+        expect({ path, status: res.status }).toEqual({ path, status: 200 });
+        const raw = decodeEntities(await res.text());
+        // An HTML page is its own tree now: what a reader sees counts, not drawings (SVG coordinates) or the
+        // bar table's visually hidden values (design/COPY.md "The benchmark": no numeral drawn).
+        const text = (res.headers.get("content-type") ?? "").startsWith("text/html")
+          ? raw.replace(/<svg\b[\s\S]*?<\/svg>/g, "").replace(/<span class="sr-only">[^<]*<\/span>/g, "")
+          : raw;
+        expect({ path, version: text.includes(FACTS.version) }).toEqual({ path, version: true });
+        const never = NEVER_SERVED.filter((needle) => text.toLowerCase().includes(needle.toLowerCase()));
+        expect({ path, never }).toEqual({ path, never: [] });
+        if (summary) {
+          expect({ path, headline: text.includes(CLAIMS.headline), link: text.includes("/docs/explanation/benchmarks") }).toEqual({ path, headline: true, link: true });
+          const numerals = ARENA_NUMERALS.filter((needle) => text.includes(needle));
+          expect({ path, numerals }).toEqual({ path, numerals: [] });
+          const old = OLD_SELF_RUN.filter((needle) => text.includes(needle));
+          expect({ path, old }).toEqual({ path, old: [] });
+        } else {
+          // llms-full.txt concatenates the docs, so it carries the benchmarks article too.
+          expect({ path, arenaDate: text.includes(fmt.arenaDate()), measured: text.includes(`ttla ${FACTS.arena.measuredVersion}`) }).toEqual({ path, arenaDate: true, measured: true });
+        }
+      }
+      const limits = await get("/docs/explanation/limits.md");
+      expect(limits.status).toBe(200);
+      expect(await limits.text()).toContain("# What ttla does not do");
     });
 
     test("robots.txt allows crawl and points at the sitemap", async () => {
@@ -315,8 +378,209 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
     });
   });
 
-  describe("V-10..V-13 G-06 share KV CRUD, caps, XSS", () => {
-    test("V-10 POST 201 -> GET /api/share/:id 200 -> GET /p/:id 200", async () => {
+  describe("installer redirects and the downloads page", () => {
+    const installers: ReadonlyArray<readonly [string, string]> = [
+      ["/install.sh", FACTS.installScripts.sh],
+      ["/install.ps1", FACTS.installScripts.ps1],
+    ];
+    for (const [path, target] of installers) {
+      test(`${path} -> 302 ${target}, short cache, no body; HEAD too`, async () => {
+        for (const method of ["GET", "HEAD"] as const) {
+          const res = await get(path, { method });
+          const body = await res.text();
+          expect({ path, method, status: res.status, location: res.headers.get("location"), body }).toEqual({ path, method, status: 302, location: target, body: "" });
+          expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+        }
+        expect((await get(path, { method: "POST" })).status).toBe(405);
+      });
+    }
+
+    test("/downloads lists every live channel's command in the no-JS HTML and never a pending one", async () => {
+      const html = decodeEntities(await (await get("/downloads")).text());
+      const main = /<main\b[\s\S]*?<\/main>/.exec(rootFallback(html))?.[0] ?? "";
+      for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect({ id: channel.id, found: main.includes(command) }).toEqual({ id: channel.id, found: true });
+      for (const channel of FACTS.channels.filter((c) => c.status === "pending")) {
+        for (const needle of [...channel.commands, ...channel.links.map((link) => link.url)]) expect({ id: channel.id, needle, found: html.includes(needle) }).toEqual({ id: channel.id, needle, found: false });
+      }
+      // The page's layout CSS reaches the no-JS page through index.html's stylesheet.
+      const sheets = [...html.matchAll(/<link rel="stylesheet"[^>]*href="([^"]+)"/g)].map((m) => m[1] ?? "");
+      const css = (await Promise.all(sheets.map(async (href) => (await get(href)).text()))).join("\n");
+      expect(css).toContain(".dl-install");
+    });
+  });
+
+  describe("every route serves the App's render, with its status", () => {
+    /** The App's markup the Worker served (inside `<div id="app">`, before its state script). */
+    const rootOf = (html: string): string => {
+      const start = html.indexOf('<div id="app">');
+      const end = html.indexOf('</div><script type="application/json" id="app-state">');
+      if (start === -1 || end === -1) throw new Error("served HTML has no <div id=\"app\"> followed by its state");
+      return html.slice(start + '<div id="app">'.length, end);
+    };
+    const routes = (): ReadonlyArray<readonly [path: string, status: 200 | 404]> => [
+      ["/", 200],
+      ["/docs", 200],
+      ...DOCS_CATALOG.map((doc) => [doc.path, 200] as const),
+      ["/learn", 200],
+      ...LEARN_CHAPTERS.map((chapter) => [`/learn/${chapter.slug}`, 200] as const),
+      ["/playground", 200],
+      ...START_EXAMPLES.map((example) => [`/playground?preset=${example.id}`, 200] as const),
+      // An unknown preset is the default example, with a 200 (as the client does).
+      ["/playground?preset=no-such-example", 200],
+      ["/downloads", 200],
+      // Real 404s: an unknown path, docs slug, chapter and share.
+      ...["/nonexistent-page", "/docs/reference/missing", "/learn/99-nope", "/p/nonexistent1"].map((path) => [path, 404] as const),
+    ];
+
+    test("the body is the App rendered at the route's canonical path; the status is right", async () => {
+      const cases = routes();
+      expect(cases.length).toBeGreaterThan(30);
+      for (const [path, status] of cases) {
+        const res = await get(path);
+        const html = await res.text();
+        expect({ path, status: res.status }).toEqual({ path, status });
+        // A 404 has no canonical: the App renders the requested path.
+        const canonical = canonicalOf(html);
+        const at = canonical === null ? path : `${new URL(canonical).pathname}${new URL(canonical).search}`;
+        expect({ path, same: rootOf(html) === rootOf(await renderAppHtml(at, NO_SHARES_OR_PRESETS)) }).toEqual({ path, same: true });
+      }
+    });
+
+    test("a synced preset is served with its own title and canonical", async () => {
+      const catalog = parsePresetCatalog(await (await get("/presets.js")).text());
+      const preset = catalog.presets[0];
+      if (preset === undefined) throw new Error("/presets.js has no preset");
+      const html = await (await get(`/playground?preset=${preset.id}`)).text();
+      expect(titleOf(html)).toBe(`${preset.name} · Playground · tiger-tla`);
+      expect(canonicalOf(html)).toEndWith(`/playground?preset=${preset.id}`);
+      // The playground names a synced preset from this <title> before /presets.js is in: its own parser must read it back.
+      expect(nameFromTitle(titleOf(html) ?? "", preset.id)).toBe(preset.name);
+    });
+
+    test("a share's stored record rides once, in the App's state, with no separate embedded script", async () => {
+      const html = await (await get(new URL(share.url).pathname)).text();
+      expect(html).not.toContain("tiger-initial-share");
+      const states = [...html.matchAll(/<script type="application\/json" id="app-state">([\s\S]*?)<\/script>/g)].map((match) => match[1] ?? "");
+      expect(states).toHaveLength(1);
+      const stored = (await (await get(`/api/share/${share.id}`)).json()) as { spec: string };
+      expect(JSON.stringify(JSON.parse(states[0] ?? "")).split(JSON.stringify(stored.spec)).length - 1).toBe(1);
+    });
+
+    test("the stylesheet the no-JS page links carries every page's layout CSS; none is requested later", async () => {
+      const html = await (await get("/")).text();
+      const sheets = [...html.matchAll(/<link rel="stylesheet"[^>]*href="([^"]+)"/g)].map((m) => m[1] ?? "");
+      expect(sheets.length).toBe(1);
+      const css = (await Promise.all(sheets.map(async (href) => (await get(href)).text()))).join("\n");
+      // One known class from each page's own stylesheet.
+      for (const [file, rule] of [
+        ["landing.css", ".home-figure"],
+        ["docs.css", ".docs-index"],
+        ["learn.css", ".learn-chapters"],
+        ["lesson.css", ".ls-root"],
+        ["toys.css", ".toy-stage"],
+        ["BilingualSpec.css", ".bspec"],
+        ["playground.css", ".pg-toolbar"],
+        ["downloads.css", ".dl-install"],
+      ] as const) {
+        expect({ file, rule, present: css.includes(rule) }).toEqual({ file, rule, present: true });
+      }
+      // The third-party state graph's styles load with the playground, not on every page.
+      expect(sheets.some((href) => href.includes("visualizer"))).toBe(false);
+    });
+
+    test("every page's head: title, description, canonical, Open Graph and Twitter, no benchmark numeral or rank", async () => {
+      for (const [path] of routes().filter(([, status]) => status === 200)) {
+        const page = { path };
+        const html = await (await get(path)).text();
+        const fields = [
+          titleOf(html),
+          metaContent(html, "name", "description"),
+          metaContent(html, "property", "og:title"),
+          metaContent(html, "property", "og:description"),
+          metaContent(html, "name", "twitter:title"),
+          metaContent(html, "name", "twitter:description"),
+        ];
+        for (const field of fields) expect({ path: page.path, present: (field ?? "").length > 0 }).toEqual({ path: page.path, present: true });
+        const text = fields.join(" \n ");
+        const numerals = ARENA_NUMERALS.filter((needle) => text.includes(needle));
+        const never = NEVER_SERVED.filter((needle) => text.toLowerCase().includes(needle.toLowerCase()));
+        expect({ path: page.path, numerals, never, rank: /#1\b|\branked\b/i.test(text) }).toEqual({ path: page.path, numerals: [], never: [], rank: false });
+        if (!page.path.includes("?preset=no-such")) expect(canonicalOf(html)).not.toBeNull();
+      }
+    });
+
+    test("every .md mirror answers, and Accept: text/markdown works on every page that has one", async () => {
+      const mirrors = [
+        "/index.md",
+        "/learn.md",
+        ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}.md`),
+        "/docs.md",
+        ...DOCS_CATALOG.map((doc) => `${doc.path}.md`),
+        "/playground.md",
+        "/downloads.md",
+      ];
+      for (const mirror of mirrors) {
+        const res = await get(mirror);
+        expect({ mirror, status: res.status, type: res.headers.get("content-type") }).toEqual({ mirror, status: 200, type: "text/markdown; charset=utf-8" });
+        const body = await res.text();
+        expect({ mirror, frontmatter: body.startsWith("---\n") }).toEqual({ mirror, frontmatter: true });
+        const page = mirror === "/index.md" ? "/" : mirror.slice(0, -".md".length);
+        const negotiated = await get(page, { headers: { accept: "text/markdown" } });
+        expect({ page, status: negotiated.status, type: negotiated.headers.get("content-type") }).toEqual({ page, status: 200, type: "text/markdown; charset=utf-8" });
+        expect(await negotiated.text()).toBe(body);
+      }
+    });
+
+    test("a docs article with a figure says so in its Markdown: label, caption and step sentences", async () => {
+      const { MANIFEST } = await import("../src/figures/manifest.gen.ts");
+      const { figuresOf } = await import("../src/pages/docs/articleFigures.ts");
+      for (const doc of DOCS_CATALOG) {
+        const figures = figuresOf(doc);
+        if (figures.length === 0) continue;
+        const md = await (await get(`${doc.path}.md`)).text();
+        for (const figure of figures) {
+          const entry = MANIFEST[figure.figure];
+          if (entry === undefined) throw new Error(`no manifest entry for ${figure.figure}`);
+          expect({ doc: doc.path, label: md.includes(`${figure.fig}: `) }).toEqual({ doc: doc.path, label: true });
+          for (const step of entry.steps.default) expect({ doc: doc.path, step: md.includes(step.spoken) }).toEqual({ doc: doc.path, step: true });
+        }
+      }
+    });
+
+    test("sitemap.xml and llms.txt list every page exactly once", async () => {
+      const sitemap = await (await get("/sitemap.xml")).text();
+      const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => new URL(m[1] ?? "").pathname + new URL(m[1] ?? "").search);
+      expect(new Set(locs).size).toBe(locs.length);
+      const expected = [
+        "/",
+        "/learn",
+        ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}`),
+        "/docs",
+        ...DOC_QUADRANTS.flatMap((quadrant) => DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).map((doc) => doc.path)),
+        "/playground",
+        ...START_EXAMPLES.map((example) => `/playground?preset=${example.id}`),
+        "/downloads",
+        "/skill.md",
+        "/llms.txt",
+        "/llms-full.txt",
+      ];
+      expect([...locs].sort()).toEqual([...expected].sort());
+      const llms = await (await get("/llms.txt")).text();
+      // The index's list items (the opening sentence also points at the benchmarks article: prose, not the list).
+      const links = llms
+        .split("\n")
+        .filter((line) => line.startsWith("- ["))
+        .flatMap((line) => [...line.matchAll(/\]\((https?:\/\/[^)\s]+)\)/g)].map((m) => new URL(m[1] ?? "").pathname))
+        .filter((path) => path.endsWith(".md"));
+      expect(new Set(links).size).toBe(links.length);
+      for (const path of ["/index.md", "/learn.md", ...LEARN_CHAPTER_SLUGS.map((slug) => `/learn/${slug}.md`), "/docs.md", ...DOCS_CATALOG.map((doc) => `${doc.path}.md`), "/playground.md", "/downloads.md"]) {
+        expect({ path, listed: links.includes(path) }).toEqual({ path, listed: true });
+      }
+    });
+  });
+
+  describe("share KV CRUD, caps, XSS", () => {
+    test("POST 201 -> GET /api/share/:id 200 -> GET /p/:id 200", async () => {
       expect(share.id).toMatch(/^[A-Za-z0-9_-]{8,16}$/);
       expect(new URL(share.url).pathname).toBe(`/p/${share.id}`);
       expect(new URL(share.ogUrl).pathname).toBe(`/og/p/${share.id}.png`);
@@ -325,21 +589,21 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       const api = await get(`/api/share/${share.id}`);
       expect(api.status).toBe(200);
       const record = (await api.json()) as { spec: string; cfg: string; title: string; id: string };
-      expect({ id: record.id, spec: record.spec, cfg: record.cfg, title: record.title }).toEqual({ id: share.id, spec: VALID_SPEC, cfg: VALID_CFG, title: "V-01 live share" });
+      expect({ id: record.id, spec: record.spec, cfg: record.cfg, title: record.title }).toEqual({ id: share.id, spec: VALID_SPEC, cfg: VALID_CFG, title: "live share" });
 
       const page = await get(`/p/${share.id}`);
       expect(page.status).toBe(200);
       const html = await page.text();
-      expect(titleOf(html) ?? "").toContain("V-01 live share");
-      expect(metaContent(html, "property", "og:title") ?? "").toContain("V-01 live share");
+      expect(titleOf(html) ?? "").toContain("live share");
+      expect(metaContent(html, "property", "og:title") ?? "").toContain("live share");
       expect(new URL(metaContent(html, "property", "og:image") ?? "").pathname).toBe(`/og/p/${share.id}.png`);
-      const initial = /<script type="application\/json" id="tiger-initial-share">([\s\S]*?)<\/script>/.exec(html)?.[1];
-      expect(initial).toBeDefined();
-      const parsed = JSON.parse(initial ?? "") as { spec: string; cfg: string };
-      expect({ spec: parsed.spec, cfg: parsed.cfg }).toEqual({ spec: VALID_SPEC, cfg: VALID_CFG });
+      expect(html).not.toContain("tiger-initial-share");
+      const state = JSON.stringify(JSON.parse(/<script type="application\/json" id="app-state">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? ""));
+      expect(state).toContain(JSON.stringify(VALID_SPEC));
+      expect(state).toContain(JSON.stringify(VALID_CFG));
     });
 
-    test("V-11 size caps -> 413 PAYLOAD_TOO_LARGE", async () => {
+    test("size caps -> 413 PAYLOAD_TOO_LARGE", async () => {
       const cases: Array<[string, unknown, string | undefined]> = [
         ["spec 64KiB+1", { spec: "a".repeat(64 * 1024 + 1), cfg: "" }, undefined],
         ["cfg 16KiB+1", { spec: VALID_SPEC, cfg: "a".repeat(16 * 1024 + 1) }, undefined],
@@ -355,7 +619,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       expect(atCap.status).toBe(201);
     });
 
-    test("V-12 malformed JSON / missing spec -> 400", async () => {
+    test("malformed JSON / missing spec -> 400", async () => {
       for (const [label, raw] of [
         ["invalid json", "{not json"],
         ["missing spec", JSON.stringify({ cfg: VALID_CFG })],
@@ -367,7 +631,7 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       }
     });
 
-    test("V-13 hostile share is escaped on /p/:id (no breakout)", async () => {
+    test("hostile share is escaped on /p/:id (no breakout)", async () => {
       const page = await get(`/p/${xssShare.id}`);
       expect(page.status).toBe(200);
       const html = await page.text();
@@ -380,23 +644,28 @@ describe.skipIf(!live)("live edge (alchemy dev)", () => {
       const opens = (html.match(/<script\b/gi) ?? []).length;
       const closes = (html.match(/<\/script>/gi) ?? []).length;
       expect(closes).toBe(opens);
-      const initial = /<script type="application\/json" id="tiger-initial-share">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
-      expect(initial).not.toMatch(/<\/script/i);
-      expect(initial).not.toContain("<!--");
-      const parsed = JSON.parse(initial) as { title: string; spec: string; cfg: string };
-      expect(parsed.title).toBe("<script>alert(1)</script>");
-      expect(parsed.spec).toContain("</script><img src=x onerror=alert(1)>");
+      // The record is in the page once, in the App's state, escaped; there is no separate embedded script.
+      expect(html).not.toContain("tiger-initial-share");
+      const states = [...html.matchAll(/<script type="application\/json" id="app-state">([\s\S]*?)<\/script>/g)].map((match) => match[1] ?? "");
+      expect(states).toHaveLength(1);
+      expect(states[0]).not.toMatch(/<\/script/i);
+      expect(states[0]).not.toContain("<!--");
+      expect(states[0]).not.toContain("<img");
+      const state = JSON.stringify(JSON.parse(states[0] ?? ""));
+      expect(state.split(JSON.stringify("<script>alert(1)</script>")).length - 1).toBe(1);
+      expect(state).toContain(JSON.stringify("</script><img src=x onerror=alert(1)>").slice(1, -1));
       expect(titleOf(html)).toContain("<script>alert(1)</script>");
       expect(/<title>[^<]*<\/title>/.test(html)).toBe(true);
     });
   });
 
-  describe("V-14 G-07 1200x630 edge PNG OG cards", () => {
+  describe("1200x630 edge PNG OG cards", () => {
     const save: Record<string, string> = {
       "/og/page/home.png": "og-home-final.png",
       "/og/page/learn-01-states.png": "og-learn-01-states.png",
       "/og/page/learn-04-sets-functions.png": "og-learn-04-sets-functions.png",
       "/og/page/docs-reference-cli.png": "og-docs-reference-cli.png",
+      "/og/page/downloads.png": "og-downloads.png",
     };
     test("page cards + share card", async () => {
       const targets = [...Object.keys(save), `/og/p/${share.id}.png`];

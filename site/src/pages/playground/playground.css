@@ -1,832 +1,529 @@
 /*
- * Playground (P-05). Everything is scoped to .playground-root and reads the
- * frozen tokens in src/tokens.css only; /visualizer.css (linked by index.html)
- * styles the graph / timeline / trace internals through the bridge vars, so
- * both themes follow [data-theme] with no JS.
+ * Playground layout. Page classes only (pg-*): every ui-* class keeps its look from src/tokens.css.
+ * One toolbar band (Playground, the example and its sentence, Check, Share, Options), then ruled panes:
+ * editor and result side by side over a full-width state graph from 1024 up, stacked below.
+ * Every text in the column starts at the cell inset (--inset), the same left edge as the header.
+ * The page the Worker serves is this layout's first frame (views.ts, the same view the app runs): what
+ * only applies without JavaScript is under `@media (scripting: none)` at the end, and nowhere else.
+ * The graph's insides are themed in visualizer-overrides.css (imported here: entry.ts imports this
+ * file only), the editor's below.
  */
+@import "./visualizer-overrides.css";
 
-/*
- * The shell header / footer containers read --container-max. Widen it for this
- * page only, so the brand and footer columns share the playground's left edge.
- */
-.site-shell:has(.playground-root) {
-  --container-max: 1600px;
-}
-
-.playground-root {
-  --pg-gutter: var(--space-5);
-  --pg-pane-height: max(560px, calc(100dvh - var(--nav-height) - 148px));
-  position: relative;
-  display: grid;
-  gap: var(--space-4);
-  width: 100%;
-  max-width: var(--container-max);
-  min-width: 0;
-  margin: 0 auto;
-  padding: var(--space-5) var(--pg-gutter) var(--space-7);
-  box-sizing: border-box;
-}
-
-.playground-root *,
-.playground-root *::before,
-.playground-root *::after {
-  box-sizing: border-box;
-}
-
-.playground-root [hidden] {
-  display: none !important;
-}
-
-/* --- Toolbar ------------------------------------------------------------- */
-
-.playground-root .pg-bar {
-  position: relative;
+.pg {
+  --pg-pad: var(--inset);
+  --pg-editor-h: clamp(320px, 56dvh, 560px);
+  --pg-graph-h: 340px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--space-4);
-  padding-bottom: var(--space-4);
-  border-bottom: 1px solid var(--rule);
+  flex-direction: column;
+  flex: 1 0 auto;
   min-width: 0;
 }
+.pg [hidden] { display: none !important; }
 
-.playground-root .pg-title {
-  min-width: 0;
-  flex: 1 1 280px;
+@media (min-width: 640px) {
+  .pg { --pg-graph-h: 400px; }
 }
-
-.playground-root .pg-heading {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: var(--text-xl);
-  font-weight: 400;
-  letter-spacing: -0.025em;
-  line-height: var(--leading-tight);
-  overflow-wrap: anywhere;
-}
-
-.playground-root .pg-note {
-  margin: var(--space-1) 0 0;
-  color: var(--ink-muted);
-  font-size: var(--text-sm);
-  max-width: var(--prose-max);
-}
-
-.playground-root .pg-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.playground-root .pg-actions .btn,
-.playground-root .pg-popover .btn {
-  min-height: var(--touch-min);
-}
-
-.playground-root .pg-stepper {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.playground-root .pg-icon-btn {
-  min-width: var(--touch-min);
-  padding-inline: 0;
-  font-size: var(--text-lg);
-  line-height: 1;
-}
-
-.playground-root .pg-count {
-  margin-left: var(--space-2);
-  color: var(--ink-muted);
-  font-size: var(--text-xs);
-  font-family: var(--font-mono);
-}
-
-/* --- Load / error panel -------------------------------------------------- */
-
-.playground-root .pg-load {
-  display: grid;
-  gap: var(--space-3);
-  justify-items: start;
-  padding: var(--space-5);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-cards);
-  background: var(--bg-elevated);
-}
-
-.playground-root .pg-load h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: var(--text-xl);
-  font-weight: 400;
-  letter-spacing: -0.025em;
-}
-
-.playground-root .pg-load p {
-  margin: 0;
-  max-width: var(--prose-max);
-}
-
-/* --- Spec / Result toggle (under 1024px only) ------------------------------ */
-
-.playground-root .pg-view {
-  display: none;
-}
-
-.playground-root .pg-view-btn {
-  position: relative;
-  min-width: 0;
-  min-height: var(--touch-min);
-  padding: 0 var(--space-4);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-buttons);
-  background: transparent;
-  color: var(--ink-muted);
-  font: 500 var(--text-sm) / 1 var(--font-sans);
-  cursor: pointer;
-}
-
-.playground-root .pg-view-btn[aria-pressed="true"] {
-  border-color: var(--ink-strong);
-  background: var(--ink-strong);
-  color: var(--on-ink);
-}
-
-.playground-root .pg-view-btn:focus-visible {
-  z-index: 1;
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-@media (hover: hover) {
-  .playground-root .pg-view-btn[aria-pressed="false"]:hover {
-    border-color: var(--ink-muted);
-    color: var(--ink);
+@media (min-width: 1024px) {
+  .pg {
+    --pg-editor-h: clamp(440px, calc(100dvh - 260px), 760px);
+    --pg-graph-h: 440px;
   }
 }
 
-/* --- Two-pane grid -------------------------------------------------------- */
+/* --- toolbar: one band ------------------------------------------------------------------------ */
 
-.playground-root .pg-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
+.pg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  min-height: 48px;
+  padding: var(--s2) var(--inset);
+  background: var(--paper);
+}
+.pg-toolbar-title {
+  display: flex;
+  flex: 1 1 520px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s3);
   min-width: 0;
 }
+.pg-toolbar-title > * { margin: 0; }
+.pg-h1 { flex: none; }
+.pg-toolbar-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s2); margin-left: auto; }
 
-.playground-root .pg-pane {
-  display: flex;
-  flex-direction: column;
+.pg-example-btn {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--s2);
   min-width: 0;
-  min-height: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
   border: 1px solid var(--rule);
-  border-radius: var(--radius-cards);
-  overflow: hidden;
-  background: var(--bg-elevated);
-}
-
-/* --- Editor pane ---------------------------------------------------------- */
-
-.playground-root .pg-tabs-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: var(--space-2);
-  border-bottom: 1px solid var(--rule);
-  min-width: 0;
-}
-
-.playground-root .pg-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.playground-root .pg-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--touch-min);
-  padding: 0 var(--space-4);
-  border: 0;
-  border-right: 1px solid var(--rule-subtle);
-  background: transparent;
-  color: var(--ink-muted);
-  font: 500 var(--text-sm) / 1 var(--font-mono);
-  cursor: pointer;
-}
-
-/* Same weight as the idle tab (no sibling shift); the underline is ink, never red. */
-.playground-root .pg-tab[aria-selected="true"] {
+  border-radius: 0;
+  background: var(--paper);
   color: var(--ink);
-  background: var(--bg);
-  box-shadow: inset 0 -2px 0 var(--ink-strong);
-}
-
-.playground-root .pg-tab:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-
-.playground-root .pg-diag {
-  font-size: var(--text-xs);
+  font-size: 16px;
+  line-height: 24px;
   font-weight: 500;
+  text-align: left;
 }
+/* The kit Button puts a markup label in one span: its parts stay the button's flex items. */
+.pg-example-btn > .ui-btn-label { display: contents; }
+.pg-example-btn:hover { background: var(--panel); }
+/* Off while the editor loads: drawn like the kit's off controls (a solid soft rule, faint content). */
+.pg-example-btn[aria-disabled="true"] { border-color: var(--rule-soft); color: var(--faint); cursor: not-allowed; }
+.pg-example-btn[aria-disabled="true"]:hover { background: var(--paper); }
+.pg-example-name { min-width: 0; overflow-wrap: anywhere; }
+.pg-title-mark { flex: none; color: var(--muted); font-weight: 400; }
+.pg-example-btn[aria-disabled="true"] .pg-title-mark { color: inherit; }
+.pg-chevron { flex: none; width: 16px; height: 16px; }
 
-.playground-root .pg-diag.has-error { color: var(--vermilion-text); }
-.playground-root .pg-diag.has-warning { color: var(--warn-amber); }
-
-.playground-root .pg-options {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--space-3);
-  padding: 0 var(--space-3);
-}
-
-.playground-root .pg-opt {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--touch-min);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  line-height: 1;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.playground-root .pg-opt input {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--ink-strong);
-}
-
-.playground-root .pg-editors {
-  position: relative;
-  flex: 1 1 auto;
-  height: clamp(320px, 58dvh, 720px);
-  min-height: 0;
+/* The example's sentence: one line beside the title where it fits (two at most from 1024 up). */
+.pg-caption {
+  flex: 1 1 240px;
   min-width: 0;
-  overflow: hidden;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+/* A sentence still on its way (after a client navigation) keeps its box, so nothing below moves. */
+.pg-caption--reserve-preset { min-height: 40px; }
+.pg-caption--reserve-share { min-height: 20px; }
+
+@media (min-width: 1024px) {
+  /* A tool's toolbar: 36px controls in a 48px band, clear of the panes' rule under it. */
+  .pg-toolbar { padding-block: 6px; }
+  .pg-toolbar .ui-btn, .pg-example-btn { min-height: 36px; padding-block: 5px; }
+}
+@media (max-width: 1023px) {
+  .pg-toolbar-title { flex-basis: 100%; }
+  .pg-caption { flex-basis: 100%; }
+  .pg-caption--reserve-preset { min-height: 60px; }
+}
+@media (max-width: 639px) {
+  .pg-toolbar { padding-block: var(--s3); }
+  .pg-caption--reserve-preset { min-height: 80px; }
+  .pg-toolbar-actions { flex: 1 1 100%; margin-left: 0; }
+  .pg-toolbar-actions > .ui-btn { flex: 1 1 0; padding-inline: 12px; }
 }
 
-.playground-root .pg-editors > .pg-cm {
-  position: absolute;
-  inset: 0;
+/* --- notes and options (bands under the toolbar, only when there is something in them) -------- */
+
+.pg-notes {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+  padding: var(--s3) var(--inset);
+  border-top: 1px solid var(--rule-soft);
+}
+.pg-notes > * { margin: 0; }
+.pg-note { max-width: var(--measure); color: var(--ink); }
+
+.pg-options {
+  padding: var(--s3) var(--inset);
+  border-top: 1px solid var(--rule);
+  background: var(--paper);
+}
+.pg-options-list { display: grid; gap: var(--s2) var(--s5); margin: 0; padding: 0; list-style: none; }
+.pg-option { display: grid; align-content: start; }
+.pg-option-hint { margin: 0; padding-left: 32px; }
+@media (min-width: 768px) {
+  .pg-options-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
-.playground-root .pg-editors[data-tab="tla"] > .pg-cm-cfg,
-.playground-root .pg-editors[data-tab="cfg"] > .pg-cm-tla {
-  visibility: hidden;
-}
+/* --- panes ------------------------------------------------------------------------------------ */
 
-.playground-root .pg-widget-error {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border-top: 1px solid var(--rule-subtle);
-  color: var(--ink);
-  background: var(--warn-amber-tint);
-  font-size: var(--text-sm);
-}
-
-/* --- Result pane ---------------------------------------------------------- */
-
-/* One header band, then the visualizer takes every remaining pixel. */
-.playground-root .pg-result-pane {
+/* Each divider is a border of its own pane, never a gap showing the grid's ground: a pane edge on a
+   fractional pixel would otherwise let the editor paint over the line. */
+.pg-panes {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  flex: 1 0 auto;
+  border-top: 1px solid var(--rule);
+}
+.pg-pane { min-width: 0; background: var(--paper); }
+.pg-result, .pg-graph { border-top: 1px solid var(--rule); }
+@media (min-width: 1024px) {
+  /* Equal halves: the editor wraps its long lines, and the result holds the drawing, the replay row and
+     the trace table, which fits its half at 1440 (oversell, five columns). */
+  .pg-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .pg-editor { border-right: 1px solid var(--rule); }
+  .pg-result { border-top: 0; }
+  .pg-graph { grid-column: 1 / -1; }
 }
 
-/* Verdict left, metrics right, on one line when they fit; details wrap below. */
-.playground-root .pg-verdict {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-4);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--rule);
-  min-width: 0;
-}
+.pg-pane-h { margin: 0; }
+.pg-pane-h:focus { outline: none; }
+.pg-pane-h:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 
-.playground-root .pg-verdict-line {
-  display: flex;
-  flex: 1 1 16rem;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-3);
-  min-width: 0;
-}
+/* --- editor ----------------------------------------------------------------------------------- */
 
-.playground-root .pg-verdict-title {
-  margin: 0;
-  flex: 1 1 12rem;
-  min-width: 0;
-  font-family: var(--font-display);
-  font-size: var(--text-base);
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  line-height: var(--leading-snug);
+.pg-editor { min-width: 0; }
+.pg-editor-body { display: flex; flex-direction: column; background: var(--paper); }
+/* Tab labels start at the inset, like every other text in the column (a tab pads 16px itself). */
+.pg-tabs { padding-inline: max(0px, calc(var(--inset) - var(--s3))); }
+.pg-diag {
+  margin-left: var(--s2);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
   color: var(--ink);
-  overflow-wrap: anywhere;
+}
+.pg-editor-host { position: relative; height: var(--pg-editor-h); min-height: 0; background: var(--panel); }
+.pg-editor-host[data-tab="tla"] [data-file="cfg"],
+.pg-editor-host[data-tab="cfg"] [data-file="tla"] { display: none; }
+/* The editor's host (tiger-editor) covers the box once CodeMirror is in; empty, it is not there, so the
+   served spec under it stays the first frame (and stays selectable). */
+.pg-editor-cm { position: absolute; inset: 0; display: block; }
+.pg-editor-cm:empty { display: none; }
+/* A long line (a comment) wraps (the site sets the editor's content pre-wrap) with a hanging indent, so its
+   continuation never reads as a line of its own at column 0 without a number. CodeMirror measures the rows
+   it draws, so the caret follows. */
+.pg-editor-cm .cm-content .cm-line { padding-left: calc(6px + 2ch); text-indent: -2ch; }
+/* text-indent is inherited: an inline-block inside a line (a value hint, a badge) sets its own text at 0. */
+.pg-editor-cm .cm-content .cm-line *, .pg-static-text * { text-indent: 0; }
+.pg-editor-hint, .pg-widget-error {
+  margin: 0;
+  padding: var(--s2) var(--inset);
+  border-top: 1px solid var(--rule-soft);
+}
+.pg-widget-error { color: var(--ink); }
+@media (min-width: 1024px) {
+  /* Beside a long result (a trace, a figure) the editor keeps its height and stays in view while the
+     reader steps through the trace; the pane's ground shows under it. The header is not sticky. */
+  .pg-editor-body { position: sticky; top: 0; }
 }
 
-.playground-root .pg-verdict[data-tone="violation"] .pg-verdict-title { color: var(--vermilion-text); }
-.playground-root .pg-verdict[data-tone="pass"] .pg-verdict-title { color: var(--proof-green); }
+/* The first frame: the spec as highlighted code in the editor's box, laid out like the editor (a line
+   number gutter, 13/20 mono, long lines wrapped under their text), until CodeMirror replaces it. */
+.pg-static-file { height: 100%; overflow: auto; }
+.pg-static-name { display: none; }
+/* CodeMirror's geometry: a line-number gutter (the digits, 5px and 3px of padding), its lint gutter
+   (1.4em), a 1px soft rule, 8px above the first line, lines padded 6px and 10px. */
+.pg-static-pre {
+  --pg-gutter: calc(max(2, var(--ln-digits, 2)) * 1ch + 8px + 1.4em + 1px);
+  margin: 0;
+  padding-block: 8px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-ligatures: none;
+  color: var(--ink);
+  tab-size: 2;
+}
+.pg-static-code { display: block; font-size: inherit; white-space: normal; }
+.pg-static-line { display: grid; grid-template-columns: var(--pg-gutter) minmax(0, 1fr); }
+.pg-static-ln {
+  padding: 0 calc(3px + 1.4em) 0 5px;
+  border-right: 1px solid var(--rule-soft);
+  color: var(--faint);
+  text-align: right;
+  user-select: none;
+}
+/* The editor's hanging indent (below), so the first frame wraps a long line as CodeMirror then does. */
+.pg-static-text { padding-inline: calc(6px + 2ch) 10px; text-indent: -2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 1023px) {
+  .pg-static-pre { font-size: 16px; line-height: 24px; }
+}
 
-.playground-root .pg-metrics {
+/* --- the editor (CodeMirror, /editor.bundle.js) in the site's code colours ------------------- */
+
+/* Long lines wrap under their own text (CodeMirror reads the content's white-space and measures
+   wrapped lines), so the inline value hint at a line's end is never cut off by the pane. */
+.pg-editor .cm-content { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; flex-shrink: 1; }
+.pg-editor .cm-live-badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+/* As in the site's code blocks: constants, module names and every other identifier stay in ink. */
+.pg-editor :is(.cm-lsp-const, .cm-tok-meta, .cm-lsp-ns) { color: var(--syn-name); }
+/* CodeMirror's own colours that the bundle leaves in place (its light theme, in both of the site's):
+   the bracket match, the focused selection and the lint gutter's dots. */
+.pg-editor .cm-editor.cm-focused .cm-matchingBracket { background: var(--panel-2); outline: 1px solid var(--rule-soft); }
+.pg-editor .cm-editor.cm-focused .cm-nonmatchingBracket { background: none; box-shadow: inset 0 -2px 0 var(--signal); }
+.pg-editor .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--selection-bg); }
+.pg-editor .cm-gutter-lint .cm-lint-marker { content: normal; width: 8px; height: 8px; margin: 6px auto 0; }
+.pg-editor .cm-gutter-lint .cm-lint-marker-error { background: var(--signal); }
+.pg-editor .cm-gutter-lint .cm-lint-marker-warning { background: var(--muted); }
+.pg-editor .cm-gutter-lint .cm-lint-marker-info { background: var(--faint); }
+/* A primed variable is a name, not a link. */
+.pg-editor .cm-lsp-var-primed { text-decoration: none; }
+/* A variable the step changed is boxed, as a changed value is boxed in the trace table. */
+.pg-editor .cm-live-var-hit { box-shadow: inset 0 0 0 1px var(--rule); }
+/* After the fixed version passes, both marked definitions are the fix: the second reads like the first
+   (the bundle draws it as a broken rule, with its badge). */
+.pg-editor-host[data-marks="fix"] .cm-live-violated-line { box-shadow: inset 2px 0 0 var(--ink); }
+.pg-editor-host[data-marks="fix"] .cm-live-badge-broken { display: none; }
+
+/* --- result ----------------------------------------------------------------------------------- */
+
+.pg-result { display: flow-root; padding: var(--pg-pad); }
+.pg-result > * { margin: 0; }
+.pg-result > * + * { margin-top: var(--s4); }
+.pg-verdict { display: grid; justify-items: start; gap: var(--s2); }
+.pg-verdict > * { margin: 0; }
+.pg-verdict-text { max-width: var(--measure); overflow-wrap: anywhere; }
+/* Before a check: the loading line and the not-checked paragraph share one box, the larger of the two. */
+.pg-before-stack { display: grid; }
+.pg-before-stack > * { grid-area: 1 / 1; margin: 0; }
+.pg-before--ghost { visibility: hidden; }
+.pg-before-tag { display: inline-grid; justify-items: start; }
+.pg-before-tag > * { grid-area: 1 / 1; }
+.pg-nojs { display: none; }
+/* Every example as a link: for a reader without scripting and a crawler (with scripting, the picker is the list). */
+.pg-all-examples { display: none; }
+.pg-stale { color: var(--ink); max-width: var(--measure); }
+.pg-stale::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: var(--s2); border: 1px solid var(--rule); vertical-align: 1px; }
+.pg-goto { margin-top: var(--s2); }
+
+/* A Start here example says it in its own words first. */
+.pg-story { max-width: var(--measure); color: var(--ink); font-size: 20px; line-height: 32px; }
+.pg-story-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.pg-details > .ui-details-summary { padding-inline: 0; }
+.pg-details-body { display: grid; gap: var(--s4); padding-block: var(--s2) var(--s4); }
+.pg-details-body > * { margin: 0; }
+.pg-details-body > .pg-counts { border-bottom: 0; }
+
+.pg-counts {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-4);
-  margin: 0;
-  min-width: 0;
+  gap: var(--s2) var(--s4);
+  padding-block: 12px;
+  border-top: 1px solid var(--rule-soft);
+  border-bottom: 1px solid var(--rule-soft);
 }
+.pg-count { display: grid; gap: 2px; min-width: 0; }
+.pg-count > dt, .pg-count > dd { margin: 0; }
+.pg-count > dd { font-family: var(--mono); font-size: 13px; line-height: 20px; color: var(--ink); }
 
-.playground-root .pg-metric {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
-}
+/* --- trace ------------------------------------------------------------------------------------ */
 
-.playground-root .pg-metric dt {
-  font-size: var(--text-xs);
-  line-height: 1.2;
-  color: var(--ink-muted);
-}
-
-.playground-root .pg-metric dd {
-  margin: 0;
-  font: 500 var(--text-sm) / 1.2 var(--font-mono);
+.pg-trace { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); min-width: 0; }
+.pg-trace > * { margin: 0; }
+.pg-trace-lead { max-width: var(--measure); }
+.pg-stepper { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.pg-step-btn { width: 44px; padding: 0; }
+.pg-play { min-width: 96px; }
+.pg-step-icon { width: 16px; height: 16px; }
+.pg-position {
+  margin: 0 0 0 var(--s2);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
+  color: var(--ink);
   white-space: nowrap;
 }
+/* Try the fix sits at the end of the replay row (its own line when the row wraps). */
+.pg-stepper > .pg-story-btn { margin-left: auto; }
 
-.playground-root .pg-details {
-  display: grid;
-  flex: 1 0 100%;
-  gap: var(--space-2);
-  min-width: 0;
+/* Positioned, so the visually hidden "(changed)" words stay inside the scroll box. */
+.pg-table-scroll { position: relative; overflow-x: auto; min-width: 0; }
+.pg-table-scroll:focus-visible { outline-offset: 2px; }
+.pg-trace-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
 }
-
-.playground-root .pg-details:empty {
-  display: none;
+.pg-trace-table :is(th, td) {
+  padding: 10px 8px 9px;
+  border-bottom: 1px solid var(--rule-soft);
+  text-align: left;
+  vertical-align: top;
 }
-
-.playground-root .pg-message {
-  margin: 0;
-  max-height: 12rem;
-  overflow: auto;
-  padding: var(--space-3);
-  border: 1px solid var(--rule-subtle);
-  border-radius: var(--radius-buttons);
-  background: var(--bg);
-  font: var(--text-sm) / var(--leading-code) var(--font-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.pg-trace-table :is(th, td):first-child { padding-left: 12px; }
+/* The last cell keeps room for a changed value's box, which reaches 5px past its text. */
+.pg-trace-table :is(th, td):last-child { padding-right: 6px; }
+.pg-trace-table tbody tr:last-child > * { border-bottom: 0; }
+.pg-trace-table thead th {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom-color: var(--rule);
 }
+.pg-trace-table thead th.pg-col-var { text-transform: none; letter-spacing: 0; color: var(--ink); }
+.pg-trace-table thead th code { font-size: 12px; }
+.pg-trace-table tbody th { font-weight: 400; text-align: left; }
+.pg-col-step { position: sticky; left: 0; z-index: 1; background: var(--paper); }
+.pg-step-n { display: block; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pg-step-act { display: block; font-size: 12px; line-height: 20px; }
+.pg-col-step .ui-tag { margin-top: var(--s1); }
+/* A value wraps only between its pieces (after `@@` or a comma), never inside `alice :> 1`. */
+.pg-val-text { font-size: 12px; line-height: 20px; white-space: normal; }
+.pg-val-piece { white-space: pre; }
 
-.playground-root .pg-fact {
-  margin: 0;
-  color: var(--ink-muted);
-  font-size: var(--text-sm);
-}
+/* Values: unchanged in muted, a changed value boxed in ink (the box is the cue, not the colour). */
+.pg-val { color: var(--muted); }
+.pg-val-text { display: inline-block; margin: -1px -5px; padding: 0 4px; border: 1px solid transparent; color: inherit; }
+.pg-val[data-changed] { color: var(--ink); }
+.pg-val[data-changed] .pg-val-text { border-color: var(--rule); }
+.pg-trace-table tbody tr[data-step="0"] .pg-val { color: var(--ink); }
 
-.playground-root .pg-note-line {
-  color: var(--warn-amber);
-}
+/* The step on screen: a panel ground and a 2px ink bar; the broken step's bar is the signal. */
+.pg-trace-table tr[aria-current="step"] > * { background: var(--panel); }
+.pg-trace-table tr[aria-current="step"] > .pg-col-step { box-shadow: inset 2px 0 0 var(--ink); }
+.pg-trace-table tr[data-violated] > .pg-col-step { box-shadow: inset 2px 0 0 var(--signal); }
+.pg-trace-table tr[data-loop] > .pg-col-step { box-shadow: inset 0 2px 0 var(--ink); }
 
-.playground-root .pg-goto {
-  justify-self: start;
-  min-height: var(--touch-min);
-}
+.pg-trace-key { display: flex; align-items: center; gap: var(--s2); }
+.pg-key-box { display: inline-block; flex: none; width: 20px; height: 14px; border: 1px solid var(--rule); }
 
-.playground-root .pg-viz {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-}
+/* --- state graph ------------------------------------------------------------------------------ */
 
-.playground-root .pg-slot {
-  min-width: 0;
-}
-
-.playground-root .pg-slot-graph {
-  position: relative;
-  height: clamp(20rem, 52dvh, 38rem);
-  overflow: hidden;
-}
-
-/* Pinned to the slot, so the canvas follows it when the slot flexes on desktop. */
-.playground-root .pg-slot-graph > .viz-graphpane {
-  position: absolute;
-  inset: 0;
-  height: auto;
-}
-
-.playground-root .pg-slot-timeline:not(:empty),
-.playground-root .pg-slot-trace:not(:empty) {
-  border-top: 1px solid var(--rule-subtle);
-}
-
-.playground-root .pg-slot-trace {
-  max-height: 60dvh;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.playground-root .pg-slot-trace:empty,
-.playground-root .pg-slot-timeline:empty {
-  display: none;
-}
-
-/* --- Popovers (examples picker, share dialog) ------------------------------ */
-
-/* Anchored to .pg-bar (position: relative), so a wrapped toolbar pushes it down instead of being covered. */
-.playground-root .pg-popover {
-  position: absolute;
-  z-index: 30;
-  top: calc(100% + var(--space-2));
-  right: 0;
-  display: grid;
-  align-content: start;
-  gap: var(--space-3);
-  width: min(560px, 100%);
-  max-height: min(78dvh, 760px);
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: var(--space-4);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-cards);
-  background: var(--bg-elevated);
-  box-shadow: none;
-}
-
-.playground-root .pg-popover-head {
+.pg-graph { display: flex; flex-direction: column; gap: var(--s3); padding: var(--pg-pad); }
+.pg-graph > * { margin: 0; }
+.pg-graph-summary { max-width: var(--measure); }
+.pg-legend {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.playground-root .pg-popover-title {
-  flex: 1 1 auto;
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: var(--text-lg);
-  font-weight: 500;
-  letter-spacing: -0.02em;
-}
-
-.playground-root .pg-input {
-  flex: 1 1 200px;
-  min-width: 0;
-  width: 100%;
-  min-height: var(--touch-min);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-buttons);
-  background: var(--bg);
-  color: var(--ink);
-  font: var(--text-base) var(--font-sans);
-}
-
-.playground-root .pg-input:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.playground-root .pg-picker-groups,
-.playground-root .pg-picker-list {
-  display: grid;
-  gap: var(--space-1);
+  gap: var(--s1) var(--s4);
   margin: 0;
   padding: 0;
   list-style: none;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
 }
+.pg-legend > li { display: inline-flex; align-items: center; gap: var(--s2); }
+.pg-swatch { display: inline-block; flex: none; }
+/* A short thick red line through a red dot with an ink outline: the path's two cues, weight and fill. */
+.pg-swatch--path { position: relative; width: 24px; height: 12px; }
+.pg-swatch--path::before { content: ""; position: absolute; top: 4.5px; left: 0; width: 24px; height: 3px; background: var(--signal-fill); }
+.pg-swatch--path::after { content: ""; position: absolute; top: 0; left: 6px; width: 12px; height: 12px; border: 1px solid var(--ink); border-radius: 50%; background: var(--signal-fill); }
+.pg-swatch--other { width: 12px; height: 12px; border: 1.5px solid var(--faint); border-radius: 50%; background: var(--panel); }
 
-.playground-root .pg-picker-groups {
-  gap: var(--space-4);
-}
-
-.playground-root .pg-group-label {
+.pg-graph-frame {
   display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-1);
-  padding: 0 var(--space-3);
+  flex: 1 0 auto;
+  flex-direction: column;
+  height: var(--pg-graph-h);
+  min-height: 280px;
+  border: 1px solid var(--rule);
+  background: var(--panel);
+}
+.pg-graph-scroll {
+  position: relative;
+  flex: 1 0 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.pg-graph-scroll:focus-visible { outline-offset: -2px; }
+/* Absolutely placed so the drawing always has the region's height; its min-width makes the region scroll. */
+.pg-graph-host {
+  --bg: var(--panel);
+  --surface: var(--paper);
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  min-width: var(--pg-graph-min, 0px);
+}
+.pg-graph-host > .pg-slot-graph { position: absolute; inset: 0; }
+
+/* --- dialogs (modal: focus in, Escape closes, focus returns) ------------------------------------ */
+
+/* Just under the old dialog layer (z-index 2147483600), as the search dialog's backdrop. */
+.pg-backdrop { position: fixed; inset: 0; z-index: 2147483599; background: color-mix(in srgb, var(--paper) 80%, transparent); }
+
+.pg-dialog {
+  width: min(640px, calc(100vw - 2 * var(--gutter)));
+  height: fit-content;
+  max-height: calc(100dvh - 2 * var(--s6));
+  margin: var(--s6) auto auto;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: var(--paper);
   color: var(--ink);
-  font-size: var(--text-sm);
-  font-weight: 600;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
-
-.playground-root .pg-group-count {
-  color: var(--ink-muted);
-  font-weight: 400;
+.pg-dialog[open] { display: flex; flex-direction: column; }
+.pg-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: 56px;
+  padding: var(--s2) var(--s4);
+  border-bottom: 1px solid var(--rule);
 }
-
-.playground-root .pg-picker-item {
+.pg-dialog-head > h2 { margin: 0; }
+.pg-dialog-body { padding: var(--s4); }
+.pg-picker-search { display: grid; gap: var(--s2); padding-bottom: var(--s3); border-bottom: 1px solid var(--rule-soft); }
+.pg-picker-count { margin: 0; }
+.pg-picker-empty { display: grid; justify-items: start; gap: var(--s3); }
+.pg-pick-groups { margin: 0; padding: 0 0 var(--s3); list-style: none; overflow-y: auto; }
+.pg-pick-group-h { margin: 0; padding: var(--s4) var(--s4) var(--s2); }
+.pg-pick-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--rule-soft); }
+.pg-pick-list > li { border-bottom: 1px solid var(--rule-soft); }
+.pg-pick {
   display: grid;
   gap: 2px;
   width: 100%;
-  min-height: var(--touch-min);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid transparent;
-  border-radius: var(--radius-buttons);
+  min-height: 44px;
+  padding: 10px var(--s4);
+  border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--ink);
   text-align: left;
-  cursor: pointer;
 }
+.pg-pick:hover { background: var(--panel); }
+.pg-pick:focus-visible { outline-offset: -2px; }
+.pg-pick[aria-current="true"] { background: var(--panel); box-shadow: inset 2px 0 0 var(--ink); }
+.pg-pick-name { font-weight: 500; }
+.pg-pick-note { color: var(--muted); font-size: 14px; line-height: 20px; }
+.pg-share .pg-dialog-body > p { max-width: none; }
+.pg-share-status { color: var(--ink); }
 
-.playground-root .pg-picker-item:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-
-@media (hover: hover) {
-  .playground-root .pg-picker-item:hover {
-    border-color: var(--rule-subtle);
-    background: var(--bg);
+@media (max-width: 639px) {
+  /* A sheet over the whole screen: nothing of the (inert) page shows under a short list. */
+  .pg-dialog {
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border: 0;
   }
 }
 
-.playground-root .pg-picker-item[aria-current="true"] {
-  border-color: var(--ink-strong);
-  background: var(--bg);
-}
+/* --- the example's figure, driven by the live trace ------------------------------------------- */
 
-.playground-root .pg-picker-name {
-  font-weight: 500;
-  font-size: var(--text-sm);
-}
+/* The card comes without its own controls (figureHostTree controls: false): the trace stepper drives it.
+   The canned caption tells the example's own story; after an edit it may not match the run. */
+.pg-figure--edited .fig-caption p { display: none; }
+.pg-figure-note { max-width: var(--measure); color: var(--ink); }
 
-.playground-root .pg-picker-desc {
-  color: var(--ink-muted);
-  font-size: var(--text-xs);
-  line-height: 1.45;
-}
+/* --- without JavaScript ----------------------------------------------------------------------- */
 
-.playground-root .pg-empty {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-3);
-  color: var(--ink-muted);
-}
-
-.playground-root .pg-empty p {
-  margin: 0;
-}
-
-.playground-root .pg-field {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.playground-root .pg-field-label {
-  color: var(--ink);
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.playground-root .pg-meter {
-  display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-3);
-  font-size: var(--text-sm);
-}
-
-.playground-root .pg-meter-label {
-  font-size: var(--text-sm);
-  line-height: 1;
-  color: var(--ink-muted);
-}
-
-.playground-root .pg-meter-track {
-  position: relative;
-  height: 6px;
-  background: var(--bg-recessed);
-  overflow: hidden;
-}
-
-.playground-root .pg-meter-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--ink-muted);
-}
-
-/* Red only once a share cap is actually exceeded. */
-.playground-root .pg-meter.is-over .pg-meter-fill { background: var(--vermilion); }
-.playground-root .pg-meter.is-over .pg-meter-value { color: var(--vermilion-text); }
-
-.playground-root .pg-meter-value {
-  font-size: var(--text-xs);
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.playground-root .pg-share-error {
-  margin: 0;
-  color: var(--vermilion-text);
-  font-size: var(--text-sm);
-}
-
-.playground-root .pg-share-status {
-  margin: 0;
-  font-weight: 600;
-}
-
-.playground-root .pg-share-actions,
-.playground-root .pg-share-url {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.playground-root .pg-share-url .pg-input {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-}
-
-/* iOS zooms into any focused input under 16px. */
-@media (max-width: 639.98px) {
-  .playground-root .pg-share-url .pg-input {
-    font-size: var(--text-base);
-  }
-}
-
-.playground-root .pg-og {
-  display: grid;
-  gap: var(--space-2);
-  color: var(--ink);
-  text-decoration: none;
-}
-
-.playground-root .pg-og img {
-  display: block;
-  width: 100%;
-  height: auto;
-  aspect-ratio: 1200 / 630;
-  border: 1px solid var(--rule);
-  background: var(--bg-recessed);
-}
-
-.playground-root .pg-og-caption {
-  font-size: var(--text-xs);
-  color: var(--ink-muted);
-  text-decoration: underline;
-}
-
-/* --- Breakpoints (DESIGN_SPEC §2.3) --------------------------------------- */
-
-/* Visualizer controls (/visualizer.css) are compact for mouse; give touch layouts real targets. */
-@media (max-width: 1023.98px) {
-  .playground-root .pg-view {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-2);
-    min-width: 0;
-  }
-
-  /*
-   * One pane at a time. The idle pane keeps a real box (stacked under the
-   * visible one, not display: none) so CodeMirror and the graph never measure 0.
-   */
-  .playground-root .pg-grid {
-    position: relative;
-  }
-
-  .playground-root[data-pane="spec"] .pg-result-pane,
-  .playground-root[data-pane="result"] .pg-editor-pane {
-    position: absolute;
-    inset: 0;
-    visibility: hidden;
-    pointer-events: none;
-  }
-
-  .playground-root .pg-editors {
-    height: clamp(360px, 68dvh, 760px);
-  }
-
-  .playground-root .viz-btn,
-  .playground-root .viz-insp-btn {
-    min-height: var(--touch-min);
-    min-width: var(--touch-min);
-  }
-
-  .playground-root .viz-scrub {
-    height: var(--touch-min);
-    min-height: var(--touch-min);
-  }
-
-  .playground-root .viz-tl-corner,
-  .playground-root .viz-tl-head {
-    height: var(--touch-min);
-    min-height: var(--touch-min);
-  }
-
-  .playground-root .viz-tl-corner {
-    line-height: calc(var(--touch-min) - 1px);
-  }
-
-  .playground-root .viz-toggle,
-  .playground-root .viz-trace-row,
-  .playground-root .viz-trace-back {
-    min-height: var(--touch-min);
-  }
-
-  .playground-root .viz-node .viz-hit {
-    r: calc(24px * var(--num-s, 1));
-  }
-}
-
-@media (min-width: 1024px) {
-  .playground-root .pg-grid {
-    grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
-    height: var(--pg-pane-height);
-  }
-
-  .playground-root .pg-editors {
-    height: auto;
-  }
-
-  .playground-root .pg-viz {
-    overflow: auto;
-  }
-
-  /* The graph takes whatever the timeline and trace leave, never less than before. */
-  .playground-root .pg-slot-graph {
-    flex: 1 0 clamp(18rem, 46dvh, 34rem);
-    height: auto;
-  }
-
-  .playground-root .pg-slot-timeline,
-  .playground-root .pg-slot-trace {
-    flex: none;
-  }
-}
-
-@media (max-width: 639.98px) {
-  .playground-root {
-    --pg-gutter: var(--space-4);
-    padding-top: var(--space-4);
-  }
-
-  .playground-root .pg-actions {
-    width: 100%;
-  }
-
-  .playground-root .pg-actions > .btn {
-    flex: 1 1 auto;
-  }
-
-  .playground-root .pg-stepper {
-    width: 100%;
-  }
-
-  .playground-root .pg-examples-btn {
-    flex: 1 1 auto;
-  }
-
-  .playground-root .pg-tab {
-    padding: 0 var(--space-3);
-  }
-
-  .playground-root .pg-popover {
-    position: fixed;
-    inset: auto 0 0 0;
-    top: auto;
-    right: 0;
-    width: 100%;
-    max-height: 82dvh;
-    padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
-    border-width: 1px 0 0;
-  }
-
-  .playground-root .pg-meter {
-    grid-template-columns: 4rem minmax(0, 1fr);
-  }
-
-  .playground-root .pg-meter-value {
-    grid-column: 1 / -1;
-  }
-}
-
-/* Narrow graph panes: the visualizer's step pill (bottom-left) collides with
-   its zoom controls (bottom-right). Dock the pill top-left instead. */
-@container (max-width: 479.98px) {
-  .playground-root .viz-inspector[data-state="pill"] { top: 12px; bottom: auto; width: auto; max-width: calc(100% - 24px); }
+/* The served page with scripting off: no editor, checker or drawing will come. Both files stand one
+   under the other at their full length, the toolbar keeps only the title and its sentence, and the
+   result pane says what the checker needs. ([data-requires-js] is dropped by tokens.css.) */
+@media (scripting: none) {
+  .pg-example-btn, .pg-example-btn[aria-disabled="true"] { padding-inline: 0; border-color: transparent; color: var(--ink); pointer-events: none; }
+  .pg-chevron { display: none; }
+  .pg-editor-host { height: auto; }
+  .pg-editor-host > [data-file] { display: block !important; }
+  .pg-static-file { height: auto; overflow: visible; }
+  .pg-static-file + .pg-static-file { border-top: 1px solid var(--rule-soft); }
+  .pg-static-name { display: block; margin: 0; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--rule-soft); font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--ink); }
+  .pg-nojs { display: block; max-width: var(--measure); }
+  .pg-all-examples { display: block; padding: var(--s4) var(--inset); border-top: 1px solid var(--rule); }
+  .pg-all-examples-group { margin: var(--s4) 0 var(--s2); font-size: 16px; line-height: 24px; font-weight: 500; }
+  .pg-all-examples-list { margin: 0; padding-left: var(--s4); max-width: var(--measure); }
+  .pg-all-examples-list li { margin-block: var(--s1); }
+  .pg-graph { display: none; }
 }

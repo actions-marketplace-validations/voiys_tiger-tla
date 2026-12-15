@@ -1,35 +1,20 @@
 /**
- * Chapter 7 toy — Two-Phase Commit cluster (coordinator + 3 RMs + message bag). Owned by P-03b.
+ * Chapter 7 toy: two-phase commit. A coordinator above three resource
+ * managers (rm1, rm2, rm3), with the message bag between them: every message
+ * ever sent stays in the bag as an envelope (it can arrive late, out of order
+ * or never). A local JS replica of TwoPhaseCommit's Next relation runs the
+ * steps; CrashAbort is the spec's own fault step. When one resource manager
+ * has committed while another aborted, a red break is drawn between them and
+ * the sentence says the rule Consistent is broken. The Commit guard (any
+ * prepared vs every one prepared) is read from the spec the studio shows.
  *
- * A local JS replica of TwoPhaseCommit's Next relation. Every button is one
- * action of the spec (CrashAbort is the spec's own fault-injection action, so
- * firing it explores exactly what the checker explores). Envelopes spring
- * from their sender into the grow-only `msgs` bag; receives fly a ghost copy
- * to the receiver. A committed + aborted pair draws a vermilion fracture and
- * a SPLIT BRAIN stamp. The Commit guard (`prepared # {}` vs `prepared = RMs`)
- * is read from line 30 of the spec the studio shows.
- *
- * DOM is only touched inside mountTwoPhaseCommitToy (never at import time).
+ * Primary: "Replay the split". DOM only inside the mount.
  */
 import type { BilingualSpec, ToyController, ToyMountContext } from "../../../contracts.ts";
+import { createSpringSet, r2, STEP_PACE_MS, svg } from "../engine/motion.ts";
 import { outgoingEdges, stateValues } from "../engine/spec.ts";
-import {
-  actionButton,
-  applyStamp,
-  createSpringDriver,
-  createStudioSync,
-  createToyShell,
-  el,
-  mergeCtx,
-  parseFunctionValue,
-  parseSetValue,
-  plainButton,
-  r2,
-  svgEl,
-  syncActionHighlights,
-  unquote,
-  type ActionButton,
-} from "./ch05to08-kit.ts";
+import { createToyChrome } from "./chrome.ts";
+import { createReadyGate, createStudioSync, markTagged, mergeCtx, parseFunctionValue, parseSetValue, unquote, type TaggedButton } from "./ch05to08-kit.ts";
 
 type Rm = "rm1" | "rm2" | "rm3";
 type RmState = "working" | "prepared" | "committed" | "aborted";
@@ -57,7 +42,7 @@ const initialState = (): TpcState => ({
 });
 
 /** True when line 30 waits for every RM (the fixed spec). */
-export const commitWaitsForAll = (spec: BilingualSpec): boolean =>
+const commitWaitsForAll = (spec: BilingualSpec): boolean =>
   spec.lines.some((line) => line.actionTag === "Commit" && /prepared\s*=\s*RMs/.test(line.tla));
 
 const has = (st: TpcState, m: Msg): boolean => st.msgs.includes(m);
@@ -166,27 +151,19 @@ const splitBrain = (st: TpcState): readonly [Rm, Rm] | null => {
 };
 
 // Geometry
-const COORD = { x: 170, y: 32 } as const;
+const COORD = { x: 190, y: 40 } as const;
 const RM_POS: Readonly<Record<Rm, { x: number; y: number }>> = {
-  rm1: { x: 58, y: 186 },
-  rm2: { x: 170, y: 186 },
-  rm3: { x: 282, y: 186 },
+  rm1: { x: 66, y: 212 },
+  rm2: { x: 190, y: 212 },
+  rm3: { x: 314, y: 212 },
 };
-const BAG_Y = 110;
-const slotX = (i: number): number => 46 + i * 82;
+const BAG = { x: 20, y: 100, w: 340, h: 56 } as const;
+const slotX = (i: number): number => BAG.x + 40 + i * 64;
+const SLOT_Y = BAG.y + BAG.h / 2;
 
-const RM_TONE: Readonly<Record<RmState, string>> = {
-  working: "var(--ink)",
-  prepared: "var(--warn-amber)",
-  committed: "var(--proof-green)",
-  aborted: "var(--violation-red)",
-};
+const MSG_SHORT = (m: Msg): string => (m === "commit" ? "commit" : m === "abort" ? "abort" : `ok ${m.slice(9)}`);
 
-const MSG_LABEL = (m: Msg): string => (m === "commit" ? "COMMIT" : m === "abort" ? "ABORT" : `PREPARED ${m.slice(9)}`);
-const MSG_TONE = (m: Msg): string =>
-  m === "commit" ? "var(--proof-green)" : m === "abort" ? "var(--violation-red)" : "var(--warn-amber)";
-
-/** The split-brain replay from the prediction checkpoint. */
+/** The split-brain order from the prediction checkpoint (ch05to08.test.ts checks it on the real graph). */
 const SPLIT_BRAIN_SCRIPT: ReadonlyArray<{ readonly rm?: Rm; readonly kind: RmKind | TmKind }> = [
   { rm: "rm1", kind: "Prepare" },
   { rm: "rm1", kind: "ReceivePrepared" },
@@ -195,250 +172,191 @@ const SPLIT_BRAIN_SCRIPT: ReadonlyArray<{ readonly rm?: Rm; readonly kind: RmKin
   { rm: "rm1", kind: "ReceiveDecision" },
 ];
 
+const BUTTON_WORD: Readonly<Record<RmKind, string>> = {
+  Prepare: "Prepare",
+  CrashAbort: "Crash",
+  ReceivePrepared: "Deliver ok",
+  ReceiveDecision: "Get decision",
+};
+
+/** One plain sentence for a state of the two-phase commit spec (studio values). */
+export const describeTwoPhase = (values: Readonly<Record<string, string>>): string => {
+  const st = tpcFromValues(values, []);
+  if (st === null) return "Every resource manager is working.";
+  const split = splitBrain(st);
+  const rms = RMS.map((r) => `${r} ${st.rmState[r]}`).join(", ");
+  const tm = st.tmState === "init" ? "The coordinator has not decided" : `The coordinator decided to ${st.tmState === "committed" ? "commit" : "abort"}`;
+  return split !== null ? `${split[0]} committed while ${split[1]} aborted. ${tm}; ${rms}.` : `${tm}; ${rms}.`;
+};
+
+export const labelTwoPhase = (values: Readonly<Record<string, string>>): string => {
+  const st = tpcFromValues(values, []);
+  const short = (s: RmState): string => ({ working: "w", prepared: "p", committed: "C", aborted: "A" })[s];
+  return st === null ? "?" : `${st.tmState === "init" ? "–" : st.tmState === "committed" ? "C" : "A"} | ${RMS.map((r) => short(st.rmState[r])).join("")}`;
+};
+
+/** An envelope with a flap, centered on 0,0. */
+const envelope = (): SVGGElement => {
+  const label = svg("text", { class: "k-text", y: 24, "text-anchor": "middle", style: "font-size:12px" });
+  return svg("g", {}, svg("rect", { class: "k-body", x: -18, y: -12, width: 36, height: 24 }), svg("path", { class: "k-thin", d: "M -18 -12 L 0 2 L 18 -12" }), label);
+};
+
 export const mountTwoPhaseCommitToy = (host: HTMLElement, initialCtx: ToyMountContext): ToyController => {
   let ctx = initialCtx;
   let waitAll = commitWaitsForAll(ctx.spec);
   let sim = initialState();
-  /** tiger-tla BFS depth: the initial state is depth 1. */
-  let depth = 1;
   const studio = createStudioSync();
-  let timers: Array<ReturnType<typeof setTimeout>> = [];
-  let ghost: { from: { x: number; y: number }; to: { x: number; y: number }; label: string; tone: string } | null = null;
+  const gate = createReadyGate();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
   let blockedNote = "";
 
-  const shell = createToyShell(host, "Two-Phase Commit · coordinator + 3 RMs", "Two-phase commit cluster interactive toy");
+  const chrome = createToyChrome(host, { onHover: (action) => ctx.onHoverAction(action === null ? null : action.replace(/\(.*$/, "")) });
+  const stage = svg("svg", {
+    viewBox: "13 13 354 243",
+    role: "img",
+    "aria-label": "A coordinator above three resource managers, rm1, rm2 and rm3, with a bag between them that keeps every message sent.",
+    preserveAspectRatio: "xMinYMid meet",
+  });
+  chrome.stage.append(stage);
 
-  // ---- SVG stage -----------------------------------------------------------
-  const svg = svgEl("svg", { viewBox: "0 0 340 222", role: "img", "aria-label": "Coordinator above three resource managers with a message bag between them" });
-  const bag = svgEl("rect", { x: 6, y: BAG_Y - 17, width: 328, height: 34, rx: 6, fill: "var(--bg)", stroke: "var(--rule)", "stroke-dasharray": "4 3" });
-  const bagLabel = svgEl("text", { x: 10, y: BAG_Y - 21, "font-family": "var(--font-mono)", "font-size": 8, fill: "var(--ink-muted)" });
-  bagLabel.textContent = "msgs (grow-only bag: delivery late, reordered, or never)";
-  svg.append(bag, bagLabel);
-
-  for (const r of RMS) {
-    svg.append(
-      svgEl("line", { x1: COORD.x, y1: COORD.y + 24, x2: RM_POS[r].x, y2: RM_POS[r].y - 18, stroke: "var(--rule)", "stroke-width": 1 }),
-    );
-  }
-
-  const fracture = svgEl("polyline", { fill: "none", stroke: "var(--vermilion)", "stroke-width": 3, "stroke-linejoin": "bevel", opacity: 0 });
-
-  // 156 wide: the longest line, "prepared {rm1, rm2, rm3}" (24 mono chars at 8px), needs about 116.
-  const coordBox = svgEl("rect", { x: COORD.x - 78, y: COORD.y - 24, width: 156, height: 48, rx: 6, fill: "var(--bg-elevated)", stroke: "var(--ink)", "stroke-width": 2 });
-  const coordName = svgEl("text", { x: COORD.x, y: COORD.y - 10, "text-anchor": "middle", "font-family": "var(--font-mono)", "font-size": 9, "font-weight": 700, fill: "var(--ink)" });
-  coordName.textContent = "COORDINATOR";
-  const coordTm = svgEl("text", { x: COORD.x, y: COORD.y + 3, "text-anchor": "middle", "font-family": "var(--font-mono)", "font-size": 8, fill: "var(--ink-muted)" });
-  const coordPrepared = svgEl("text", { x: COORD.x, y: COORD.y + 15, "text-anchor": "middle", "font-family": "var(--font-mono)", "font-size": 8, fill: "var(--ink-muted)" });
-  svg.append(coordBox, coordName, coordTm, coordPrepared);
+  for (const r of RMS) stage.append(svg("path", { class: "k-soft", d: `M ${COORD.x} ${COORD.y + 26} L ${RM_POS[r].x} ${RM_POS[r].y - 26}` }));
+  stage.append(
+    svg("rect", { class: "k-ground", x: BAG.x, y: BAG.y, width: BAG.w, height: BAG.h }),
+    svg("text", { class: "k-text k-text--muted", x: BAG.x + 4, y: BAG.y - 8 }, "messages sent"),
+    svg("rect", { class: "k-body", x: COORD.x - 110, y: COORD.y - 26, width: 220, height: 52 }),
+    svg("text", { class: "k-text", x: COORD.x, y: COORD.y - 6, "text-anchor": "middle" }, "coordinator"),
+  );
+  const coordState = svg("text", { class: "k-text k-text--muted", x: COORD.x, y: COORD.y + 14, "text-anchor": "middle" });
+  stage.append(coordState);
 
   const rmNodes = RMS.map((r) => {
-    const g = svgEl("g");
-    const box = svgEl("rect", { x: -46, y: -18, width: 92, height: 36, rx: 6, fill: "var(--bg-elevated)", stroke: "var(--ink)", "stroke-width": 2 });
-    const name = svgEl("text", { y: -4, "text-anchor": "middle", "font-family": "var(--font-mono)", "font-size": 9, "font-weight": 700, fill: "var(--ink)" });
-    name.textContent = r.toUpperCase();
-    const state = svgEl("text", { y: 10, "text-anchor": "middle", "font-family": "var(--font-mono)", "font-size": 8, fill: "var(--ink-muted)" });
-    g.append(box, name, state);
-    svg.append(g);
-    return { r, g, box, state };
+    const state = svg("text", { class: "k-text k-text--muted", x: RM_POS[r].x, y: RM_POS[r].y + 14, "text-anchor": "middle" });
+    stage.append(
+      svg("rect", { class: "k-body", x: RM_POS[r].x - 52, y: RM_POS[r].y - 26, width: 104, height: 52 }),
+      svg("text", { class: "k-text", x: RM_POS[r].x, y: RM_POS[r].y - 6, "text-anchor": "middle" }, r),
+      state,
+    );
+    return { r, state };
   });
-  svg.append(fracture);
+  const fracture = svg("polyline", { class: "k-bad-line", "data-hidden": "true" });
+  stage.append(fracture);
 
-  // Envelopes (one per possible message, created lazily).
-  const envelopeLayer = svgEl("g");
-  svg.append(envelopeLayer);
+  const envelopeLayer = svg("g", {});
+  stage.append(envelopeLayer);
   const envelopes = new Map<Msg, SVGGElement>();
-  const makeEnvelope = (label: string, tone: string): SVGGElement => {
-    const g = svgEl("g");
-    const rect = svgEl("rect", { x: -36, y: -10, width: 72, height: 20, rx: 3, fill: "var(--bg-elevated)", stroke: tone, "stroke-width": 1.5 });
-    const text = svgEl("text", { "text-anchor": "middle", "dominant-baseline": "central", "font-family": "var(--font-mono)", "font-size": 7.5, "font-weight": 700, fill: tone });
-    text.textContent = label;
-    g.append(rect, text);
-    return g;
-  };
-  const ghostNode = makeEnvelope("", "var(--ink)");
-  ghostNode.setAttribute("opacity", "0");
-  svg.append(ghostNode);
-  shell.stage.prepend(svg);
 
   // ---- Controls ------------------------------------------------------------
-  const getCtx = (): ToyMountContext => ctx;
-  const rmButtons: Array<ActionButton & { kind: RmKind; r: Rm }> = [];
-  const tmButtons: Array<ActionButton & { kind: TmKind }> = [];
-
-  const coordRow = el("div", { class: "t58-group" });
-  coordRow.append(el("span", { class: "t58-group-label" }, "Coordinator decision"));
-  const coordControls = el("div", { class: "t58-controls" });
+  const rmButtons: Array<TaggedButton & { readonly kind: RmKind; readonly r: Rm }> = [];
+  const tmButtons: Array<TaggedButton & { readonly kind: TmKind }> = [];
+  chrome.primary("Replay the split", () => gate.run(ctx, runSplitBrain));
+  const coordGroup = chrome.group("Coordinator");
   for (const kind of ["Commit", "Abort"] as const) {
-    const button = actionButton(kind, kind, getCtx, () => {
+    const node = chrome.button(kind, () => {
+      gate.cancel();
       clearTimers();
       fireTm(kind);
-    });
-    tmButtons.push({ ...button, kind });
-    coordControls.append(button.node);
+    }, { group: coordGroup, action: kind });
+    tmButtons.push({ node, tag: kind, kind });
   }
-  coordRow.append(coordControls);
-
-  const rmRows = el("div", { class: "t58-group" });
   for (const r of RMS) {
-    const row = el("div", { class: "t58-group" });
-    row.append(el("span", { class: "t58-group-label" }, r));
-    const controls = el("div", { class: "t58-controls", role: "group", "aria-label": `Resource manager ${r}` });
+    const group = chrome.group(r);
     for (const kind of RM_KINDS) {
       const tag = `${kind}("${r}")`;
-      const button = actionButton(tag, kind, getCtx, () => {
+      const node = chrome.button(BUTTON_WORD[kind], () => {
+        gate.cancel();
         clearTimers();
         fireRm(kind, r);
-      }, kind === "CrashAbort" ? "fault" : undefined);
-      button.node.setAttribute("aria-label", tag);
-      rmButtons.push({ ...button, kind, r });
-      controls.append(button.node);
+      }, { group, action: tag, ariaLabel: `${BUTTON_WORD[kind]} (${tag})` });
+      rmButtons.push({ node, tag, kind, r });
     }
-    row.append(controls);
-    rmRows.append(row);
   }
+  chrome.button("Reset", () => {
+    gate.cancel();
+    resetSim(true);
+  });
 
-  const scenario = el("div", { class: "t58-controls" });
-  const replay = plainButton("Replay split-brain", () => runSplitBrain(), "primary");
-  const reset = plainButton("Reset", () => resetSim(true));
-  scenario.append(replay, reset);
-  shell.controls.append(coordRow, rmRows, scenario);
+  const springs = createSpringSet((get) => {
+    for (const [m, node] of envelopes) node.setAttribute("transform", `translate(${r2(get(`env:${m}:x`))} ${r2(get(`env:${m}:y`))})`);
+  });
 
-  const guardChip = el("span", { class: "t58-chip" });
-  const status = el("p", { class: "t58-note" });
-  shell.footer.append(guardChip, status);
-
-  // ---- Springs & render ----------------------------------------------------
-  const drive = createSpringDriver(() => paint());
-
-  const paint = (): void => {
-    for (const [m, node] of envelopes) {
-      node.setAttribute(
-        "transform",
-        `translate(${r2(drive.value(`env:${m}:x`))} ${r2(drive.value(`env:${m}:y`))})`,
-      );
-    }
-    for (const node of rmNodes) {
-      const p = RM_POS[node.r];
-      const press = 1 + 0.07 * drive.value(`press:${node.r}`);
-      node.g.setAttribute("transform", `translate(${p.x} ${p.y}) scale(${r2(press)})`);
-    }
-    const coordPress = 1 + 0.06 * drive.value("press:tm");
-    coordBox.setAttribute("transform", `translate(${COORD.x} ${COORD.y}) scale(${r2(coordPress)}) translate(${-COORD.x} ${-COORD.y})`);
-    if (ghost !== null) {
-      const t = Math.max(0, Math.min(1.05, drive.value("ghost")));
-      const x = ghost.from.x + (ghost.to.x - ghost.from.x) * t;
-      const y = ghost.from.y + (ghost.to.y - ghost.from.y) * t;
-      ghostNode.setAttribute("transform", `translate(${r2(x)} ${r2(y)})`);
-      ghostNode.setAttribute("opacity", r2(t >= 0.999 ? 0 : 0.9));
-    }
-    fracture.setAttribute("opacity", r2(Math.max(0, Math.min(1, drive.value("split")))));
-    const split = splitBrain(sim);
-    const agreed = RMS.every((r) => sim.rmState[r] === "committed") || RMS.every((r) => sim.rmState[r] === "aborted");
-    if (split !== null || drive.value("stampBad") > 0.01) applyStamp(shell.stamp, drive.value("stampBad"), "SPLIT BRAIN", "bad");
-    else applyStamp(shell.stamp, agreed ? drive.value("stampOk") : 0, sim.tmState === "committed" ? "ALL COMMITTED" : "ALL ABORTED", "ok");
-  };
-
-  const launchEnvelope = (m: Msg, from: { x: number; y: number }): void => {
-    if (envelopes.has(m)) return;
-    const node = makeEnvelope(MSG_LABEL(m), MSG_TONE(m));
-    envelopeLayer.append(node);
-    envelopes.set(m, node);
-    drive.snap(`env:${m}:x`, from.x);
-    drive.snap(`env:${m}:y`, from.y);
+  const placeEnvelope = (m: Msg, from: { x: number; y: number } | null): void => {
     const i = sim.msgs.indexOf(m);
-    drive.to(`env:${m}:x`, slotX(i));
-    drive.to(`env:${m}:y`, BAG_Y);
-  };
-
-  const flyGhost = (m: Msg, to: { x: number; y: number }): void => {
-    const i = sim.msgs.indexOf(m);
-    ghost = { from: { x: slotX(i), y: BAG_Y }, to, label: MSG_LABEL(m), tone: MSG_TONE(m) };
-    const text = ghostNode.querySelector("text");
-    const rect = ghostNode.querySelector("rect");
-    if (text !== null) {
-      text.textContent = ghost.label;
-      text.setAttribute("fill", ghost.tone);
+    let node = envelopes.get(m);
+    if (node === undefined) {
+      node = envelope();
+      const label = node.querySelector("text");
+      if (label !== null) label.textContent = MSG_SHORT(m);
+      envelopeLayer.append(node);
+      envelopes.set(m, node);
+      springs.set(`env:${m}:x`, from?.x ?? slotX(i), true);
+      springs.set(`env:${m}:y`, from?.y ?? SLOT_Y, true);
     }
-    rect?.setAttribute("stroke", ghost.tone);
-    drive.snap("ghost", 0);
-    drive.to("ghost", 1);
+    springs.set(`env:${m}:x`, slotX(i));
+    springs.set(`env:${m}:y`, SLOT_Y - 6);
   };
 
   const syncView = (): void => {
-    coordTm.textContent = `tmState ${sim.tmState}`;
-    coordPrepared.textContent = `prepared {${[...sim.prepared].sort().join(", ")}}`;
-    coordBox.setAttribute("stroke", sim.tmState === "committed" ? "var(--proof-green)" : sim.tmState === "aborted" ? "var(--violation-red)" : "var(--ink)");
-    for (const node of rmNodes) {
-      const st = sim.rmState[node.r];
-      node.state.textContent = st;
-      node.box.setAttribute("stroke", RM_TONE[st]);
+    coordState.textContent = `${sim.tmState} · heard ${sim.prepared.size} ok`;
+    for (const node of rmNodes) node.state.textContent = sim.rmState[node.r];
+    for (const [m, node] of envelopes) {
+      if (sim.msgs.includes(m)) continue;
+      node.remove();
+      envelopes.delete(m);
     }
+    for (const m of sim.msgs) placeEnvelope(m, null);
     const split = splitBrain(sim);
+    fracture.dataset.hidden = split === null ? "true" : "false";
     if (split !== null) {
       const a = RM_POS[split[0]];
       const b = RM_POS[split[1]];
       const pts: Array<string> = [];
-      const n = 7;
-      for (let i = 0; i <= n; i += 1) {
-        const t = i / n;
-        const x = a.x + (b.x - a.x) * t;
-        const y = a.y + 24 + (i % 2 === 0 ? 0 : 8) - (i === 0 || i === n ? 6 : 0);
-        pts.push(`${r2(x)},${r2(y)}`);
-      }
+      for (let i = 0; i <= 6; i += 1) pts.push(`${r2(a.x + ((b.x - a.x) * i) / 6)},${r2(a.y + 34 + (i % 2 === 0 ? 0 : 8))}`);
       fracture.setAttribute("points", pts.join(" "));
     }
-    drive.to("split", split !== null ? 1 : 0);
-    drive.to("stampBad", split !== null ? 1 : 0);
-    const agreed = RMS.every((r) => sim.rmState[r] === "committed") || RMS.every((r) => sim.rmState[r] === "aborted");
-    drive.to("stampOk", agreed ? 1 : 0);
     for (const b of rmButtons) b.node.disabled = !rmEnabled(sim, b.kind, b.r);
     for (const b of tmButtons) b.node.disabled = !tmEnabled(sim, b.kind, waitAll);
-    guardChip.textContent = waitAll ? "Commit guard: prepared = RMs" : "Commit guard: prepared # {}  (bug)";
-    guardChip.dataset.tone = waitAll ? "ok" : "bad";
-    status.textContent = split !== null
-      ? `depth ${depth} · ${split[0]} committed while ${split[1]} aborted: Consistent violated (checker: exit 12).`
-      : blockedNote !== ""
-        ? blockedNote
-        : `depth ${depth} · msgs holds ${sim.msgs.length} message${sim.msgs.length === 1 ? "" : "s"}`;
-    syncActionHighlights([...rmButtons, ...tmButtons], ctx);
+    const guard = waitAll ? "The coordinator commits only when every resource manager has said ok." : "The coordinator commits as soon as one resource manager has said ok.";
+    const plain = describeTwoPhase({
+      rmState: `[${RMS.map((r) => `${r} |-> "${sim.rmState[r]}"`).join(", ")}]`,
+      tmState: `"${sim.tmState}"`,
+      prepared: `{${[...sim.prepared].map((r) => `"${r}"`).join(", ")}}`,
+      msgs: "{}",
+    });
+    chrome.say(
+      split !== null ? `${split[0]} committed while ${split[1]} aborted, so the rule Consistent is broken.` : blockedNote !== "" ? blockedNote : `${plain} ${guard}`,
+      split !== null ? "violated" : null,
+    );
+    chrome.readout([
+      ["tmState", `"${sim.tmState}"`],
+      ["rmState", `[${RMS.map((r) => `${r} |-> "${sim.rmState[r]}"`).join(", ")}]`],
+      ["prepared", `{${[...sim.prepared].sort().map((r) => `"${r}"`).join(", ")}}`],
+    ]);
+    markTagged([...rmButtons, ...tmButtons], ctx);
   };
 
   function fireRm(kind: RmKind, r: Rm): boolean {
     if (!rmEnabled(sim, kind, r)) return false;
     blockedNote = "";
-    const before = sim;
     sim = rmApply(sim, kind, r);
-    depth += 1;
-    drive.impulse(`press:${r}`, 8);
-    if (kind === "Prepare") launchEnvelope(`prepared:${r}`, RM_POS[r]);
-    if (kind === "ReceivePrepared") {
-      drive.impulse("press:tm", 6);
-      flyGhost(`prepared:${r}`, COORD);
-    }
-    if (kind === "ReceiveDecision") flyGhost(has(before, "commit") ? "commit" : "abort", RM_POS[r]);
+    if (kind === "Prepare") placeEnvelope(`prepared:${r}`, { x: RM_POS[r].x, y: RM_POS[r].y });
     syncView();
-    const tag = `${kind}("${r}")`;
-    shell.announce(`${tag} fired. ${r} is ${sim.rmState[r]}.`);
     if (kind === "ReceiveDecision") sendReceiveDecision();
-    else ctx.onFireAction(tag);
+    else ctx.onFireAction(`${kind}("${r}")`);
     return true;
   }
 
   function fireTm(kind: TmKind): boolean {
     if (!tmEnabled(sim, kind, waitAll)) {
       if (kind === "Commit" && waitAll) {
-        blockedNote = `Commit is blocked: prepared = {${[...sim.prepared].sort().join(", ")}} is not all of RMs, so the coordinator keeps waiting.`;
+        blockedNote = `Commit has to wait: only ${sim.prepared.size} of 3 resource managers have said ok.`;
         syncView();
       }
       return false;
     }
     blockedNote = "";
     sim = tmApply(sim, kind);
-    depth += 1;
-    drive.impulse("press:tm", 8);
-    launchEnvelope(kind === "Commit" ? "commit" : "abort", COORD);
+    placeEnvelope(kind === "Commit" ? "commit" : "abort", COORD);
     syncView();
-    shell.announce(`${kind} fired. Coordinator is ${sim.tmState}.`);
     ctx.onFireAction(kind);
     return true;
   }
@@ -460,22 +378,19 @@ export const mountTwoPhaseCommitToy = (host: HTMLElement, initialCtx: ToyMountCo
   }
 
   const clearTimers = (): void => {
-    for (const t of timers) clearTimeout(t);
-    timers = [];
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
   };
 
   function runSplitBrain(): void {
     resetSim(true);
     SPLIT_BRAIN_SCRIPT.forEach((step, i) => {
-      timers.push(
-        setTimeout(() => {
-          const ok =
-            step.kind === "Commit" || step.kind === "Abort"
-              ? fireTm(step.kind)
-              : step.rm !== undefined && fireRm(step.kind, step.rm);
-          if (!ok) clearTimers();
-        }, 180 + i * 560),
-      );
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        const ok = step.kind === "Commit" || step.kind === "Abort" ? fireTm(step.kind) : step.rm !== undefined && fireRm(step.kind, step.rm);
+        if (!ok) clearTimers();
+      }, (i + 1) * STEP_PACE_MS);
+      timers.add(timer);
     });
   }
 
@@ -483,18 +398,12 @@ export const mountTwoPhaseCommitToy = (host: HTMLElement, initialCtx: ToyMountCo
   function resetSim(toStudio: boolean): void {
     clearTimers();
     sim = initialState();
-    depth = 1;
     blockedNote = "";
-    ghost = null;
-    ghostNode.setAttribute("opacity", "0");
     for (const node of envelopes.values()) node.remove();
     envelopes.clear();
     syncView();
     if (toStudio) ctx.onFireAction("Init");
   }
-
-  /** Where a message flies in from when it appears without a local send. */
-  const senderOf = (m: Msg): { x: number; y: number } => (m.startsWith("prepared:") ? RM_POS[m.slice(9) as Rm] : COORD);
 
   /** Mirror the studio's current graph state (trace stepping, graph clicks, new check results). */
   const followStudio = (): void => {
@@ -505,26 +414,13 @@ export const mountTwoPhaseCommitToy = (host: HTMLElement, initialCtx: ToyMountCo
     if (!sameTpc(next, sim)) {
       clearTimers();
       blockedNote = "";
-      ghost = null;
-      ghostNode.setAttribute("opacity", "0");
       sim = next;
-      for (const [m, node] of envelopes) {
-        if (sim.msgs.includes(m)) continue;
-        node.remove();
-        envelopes.delete(m);
-      }
-      for (const m of sim.msgs) {
-        if (!envelopes.has(m)) launchEnvelope(m, senderOf(m));
-        else drive.to(`env:${m}:x`, slotX(sim.msgs.indexOf(m)));
-      }
     }
-    depth = shown.depth;
     syncView();
   };
 
   syncView();
   followStudio();
-  paint();
 
   return {
     update: (next) => {
@@ -535,12 +431,14 @@ export const mountTwoPhaseCommitToy = (host: HTMLElement, initialCtx: ToyMountCo
         resetSim(false);
       }
       followStudio();
-      syncActionHighlights([...rmButtons, ...tmButtons], ctx);
+      gate.poll(ctx);
+      markTagged([...rmButtons, ...tmButtons], ctx);
     },
     destroy: () => {
+      gate.cancel();
       clearTimers();
-      drive.destroy();
-      shell.destroy();
+      springs.destroy();
+      chrome.destroy();
     },
   };
 };

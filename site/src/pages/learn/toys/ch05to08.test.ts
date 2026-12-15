@@ -1,5 +1,5 @@
 /**
- * P-03b gate for Learn Chapters 5–8: line-lock invariants, real-WASM results
+ * Gate for Learn Chapters 5–8: line-lock invariants, real-WASM results
  * for every starter/fixed spec, challenge.verify on both (plus adversarial
  * bypass attempts), toy state parsers against real `states_text`, related
  * preset ids, and the Ch 8 conformance presets (whose exit codes were checked
@@ -244,7 +244,7 @@ const ATTEMPTS: ReadonlyArray<Attempt> = [
     passed: false,
     says: "Consistent",
   },
-  { name: "parse error is reported as such", chapter: 7, base: "starter", tla: (t) => swap(t, "Commit ==", "Commit == (("), passed: false, says: "Parse error" },
+  { name: "parse error is reported as such", chapter: 7, base: "starter", tla: (t) => swap(t, "Commit ==", "Commit == (("), passed: false, says: "a bracket that does not match" },
   // Ch 8 — PlusCal
   {
     name: "NoOverdraft weakened",
@@ -270,7 +270,7 @@ const ATTEMPTS: ReadonlyArray<Attempt> = [
     base: "starter",
     tla: (t) => swap(t, "process (ATM", "process ((ATM"),
     passed: false,
-    says: "Parse error",
+    says: "the checker did not expect",
   },
   {
     name: "fixed algorithm with a comment inside",

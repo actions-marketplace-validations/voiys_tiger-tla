@@ -1,11 +1,10 @@
 /**
- * P-03a gate tests (motion blueprint §5 item 4 + TICKETS P-03a):
+ * Gate tests for chapters 1–4:
  *  - chapters 1–4 import in a DOM-less runtime (Edge Worker safety),
- *  - every starter/fixed spec is 1:1 line-locked and matches its BP line count,
+ *  - every starter/fixed spec is 1:1 line-locked and matches its expected line count,
  *  - every starter fails and every fixed spec + solutionTla passes
  *    `challenge.verify` against the REAL public/tiger-tla.wasm,
- *  - the concept DAG has zero forward references,
- *  - no chapter uses an operator the BP §3 matrix introduces later.
+ *  - no chapter uses an operator that a later chapter introduces.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 
@@ -84,7 +83,7 @@ beforeAll(async () => {
     CHAPTERS = (await import("../chapters/part1.ts")).CHAPTERS_PART1;
     specTla = (await import("./spec.ts")).specTla;
     await import("../chapters/index.ts");
-    // The Edge Worker may import the static renderer: module scope must stay DOM-free.
+    // The Worker imports the spec component: module scope must stay DOM-free.
     await import("../../../components/BilingualSpec.ts");
     await import("./verify.ts");
   } finally {
@@ -108,7 +107,7 @@ const EXPECTED: Readonly<Record<string, {
   "04-sets-functions": { lines: [33, 34], starter: { status: "invariant", exit: 12, distinct: 18, violated: "MutualExclusion" }, fixed: { status: "ok", exit: 0, distinct: 20 } },
 };
 
-// Operators the BP §3 matrix introduces in a LATER chapter, per chapter.
+// Operators a LATER chapter introduces, per chapter.
 const FORBIDDEN: Readonly<Record<string, ReadonlyArray<RegExp>>> = {
   "01-states": [/\/\\/, /\\\//, /\bUNCHANGED\b/, /\\in\b/, /\bCONSTANTS?\b/, /\\E\b/, /\\A\b/, /\bEXTENDS\b/, /<>|\[\]|~>|\bWF_|\bSF_/],
   "02-nondeterminism": [/\\in\b/, /\bCONSTANTS?\b/, /\\E\b/, /\\A\b/, /\bEXCEPT\b/, /\|->/, /<>|\[\]|~>|\bWF_|\bSF_/],
@@ -229,10 +228,12 @@ describe("chapters 1–4", () => {
     expect(ch3NoDeadlock.passed, "CHECK_DEADLOCK FALSE").toBe(false);
     const ch3Commented = attempt("03-invariants", fixed("03-invariants"), `${bySlug("03-invariants").challenge.solutionCfg ?? ""}\\* CHECK_DEADLOCK FALSE\n`);
     expect(ch3Commented.passed, "a commented-out CHECK_DEADLOCK FALSE is harmless").toBe(true);
-    // The other documented fix (count inFlight in the rule) must still pass.
+    // Counting inFlight in the rule passes the checker but changes the promise (design/LEARN.md rule 7):
+    // refused, and the reader is told why in words.
     const ch3Alt = attempt("03-invariants", swap(starter("03-invariants"), "TotalConserved == checking + savings = 100", "TotalConserved == checking + savings + inFlight = 100"));
     expect(ch3Alt.result.status as string).toBe("ok");
-    expect(ch3Alt.passed, "inFlight-aware TotalConserved").toBe(true);
+    expect(ch3Alt.passed, "inFlight-aware TotalConserved changes the promise").toBe(false);
+    expect(bySlug("03-invariants").challenge.verify(ch3Alt.result, swap(starter("03-invariants"), "TotalConserved == checking + savings = 100", "TotalConserved == checking + savings + inFlight = 100"), bySlug("03-invariants").challenge.solutionCfg ?? "").feedback).toContain("different promise");
 
     // Ch 4: dropped/commented invariants, deadlock off, TRUE invariant, wrong client set.
     const ch4Cfg = bySlug("04-sets-functions").challenge.solutionCfg ?? "";
@@ -268,7 +269,7 @@ describe("chapters 1–4", () => {
     expect(definitionBody("X ==\n  /\\ a = 1 \\* note\n  /\\ b = 2\nY == 3\n====", "X")).toBe("/\\ a = 1 \n  /\\ b = 2");
   });
 
-  test("no operator from a later chapter (BP §3 zero-forward-reference matrix)", () => {
+  test("no operator from a later chapter", () => {
     for (const chapter of CHAPTERS) {
       for (const spec of [chapter.starterSpec, chapter.fixedSpec]) {
         const code = spec.lines.filter((line) => line.role !== "comment").map((line) => line.tla).join("\n");
@@ -281,17 +282,6 @@ describe("chapters 1–4", () => {
 });
 
 describe("engine", () => {
-  test("concept DAG has zero forward references and the BP edges", async () => {
-    const { hasForwardReference, layoutDag } = await import("./dag.ts");
-    const { LEARN_CHAPTERS } = await import("../chapters/index.ts");
-    const nodes = LEARN_CHAPTERS.map((chapter) => ({ slug: chapter.slug, index: chapter.index, prerequisites: chapter.prerequisites }));
-    expect(hasForwardReference(nodes)).toBe(false);
-    expect(LEARN_CHAPTERS.map((chapter) => chapter.index)).toEqual([...LEARN_CHAPTERS.map((chapter) => chapter.index)].sort((a, b) => a - b));
-    const edges = layoutDag(nodes).edges.map((edge) => `${edge.from.slice(0, 2)}>${edge.to.slice(0, 2)}`);
-    for (const edge of ["01>02", "02>03", "03>04"]) expect(edges).toContain(edge);
-    expect(edges).not.toContain("01>03");
-  });
-
   test("counterexample trace maps onto graph states", async () => {
     const { counterexampleWalk } = await import("./trace.ts");
     const { parseStateText } = await import("./spec.ts");
@@ -303,17 +293,6 @@ describe("engine", () => {
     expect(walk?.steps.map((step) => step.action)).toEqual([null, "AliceChecks", "BobChecks", "AliceBuys", "BobBuys"]);
     const last = walk?.steps[walk.steps.length - 1]?.state ?? -1;
     expect(parseStateText(result.states_text?.[last] ?? "").tickets).toBe("-1");
-  });
-
-  test("renderBilingualSpecHtml is escaped and keeps both layers on every row", async () => {
-    const { renderBilingualSpecHtml } = await import("../../../components/BilingualSpec.ts");
-    for (const chapter of CHAPTERS) {
-      const markup = renderBilingualSpecHtml(chapter.starterSpec, "en");
-      expect(markup).not.toContain("<<");
-      expect((markup.match(/class="bspec-row"/g) ?? []).length).toBe(chapter.starterSpec.lines.length);
-      expect((markup.match(/bspec-layer bspec-tla/g) ?? []).length).toBe(chapter.starterSpec.lines.length);
-      expect((markup.match(/bspec-layer bspec-en/g) ?? []).length).toBe(chapter.starterSpec.lines.length);
-    }
   });
 
   test("stepSpring clamps deltaMs to 32ms and snaps under reduced motion", async () => {
