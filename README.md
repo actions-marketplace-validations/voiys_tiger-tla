@@ -38,18 +38,14 @@ irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex
 ```
 
 ```sh
-# Homebrew (single-repo tap, no extra repo needed)
-brew tap voiys/tiger-tla https://github.com/voiys/tiger-tla.git
-brew install voiys/tiger-tla/tiger-tla
+# Homebrew
+brew install voiys/tap/tiger-tla
 
 # npx (zero-dependency, SHA-256 verified binary launcher)
 npx tiger-tla -workers auto Spec.tla
 
 # Nix
 nix run github:voiys/tiger-tla -- -workers auto Spec.tla
-
-# mise
-mise use github:voiys/tiger-tla
 
 # JS / TS zero-import WebAssembly SDK
 npm i @tiger-tla/core
@@ -119,14 +115,14 @@ pc = [w1 |-> "done", w2 |-> "done"]
 
 ## Correctness, privacy, and benchmarks
 
-- **Independent TLA⁺ Arena & FuzzTLA:** `ttla` ranks **#1 in CPU time (`83.7 s` across 154 shared `tlaplus/Examples` models, `25 MB` median peak RAM, `158/158` results)** on the independent [TLA⁺ Arena](https://tlaplus-arena.julin.ai/checkers/ttla/index.html) and is fuzzed continuously against Java TLC in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) hardening suite. Native release binaries keep `ReleaseSafe` runtime assertions enabled (WASM defaults to `ReleaseSmall` for bundle size; pass `-Dwasm-optimize=safe` to keep assertions in WASM).
-- **Zero telemetry, zero network calls:** neither `ttla` nor `libtiger_tla` links networking or phone-home telemetry code (verified in CI via `nm -u` with 0 socket symbols). To report a slow spec without leaking source code, pass `--perf-report` to print a local-only sanitized summary and a pre-filled GitHub issue URL.
+- **Independent TLA⁺ Arena & FuzzTLA:** On the independent [TLA⁺ Arena](https://tlaplus-arena.julin.ai/checkers/ttla/index.html) (`2026-12-14` snapshot, measured at `ttla v0.11.0`), `ttla` used the **lowest total CPU time of the six timed checkers (`83.7 s` across 154 shared `tlaplus/Examples` models vs `2,379.1 s` for TLC; `25 MB` median peak RAM, tied with Manyan and everystate; `158/158` recorded results)**. It runs in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) differential-testing harness, where all 10 findings filed against `ttla` (`ttla-001`–`ttla-010`) are closed as of `v0.12.1` ([PR #542](https://github.com/tlaplus/model-checker-hardening/pull/542), [PR #547](https://github.com/tlaplus/model-checker-hardening/pull/547)). Native release binaries keep `ReleaseSafe` runtime assertions enabled (WASM defaults to `ReleaseSmall` for bundle size; pass `-Dwasm-optimize=safe` to keep assertions in WASM).
+- **Zero telemetry, no outbound network calls:** `ttla` never phones home or initiates outbound connections; the only socket code in the CLI binary is `ttla debug`'s loopback DAP listener (`127.0.0.1:4712`, or `--stdio`). `libtiger_tla` (C/C++/Zig) and the WebAssembly builds (`@tiger-tla/core`) link zero network symbols/imports (`WebAssembly.Module.imports === []`). To report a slow spec without leaking source code, pass `--perf-report` to print a local-only sanitized summary and a pre-filled GitHub issue URL.
 
 Full same-machine CPU, AOT, GPU, embedded DST, and symbolic comparisons live in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Embed as a library (`libtiger_tla`)
 
-Use `libtiger_tla` directly inside Zig, C11, C++17 (`tiger_tla.hpp`), Rust/Go FFI, or zero-import WebAssembly (`@tiger-tla/core`) when you want to prepare a multi-module spec once and validate execution traces in-process — either in batches (`43 µs/trace`, `0 KiB` retained RSS growth across 10,000 traces) or online step-by-step via `TraceSession` (`9.13 µs/push`, `109.5k pushes/s`, `0 KiB` RSS delta across 11,000 simulator steps), with enforced `max_states`, `max_bytes`, and cross-thread `Control` cancellation.
+Use `libtiger_tla` directly inside Zig, C11, C++17 (`tiger_tla.hpp`), via C ABI FFI from Rust/Go, or as zero-import WebAssembly (`@tiger-tla/core`) when you want to prepare a multi-module spec once and validate execution traces in-process — either in batches (`43 µs/trace` native Zig, `0 KiB` retained RSS growth across 10,000 traces) or online step-by-step via `TraceSession` (`9.13 µs/push` / `109.5k pushes/s` native Zig in `dst-demo`, `~21 µs/push` in Node WASM, `0 KiB` RSS delta across 11,000 simulator steps), with enforced `max_states`, `max_bytes`, and cross-thread `Control` cancellation.
 
 ```sh
 zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, tiger_tla.{h,hpp}, tiger_tla.pc

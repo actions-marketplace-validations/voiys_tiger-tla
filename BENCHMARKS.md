@@ -106,7 +106,7 @@ Automated conformance + `tlaplus/Examples` CPU & memory benchmark operated indep
 
 | Checker | Shared-154 `Examples` CPU | Relative | Median Peak RAM | `Examples` Results | FuzzTLA Unresolved / 1k |
 |---|---:|---:|---:|---:|---:|
-| **`ttla` (`v0.11.0`)** | **`83.7 s`** | **1.0× (#1)** | **`25 MB`** | **158 / 158** | `0.32` (`99.5%` agree) |
+| **`ttla` (`v0.11.0`)** | **`83.7 s`** | **1.0× (lowest)** | **`25 MB`** | **158 / 158** | `0.32` (`99.5%` agree) |
 | `tlx` | `140.5 s` | 1.7× slower | `76 MB` | 157 / 158 | `0.00` |
 | `Manyan` | `277.1 s` | 3.3× slower | `25 MB` | 158 / 158 | `0.00` |
 | `everystate` | `483.8 s` | 5.8× slower | `25 MB` | 158 / 158 | `0.22` |
@@ -129,7 +129,7 @@ Measured with `zig build dst-demo -Doptimize=safe` on an 8-vCPU Linux VM (2026-1
 
 ## Differential Conformance (FuzzTLA)
 
-- Upstream `tlaplus/model-checker-hardening` `corpus105-ttla` (256,751 PBT modules with `RecursionTLC`, Apalache folds, and `Variants`, merged in [PR #516](https://github.com/tlaplus/model-checker-hardening/pull/516)): 472 min summed worker time vs 4,327 min for TLC (**9.2× faster**); 100% state-count agreement on all 62,110 both-pass modules and 100% trace-length agreement on all 58,371 both-counterexample modules. All 10 filed findings (`ttla-001`..`ttla-010`) and the `v0.11.0` deep-recursion `u16` streak overflow are fixed and covered by unit tests as of `v0.12.1`.
+- Upstream `tlaplus/model-checker-hardening` `corpus105-ttla` (256,751 PBT modules with `RecursionTLC`, Apalache folds, and `Variants`, measured at `ttla v0.10.1` `a4fd43b`, merged in [PR #516](https://github.com/tlaplus/model-checker-hardening/pull/516)): 472 min summed worker time vs 4,327 min for TLC; 100% state-count agreement on all 62,110 both-pass modules and 100% trace-length agreement on all 58,371 both-counterexample modules. All 10 filed findings (`ttla-001`..`ttla-010`) are closed as of `v0.12.1` ([PR #542](https://github.com/tlaplus/model-checker-hardening/pull/542), [PR #547](https://github.com/tlaplus/model-checker-hardening/pull/547)).
 - Official `v0.10.1` Linux x86_64 release tested with upstream `tlaplus/model-checker-hardening` (`68911d65` / Java TLC `ee917f6`, 1,000 samples, seed `4790568816555859293`, systemd 1024 MB cap): **974 / 975 agree**, **0 wrong verdicts**, **0 `ttla` crashes** (vs 25 TLC crashes), 1 parse-error differ (`35ba675b`), 10× faster summed worker time (`1m 8s` vs `11m 20s`). Included in the TLA+ Foundation's [FuzzTLA](https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml) harness (merged in [tlaplus/model-checker-hardening#479](https://github.com/tlaplus/model-checker-hardening/pull/479)).
 - Earlier local campaigns and TLA+ Foundation validation suites: [`tools/fuzztla/REPORT.md`](tools/fuzztla/REPORT.md) and [`tools/fuzztla/UPSTREAM_PR.md`](tools/fuzztla/UPSTREAM_PR.md).
 
