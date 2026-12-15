@@ -108,11 +108,9 @@
 @media (min-width: 1024px) {
   .docs-menu-btn { display: none; }
 }
-.docs-actions { gap: var(--s3); }
-@media (max-width: 639px) {
-  .docs-actions { gap: var(--s2); }
-  .docs-actions > .ui-btn { flex: 1 1 auto; }
-}
+/* Page actions: one quiet row of text actions under the lead (they wrap on a phone, never stretch). */
+.docs-actions { gap: 0 var(--s5); }
+.docs-head > .ui-lead + .docs-actions { margin-top: var(--s3); }
 .docs-copy-status { align-self: center; }
 
 /* Breadcrumbs: Label style (the list carries .ui-label), slashes drawn and not read. */
@@ -152,16 +150,6 @@
 .docs-body > :is(p, ul, ol, h2, h3, h4, .ui-callout) { max-width: var(--docs-text); }
 .docs-body > :first-child { margin-top: 0; }
 
-/* Tables in an article: a number and its unit stay on one line (the scroll region takes any
-   overflow), and a flag in mono breaks between words only, so an auto-sized first column is
-   never squeezed to a few letters. Requested for tokens.css (.ui-num, inline code in .ui-table). */
-.docs-article .ui-table .ui-num { white-space: nowrap; }
-.docs-article .ui-table code { overflow-wrap: break-word; }
-
-/* Callout: a ruled note with its Label word. Drawn here until tokens.css defines .ui-callout
-   (requested from its owner; move these two rules there verbatim). */
-.ui-callout { padding-block: var(--s3); border-block: 1px solid var(--rule); }
-.ui-callout > .ui-label + * { margin-top: var(--s2); }
 
 /* --- "On this page" -------------------------------------------------------------------------- */
 .docs-toc { display: none; }
@@ -214,16 +202,18 @@ a.docs-pager-cell:hover .docs-pager-title { text-decoration-line: underline; tex
 .docs-pager-cell:focus-visible { outline-offset: -2px; }
 .docs-pager-title { overflow-wrap: anywhere; }
 
+/* --- a figure placed in an article (articleFigures.ts): the plate across the column ---------- */
+.docs-body > .docs-figure { margin-block: var(--s5); }
+.docs-figure .fig-root { margin: 0; }
+.docs-body > .docs-figure + .docs-figure-steps { margin-top: var(--s4); }
+.docs-body > :is(.docs-figure, .docs-figure-steps) + * { margin-top: var(--s5); }
+
 /* ============================================================================================ */
 /* Command builder (CLI reference)                                                              */
 /* ============================================================================================ */
 
 .docs-body > .docs-builder { margin-block: var(--s4) var(--s6); }
 .docs-builder > * + * { margin-top: var(--s6); }
-/* Kit lists inside prose: .ui-prose indents and spaces every descendant list; the builder's
-   lists are rows, not prose lists. */
-.docs-builder :is(ul, ol) { padding-left: 0; }
-.docs-builder li + li { margin-top: 0; }
 .docs-builder .ui-points { gap: var(--s2); }
 .docs-builder-panel > * + * { margin-top: var(--s4); }
 .docs-builder-fields {
@@ -232,8 +222,12 @@ a.docs-pager-cell:hover .docs-pager-title { text-decoration-line: underline; tex
   gap: var(--s3);
 }
 .docs-builder-panel > .docs-builder-group { margin-top: var(--s5); }
+/* Phones: the folded groups stack as one ruled list (their soft rules overlap). */
+.docs-builder-panel > .docs-builder-fold { margin-top: var(--s4); }
+.docs-builder-panel > .docs-builder-fold + .docs-builder-fold { margin-top: -1px; }
+.docs-builder-fold .docs-opts { border-bottom: 0; }
 .docs-builder-group > .ui-label { margin-bottom: var(--s2); }
-.docs-opts { margin: 0; list-style: none; border-block: 1px solid var(--rule-soft); }
+.docs-opts { margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--rule-soft); }
 .docs-opts > li + li { border-top: 1px solid var(--rule-soft); }
 .docs-opt {
   display: grid;

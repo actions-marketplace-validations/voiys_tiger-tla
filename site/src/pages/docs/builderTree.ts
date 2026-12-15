@@ -5,7 +5,7 @@
  */
 import { CLI_FLAGS, EXIT_CODES } from "../../content/docs/index.ts";
 import { FACTS } from "../../facts.ts";
-import { button, code, commandRow, heading, input, label, select, small, table, tabs } from "../../ui/components.ts";
+import { button, code, commandRow, details, heading, input, label, points, select, small, table, tabs } from "../../ui/components.ts";
 import { renderInlineMarkdown } from "../../ui/markdown.ts";
 import { cx, el, type Child, type UiElement } from "../../ui/tree.ts";
 import {
@@ -49,7 +49,8 @@ const plain = (text: string): string => text.replace(/`/g, "");
 /**
  * One option: a checkbox naming the flag (in mono, so it reads like the command line) and, for
  * a valued option, its value control. Same markup and classes as components.checkbox / select /
- * input; built here because the kit's checkbox label takes a string and a flag is code.
+ * input; built here because the kit's checkbox cannot point at a hint or an error
+ * (`aria-describedby`), and a flag's hint or issue sits right under it.
  */
 const optionRow = (state: BuilderState, option: BuilderOption, issue: string | null, hint: string | null): UiElement => {
   const isOn = state.on.includes(option.key);
@@ -104,16 +105,25 @@ const optionRow = (state: BuilderState, option: BuilderOption, issue: string | n
   ]);
 };
 
-/** "What it does": the active flags as an ink lead-in in mono, then the summary (the kit's points markup). */
+/** "What it does": the active flags as the kit's points, each lead-in the flag in mono. */
 const whatItDoes = (active: ReadonlyArray<{ readonly display: string; readonly summary: string }>): UiElement =>
-  el(
-    "ul",
-    { class: "ui-points" },
-    active.map((flag) => el("li", {}, [el("strong", { class: "ui-points-lead" }, [code(flag.display)]), " ", ...renderInlineMarkdown(flag.summary)])),
-  );
+  points(active.map((flag) => ({ lead: [code(flag.display)], body: renderInlineMarkdown(flag.summary) })));
+
+export interface BuilderLayout {
+  /**
+   * Phones: each option group is a disclosure (its name and how many options it has), closed unless
+   * it is "Inputs", holds a ticked option, or is in `openGroups`. Default false (every group shown).
+   */
+  readonly foldGroups?: boolean;
+  /** Groups the reader has worked in (ticked or changed something): they stay open once opened. */
+  readonly openGroups?: ReadonlyArray<string>;
+}
+
+/** The group an option belongs to (what the page remembers as "worked in"). */
+export const groupOfOption = (key: string): BuilderOption["group"] | null => BUILDER_OPTIONS.find((option) => option.key === key)?.group ?? null;
 
 /** The builder: subcommand tabs, mode, inputs, options, the command, what it does and its exit codes. */
-export const builderTree = (state: BuilderState): UiElement => {
+export const builderTree = (state: BuilderState, layout: BuilderLayout = {}): UiElement => {
   const built = buildCommand(state, CLI_FLAGS);
   const sub = SUBCOMMANDS.find((entry) => entry.id === state.sub);
   if (sub === undefined) throw new Error(`[docs/builder] unknown subcommand "${state.sub}"`);
@@ -175,15 +185,18 @@ export const builderTree = (state: BuilderState): UiElement => {
     const options = applicable.filter((option) => option.group === group);
     if (options.length === 0) return null;
     const groupId = `cb-group-${group.toLowerCase()}`;
+    const rows = el(
+      "ul",
+      { class: "docs-opts" },
+      options.map((option) => optionRow(state, option, issueFor(built.issues, option.key), issueFor(built.hints, option.key))),
+    );
+    if (layout.foldGroups === true) {
+      const open = group === "Inputs" || options.some((option) => state.on.includes(option.key)) || (layout.openGroups ?? []).includes(group);
+      // The summary names the group; the disclosure is the group.
+      return details({ summary: C.groupSummary(C.groups[group], options.length), open, class: "docs-builder-fold" }, [rows]);
+    }
     // A labelled group, not a fieldset: a legend's rendering quirks ate the spacing above it.
-    return el("div", { class: "docs-builder-group", role: "group", "aria-labelledby": groupId }, [
-      el("p", { class: "ui-label", id: groupId }, [C.groups[group]]),
-      el(
-        "ul",
-        { class: "docs-opts" },
-        options.map((option) => optionRow(state, option, issueFor(built.issues, option.key), issueFor(built.hints, option.key))),
-      ),
-    ]);
+    return el("div", { class: "docs-builder-group", role: "group", "aria-labelledby": groupId }, [el("p", { class: "ui-label", id: groupId }, [C.groups[group]]), rows]);
   });
 
   const panel: ReadonlyArray<Child> = [
@@ -244,8 +257,7 @@ export const builderTree = (state: BuilderState): UiElement => {
     table({
       caption: C.exitCodes,
       head: [...C.exitHead],
-      // One element per cell (see the stacked-table note in src/ui/markdown.ts renderTable).
-      rows: exitRows.map((entry) => [String(entry.code), [code(entry.name)], [el("span", {}, renderInlineMarkdown(entry.meaning))]]),
+      rows: exitRows.map((entry) => [String(entry.code), [code(entry.name)], renderInlineMarkdown(entry.meaning)]),
       numeric: [0],
       mobile: "stack",
     }),

@@ -52,6 +52,8 @@ export const DOCS_COPY = {
     problems: (n: number): string => `${n} ${n === 1 ? "problem" : "problems"}, left out of the command:`,
     ignoredIn: (mode: string): string => `Not read in ${mode} mode:`,
     lspNote: (lspVersion: string): string => `No options: the editor talks LSP ${lspVersion} JSON-RPC to it over stdin and stdout.`,
+    /** (not in COPY.md) A folded option group's summary on phones: its name and how many options it holds. */
+    groupSummary: (name: string, n: number): string => `${name} · ${n} ${n === 1 ? "option" : "options"}`,
     groups: {
       Inputs: "Inputs",
       Search: "Search",

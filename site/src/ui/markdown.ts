@@ -10,19 +10,19 @@
  * Safety: the AST holds text, never markup. Raw HTML in the source stays
  * literal text (toHtml escapes it), link targets go through `safeHref`
  * (http, https, mailto, same-site paths and fragments only), and `el()`
- * re-checks every attribute. A construct the kit cannot draw (a thematic
- * break, a plain block quote, a hard line break) throws with its line, so an
- * article that uses one fails its test instead of losing text.
+ * re-checks every attribute. Every construct below is drawn with the kit;
+ * a heading above `topLevel` throws with its line.
  *
  * Grammar (ported from the docs page's parser): ATX headings, paragraphs,
  * fenced code (``` and ~~~, info string `lang title="file.ext"`), indented
  * code, GFM tables with alignment, GFM alerts (`> [!NOTE]`, TIP, IMPORTANT,
  * WARNING, CAUTION, PITFALL) and bold-lead callouts (`> **Tip:** ...`),
- * ordered / unordered / nested lists (tight and loose), YAML frontmatter
- * stripping. Inline: code spans, strong, em, strikethrough, links,
- * autolinks, images (drawn as a link to the image), escapes.
+ * ordered / unordered / nested lists (tight and loose), block quotes, thematic
+ * breaks, YAML frontmatter stripping. Inline: code spans, strong, em,
+ * strikethrough, links, autolinks, images (drawn as a link to the image), hard
+ * line breaks, escapes.
  */
-import { code, codeBlock, commandRow, heading, label, link, table } from "./components.ts";
+import { callout, code, codeBlock, commandRow, heading, link, table } from "./components.ts";
 import { langFromFence, type Lang } from "./highlight.ts";
 import { el, type Child, type UiElement, type UiNode } from "./tree.ts";
 
@@ -798,7 +798,7 @@ export class RegionNames {
 }
 
 /** Fence languages the highlighter does not know and that are shown as plain text on purpose. */
-const PLAIN_LANGS: ReadonlySet<string> = new Set(["lua", "toml", "nix", "ini", "diff", "makefile", "dockerfile"]);
+const PLAIN_LANGS: ReadonlySet<string> = new Set(["nix", "ini", "diff", "makefile", "dockerfile"]);
 
 /** Shell fences: a single command in one of these becomes a command row. */
 const SHELL_LANGS: ReadonlySet<string> = new Set(["sh", "bash", "shell", "zsh", "console"]);
@@ -926,12 +926,9 @@ const renderInline = (nodes: ReadonlyArray<Inline>, block: Block): ReadonlyArray
       case "link":
         return link({ href: node.href, label: renderInline(node.c, block) });
       case "br":
-        throw unsupported("a hard line break", block, "src/ui/tree.ts has no <br>; end the sentence or start a new paragraph");
+        return el("br");
     }
   });
-
-/** Table header cells are plain strings in the kit: markup inside them is flattened to its text. */
-const headText = (cell: ReadonlyArray<Inline>): string => inlineText(cell);
 
 const renderTable = (block: Extract<Block, { t: "table" }>, state: RenderState): UiElement => {
   if (state.heading === "") throw unsupported("a table before any heading", block, "its caption comes from the nearest heading");
@@ -941,10 +938,8 @@ const renderTable = (block: Extract<Block, { t: "table" }>, state: RenderState):
   return table({
     caption,
     captionHidden: true,
-    head: block.head.map(headText),
-    // One span per cell: a stacked table (below 640px) lays each cell out as a grid, where every
-    // loose text run and inline code would otherwise become its own row.
-    rows: block.rows.map((row) => row.map((cell) => [el("span", {}, renderInline(cell, block))])),
+    head: block.head.map((cell) => renderInline(cell, block)),
+    rows: block.rows.map((row) => row.map((cell) => renderInline(cell, block))),
     numeric,
     // Rows of numbers are compared across, so they keep their columns and scroll; text rows reflow.
     mobile: numeric.length > 0 ? "scroll" : "stack",
@@ -991,16 +986,11 @@ const renderBlock = (block: Block, state: RenderState): ReadonlyArray<UiNode> =>
     case "table":
       return [renderTable(block, state)];
     case "callout":
-      return [
-        el("div", { class: "ui-callout ui-flow", role: "note", "data-kind": block.kind }, [
-          label([block.label], { as: "p" }),
-          ...renderBlockList(block.c, state),
-        ]),
-      ];
+      return [callout({ label: block.label, tone: block.kind }, renderBlockList(block.c, state))];
     case "quote":
-      throw unsupported("a block quote", block, "src/ui/tree.ts has no <blockquote>; use a callout (> [!NOTE])");
+      return [el("blockquote", {}, renderBlockList(block.c, state))];
     case "hr":
-      throw unsupported("a thematic break", block, "src/ui/tree.ts has no <hr>; start a new section with a heading");
+      return [el("hr")];
   }
 };
 

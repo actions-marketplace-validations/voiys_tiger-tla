@@ -18,20 +18,20 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Command, Dom, Port, Runtime, Subscription, type Update } from "foldkit";
+import { Command, Dom, Mount, Port, Runtime, Subscription, type Update } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { modifyFields } from "foldkit/struct";
 
 import { SITE_TITLES, setPageTitle, type PageView, type SiteRoute } from "../../contracts.ts";
 import { findDoc, type DocArticle } from "../../content/docs/index.ts";
+import { mountFigureHost } from "../../figures/host.ts";
 import { notFoundTree } from "../../layout.ts";
 import { button, label } from "../../ui/components.ts";
 import { announce } from "../../ui/behaviors.ts";
 import { toFoldkit, type FoldkitHandlers } from "../../ui/foldkit.ts";
 import { el, type UiElement } from "../../ui/tree.ts";
-import { BUILDER_ACTIONS, builderTree } from "./builderTree.ts";
-import { pageMarkdown } from "./catalog.ts";
+import { BUILDER_ACTIONS, builderTree, groupOfOption } from "./builderTree.ts";
 import {
   CHECK_MODES,
   INITIAL_BUILDER,
@@ -43,7 +43,7 @@ import {
   type Subcommand,
 } from "./cliBuilder.ts";
 import { DOCS_COPY } from "./copy.ts";
-import { DOCS_ACTIONS, DOCS_IDS, docsArticleTree, docsIndexTree, docsNavList, docsTitle, isCliReference, tocIds, tocOf } from "./tree.ts";
+import { DOCS_ACTIONS, DOCS_IDS, docsArticleTree, docsIndexTree, docsNavList, docsPageMarkdown, docsTitle, isCliReference, tocIds, tocOf } from "./tree.ts";
 
 export { openGlobalSearch } from "./search.ts";
 
@@ -82,8 +82,15 @@ const Model = Schema.Struct({
   copyStatus: Schema.String,
   copySeq: Schema.Number,
   builder: BuilderSchema,
+  /** Below 768px: the builder's option groups are closed disclosures. */
+  isNarrow: Schema.Boolean,
+  /** Option groups the reader has worked in: their disclosure stays open (builderTree openGroups). */
+  openGroups: Schema.Array(Schema.String),
 });
 type Model = typeof Model.Type;
+
+/** Where the builder folds its option groups (DESIGN: phones). */
+const NARROW_QUERY = "(max-width: 767px)";
 
 const docRouteOf = (route: SiteRoute): DocRoute =>
   route._tag === "DocsArticle" ? { quadrant: route.quadrant, slug: route.slug } : { quadrant: null, slug: null };
@@ -139,6 +146,8 @@ const Message = defineMessageUnion({
   ChangedTrace: { value: Schema.String },
   ChangedSimParams: { value: Schema.String },
   ClickedResetBuilder: {},
+  ChangedNarrow: { isNarrow: Schema.Boolean },
+  MountedFigure: {},
 });
 type Message = typeof Message.Type;
 
@@ -230,6 +239,13 @@ type UpdateReturn = Update.Return<Model, Message>;
 
 const withBuilder = (model: Model, next: BuilderState): UpdateReturn => ({ model: modifyFields(model, { builder: () => toModelBuilder(next) }) });
 
+/** The group of an option the reader just worked in stays open from now on (phones fold the others). */
+const rememberGroup = (model: Model, key: string): Model => {
+  const group = groupOfOption(key);
+  if (group === null) throw new Error(`[tiger-tla] docs: builder option "${key}" has no group`);
+  return model.openGroups.includes(group) ? model : modifyFields(model, { openGroups: (groups) => [...groups, group] });
+};
+
 const setDrawer = (model: Model, isOpen: boolean, focusMain: boolean): UpdateReturn =>
   model.isDrawerOpen === isOpen
     ? { model }
@@ -253,7 +269,7 @@ const update = (model: Model, message: Message): UpdateReturn =>
     ClickedCopyPage: () => {
       const article = articleFor(model);
       if (article === undefined) throw new Error("[tiger-tla] docs: Copy page as Markdown outside an article");
-      return { model, commands: [CopyPage({ text: pageMarkdown(article) })] };
+      return { model, commands: [CopyPage({ text: docsPageMarkdown(article) })] };
     },
     CompletedCopyPage: ({ ok }) => {
       const seq = model.copySeq + 1;
@@ -271,12 +287,14 @@ const update = (model: Model, message: Message): UpdateReturn =>
     ScrolledToSection: ({ id }) => ({ model: id === model.activeSection ? model : modifyFields(model, { activeSection: () => id }) }),
     SelectedSubcommand: ({ sub }) => withBuilder(model, { ...model.builder, sub }),
     SelectedMode: ({ mode }) => withBuilder(model, { ...model.builder, mode }),
-    ToggledOption: ({ key }) => withBuilder(model, toggleOption(model.builder, key)),
-    ChangedOptionValue: ({ key, value }) => withBuilder(model, setOptionValue(model.builder, key, value)),
+    ToggledOption: ({ key }) => withBuilder(rememberGroup(model, key), toggleOption(model.builder, key)),
+    ChangedOptionValue: ({ key, value }) => withBuilder(rememberGroup(model, key), setOptionValue(model.builder, key, value)),
     ChangedSpec: ({ value }) => withBuilder(model, { ...model.builder, spec: value }),
     ChangedTrace: ({ value }) => withBuilder(model, { ...model.builder, trace: value }),
     ChangedSimParams: ({ value }) => withBuilder(model, { ...model.builder, simParams: value }),
-    ClickedResetBuilder: () => withBuilder(model, INITIAL_BUILDER),
+    ClickedResetBuilder: () => withBuilder(modifyFields(model, { openGroups: () => [] }), INITIAL_BUILDER),
+    ChangedNarrow: ({ isNarrow }) => ({ model: isNarrow === model.isNarrow ? model : modifyFields(model, { isNarrow: () => isNarrow }) }),
+    MountedFigure: () => ({ model }),
   });
 
 // ============================================================================
@@ -303,6 +321,9 @@ const sectionInView = (): string | null => {
 
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
   route: Port.subscriptionEntry(ports.inbound.route, (route) => Message.ChangedRoute({ route })),
+  narrow: Subscription.persistentEntry(
+    Dom.streamFromMediaQuery({ query: NARROW_QUERY, mapMatches: (isNarrow) => Message.ChangedNarrow({ isNarrow }) }),
+  ),
   drawerBreakpoint: Subscription.persistentEntry(
     Dom.streamFromMediaQuery({
       query: "(min-width: 1024px)",
@@ -373,7 +394,29 @@ const onAction = (name: string, arg: string): Message => {
   }
 };
 
-const handlers: FoldkitHandlers<Message> = { action: onAction };
+/**
+ * A figure host (figureHostTree, keyed) mounts its stepper when it comes near the viewport and is
+ * destroyed with its element; the drawing is its own chunk, loaded then (src/figures/host.ts).
+ */
+const MountFigure = Mount.define("MountFigure", {
+  messages: [Message.MountedFigure],
+  execute: ({ element }) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        if (!(element instanceof HTMLElement)) throw new Error("[tiger-tla] docs: a figure host must be an HTMLElement");
+        return mountFigureHost(element);
+      }),
+      (handle) => Effect.sync(() => handle.destroy()),
+    ).pipe(Effect.as(Message.MountedFigure())),
+});
+
+const handlersFor = (h: H): FoldkitHandlers<Message> => ({
+  action: onAction,
+  mount: (name) => {
+    if (!name.startsWith("figure:")) throw new Error(`[tiger-tla] docs: no mount handler for data-mount="${name}"`);
+    return h.OnMount(MountFigure());
+  },
+});
 
 /** The drawer's content: a head with the close button, then the same list as the sidebar. */
 const drawerTree = (article: DocArticle): UiElement =>
@@ -389,18 +432,18 @@ const viewArticle = (h: H, model: Model, article: DocArticle): ReadonlyArray<Htm
   toFoldkit(
     h,
     docsArticleTree(article, {
-      builder: isCliReference(article) ? builderTree(model.builder) : null,
+      builder: isCliReference(article) ? builderTree(model.builder, { foldGroups: model.isNarrow, openGroups: model.openGroups }) : null,
       activeSection: model.activeSection,
       copyStatus: model.copyStatus,
       drawerOpen: model.isDrawerOpen,
     }),
-    handlers,
+    handlersFor(h),
   ),
   // Below 1024 the sidebar lives here: a dialog Dom.showDialog opens (focus in, the page behind inert).
   h.keyed("dialog")(
     DOCS_IDS.drawer,
     [h.Id(DOCS_IDS.drawer), h.Class("site-drawer docs-drawer"), h.AriaLabel(DOCS_COPY.nav.menu), h.OnCancel(Message.CancelledDrawer())],
-    [toFoldkit(h, drawerTree(article), handlers)],
+    [toFoldkit(h, drawerTree(article), handlersFor(h))],
   ),
 ];
 
@@ -410,9 +453,9 @@ const view = (model: Model, h: H): Html => {
   return h.div(
     [h.Class("docs-root")],
     model.slug === null
-      ? [toFoldkit(h, docsIndexTree(), handlers)]
+      ? [toFoldkit(h, docsIndexTree(), handlersFor(h))]
       : article === undefined
-        ? [toFoldkit(h, notFoundTree(pathOf(route)), handlers)]
+        ? [toFoldkit(h, notFoundTree(pathOf(route)), handlersFor(h))]
         : viewArticle(h, model, article),
   );
 };
@@ -464,6 +507,8 @@ const initialModel = (route: DocRoute): Model => ({
   copyStatus: "",
   copySeq: 0,
   builder: toModelBuilder(INITIAL_BUILDER),
+  isNarrow: window.matchMedia(NARROW_QUERY).matches,
+  openGroups: [],
 });
 
 export const docsPage: PageView = {

@@ -176,6 +176,7 @@ describe("markdown: renderer", () => {
     expect(codeTitle({ lang: "tla", title: null, text: "x' = x + 1" })).toBe("TLA+");
     expect(codeTitle({ lang: "yaml", title: "ci.yml", text: "on: push" })).toBe("ci.yml");
     expect(codeTitle({ lang: "toml", title: null, text: "a = 1" })).toBe("TOML");
+    expect(codeTitle({ lang: "nix", title: null, text: "{ }" })).toBe("Nix");
     expect(() => renderMarkdown("```cobol\nDISPLAY 'X'.\n```")).toThrow(/cobol/);
   });
 
@@ -216,10 +217,16 @@ describe("markdown: renderer", () => {
     expect(toHtml(callout)).toContain('<p class="ui-label">Warning</p>');
   });
 
-  test("constructs the kit cannot draw fail loudly with their line", () => {
-    expect(() => renderMarkdown("Text\n\n---\n")).toThrow(/line 3: a thematic break/);
-    expect(() => renderMarkdown("> just a quote")).toThrow(/block quote/);
-    expect(() => renderMarkdown("one  \ntwo")).toThrow(/hard line break/);
+  test("block quotes, thematic breaks and hard line breaks are drawn with the kit's elements", () => {
+    expect(toHtml([...renderMarkdown("Text\n\n---\n")])).toBe("<p>Text</p><hr>");
+    expect(toHtml([...renderMarkdown("> just a quote")])).toBe("<blockquote><p>just a quote</p></blockquote>");
+    expect(toHtml([...renderMarkdown("one  \ntwo")])).toBe("<p>one<br>two</p>");
+    expect(toHtml([...renderMarkdown("one\\\ntwo")])).toBe("<p>one<br>two</p>");
+  });
+
+  test("a table head may carry markup (a flag in mono)", () => {
+    const html = toHtml([...renderMarkdown("### Flags\n\n| `-json` key | Type |\n|---|---|\n| status | string |\n")]);
+    expect(html).toMatch(/<th [^>]*scope="col"[^>]*><code class="ui-inline-code">-json<\/code> key<\/th>/);
   });
 });
 
@@ -259,7 +266,7 @@ const renderedWords = (nodes: ReadonlyArray<UiNode>): Map<string, number> => {
 
 /** Every tag renderMarkdown may emit (components included). */
 const ALLOWED_TAGS = new Set([
-  "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "del", "a", "code", "span", "div", "pre", "button", "svg", "path",
+  "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "del", "a", "code", "span", "div", "pre", "button", "svg", "path", "br", "hr", "blockquote",
   "table", "caption", "thead", "tbody", "tr", "th", "td",
 ]);
 

@@ -1,11 +1,42 @@
+import type { DocWithFigures } from "../../../pages/docs/articleFigures.ts";
+import { EXIT_STATUS } from "../../agent/facts.ts";
+import { RUNS } from "../../../figures/oracle/session.gen.ts";
 import { defineDoc, md, table } from "../support.ts";
+
+/**
+ * The worked example under "Read a divergence" is the home page's log check (Fig 4 there): the log is
+ * built from the session the figure reads (src/figures/oracle/session.gen.ts, the real TraceSession's
+ * answer for spec/diverging.ndjson), so its lines, the line that diverges and the variable that differs
+ * are never typed here. docs.test.ts checks the log byte for byte against the .ndjson file.
+ */
+const RUN = RUNS.diverging;
+const DIVERGED = RUN.lines.find((line) => line.status === "diverged");
+if (DIVERGED === undefined) throw new Error("[docs] trace-conformance: RUNS.diverging never diverges");
+const DIFF = DIVERGED.diffs[0];
+if (DIFF === undefined) throw new Error("[docs] trace-conformance: the diverged line has no variable diff");
+
+/** The trace-divergence exit status (src/content/agent/facts.ts), checked against what the session returned. */
+const DIVERGENCE = EXIT_STATUS.filter((entry) => /trace diverges/.test(entry.meaning));
+if (DIVERGENCE.length !== 1 || DIVERGENCE[0]?.code !== DIVERGED.exitCode) {
+  throw new Error(`[docs] trace-conformance: EXIT_STATUS has no single "trace diverges" code equal to the session's exit ${DIVERGED.exitCode}`);
+}
+const DIVERGENCE_CODE = DIVERGENCE[0].code;
+
+/** One log line as the service writes it: `{"action": ..., "state": {...}}`, the first line without an action. */
+const ndjsonLine = (entry: (typeof RUN.log)[number]): string => {
+  const state = `{${Object.entries(entry.fields).map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(", ")}}`;
+  return entry.action === null ? `{"state": ${state}}` : `{"action": ${JSON.stringify(entry.action)}, "state": ${state}}`;
+};
+
+/** The log the oracle figure reads, one JSON object per line, ending with a newline. */
+export const WORKED_EXAMPLE_LOG = `${RUN.log.map(ndjsonLine).join("\n")}\n`;
 
 /**
  * Every output block was reproduced with the release in FACTS.version
  * against the `Counter` spec on this page. Blocks that leave out
  * lines of the real output say so in the sentence above them.
  */
-export const traceConformance = defineDoc({
+const article = defineDoc({
   quadrant: "guides",
   slug: "trace-conformance",
   title: "Check a real execution against a spec",
@@ -206,7 +237,7 @@ The spec allows 2 step(s) from there; the first ones:
 How the two differ:
 
 ${table(
-  ["", "`--trace`", "`conform`"],
+  ["What differs", "`--trace`", "`conform`"],
   [
     ["Argument order", "`--trace TRACE SPEC`", "`conform SPEC TRACE`"],
     ["Input", "JSON Lines or ITF, or `-` for stdin", "JSON Lines, or one JSON array"],
@@ -250,3 +281,42 @@ The JSON fields of both commands are listed in the [CLI reference](/docs/referen
     },
   ],
 });
+
+export const traceConformance: DocWithFigures = {
+  ...article,
+  figures: [
+    {
+      section: "Read a divergence",
+      heading: "A worked example: one payment, charged twice",
+      before: [
+        {
+          kind: "text",
+          markdown:
+            "Here is a log from a different spec. An app asks a payment service to charge a card, gets no reply in time and asks again. The service is supposed to charge once.",
+        },
+        {
+          kind: "code",
+          title: "run.ndjson",
+          code: WORKED_EXAMPLE_LOG,
+          lang: "json",
+          numbered: true,
+          violated: [{ line: DIVERGED.line, note: `${DIFF.variable}: expected ${DIFF.expected}, observed ${DIFF.observed}` }],
+        },
+        {
+          kind: "text",
+          markdown:
+            "The machine reads that log one line at a time.",
+        },
+      ],
+      figure: "oracle",
+      fig: "Fig 1",
+      steps: true,
+      after: [
+        {
+          kind: "text",
+          markdown: `On the command line that is exit code ${DIVERGENCE_CODE}, with line ${DIVERGED.line} named in the message.`,
+        },
+      ],
+    },
+  ],
+};

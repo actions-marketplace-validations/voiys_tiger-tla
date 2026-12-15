@@ -1,3 +1,4 @@
+import type { DocWithFigures } from "../../../pages/docs/articleFigures.ts";
 import { CLAIMS, FACTS, fmt } from "../../../facts.ts";
 import { defineDoc, md, table } from "../support.ts";
 
@@ -10,7 +11,7 @@ const L = FACTS.limits;
  * the automatic x86_64 path). No timings here: they live in the benchmarks
  * article.
  */
-export const architecture = defineDoc({
+const article = defineDoc({
   quadrant: "explanation",
   slug: "architecture",
   title: "How ttla is built, and why",
@@ -32,7 +33,7 @@ export const architecture = defineDoc({
       body: md`
 ttla is a model checker: a program that runs a spec through every state it can reach. A spec is a short file that lists the steps and the rules. A state is one snapshot of every variable in it.
 
-The work is one loop. Take a state, compute every state one step away, and ask of each whether it has been seen before. A check runs that loop once for every state it reaches, so the cost of one pass decides the cost of the check. Parsing and reporting are a small part.
+The work is one search loop. Take a state, compute every state one step away, and ask of each whether it has been seen before. A check runs that loop once for every state it reaches, so the cost of one pass decides the cost of the check. Parsing and reporting are a small part.
 
 TLC, the Java model checker most TLA+ users run, walks the spec's syntax tree on the JVM and stores each TLA+ value as a heap object. Each new state costs allocations and garbage collection, and each run starts a JVM first.
 
@@ -53,7 +54,7 @@ Every check goes through the same stages:
 Stage 4 has two implementations, called tiers.
 
 ${table(
-  ["", "`bitpack` tier", "`general` tier"],
+  ["What differs", "`bitpack` tier", "`general` tier"],
   [
     ["A state is", "a fixed-width row of bits", "a row of 32-bit value identifiers"],
     ["Applies to", "specs whose variables range over finite domains known up front", "any spec TLC can check"],
@@ -187,3 +188,26 @@ Version ${FACTS.version} is built with Zig ${FACTS.zig} and released under the $
     },
   ],
 });
+
+/**
+ * Fig 1, the filing cabinet (src/figures/checker): the breadth-first search and the set of states
+ * already seen, drawn on the late-save spec. It follows the paragraph that describes that loop.
+ */
+export const architecture: DocWithFigures = {
+  ...article,
+  figures: [
+    {
+      section: "The problem being solved",
+      afterParagraph: "The work is one search loop.",
+      before: [
+        {
+          kind: "text",
+          markdown:
+            "The drawing shows that search on a small spec: two servers take turns saving with a numbered ticket, and a slow save can land after a newer one. Call it the late save. Each card is one state.",
+        },
+      ],
+      figure: "checker",
+      fig: "Fig 1",
+    },
+  ],
+};

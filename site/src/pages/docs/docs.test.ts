@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+
+// The Worker's page draws every figure as its full static card: it imports this once (so do the tests).
+import "../../figures/static.ts";
 
 import { LEARN_CHAPTER_SLUGS, type DocEntry } from "../../contracts.ts";
 import { EXIT_STATUS } from "../../content/agent/facts.ts";
@@ -6,6 +10,10 @@ import { DOCS_CATALOG, EXIT_CODES } from "../../content/docs/index.ts";
 import { inlineText, parseInline } from "../../ui/markdown.ts";
 import { textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
 import { LEARN_CHAPTERS } from "../learn/chapters/index.ts";
+import { RUNS } from "../../figures/oracle/session.gen.ts";
+import { MANIFEST } from "../../figures/manifest.gen.ts";
+import { WORKED_EXAMPLE_LOG } from "../../content/docs/guides/trace-conformance.ts";
+import { figuresOf } from "./articleFigures.ts";
 import { builderTree } from "./builderTree.ts";
 import { neighboursOf, orderDocs, pageMarkdown, readingMinutes } from "./catalog.ts";
 import {
@@ -26,7 +34,7 @@ import {
 } from "./cliBuilder.ts";
 import { DOCS_COPY } from "./copy.ts";
 import { buildDocItems, buildLearnItems, buildPresetItems, highlightRanges, parsePresetModule, searchItems } from "./searchIndex.ts";
-import { DOCS_IDS, docsArticleTree, docsIndexTree, isCliReference, tocIds, tocOf } from "./tree.ts";
+import { DOCS_IDS, docsArticleTree, docsIndexTree, docsPageMarkdown, isCliReference, tocIds, tocOf } from "./tree.ts";
 
 // ---------------------------------------------------------------------------
 // CLI builder
@@ -378,4 +386,127 @@ describe("docs article trees (every article, static and interactive)", () => {
       });
     });
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Figures in articles
+// ---------------------------------------------------------------------------------------------
+
+const docAt = (path: string): (typeof DOCS_CATALOG)[number] => {
+  const doc = DOCS_CATALOG.find((entry) => entry.path === path);
+  if (doc === undefined) throw new Error(`no article at ${path}`);
+  return doc;
+};
+
+/** Top-level nodes of the article body, in order, as [tag or class, text] pairs. */
+const bodyOf = (tree: UiElement): ReadonlyArray<UiElement> => {
+  const body = elementsOf(tree).find((node) => node.attrs.id === DOCS_IDS.body);
+  if (body === undefined) throw new Error("no article body");
+  return body.children.filter((child): child is UiElement => child.kind === "el");
+};
+
+describe("figures in docs articles", () => {
+  test("only the trace guide (oracle) and the architecture page (checker) place a figure", () => {
+    const placed = DOCS_CATALOG.flatMap((doc) => figuresOf(doc).map((figure) => `${doc.path} ${figure.figure} ${figure.fig}`));
+    expect(placed).toEqual(["/docs/guides/trace-conformance oracle Fig 1", "/docs/explanation/architecture checker Fig 1"]);
+  });
+
+  test("the worked log is the oracle figure's own log, byte for byte", () => {
+    const file = readFileSync(new URL("../../figures/oracle/spec/diverging.ndjson", import.meta.url), "utf8");
+    expect(WORKED_EXAMPLE_LOG).toBe(file);
+    expect(WORKED_EXAMPLE_LOG.split("\n").length - 1).toBe(RUNS.diverging.log.length);
+  });
+
+  test("trace guide: heading, words, the log, the card, its steps and the closing sentence, in order, in its section", () => {
+    const doc = docAt("/docs/guides/trace-conformance");
+    for (const tree of [docsArticleTree(doc), interactiveTree(doc)]) {
+      const body = bodyOf(tree);
+      const start = body.findIndex((node) => node.tag === "h2" && textOf(node) === "Read a divergence");
+      const next = body.findIndex((node, index) => index > start && node.tag === "h2");
+      const section = body.slice(start, next);
+      const h3 = section.findIndex((node) => node.tag === "h3" && textOf(node) === "A worked example: one payment, charged twice");
+      expect(h3).toBeGreaterThan(0);
+      const rest = section.slice(h3 + 1);
+      const kinds = rest.map((node) => (node.tag === "p" ? "p" : (node.attrs.class ?? "").split(" ")[0]));
+      expect(kinds).toEqual(["p", "ui-code", "p", "docs-figure", "docs-figure-steps", "p"]);
+      const diverged = RUNS.diverging.lines.find((line) => line.status === "diverged");
+      expect(textOf(rest[5] ?? [])).toBe(`On the command line that is exit code ${diverged?.exitCode}, with line ${diverged?.line} named in the message.`);
+      const log = rest[1];
+      if (log === undefined) throw new Error("no log block");
+      expect(elementsOf(log).find((node) => node.tag === "pre")?.attrs["aria-label"]).toBe("run.ndjson");
+      expect(elementsOf(log).some((node) => node.attrs["data-violated"] !== undefined)).toBe(true);
+    }
+    expect(tocOf(doc, false).find((entry) => entry.text === "Read a divergence")?.children.map((child) => child.text)).toEqual(["A worked example: one payment, charged twice"]);
+  });
+
+  test("architecture: the cabinet follows the paragraph about the search loop, no step list", () => {
+    const doc = docAt("/docs/explanation/architecture");
+    const body = bodyOf(interactiveTree(doc));
+    const loop = body.findIndex((node) => node.tag === "p" && textOf(node).startsWith("The work is one search loop."));
+    expect(textOf(body[loop + 1] ?? [])).toStartWith("The drawing shows that search on a small spec");
+    expect((body[loop + 2]?.attrs.class ?? "").split(" ")).toContain("docs-figure");
+    expect(elementsOf(interactiveTree(doc)).some((node) => (node.attrs.class ?? "").includes("docs-figure-steps"))).toBe(false);
+  });
+
+  test("browser tree: a lazy host that reserves the drawing's box; Worker tree: the full card; both hold every word", () => {
+    for (const path of ["/docs/guides/trace-conformance", "/docs/explanation/architecture"]) {
+      const doc = docAt(path);
+      const [placement] = figuresOf(doc);
+      if (placement === undefined) throw new Error("no figure");
+      const client = toHtml(interactiveTree(doc));
+      const edge = toHtml(docsArticleTree(doc));
+      expect(client).toContain(`data-mount="figure:${placement.figure}"`);
+      expect(client).toContain("data-reserve");
+      expect(edge).not.toContain("data-reserve");
+      expect(edge).toContain("<svg");
+      const card = MANIFEST[placement.figure]?.card;
+      for (const html of [client, edge]) {
+        expect(html).toContain(`<span class="fig-label">${placement.fig}</span>`);
+        expect(html).toContain(card?.title ?? "missing");
+      }
+      // The browser chunk never carries a drawing: the reserved card has no paths of the art.
+      expect(client.length).toBeLessThan(edge.length);
+    }
+  });
+
+  test("Copy page as Markdown keeps the figure block: its words, the log and the caption in the drawing's place", () => {
+    const markdown = docsPageMarkdown(docAt("/docs/guides/trace-conformance"));
+    expect(markdown).toContain("### A worked example: one payment, charged twice");
+    expect(markdown).toContain('```json title="run.ndjson"');
+    expect(markdown).toContain(WORKED_EXAMPLE_LOG.trimEnd());
+    expect(markdown).toContain(`Fig 1: ${MANIFEST.oracle?.card.caption}`);
+    const architecture = docsPageMarkdown(docAt("/docs/explanation/architecture"));
+    expect(architecture.indexOf("The drawing shows that search")).toBeGreaterThan(architecture.indexOf("The work is one search loop."));
+    expect(architecture.indexOf("The drawing shows that search")).toBeLessThan(architecture.indexOf("TLC, the Java model checker"));
+  });
+});
+
+describe("command builder on a phone", () => {
+  const folds = (tree: UiElement): ReadonlyArray<{ readonly summary: string; readonly open: boolean }> =>
+    elementsOf(tree)
+      .filter((node) => node.tag === "details")
+      .map((node) => ({ summary: textOf(elementsOf(node).find((child) => child.tag === "summary") ?? []), open: node.attrs.open === true }));
+
+  test("wide: no disclosures; narrow: every group folds, Inputs and groups with a ticked option open", () => {
+    expect(folds(builderTree(INITIAL_BUILDER))).toEqual([]);
+    expect(folds(builderTree(INITIAL_BUILDER, { foldGroups: true }))).toEqual([
+      { summary: "Inputs · 2 options", open: true },
+      { summary: "Search · 7 options", open: true },
+      { summary: "Disk and memory · 2 options", open: false },
+      { summary: "Output · 2 options", open: true },
+    ]);
+    const untickedSearch = builderTree({ ...INITIAL_BUILDER, on: [] }, { foldGroups: true });
+    expect(folds(untickedSearch).find((fold) => fold.summary.startsWith("Search"))?.open).toBe(false);
+    const worked = builderTree({ ...INITIAL_BUILDER, on: [] }, { foldGroups: true, openGroups: ["Search"] });
+    expect(folds(worked).find((fold) => fold.summary.startsWith("Search"))?.open).toBe(true);
+  });
+});
+
+describe("table heads", () => {
+  test("no article the docs owner edits has an empty header cell (axe: empty-table-header)", () => {
+    for (const path of ["/docs/guides/trace-conformance", "/docs/explanation/architecture"]) {
+      const empty = elementsOf(interactiveTree(docAt(path))).filter((node) => node.tag === "th" && textOf(node).trim() === "");
+      expect({ path, empty: empty.length }).toEqual({ path, empty: 0 });
+    }
+  });
 });
