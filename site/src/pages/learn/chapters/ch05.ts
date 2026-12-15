@@ -15,6 +15,8 @@ import {
   stripTlaComments,
   type SpecRow,
 } from "../toys/ch05to08-kit.ts";
+import { outgoingEdges, parseFunctionValue, unquote } from "../engine/spec.ts";
+import { allStates, reachableStates } from "../engine/verify.ts";
 
 const CFG = "INIT Init\nNEXT Next\n";
 
@@ -265,6 +267,10 @@ export const CHAPTER_05: LearnChapterDef = {
     hint: "Lines 6 and 7 decide which probe an engineer takes first and second. For engineer 2 the two probes are 2 and 0. IF, THEN and ELSE from chapter 1 can choose between them, and < means less than.",
     solutionTla: specSource(DINING_FIXED_SPEC),
     solutionCfg: CFG,
+    // Judge the goal, not one answer: no stuck state, each engineer only ever holds the two probes
+    // beside them, and every engineer can get both and debug. Any ordering (lower first, higher
+    // first) or an extra condition that achieves that passes. learn tests pin the supplied
+    // solution's 12 states.
     verify: (res, tla, cfg) => {
       const problem = checkerProblem(res);
       if (problem !== null) return { passed: false, feedback: problem };
@@ -291,15 +297,45 @@ export const CHAPTER_05: LearnChapterDef = {
           feedback: "Keep both conditions: probe[First(s)] = Free in TakeFirst and probe[Second(s)] = Free in TakeSecond. An engineer may only take a probe nobody holds.",
         };
       }
-      if (res.status !== "ok" || res.exit_code !== 0) {
+      if (res.status !== "ok" || res.exit_code !== 0 || res.graph === undefined) {
         return { passed: false, feedback: `The checker stopped with ${res.status} (exit code ${res.exit_code}).` };
       }
-      const passed = res.distinct === 12;
+      const states = allStates(res);
+      const reach = [...reachableStates(res)];
+      const seats = [0, 1, 2] as const;
+      const view = (index: number): { readonly state: ReadonlyArray<string>; readonly probe: ReadonlyArray<number> } => {
+        const state = parseFunctionValue(states[index]?.state);
+        const probe = parseFunctionValue(states[index]?.probe);
+        return { state: seats.map((seat) => unquote(state[String(seat)])), probe: seats.map((seat) => Number(probe[String(seat)])) };
+      };
+      // Stuck also means: the only step left changes nothing (a stutter hides a deadlock from the checker).
+      const stuck = reach.find((index) => outgoingEdges(res, index).every((edge) => edge.to === index));
+      if (stuck !== undefined) {
+        return { passed: false, feedback: `State ${stuck + 1} is stuck: the only step left changes nothing. Every engineer is still waiting.` };
+      }
+      // A probe sits between two seats: probe s belongs to seats s and s - 1. Nobody may hold any other.
+      const wrongProbe = reach.find((index) => view(index).probe.some((holder, p) => holder !== 3 && holder !== p && holder !== (p + 2) % 3));
+      if (wrongProbe !== undefined) {
+        return { passed: false, feedback: `In state ${wrongProbe + 1} an engineer holds a probe that is not beside them. Each engineer may only use the two probes next to their seat.` };
+      }
+      const debugging = reach.filter((index) => view(index).state.some((state) => state === "debugging"));
+      const twoProbes = debugging.find((index) => {
+        const { state, probe } = view(index);
+        return seats.some((seat) => state[seat] === "debugging" && !(probe[seat] === seat && probe[(seat + 1) % 3] === seat));
+      });
+      if (twoProbes !== undefined) {
+        return { passed: false, feedback: `In state ${twoProbes + 1} an engineer is debugging without holding both probes beside them.` };
+      }
+      const never = seats.filter((seat) => !debugging.some((index) => view(index).state[seat] === "debugging"));
+      if (never.length > 0) {
+        return {
+          passed: false,
+          feedback: `Nothing is stuck, but engineer ${never.join(" and ")} can never hold both probes and debug. Check that First(s) and Second(s) are the two different probes beside seat s.`,
+        };
+      }
       return {
-        passed,
-        feedback: passed
-          ? "No state is stuck now. In all 12 states the checker reached, at least one step can happen."
-          : `No state is stuck, but the checker reached ${res.distinct ?? "?"} states where this example should have 12. Change only First(s) and Second(s) on lines 6 and 7.`,
+        passed: true,
+        feedback: `No state is stuck now. In all ${reach.length} states the checker reached, a step can happen, and every engineer can get both probes and debug.`,
       };
     },
   },

@@ -12,13 +12,12 @@ import {
   defineSpec,
   definitionBody,
   specSource,
+  squash,
   stripTlaComments,
   type SpecRow,
 } from "../toys/ch05to08-kit.ts";
-
-/** Unanimity guards: `prepared = RMs`, `RMs = prepared`, `RMs \subseteq prepared`, `\A r \in RMs : r \in prepared`. */
-const UNANIMOUS =
-  /prepared\s*=\s*RMs\b|\bRMs\s*=\s*prepared\b|\bRMs\s*\\subseteq\s*prepared\b|\\A\s*(\w+)\s*\\in\s*RMs\s*:\s*\1\s*\\in\s*prepared\b/;
+import { outgoingEdges, parseFunctionValue, unquote } from "../engine/spec.ts";
+import { allStates, reachableStates } from "../engine/verify.ts";
 
 const CONSISTENT_BODY =
   /^\\A\s*r1\s*,\s*r2\s*\\in\s*RMs\s*:\s*~\s*\(\s*rmState\[r1\]\s*=\s*"committed"\s*\/\\\s*rmState\[r2\]\s*=\s*"aborted"\s*\)$/;
@@ -248,6 +247,9 @@ export const TPC_FIXED_SPEC = defineSpec(
   [...before, fixedCommitGuard, ...after],
 );
 
+/** CrashAbort as the chapter gives it: the fix must leave the fault in place. */
+const STARTER_CRASH_ABORT = definitionBody(stripTlaComments(specSource(TPC_STARTER_SPEC)), "CrashAbort") ?? "";
+
 export const CHAPTER_07: LearnChapterDef = {
   index: 7,
   slug: "07-protocols",
@@ -377,18 +379,31 @@ export const CHAPTER_07: LearnChapterDef = {
           feedback: "Leave Consistent as it was, in the spec and in the config file. Changing the rule hides the bug. Change what Commit needs.",
         };
       }
-      if (res.status !== "ok" || res.exit_code !== 0) {
+      if (res.status !== "ok" || res.exit_code !== 0 || res.graph === undefined) {
         return { passed: false, feedback: `The checker stopped with ${res.status} (exit code ${res.exit_code}).` };
       }
-      const passed = res.distinct === 288;
-      const unanimous = UNANIMOUS.test(definitionBody(src, "Commit") ?? "");
+      // Judge the goal, not one answer (learn tests pin the supplied solution's 288 states): every
+      // database can still commit, a crash can still abort the round, and no run ends with a
+      // database left undecided.
+      const crashAbort = definitionBody(src, "CrashAbort");
+      if (crashAbort === null || squash(crashAbort) !== squash(STARTER_CRASH_ABORT)) {
+        return { passed: false, feedback: "Leave CrashAbort as it was. A database must still be able to fail and give up at any time; the fix has to survive that." };
+      }
+      const reach = [...reachableStates(res)];
+      const rmStates = (index: number): ReadonlyArray<string> => Object.values(parseFunctionValue(allStates(res)[index]?.rmState)).map(unquote);
+      if (!reach.some((index) => { const all = rmStates(index); return all.length > 0 && all.every((state) => state === "committed"); })) {
+        return { passed: false, feedback: "Consistent holds, but no run lets all three databases commit any more. The change still has to be saved when every database is ready." };
+      }
+      if (!reach.some((index) => rmStates(index).some((state) => state === "aborted"))) {
+        return { passed: false, feedback: "Consistent holds, but no database can give up any more. Keep the steps that abort." };
+      }
+      const undecided = reach.find((index) => outgoingEdges(res, index).length === 0 && rmStates(index).some((state) => state !== "committed" && state !== "aborted"));
+      if (undecided !== undefined) {
+        return { passed: false, feedback: `State ${undecided + 1} ends with a database that never learns the outcome. Every run has to finish with each database committed or aborted.` };
+      }
       return {
-        passed,
-        feedback: passed
-          ? "All three databases now end the same way. Consistent holds in all 288 states the checker reached, whenever a database gives up and whatever order the messages arrive in."
-          : unanimous
-            ? `Commit now waits for every database, but the checker reached ${res.distinct ?? "?"} states where this example should have 288. Change only the condition on line 30 and keep every other step, CrashAbort included.`
-            : `Consistent holds, but the checker reached ${res.distinct ?? "?"} states where this example should have 288. Something other than line 30 changed. Put the other steps back, then make Commit wait for a promise from every database.`,
+        passed: true,
+        feedback: `All three databases now end the same way. Consistent holds in all ${reach.length} states the checker reached, whenever a database gives up and whatever order the messages arrive in.`,
       };
     },
   },

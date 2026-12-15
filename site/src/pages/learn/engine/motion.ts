@@ -1,18 +1,36 @@
 /**
- * Runtime motion + DOM helpers shared by the Learn studio and every chapter
- * toy (Ch 1–8). Module scope is DOM-free (toys are reachable from the Edge
- * Worker through LEARN_CHAPTERS); `window`/`document` are only touched inside
- * the functions below, which run in the browser after mount.
+ * Motion and DOM helpers shared by the Learn studio and every chapter toy.
+ *
+ * This is the ONE place the Learn section reads `prefers-reduced-motion` and
+ * the ONE spring engine (Ch 1–8 toys and the studio all use it). Under reduced
+ * motion every spring lands on its target in the same frame and kicks are
+ * ignored, so nothing tweens; scripted sequences keep their pace (one discrete
+ * step at a time, like the figures).
+ *
+ * Module scope is DOM-free: chapters reach toy modules from the Edge Worker,
+ * so `window`/`document` are only touched inside the functions below.
  */
 import { createSpring, isSpringSettled, stepSpring, type SpringValue } from "./spring.ts";
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** Live `prefers-reduced-motion: reduce` check (call at runtime only). */
-export const prefersReducedMotion = (): boolean =>
-  typeof window !== "undefined" &&
-  typeof window.matchMedia === "function" &&
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** Pause between two steps of a scripted sequence or of Play (ms). One value for every toy and the studio. */
+export const STEP_PACE_MS = 650;
+
+let reduceQuery: MediaQueryList | null | undefined;
+
+/**
+ * Live `prefers-reduced-motion: reduce`. The MediaQueryList is created once and
+ * its `matches` is live, so a change in the OS setting applies on the next
+ * call without a listener (nothing to clean up).
+ */
+export const prefersReducedMotion = (): boolean => {
+  if (reduceQuery === undefined) {
+    reduceQuery =
+      typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  }
+  return reduceQuery?.matches === true;
+};
 
 type AttrValue = string | number | boolean | null | undefined;
 
@@ -49,16 +67,19 @@ export const html = <K extends keyof HTMLElementTagNameMap>(
 
 export const setAttrs = applyAttrs;
 
+/** Rounds to 2 decimals so SVG/transform strings stay short. */
+export const r2 = (n: number): string => (Math.round(n * 100) / 100).toString();
+
 /**
  * A keyed set of springs driven by one requestAnimationFrame loop that only
- * runs while something is moving. `render` is called every frame with the
- * current positions; under reduced motion targets are applied instantly.
+ * runs while something moves. `render` gets the current positions every
+ * frame. Under reduced motion `set` lands instantly and `kick` does nothing.
  */
 export interface SpringSet {
   /** Sets a target (creating the spring at `target` the first time). `snap` jumps without animating. */
   readonly set: (key: string, target: number, snap?: boolean) => void;
   readonly get: (key: string) => number;
-  /** Adds velocity for a tactile "press" kick. */
+  /** Adds velocity for a tactile "press" kick (ignored under reduced motion). */
   readonly kick: (key: string, velocity: number) => void;
   readonly destroy: () => void;
 }
@@ -79,9 +100,10 @@ export const createSpringSet = (render: (get: (key: string) => number) => void):
     const reduce = prefersReducedMotion();
     let moving = false;
     for (const [key, spring] of springs) {
+      if (isSpringSettled(spring) && spring.pos === spring.target) continue;
       const next = stepSpring(spring, delta, reduce);
       springs.set(key, next);
-      if (!isSpringSettled(next)) moving = true;
+      if (!isSpringSettled(next) || next.pos !== next.target) moving = true;
     }
     render(get);
     if (moving) frame = window.requestAnimationFrame(tick);
@@ -90,11 +112,13 @@ export const createSpringSet = (render: (get: (key: string) => number) => void):
 
   const wake = (): void => {
     if (destroyed || frame !== 0) return;
+    last = 0;
     frame = window.requestAnimationFrame(tick);
   };
 
   return {
     set: (key, target, snap = false) => {
+      if (destroyed) return;
       const existing = springs.get(key);
       if (existing === undefined || snap || prefersReducedMotion()) {
         springs.set(key, createSpring(target));
@@ -107,8 +131,8 @@ export const createSpringSet = (render: (get: (key: string) => number) => void):
     },
     get,
     kick: (key, velocity) => {
-      const existing = springs.get(key);
-      if (existing === undefined || prefersReducedMotion()) return;
+      if (destroyed || prefersReducedMotion()) return;
+      const existing = springs.get(key) ?? createSpring(0);
       springs.set(key, { ...existing, vel: existing.vel + velocity });
       wake();
     },
@@ -121,22 +145,3 @@ export const createSpringSet = (render: (get: (key: string) => number) => void):
   };
 };
 
-/** Shared verdict stamp text for toys (`OK`, `VIOLATION`, `DEADLOCK`, `LASSO LOOP`). */
-export const verdictLabel = (status: string | undefined): { readonly text: string; readonly tone: "ok" | "bad" | "idle" } => {
-  switch (status) {
-    case undefined:
-      return { text: "CHECKING…", tone: "idle" };
-    case "ok":
-      return { text: "OK", tone: "ok" };
-    case "invariant":
-    case "action_property":
-    case "assertion":
-      return { text: "VIOLATION", tone: "bad" };
-    case "deadlock":
-      return { text: "DEADLOCK", tone: "bad" };
-    case "property":
-      return { text: "LASSO LOOP", tone: "bad" };
-    default:
-      return { text: status.toUpperCase().replace(/_/g, " "), tone: "bad" };
-  }
-};

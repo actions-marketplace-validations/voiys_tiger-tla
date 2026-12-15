@@ -1,0 +1,63 @@
+/**
+ * Every visible word of the Learn section that is not chapter data. DOM-free
+ * (the Worker and the client both render from it, DESIGN.md section 6).
+ *
+ * From COPY.md v5 ("Learn index", "Shell", "Playground"): the index title,
+ * H1, lead, table caption and heads, progress values, "Open in the
+ * playground", "Previous", "Next", and the checker's loading and failure
+ * sentences. Everything marked NEW is written for this rebuild and listed in
+ * its report for the lead to check.
+ */
+export const LEARN_INDEX_COPY = {
+  h1: "Learn TLA+ in eight chapters.",
+  lead: "TLA+ is a small language for writing down what your app can do at each step and what must always stay true. Each chapter is a small example with a bug in it. You fix the faulty step and check the same rule again. The checker runs in this page. Nothing is installed.",
+  caption: "Chapters",
+  head: ["No.", "Chapter", "The system that breaks", "Minutes", "Progress"] as const,
+  /** LEARN.md rule 11 (supersedes COPY.md's "In progress" / "Done"). */
+  progress: { solved: "Solved", viewed: "Viewed", none: "Not started" } as const,
+} as const;
+
+export const LEARN_CHAPTER_COPY = {
+  /** Breadcrumb root (the footer's link label for /learn). */
+  crumbRoot: "Learn TLA+",
+  /** NEW */
+  crumbChapter: (index: number): string => `Chapter ${index}`,
+  /** NEW */
+  specHeading: "The spec",
+  /** NEW: the no-JS spec cell's disclosure. */
+  specInTla: "The same spec in TLA+",
+  /** NEW (uses COPY.md's "situation" for a state) */
+  graphHeading: "Every situation the checker found",
+  /** NEW: the graph cell without JavaScript. */
+  graphStatic: "With JavaScript on, the checker runs in this page, draws every situation this spec allows and marks the one that breaks the rule.",
+  /** NEW: the example cell without JavaScript. */
+  exampleStatic: "This example runs in your browser with JavaScript on.",
+  /** Old site string, kept. */
+  predictHeading: "Predict first",
+  /** NEW */
+  predictPick: "Pick an answer.",
+  /** NEW */
+  predictRight: "Right.",
+  /** NEW */
+  predictWrong: "Not this one.",
+  /** Old site string, kept. */
+  predictRetry: "Try again",
+  /** NEW: the no-JS version of the checkpoint. */
+  predictShow: "Show the answer",
+  /** NEW */
+  challengeHeading: "Fix it",
+  /** NEW: the heading over a lesson chapter's narrative sections. */
+  readThrough: "Read it through",
+  /** Old Worker string, kept. */
+  hint: "Hint",
+  /** NEW */
+  runLocally: "Run it on your machine",
+  /** COPY.md (home "More bugs"). */
+  playground: "Open in the playground",
+  /** COPY.md (docs pagination labels). */
+  previous: "Previous",
+  next: "Next",
+  /** NEW: the pager's other end. */
+  allChapters: "All chapters",
+  callout: { tip: "Tip.", pitfall: "Pitfall.", note: "Note." },
+} as const;

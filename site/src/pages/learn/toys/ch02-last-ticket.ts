@@ -1,115 +1,138 @@
 /**
- * Chapter 2 toy: The Last Ticket. One golden ticket stub on the counter and
- * two buyer lanes (Alice, Bob). A buyer's card springs forward as its status
- * goes browsing -> buying -> done; when tickets drops below 0 the stub cracks
- * with an OVERSOLD stamp. "Replay race" fires the interleaving that breaks
- * NeverOversold step by step. Lane stops are 60 units apart so the BROWSING,
- * BUYING and DONE labels never touch. DOM is created only inside
- * mountLastTicketToy.
+ * Chapter 2 toy: the last ticket. A box office with a counter that shows how
+ * many tickets are left and the one ticket on its shelf, and two buyers
+ * (Alice, Bob) who walk a lane from browsing to buying to done. A buyer who
+ * is done holds a ticket. When the count drops below 0 the second ticket is
+ * drawn red and the count turns red: one more ticket was sold than existed.
+ *
+ * Primary: "Replay the race" plays the order the checker finds (both check,
+ * then both buy). DOM only inside the mount.
  */
 import type { ToyController, ToyMountContext } from "../../../contracts.ts";
-import { createSpringSet, prefersReducedMotion, svg } from "../engine/motion.ts";
-import { createToyFrame } from "../engine/toyFrame.ts";
-import { intValue, toyValues, unquote } from "../engine/toyKit.ts";
+import { createSpringSet, r2, svg } from "../engine/motion.ts";
+import { intValue, unquote } from "../engine/toyKit.ts";
+import { createToyFrame } from "./frame.ts";
 
-const STATUS_X: Readonly<Record<string, number>> = { browsing: 0, buying: 60, done: 120 };
-const COUNTER_X = 274;
-const STUB_X = COUNTER_X + 46;
-const RACE = ["AliceChecks", "BobChecks", "AliceBuys", "BobBuys"] as const;
-const RACE_STEP_MS = 650;
+const BUYERS = [
+  { key: "alice", name: "Alice", y: 70 },
+  { key: "bob", name: "Bob", y: 170 },
+] as const;
+const STATION_X: Readonly<Record<string, number>> = { browsing: 20, buying: 104, done: 188 };
+const OFFICE_X = 280;
+
+/** The race the checker reports for the starter spec (learn.test.ts replays it on the real graph). */
+export const LAST_TICKET_RACE: ReadonlyArray<string> = ["AliceChecks", "BobChecks", "AliceBuys", "BobBuys"];
+
+/** Init of the chapter's spec (learn.test.ts pins it to the checker's first state). */
+export const LAST_TICKET_INITIAL: Readonly<Record<string, string>> = { tickets: "1", alice: '"browsing"', bob: '"browsing"' };
+
+const BUYER_SENTENCE: Readonly<Record<string, (name: string) => string>> = {
+  browsing: (name) => `${name} is browsing.`,
+  buying: (name) => `${name} saw a ticket left and is buying it.`,
+  done: (name) => `${name} has bought a ticket.`,
+};
+
+export const describeLastTicket = (values: Readonly<Record<string, string>>): string => {
+  const tickets = intValue(values, "tickets");
+  const count =
+    tickets === 1
+      ? "One ticket is left."
+      : tickets === 0
+        ? "No tickets are left."
+        : tickets < 0
+          ? `The count is ${tickets}: one more ticket was sold than there was.`
+          : `${Number.isNaN(tickets) ? "?" : tickets} tickets are left.`;
+  const buyers = BUYERS.map((buyer) => BUYER_SENTENCE[unquote(values[buyer.key])]?.(buyer.name) ?? `${buyer.name} is ${unquote(values[buyer.key])}.`);
+  return [count, ...buyers].join(" ");
+};
+
+export const labelLastTicket = (values: Readonly<Record<string, string>>): string => {
+  const short = (value: string | undefined): string => ({ browsing: "–", buying: "buy", done: "done" })[unquote(value)] ?? "?";
+  return `${values.tickets ?? "?"} · A ${short(values.alice)} · B ${short(values.bob)}`;
+};
+
+/** A ticket stub (rectangle with a notch on each side), centred on 0,0. */
+const ticketPath = (w: number, h: number): string => {
+  const x = w / 2;
+  const y = h / 2;
+  const n = 5;
+  return `M ${-x} ${-y} H ${x} V ${-n} A ${n} ${n} 0 0 0 ${x} ${n} V ${y} H ${-x} V ${n} A ${n} ${n} 0 0 0 ${-x} ${-n} Z`;
+};
 
 export const mountLastTicketToy = (host: HTMLElement, initial: ToyMountContext): ToyController => {
   let ctx = initial;
-  const timers = new Set<ReturnType<typeof setTimeout>>();
   const frame = createToyFrame(host, ctx, {
-    title: "The Last Ticket",
-    viewBox: "0 0 380 210",
-    stageLabel: "Ticket counter with one ticket and two buyer lanes",
+    viewBox: "0 0 380 240",
+    stageLabel: "A box office with one ticket and a counter of tickets left, and two buyers, Alice and Bob, each on a lane from browsing to buying to done.",
     readoutVars: ["tickets", "alice", "bob"],
+    initialValues: LAST_TICKET_INITIAL,
   });
+  const stage = frame.stage;
 
-  // Counter + ticket stub
-  frame.stage.append(svg("rect", { class: "toy-counter", x: COUNTER_X, y: 20, width: 92, height: 170, rx: 6 }));
-  const stubBody = svg("rect", { class: "toy-ticket", x: -34, y: -20, width: 68, height: 40, rx: 4 });
-  const stubText = svg("text", { class: "toy-ticket-text", x: 0, y: 5, "text-anchor": "middle" }, "1");
-  const crack = svg("path", { class: "toy-crack", d: "M -6 -20 L 4 -6 L -4 4 L 6 20" });
-  const stub = svg("g", { transform: `translate(${STUB_X} 80)` }, stubBody, stubText, crack);
-  const oversold = svg("text", { class: "toy-oversold", x: STUB_X, y: 150, "text-anchor": "middle" }, "OVERSOLD");
-  frame.stage.append(stub, oversold, svg("text", { class: "toy-caption", x: STUB_X, y: 178, "text-anchor": "middle" }, "tickets"));
+  // Box office: a booth with a counter window and a shelf.
+  stage.append(
+    svg("rect", { class: "k-body", x: OFFICE_X, y: 24, width: 88, height: 196 }),
+    svg("path", { class: "k-line", d: `M ${OFFICE_X - 8} 24 H ${OFFICE_X + 96} M ${OFFICE_X} 120 H ${OFFICE_X + 88}` }),
+    svg("rect", { class: "k-hole", x: OFFICE_X + 14, y: 40, width: 60, height: 52 }),
+  );
+  const count = svg("text", { class: "k-text k-text--big", x: OFFICE_X + 44, y: 76, "text-anchor": "middle" }, "1");
+  const shelfTicket = svg("path", { class: "k-body", d: ticketPath(44, 24), transform: `translate(${OFFICE_X + 44} 150)` });
+  stage.append(count, shelfTicket, svg("text", { class: "k-text k-text--muted", x: OFFICE_X + 44, y: 204, "text-anchor": "middle" }, "left"));
 
-  // Buyer lanes
-  const lanes = (["alice", "bob"] as const).map((name, index) => {
-    const y = 40 + index * 92;
-    frame.stage.append(svg("line", { class: "toy-lane", x1: 14, y1: y + 28, x2: 260, y2: y + 28 }));
-    for (const [status, x] of Object.entries(STATUS_X)) {
-      frame.stage.append(svg("text", { class: "toy-lane-label", x: 22 + x + 40, y: y + 46, "text-anchor": "middle" }, status));
-    }
-    const label = svg("text", { class: "toy-card-name", x: 40, y: 18, "text-anchor": "middle" }, name === "alice" ? "Alice" : "Bob");
-    const status = svg("text", { class: "toy-card-status", x: 40, y: 34, "text-anchor": "middle" }, "browsing");
-    const card = svg("g", { class: "toy-card", transform: `translate(22 ${y - 18})` }, svg("rect", { class: "toy-card-body", width: 80, height: 44, rx: 5 }), label, status);
-    frame.stage.append(card);
-    return { name, y, card, status };
-  });
-
-  const alice = frame.group("Alice");
-  frame.button("AliceChecks", "Checks", alice);
-  frame.button("AliceBuys", "Buys", alice);
-  const bob = frame.group("Bob");
-  frame.button("BobChecks", "Checks", bob);
-  frame.button("BobBuys", "Buys", bob);
-  const misc = frame.group("Counter");
-  frame.button("Init", "Reset", misc);
-  const replay = document.createElement("button");
-  replay.type = "button";
-  replay.className = "toy-btn toy-btn-accent";
-  replay.textContent = "Replay race";
-  misc.append(replay);
-
-  const onReplay = (): void => {
-    for (const timer of timers) clearTimeout(timer);
-    timers.clear();
-    ctx.onFireAction("Init");
-    RACE.forEach((action, index) => {
-      const timer = setTimeout(
-        () => {
-          timers.delete(timer);
-          ctx.onFireAction(action);
-        },
-        (index + 1) * (prefersReducedMotion() ? 900 : RACE_STEP_MS),
+  // Lanes with three stops each, and a buyer card that moves along it.
+  const lanes = BUYERS.map((buyer) => {
+    stage.append(svg("line", { class: "k-soft", x1: 20, y1: buyer.y + 30, x2: 260, y2: buyer.y + 30 }));
+    for (const [status, x] of Object.entries(STATION_X)) {
+      stage.append(
+        svg("line", { class: "k-line", x1: x + 36, y1: buyer.y + 26, x2: x + 36, y2: buyer.y + 34 }),
+        svg("text", { class: "k-text k-text--muted", x: x + 36, y: buyer.y + 52, "text-anchor": "middle" }, status),
       );
-      timers.add(timer);
-    });
-  };
-  replay.addEventListener("click", onReplay);
+    }
+    const held = svg("path", { class: "k-body", d: ticketPath(24, 14), transform: "translate(60 -12)", "data-hidden": "true" });
+    const card = svg(
+      "g",
+      { transform: `translate(${STATION_X.browsing} ${buyer.y - 20})` },
+      svg("rect", { class: "k-body", width: 72, height: 40 }),
+      svg("text", { class: "k-text", x: 36, y: 25, "text-anchor": "middle" }, buyer.name),
+      held,
+    );
+    stage.append(card);
+    return { ...buyer, card, held };
+  });
+
+  frame.primary("Replay the race", LAST_TICKET_RACE);
+  for (const buyer of BUYERS) {
+    const group = frame.chrome.group(buyer.name);
+    frame.action(`${buyer.name}Checks`, "Check stock", group);
+    frame.action(`${buyer.name}Buys`, "Buy", group);
+  }
+  frame.reset();
 
   const springs = createSpringSet((get) => {
-    for (const lane of lanes) {
-      lane.card.setAttribute("transform", `translate(${22 + get(`x:${lane.name}`)} ${lane.y - 18})`);
-    }
-    const crackAmount = get("crack");
-    stub.setAttribute("transform", `translate(${STUB_X} 80) scale(${get("stub")}) rotate(${crackAmount * -6})`);
-    crack.style.opacity = String(crackAmount);
-    oversold.style.opacity = String(crackAmount);
+    for (const lane of lanes) lane.card.setAttribute("transform", `translate(${r2(get(`x:${lane.key}`))} ${lane.y - 20})`);
   });
 
   const render = (): void => {
     frame.sync(ctx);
-    const values = toyValues(ctx);
+    const values = frame.values();
     const tickets = intValue(values, "tickets");
-    stubText.textContent = Number.isNaN(tickets) ? "1" : String(tickets);
+    const oversold = tickets < 0;
+    count.textContent = Number.isNaN(tickets) ? "?" : String(tickets);
+    count.setAttribute("class", oversold ? "k-text k-text--big k-text--bad" : "k-text k-text--big");
+    shelfTicket.dataset.hidden = tickets > 0 ? "false" : "true";
+    // The second buyer to finish holds a ticket that never existed: red, with the word in the sentence below.
+    const done = lanes.filter((lane) => unquote(values[lane.key]) === "done");
+    const lastDone = oversold ? (ctx.activeAction?.startsWith("Bob") === true ? "bob" : ctx.activeAction?.startsWith("Alice") === true ? "alice" : done[done.length - 1]?.key) : null;
     for (const lane of lanes) {
-      const status = unquote(values[lane.name]) || "browsing";
-      lane.status.textContent = status;
-      lane.card.dataset.status = status;
-      springs.set(`x:${lane.name}`, STATUS_X[status] ?? 0);
+      const status = unquote(values[lane.key]) || "browsing";
+      springs.set(`x:${lane.key}`, STATION_X[status] ?? STATION_X.browsing ?? 0);
+      lane.held.dataset.hidden = status === "done" ? "false" : "true";
+      lane.held.setAttribute("class", oversold && lane.key === lastDone ? "k-bad" : "k-body");
     }
-    springs.set("stub", tickets <= 0 ? 0.86 : 1);
-    springs.set("crack", tickets < 0 ? 1 : 0);
-    stub.dataset.state = tickets < 0 ? "oversold" : tickets === 0 ? "sold" : "available";
+    frame.say(describeLastTicket(values), oversold ? "violated" : null);
   };
 
-  springs.set("crack", 0, true);
-  springs.set("stub", 1, true);
+  for (const lane of lanes) springs.set(`x:${lane.key}`, STATION_X.browsing ?? 0, true);
   render();
 
   return {
@@ -118,9 +141,6 @@ export const mountLastTicketToy = (host: HTMLElement, initial: ToyMountContext):
       render();
     },
     destroy: () => {
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
-      replay.removeEventListener("click", onReplay);
       springs.destroy();
       frame.destroy();
     },

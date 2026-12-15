@@ -1,32 +1,21 @@
 /**
- * Chapter 5 toy — Dining Engineers (circular probe ring). Owned by P-03b.
+ * Chapter 5 toy: three engineers at a round lab table share three probes.
  *
- * A local JS replica of DiningEngineers' Next relation drives an SVG lab
- * table: probes spring from the table into an engineer's hand, red
- * wait-arrows show who waits on whom, and when no action is enabled the
- * arrows close into a ring and a DEADLOCK stamp springs in. The probe order
- * (starter `First(s) == s` vs fixed lower-ID-first) is read from the spec the
- * studio shows, so applying the fix changes the toy too.
+ * A local JS replica of DiningEngineers' Next relation drives a flat line
+ * drawing: chairs around a table, probes that lie on the table between two
+ * chairs or sit in an engineer's hand, and a thin arrow from each engineer who
+ * holds one probe and waits for a neighbour's. When no step can happen, the
+ * arrows are drawn red, the sentence says nobody can move, and the tag says
+ * "Violated" (a deadlock). The probe order (starter `First(s) == s` vs fixed
+ * lower-ID-first) is read from the spec the studio shows, so applying the fix
+ * changes the toy too.
  *
- * DOM is only touched inside mountDiningEngineersToy (never at import time).
+ * Primary: "Everyone grabs a probe". DOM only inside the mount.
  */
 import type { BilingualSpec, ToyController, ToyMountContext } from "../../../contracts.ts";
-import {
-  actionButton,
-  applyStamp,
-  createSpringDriver,
-  createStudioSync,
-  createToyShell,
-  el,
-  mergeCtx,
-  parseFunctionValue,
-  plainButton,
-  r2,
-  svgEl,
-  syncActionHighlights,
-  unquote,
-  type ActionButton,
-} from "./ch05to08-kit.ts";
+import { createSpringSet, r2, STEP_PACE_MS, svg } from "../engine/motion.ts";
+import { createToyChrome } from "./chrome.ts";
+import { createReadyGate, createStudioSync, markTagged, mergeCtx, parseFunctionValue, unquote, type TaggedButton } from "./ch05to08-kit.ts";
 
 type EngState = "coding" | "one_probe" | "debugging";
 const SEATS = [0, 1, 2] as const;
@@ -112,276 +101,196 @@ export const diningFromValues = (values: Readonly<Record<string, string>>): Dini
 const sameDining = (a: DiningState, b: DiningState): boolean =>
   SEATS.every((s) => a.state[s] === b.state[s] && a.probe[s] === b.probe[s]);
 
-// Geometry (SVG user units). CY leaves room above seat E0 for its status label.
-const CX = 160;
-const CY = 140;
+// Geometry (SVG user units).
+const CX = 190;
+const CY = 136;
 const SEAT_R = 100;
-const PROBE_R = 48;
-const HAND_R = 74;
+const PROBE_R = 34;
+const HAND_R = 66;
 const deg = (d: number): number => (d * Math.PI) / 180;
 const seatAngle = (s: number): number => -90 + s * 120;
 const probeAngle = (p: number): number => seatAngle(p) + 60;
-const polar = (r: number, angleDeg: number): readonly [number, number] => [
-  CX + r * Math.cos(deg(angleDeg)),
-  CY + r * Math.sin(deg(angleDeg)),
-];
+const polar = (r: number, angleDeg: number): readonly [number, number] => [CX + r * Math.cos(deg(angleDeg)), CY + r * Math.sin(deg(angleDeg))];
 
 const probeTarget = (p: number, holder: number): readonly [number, number] => {
   if (holder === FREE) return polar(PROBE_R, probeAngle(p));
   // Probe p sits clockwise (+60°) of seat p and counter-clockwise (-60°) of seat p+1.
-  const side = p === holder ? 24 : -24;
+  const side = p === holder ? 22 : -22;
   return polar(HAND_R, seatAngle(holder) + side);
 };
 
-const STATE_TONE: Readonly<Record<EngState, string>> = {
-  coding: "var(--ink)",
-  one_probe: "var(--warn-amber)",
-  debugging: "var(--proof-green)",
+const STATE_WORD: Readonly<Record<EngState, string>> = { coding: "coding", one_probe: "holds one", debugging: "debugging" };
+const HELD: Readonly<Record<EngState, number>> = { coding: 0, one_probe: 1, debugging: 2 };
+
+/** One plain sentence for a state of the dining spec (studio values). */
+export const describeDining = (values: Readonly<Record<string, string>>): string => {
+  const st = diningFromValues(values);
+  if (st === null) return "The table is set.";
+  const parts = SEATS.map((s) => {
+    const state = st.state[s] ?? "coding";
+    return state === "coding" ? `engineer ${s} is coding` : state === "one_probe" ? `engineer ${s} holds one probe` : `engineer ${s} holds both probes and is debugging`;
+  });
+  return `${parts.join(", ").replace(/^e/, "E")}.`;
 };
+
+export const labelDining = (values: Readonly<Record<string, string>>): string => {
+  const st = diningFromValues(values);
+  return st === null ? "?" : SEATS.map((s) => String(HELD[st.state[s] ?? "coding"])).join(" ");
+};
+
+const BUTTON_WORD: Readonly<Record<Kind, string>> = { TakeFirst: "Take first", TakeSecond: "Take second", ReleaseBoth: "Put both back" };
 
 export const mountDiningEngineersToy = (host: HTMLElement, initialCtx: ToyMountContext): ToyController => {
   let ctx = initialCtx;
   let ord = makeOrdering(usesOrderedProbes(ctx.spec));
   let sim = initialState();
-  /** tiger-tla BFS depth: the initial state is depth 1. */
-  let depth = 1;
   const studio = createStudioSync();
-  let timers: Array<ReturnType<typeof setTimeout>> = [];
-  const history: Array<string> = [];
+  const gate = createReadyGate();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
 
-  const shell = createToyShell(host, "Dining Engineers · lab table", "Dining Engineers interactive toy");
+  const chrome = createToyChrome(host, { onHover: (action) => ctx.onHoverAction(action === null ? null : action.replace(/\(.*$/, "")) });
+  const stage = svg("svg", {
+    viewBox: "0 0 380 272",
+    role: "img",
+    "aria-label": "Three engineers on chairs around a round table, with three probes. Each probe lies between two chairs or is in an engineer's hand.",
+    preserveAspectRatio: "xMidYMid meet",
+  });
+  chrome.stage.append(stage);
 
-  // ---- SVG stage -----------------------------------------------------------
-  const svg = svgEl("svg", { viewBox: "0 0 320 240", role: "img", "aria-label": "Three engineers around a table sharing three probes" });
-  const table = svgEl("circle", {
-    cx: CX,
-    cy: CY,
-    r: 62,
-    fill: "var(--bg-recessed, var(--bg))",
-    stroke: "var(--rule)",
-    "stroke-width": 1.5,
-  });
-  const ring = svgEl("circle", {
-    cx: CX,
-    cy: CY,
-    r: 86,
-    fill: "none",
-    stroke: "var(--violation-red)",
-    "stroke-width": 3,
-    "stroke-dasharray": "10 8",
-    opacity: 0,
-  });
-  const defs = svgEl("defs");
-  const marker = svgEl("marker", {
-    id: "t58-ch05-arrow",
-    viewBox: "0 0 10 10",
-    refX: 9,
-    refY: 5,
-    markerWidth: 7,
-    markerHeight: 7,
-    orient: "auto-start-reverse",
-  });
-  marker.append(svgEl("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--violation-red)" }));
-  defs.append(marker);
-  svg.append(defs, table, ring);
-
-  const waitArrows = SEATS.map(() => {
-    const path = svgEl("path", {
-      fill: "none",
-      stroke: "var(--violation-red)",
-      "stroke-width": 2,
-      "stroke-dasharray": "4 4",
-      "marker-end": "url(#t58-ch05-arrow)",
-      opacity: 0,
-    });
-    svg.append(path);
-    return path;
+  stage.append(svg("circle", { class: "k-ground", cx: CX, cy: CY, r: 56 }));
+  const arrows = SEATS.map(() => {
+    const line = svg("path", { class: "k-line", "data-hidden": "true" });
+    const head = svg("path", { class: "k-line", "data-hidden": "true" });
+    stage.append(line, head);
+    return { line, head };
   });
 
-  const seatNodes = SEATS.map((s) => {
+  const seats = SEATS.map((s) => {
     const [x, y] = polar(SEAT_R, seatAngle(s));
-    const g = svgEl("g", { transform: `translate(${r2(x)} ${r2(y)})` });
-    const body = svgEl("circle", { r: 20, fill: "var(--bg)", stroke: "var(--ink)", "stroke-width": 2 });
-    const label = svgEl("text", {
-      "text-anchor": "middle",
-      "dominant-baseline": "central",
-      "font-family": "var(--font-mono)",
-      "font-size": 12,
-      "font-weight": 700,
-      fill: "var(--ink)",
-    });
-    label.textContent = `E${s}`;
-    const status = svgEl("text", {
-      y: s === 0 ? -28 : 34,
-      "text-anchor": "middle",
-      "font-family": "var(--font-mono)",
-      "font-size": 10,
-      fill: "var(--ink-muted)",
-    });
-    g.append(body, label, status);
-    svg.append(g);
-    return { g, body, status, x, y };
+    const word = svg("text", { class: "k-text k-text--muted", x: r2(x), y: r2(y + (s === 0 ? -30 : 42)), "text-anchor": "middle" }, "coding");
+    const g = svg(
+      "g",
+      { transform: `translate(${r2(x)} ${r2(y)})` },
+      svg("rect", { class: "k-body", x: -20, y: -20, width: 40, height: 40 }),
+      svg("rect", { class: "k-line", x: -14, y: -14, width: 28, height: 28 }),
+      svg("text", { class: "k-text", y: 5, "text-anchor": "middle" }, `E${s}`),
+    );
+    stage.append(g, word);
+    return { g, word, x, y };
   });
 
-  const probeNodes = SEATS.map((p) => {
-    const g = svgEl("g");
-    const rect = svgEl("rect", {
-      x: -11,
-      y: -6,
-      width: 22,
-      height: 12,
-      rx: 3,
-      fill: "var(--ink)",
-      stroke: "var(--ink)",
-      "stroke-width": 1,
-    });
-    const label = svgEl("text", {
-      "text-anchor": "middle",
-      "dominant-baseline": "central",
-      "font-family": "var(--font-mono)",
-      "font-size": 8,
-      "font-weight": 600,
-      fill: "var(--bg)",
-    });
-    label.textContent = `P${p}`;
-    g.append(rect, label);
-    svg.append(g);
+  const probes = SEATS.map(() => {
+    const g = svg("g", {}, svg("path", { class: "k-line", d: "M -12 0 H 8" }), svg("rect", { class: "k-solid", x: 8, y: -3, width: 6, height: 6 }));
+    stage.append(g);
     return g;
   });
 
-  shell.stage.prepend(svg);
-
   // ---- Controls ------------------------------------------------------------
-  const buttons: Array<ActionButton & { kind: Kind; seat: number }> = [];
-  const getCtx = (): ToyMountContext => ctx;
-  const rows = el("div", { class: "t58-group" });
+  const buttons: Array<TaggedButton & { readonly kind: Kind; readonly seat: number }> = [];
+  chrome.primary("Everyone grabs a probe", () => gate.run(ctx, runEveryoneGrabsFirst));
   for (const s of SEATS) {
-    const row = el("div", { class: "t58-controls", role: "group", "aria-label": `Engineer ${s}` });
+    const group = chrome.group(`Engineer ${s}`);
     for (const kind of KINDS) {
       const tag = `${kind}(${s})`;
-      const button = actionButton(tag, tag, getCtx, () => fire(kind, s));
-      buttons.push({ ...button, kind, seat: s });
-      row.append(button.node);
+      const node = chrome.button(BUTTON_WORD[kind], () => {
+        gate.cancel();
+        clearTimers();
+        fire(kind, s);
+      }, { group, action: tag, ariaLabel: `${BUTTON_WORD[kind]} (${tag})` });
+      buttons.push({ node, tag, kind, seat: s });
     }
-    rows.append(row);
   }
-  const scenario = el("div", { class: "t58-controls" });
-  const grabAll = plainButton("Everyone grabs First", () => runEveryoneGrabsFirst(), "primary");
-  const randomStep = plainButton("Random step", () => {
+  const randomStep = chrome.button("Random step", () => {
+    clearTimers();
     const options = buttons.filter((b) => enabled(sim, b.kind, b.seat, ord));
     const pick = options[Math.floor(Math.random() * options.length)];
     if (pick !== undefined) fire(pick.kind, pick.seat);
   });
-  const reset = plainButton("Reset", () => resetSim(true));
-  scenario.append(grabAll, randomStep, reset);
-  shell.controls.append(rows, scenario);
+  chrome.button("Reset", () => {
+    gate.cancel();
+    resetSim(true);
+  });
 
-  const status = el("p", { class: "t58-note", "aria-live": "off" });
-  const orderNote = el("p", { class: "t58-note" });
-  shell.footer.append(status, orderNote);
-
-  // ---- Springs & render ----------------------------------------------------
-  const drive = createSpringDriver(() => paint());
+  const springs = createSpringSet((get) => {
+    SEATS.forEach((p) => probes[p]?.setAttribute("transform", `translate(${r2(get(`p${p}x`))} ${r2(get(`p${p}y`))})`));
+  });
 
   const enabledCount = (): number => buttons.filter((b) => enabled(sim, b.kind, b.seat, ord)).length;
-
-  const paint = (): void => {
-    for (const p of SEATS) {
-      const node = probeNodes[p];
-      if (node === undefined) continue;
-      node.setAttribute("transform", `translate(${r2(drive.value(`p${p}x`))} ${r2(drive.value(`p${p}y`))})`);
-    }
-    for (const s of SEATS) {
-      const seat = seatNodes[s];
-      if (seat === undefined) continue;
-      const press = 1 + 0.08 * drive.value(`press${s}`);
-      seat.g.setAttribute("transform", `translate(${r2(seat.x)} ${r2(seat.y)}) scale(${r2(press)})`);
-    }
-    const lock = drive.value("deadlock");
-    ring.setAttribute("opacity", r2(Math.max(0, lock)));
-    for (const s of SEATS) {
-      const arrow = waitArrows[s];
-      if (arrow === undefined) continue;
-      arrow.setAttribute("opacity", r2(Math.max(0, drive.value(`wait${s}`))));
-    }
-    applyStamp(shell.stamp, drive.value("deadlock"), "DEADLOCK", "bad");
-  };
 
   const syncTargets = (): void => {
     for (const p of SEATS) {
       const [x, y] = probeTarget(p, sim.probe[p] ?? FREE);
-      drive.to(`p${p}x`, x);
-      drive.to(`p${p}y`, y);
-    }
-    for (const s of SEATS) {
-      const seat = seatNodes[s];
-      const st = sim.state[s] ?? "coding";
-      if (seat !== undefined) {
-        seat.body.setAttribute("stroke", STATE_TONE[st]);
-        seat.status.textContent = st;
-      }
-      // Wait arrow: engineer s holds one probe and its Second probe is held by someone else.
-      const arrow = waitArrows[s];
-      const holder = sim.probe[ord.second(s)] ?? FREE;
-      const waiting = st === "one_probe" && holder !== FREE && holder !== s;
-      if (arrow !== undefined && waiting) {
-        const from = seatNodes[s];
-        const to = seatNodes[holder];
-        if (from !== undefined && to !== undefined) {
-          // Bow each arrow toward the table centre so the three of them read as a ring.
-          const mx = CX + ((from.x + to.x) / 2 - CX) * 0.35;
-          const my = CY + ((from.y + to.y) / 2 - CY) * 0.35;
-          const shrink = (ax: number, ay: number, bx: number, by: number): readonly [number, number] => {
-            const dx = bx - ax;
-            const dy = by - ay;
-            const len = Math.hypot(dx, dy) || 1;
-            return [bx - (dx / len) * 24, by - (dy / len) * 24];
-          };
-          const [sx, sy] = shrink(to.x, to.y, from.x, from.y);
-          const [ex, ey] = shrink(from.x, from.y, to.x, to.y);
-          arrow.setAttribute("d", `M${r2(sx)},${r2(sy)} Q${r2(mx)},${r2(my)} ${r2(ex)},${r2(ey)}`);
-        }
-      }
-      drive.to(`wait${s}`, waiting ? 1 : 0);
+      springs.set(`p${p}x`, x);
+      springs.set(`p${p}y`, y);
     }
     const stuck = enabledCount() === 0;
-    drive.to("deadlock", stuck ? 1 : 0);
+    for (const s of SEATS) {
+      const seat = seats[s];
+      const st = sim.state[s] ?? "coding";
+      if (seat !== undefined) seat.word.textContent = STATE_WORD[st];
+      // Waiting: engineer s holds one probe and its second probe is in someone else's hand.
+      const holder = sim.probe[ord.second(s)] ?? FREE;
+      const waiting = st === "one_probe" && holder !== FREE && holder !== s;
+      const arrow = arrows[s];
+      const from = seats[s];
+      const to = seats[holder];
+      if (arrow === undefined) continue;
+      arrow.line.dataset.hidden = waiting ? "false" : "true";
+      arrow.head.dataset.hidden = waiting ? "false" : "true";
+      if (waiting && from !== undefined && to !== undefined) {
+        const mx = CX + ((from.x + to.x) / 2 - CX) * 0.2;
+        const my = CY + ((from.y + to.y) / 2 - CY) * 0.2;
+        const shrink = (ax: number, ay: number, bx: number, by: number): readonly [number, number] => {
+          const len = Math.hypot(bx - ax, by - ay) || 1;
+          return [bx - ((bx - ax) / len) * 30, by - ((by - ay) / len) * 30];
+        };
+        const [sx, sy] = shrink(to.x, to.y, from.x, from.y);
+        const [ex, ey] = shrink(from.x, from.y, to.x, to.y);
+        arrow.line.setAttribute("d", `M ${r2(sx)} ${r2(sy)} Q ${r2(mx)} ${r2(my)} ${r2(ex)} ${r2(ey)}`);
+        const ang = Math.atan2(ey - my, ex - mx);
+        const wing = (a: number): string => `${r2(ex - Math.cos(ang + a) * 9)} ${r2(ey - Math.sin(ang + a) * 9)}`;
+        arrow.head.setAttribute("d", `M ${wing(0.45)} L ${r2(ex)} ${r2(ey)} L ${wing(-0.45)}`);
+        const cls = stuck ? "k-bad-line" : "k-line";
+        arrow.line.setAttribute("class", cls);
+        arrow.head.setAttribute("class", cls);
+      }
+    }
     for (const button of buttons) button.node.disabled = !enabled(sim, button.kind, button.seat, ord);
     randomStep.disabled = stuck;
-    status.textContent = stuck
-      ? `depth ${depth} · 0 enabled actions: DEADLOCK. tiger-tla stops here with exit code 11.`
-      : `depth ${depth} · ${enabledCount()} enabled action${enabledCount() === 1 ? "" : "s"}${history.length > 0 ? ` · last: ${history[history.length - 1]}` : ""}`;
-    orderNote.textContent = ord.first(2) === 0
-      ? "Ordered probes (fixed spec): engineer 2 reaches for P0 before P2, so the circle can never close."
-      : "Starter ordering: every engineer reaches for the probe on the same side first (First(s) = s).";
-    syncActionHighlights(buttons, ctx);
+    const order = ord.first(2) === 0 ? "Engineer 2 reaches for probe 0 first, so the circle can never close." : "Every engineer reaches for the probe on the same side first.";
+    chrome.say(
+      stuck
+        ? "Every engineer holds one probe and waits for the next one. Nobody can move: that is a deadlock."
+        : `${describeDining({ state: `(${SEATS.map((s) => `${s} :> "${sim.state[s]}"`).join(" @@ ")})`, probe: `(${SEATS.map((s) => `${s} :> ${sim.probe[s]}`).join(" @@ ")})` })} ${order}`,
+      stuck ? "violated" : null,
+    );
+    chrome.readout([
+      ["state", `<<${SEATS.map((s) => `"${sim.state[s]}"`).join(", ")}>>`],
+      ["probe", `<<${SEATS.map((s) => String(sim.probe[s])).join(", ")}>>`],
+    ]);
+    markTagged(buttons, ctx);
   };
 
   function fire(kind: Kind, s: number): void {
     if (!enabled(sim, kind, s, ord)) return;
     sim = apply(sim, kind, s, ord);
-    depth += 1;
-    const tag = `${kind}(${s})`;
-    history.push(tag);
-    drive.impulse(`press${s}`, 9);
     syncTargets();
-    shell.announce(`${tag} fired. ${enabledCount() === 0 ? "Deadlock: no action is enabled." : `${enabledCount()} actions enabled.`}`);
-    ctx.onFireAction(tag);
+    ctx.onFireAction(`${kind}(${s})`);
   }
 
   const clearTimers = (): void => {
-    for (const t of timers) clearTimeout(t);
-    timers = [];
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
   };
 
   function runEveryoneGrabsFirst(): void {
     resetSim(true);
     SEATS.forEach((s, i) => {
-      timers.push(
-        setTimeout(() => {
-          if (enabled(sim, "TakeFirst", s, ord)) fire("TakeFirst", s);
-        }, i * 320),
-      );
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (enabled(sim, "TakeFirst", s, ord)) fire("TakeFirst", s);
+      }, (i + 1) * STEP_PACE_MS);
+      timers.add(timer);
     });
   }
 
@@ -389,10 +298,7 @@ export const mountDiningEngineersToy = (host: HTMLElement, initialCtx: ToyMountC
   function resetSim(toStudio: boolean): void {
     clearTimers();
     sim = initialState();
-    depth = 1;
-    history.length = 0;
     syncTargets();
-    shell.announce("Reset: every engineer is coding and every probe is free.");
     if (toStudio) ctx.onFireAction("Init");
   }
 
@@ -404,23 +310,18 @@ export const mountDiningEngineersToy = (host: HTMLElement, initialCtx: ToyMountC
     if (next === null) return;
     if (!sameDining(next, sim)) {
       clearTimers();
-      history.length = 0;
-      if (ctx.activeAction !== null) history.push(ctx.activeAction);
       sim = next;
     }
-    depth = shown.depth;
     syncTargets();
   };
 
-  // Initial placement without animation.
   for (const p of SEATS) {
     const [x, y] = probeTarget(p, FREE);
-    drive.snap(`p${p}x`, x);
-    drive.snap(`p${p}y`, y);
+    springs.set(`p${p}x`, x, true);
+    springs.set(`p${p}y`, y, true);
   }
   syncTargets();
   followStudio();
-  paint();
 
   return {
     update: (next) => {
@@ -431,12 +332,14 @@ export const mountDiningEngineersToy = (host: HTMLElement, initialCtx: ToyMountC
         resetSim(false);
       }
       followStudio();
-      syncActionHighlights(buttons, ctx);
+      gate.poll(ctx);
+      markTagged(buttons, ctx);
     },
     destroy: () => {
+      gate.cancel();
       clearTimers();
-      drive.destroy();
-      shell.destroy();
+      springs.destroy();
+      chrome.destroy();
     },
   };
 };

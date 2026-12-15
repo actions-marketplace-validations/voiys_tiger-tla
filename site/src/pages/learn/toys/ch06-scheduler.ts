@@ -1,33 +1,20 @@
 /**
- * Chapter 6 toy — Starving Worker & Fair Scheduler (lasso loop bar). Owned by P-03b.
+ * Chapter 6 toy: two workers share one CPU. Alice and Bob each walk a lane
+ * from idle to waiting to running; the CPU is a socket at the end of the lanes
+ * and the worker running sits in it. A local JS replica of FairScheduler's
+ * Next relation runs the steps; the unfair scheduler always prefers Bob, which
+ * weak fairness (WF_vars(Next)) allows. Under the starter spec Bob can loop
+ * forever while Alice waits: the tally of Bob's turns grows and, from the
+ * second loop, the sentence says the progress rule is broken. Under the fixed
+ * spec (SF_vars(Enter(w))) the scheduler must let Alice in once she has been
+ * skipped. The fairness clause is read from the spec the studio shows.
  *
- * Two worker lanes (alice, bob) share one CPU lock bay. A local JS replica of
- * FairScheduler's Next relation runs the steps; the "adversary" autoplay
- * always prefers Bob, which is legal under WF_vars(Next). Under the starter
- * spec the loop never ends and the lasso ring keeps spinning ("LASSO LOOP");
- * under the fixed spec (SF_vars(Enter(w))) the fairness gate forces
- * Enter("alice") once it has been enabled and skipped. The fairness clause is
- * read from the spec the studio shows (line 28).
- *
- * DOM is only touched inside mountFairSchedulerToy (never at import time).
+ * Primary: "Run the unfair scheduler" (press again to stop). DOM only inside the mount.
  */
 import type { BilingualSpec, ToyController, ToyMountContext } from "../../../contracts.ts";
-import {
-  actionButton,
-  applyStamp,
-  createSpringDriver,
-  createStudioSync,
-  createToyShell,
-  el,
-  mergeCtx,
-  parseFunctionValue,
-  plainButton,
-  r2,
-  svgEl,
-  syncActionHighlights,
-  unquote,
-  type ActionButton,
-} from "./ch05to08-kit.ts";
+import { createSpringSet, r2, STEP_PACE_MS, svg } from "../engine/motion.ts";
+import { createToyChrome } from "./chrome.ts";
+import { createReadyGate, createStudioSync, markTagged, mergeCtx, parseFunctionValue, unquote, type TaggedButton } from "./ch05to08-kit.ts";
 
 type Worker = "alice" | "bob";
 type Status = "idle" | "waiting" | "running";
@@ -87,236 +74,144 @@ const sameSched = (a: SchedState, b: SchedState): boolean =>
   a.lock === b.lock && WORKERS.every((w) => a.status[w] === b.status[w]);
 
 // Geometry
-const LANE_Y: Readonly<Record<Worker, number>> = { alice: 46, bob: 118 };
-const STATION_X: Readonly<Record<Status, number>> = { idle: 34, waiting: 104, running: 174 };
-const RING_CX = 270;
-const RING_CY = 82;
-const RING_R = 40;
-/** Lasso ring positions for Bob's loop while Alice waits. */
-const LOOP_STATES: ReadonlyArray<Status> = ["idle", "waiting", "running"];
+const LANE_Y: Readonly<Record<Worker, number>> = { alice: 72, bob: 176 };
+const STATION_X: Readonly<Record<Status, number>> = { idle: 40, waiting: 140, running: 250 };
+const CPU_X = 250;
+
+const NAME: Readonly<Record<Worker, string>> = { alice: "Alice", bob: "Bob" };
+const BUTTON_WORD: Readonly<Record<Kind, string>> = { Want: "Ask for the CPU", Enter: "Start running", Leave: "Finish" };
+
+/** One plain sentence for a state of the scheduler spec (studio values). */
+export const describeScheduler = (values: Readonly<Record<string, string>>): string => {
+  const st = schedFromValues(values);
+  if (st === null) return "Both workers are idle.";
+  const one = (w: Worker): string => (st.status[w] === "idle" ? `${NAME[w]} is idle` : st.status[w] === "waiting" ? `${NAME[w]} is waiting for the CPU` : `${NAME[w]} is running`);
+  return `${one("alice")}, ${one("bob")}.`;
+};
+
+export const labelScheduler = (values: Readonly<Record<string, string>>): string => {
+  const st = schedFromValues(values);
+  const short = (s: Status): string => ({ idle: "idle", waiting: "wait", running: "run" })[s];
+  return st === null ? "?" : `A ${short(st.status.alice)} · B ${short(st.status.bob)}`;
+};
 
 export const mountFairSchedulerToy = (host: HTMLElement, initialCtx: ToyMountContext): ToyController => {
   let ctx = initialCtx;
   let strong = usesStrongFairness(ctx.spec);
   let sim = initialState();
-  /** tiger-tla BFS depth: the initial state is depth 1. */
-  let depth = 1;
   const studio = createStudioSync();
-  let aliceWait = 0;
+  const gate = createReadyGate();
   let bobLoops = 0;
   let skippedAliceEnter = 0;
   let forcedByGate = false;
   let lassoSeen = false;
   let auto: ReturnType<typeof setInterval> | null = null;
-  let ringTurns = 0;
 
-  const shell = createToyShell(host, "Fair Scheduler · one CPU lock", "Fair scheduler interactive toy");
+  const chrome = createToyChrome(host, { onHover: (action) => ctx.onHoverAction(action === null ? null : action.replace(/\(.*$/, "")) });
+  const stage = svg("svg", {
+    viewBox: "0 0 380 248",
+    role: "img",
+    "aria-label": "Two lanes, one for Alice and one for Bob, from idle to waiting to running. Both lanes end at one CPU socket that only one worker can sit in.",
+    preserveAspectRatio: "xMidYMid meet",
+  });
+  chrome.stage.append(stage);
 
-  // ---- SVG stage -----------------------------------------------------------
-  const svg = svgEl("svg", { viewBox: "0 0 330 168", role: "img", "aria-label": "Two worker lanes sharing one CPU lock, with a lasso loop ring" });
-  for (const w of WORKERS) {
-    const y = LANE_Y[w];
-    svg.append(
-      svgEl("line", { x1: 18, y1: y, x2: 196, y2: y, stroke: "var(--rule)", "stroke-width": 2 }),
-    );
-    const name = svgEl("text", { x: 18, y: y - 20, "font-family": "var(--font-mono)", "font-size": 10, fill: "var(--ink-muted)" });
-    name.textContent = w;
-    svg.append(name);
-    for (const st of STATIONS) {
-      svg.append(
-        svgEl("circle", { cx: STATION_X[st], cy: y, r: 5, fill: "var(--bg)", stroke: "var(--ink-muted)", "stroke-width": 1.5 }),
-      );
-      const label = svgEl("text", {
-        x: STATION_X[st],
-        y: y + 20,
-        "text-anchor": "middle",
-        "font-family": "var(--font-mono)",
-        "font-size": 9,
-        fill: "var(--ink-muted)",
-      });
-      label.textContent = st;
-      svg.append(label);
-    }
-  }
-  // CPU bay
-  const bay = svgEl("rect", { x: 156, y: 22, width: 36, height: 120, rx: 6, fill: "none", stroke: "var(--ink)", "stroke-width": 1.5, "stroke-dasharray": "3 3" });
-  const bayLabel = svgEl("text", { x: 174, y: 160, "text-anchor": "middle", "font-family": "var(--font-mono)", "font-size": 9, fill: "var(--ink-muted)" });
-  bayLabel.textContent = "CPU lock";
-  const lockSlider = svgEl("rect", { x: 158, width: 32, height: 10, rx: 3, fill: "var(--ink)" });
-  svg.append(bay, bayLabel, lockSlider);
+  // CPU: one socket the lanes lead into.
+  stage.append(
+    svg("rect", { class: "k-body", x: CPU_X - 34, y: 30, width: 68, height: 188 }),
+    svg("text", { class: "k-text k-text--muted", x: CPU_X, y: 22, "text-anchor": "middle" }, "CPU"),
+  );
+  for (let i = 0; i < 6; i += 1) stage.append(svg("path", { class: "k-thin", d: `M ${CPU_X + 34} ${44 + i * 30} h 8 M ${CPU_X - 42} ${44 + i * 30} h 8` }));
+  const socket = svg("rect", { class: "k-hole", x: CPU_X - 22, y: 100, width: 44, height: 48 });
+  stage.append(socket);
 
   const pucks = WORKERS.map((w) => {
-    const g = svgEl("g");
-    const body = svgEl("circle", { r: 12, fill: "var(--bg-elevated)", stroke: "var(--ink)", "stroke-width": 2 });
-    const letter = svgEl("text", {
-      "text-anchor": "middle",
-      "dominant-baseline": "central",
-      "font-family": "var(--font-mono)",
-      "font-size": 11,
-      "font-weight": 700,
-      fill: "var(--ink)",
-    });
-    letter.textContent = w === "alice" ? "A" : "B";
-    g.append(body, letter);
-    svg.append(g);
-    return { w, g, body };
+    const y = LANE_Y[w];
+    stage.append(svg("line", { class: "k-soft", x1: 20, y1: y + 28, x2: CPU_X - 40, y2: y + 28 }));
+    for (const st of STATIONS) {
+      if (st === "running") continue;
+      stage.append(svg("text", { class: "k-text k-text--muted", x: STATION_X[st], y: y + 48, "text-anchor": "middle" }, st));
+    }
+    const g = svg("g", {}, svg("rect", { class: "k-body", x: -22, y: -18, width: 44, height: 36 }), svg("text", { class: "k-text", y: 5, "text-anchor": "middle" }, NAME[w].charAt(0)));
+    stage.append(g);
+    return { w, g };
   });
 
-  const waitBadge = svgEl("text", {
-    x: 104,
-    y: LANE_Y.alice - 20,
-    "text-anchor": "middle",
-    "font-family": "var(--font-mono)",
-    "font-size": 10,
-    "font-weight": 700,
-    fill: "var(--warn-amber)",
-  });
-  svg.append(waitBadge);
-
-  // Lasso ring
-  const ring = svgEl("circle", { cx: RING_CX, cy: RING_CY, r: RING_R, fill: "none", stroke: "var(--rule)", "stroke-width": 2 });
-  const ringTitle = svgEl("text", { x: RING_CX, y: 24, "text-anchor": "middle", "font-family": "var(--font-mono)", "font-size": 9, fill: "var(--ink-muted)" });
-  ringTitle.textContent = "Bob's loop";
-  svg.append(ring, ringTitle);
-  LOOP_STATES.forEach((st, i) => {
-    const a = (-90 + i * 120) * (Math.PI / 180);
-    const x = RING_CX + RING_R * Math.cos(a);
-    const y = RING_CY + RING_R * Math.sin(a);
-    svg.append(svgEl("circle", { cx: x, cy: y, r: 4, fill: "var(--ink-muted)" }));
-    // Every label is centred on its node (top one above, others below) so none crosses the viewBox edge.
-    const label = svgEl("text", {
-      x,
-      y: y + (i === 0 ? -8 : 16),
-      "text-anchor": "middle",
-      "font-family": "var(--font-mono)",
-      "font-size": 8,
-      fill: "var(--ink-muted)",
-    });
-    label.textContent = st;
-    svg.append(label);
-  });
-  const ringMarker = svgEl("circle", { r: 7, fill: "var(--violation-red)" });
-  const ringCount = svgEl("text", {
-    x: RING_CX,
-    y: RING_CY + 4,
-    "text-anchor": "middle",
-    "font-family": "var(--font-mono)",
-    "font-size": 11,
-    "font-weight": 700,
-    fill: "var(--ink)",
-  });
-  svg.append(ringMarker, ringCount);
-  shell.stage.prepend(svg);
+  const tally = svg("text", { class: "k-text", x: 330, y: 132, "text-anchor": "middle" });
+  stage.append(svg("text", { class: "k-text k-text--muted", x: 330, y: 104, "text-anchor": "middle" }, "Bob"), svg("text", { class: "k-text k-text--muted", x: 330, y: 160, "text-anchor": "middle" }, "turns"), tally);
 
   // ---- Controls ------------------------------------------------------------
-  const getCtx = (): ToyMountContext => ctx;
-  const buttons: Array<ActionButton & { kind: Kind; w: Worker }> = [];
-  const lanes = el("div", { class: "t58-group" });
+  const buttons: Array<TaggedButton & { readonly kind: Kind; readonly w: Worker }> = [];
+  const adversary = chrome.primary("Run the unfair scheduler", () => gate.run(ctx, toggleAuto));
   for (const w of WORKERS) {
-    const row = el("div", { class: "t58-controls", role: "group", "aria-label": `Worker ${w}` });
+    const group = chrome.group(NAME[w]);
     for (const kind of KINDS) {
       const tag = tagOf(kind, w);
-      const button = actionButton(tag, tag, getCtx, () => {
-        // A manual step leaves the adversary run, so its forced-progress verdict no longer applies.
+      const node = chrome.button(BUTTON_WORD[kind], () => {
+        // A manual step leaves the scheduler run, so its forced-progress verdict no longer applies.
+        gate.cancel();
         forcedByGate = false;
         stopAuto();
         fire(kind, w);
-      });
-      buttons.push({ ...button, kind, w });
-      row.append(button.node);
+      }, { group, action: tag, ariaLabel: `${BUTTON_WORD[kind]} (${tag})` });
+      buttons.push({ node, tag, kind, w });
     }
-    lanes.append(row);
   }
-  const scenario = el("div", { class: "t58-controls" });
-  const adversary = plainButton("Run adversary scheduler", () => toggleAuto(), "primary");
-  const reset = plainButton("Reset", () => resetSim(true));
-  scenario.append(adversary, reset);
-  shell.controls.append(lanes, scenario);
+  chrome.button("Reset", () => {
+    gate.cancel();
+    resetSim(true);
+  });
 
-  const fairnessChip = el("span", { class: "t58-chip" });
-  const status = el("p", { class: "t58-note" });
-  shell.footer.append(fairnessChip, status);
-
-  // ---- Springs & render ----------------------------------------------------
-  const drive = createSpringDriver(() => paint());
-
-  const paint = (): void => {
+  const springs = createSpringSet((get) => {
     for (const puck of pucks) {
-      const x = drive.value(`${puck.w}x`);
-      const press = 1 + 0.1 * drive.value(`${puck.w}press`);
-      puck.g.setAttribute("transform", `translate(${r2(x)} ${r2(LANE_Y[puck.w])}) scale(${r2(press)})`);
+      const running = get(`${puck.w}run`);
+      const x = get(`${puck.w}x`);
+      const y = LANE_Y[puck.w] + (124 - LANE_Y[puck.w]) * running;
+      puck.g.setAttribute("transform", `translate(${r2(x)} ${r2(y)})`);
     }
-    lockSlider.setAttribute("y", r2(drive.value("lockY") - 5));
-    lockSlider.setAttribute("opacity", r2(Math.min(1, Math.max(0, drive.value("lockOn")))));
-    const angle = drive.value("ring") * ((2 * Math.PI) / 3) - Math.PI / 2;
-    ringMarker.setAttribute("cx", r2(RING_CX + RING_R * Math.cos(angle)));
-    ringMarker.setAttribute("cy", r2(RING_CY + RING_R * Math.sin(angle)));
-    const verdict = drive.value("stamp");
-    if (forcedByGate) applyStamp(shell.stamp, verdict, "PROGRESS", "ok");
-    else applyStamp(shell.stamp, verdict, "LASSO LOOP", "bad");
-  };
-
-  const lockTarget = (): number => (sim.lock === "free" ? 82 : LANE_Y[sim.lock]);
+  });
 
   const syncView = (): void => {
-    for (const w of WORKERS) drive.to(`${w}x`, STATION_X[sim.status[w]]);
-    drive.to("lockY", lockTarget());
-    drive.to("lockOn", sim.lock === "free" ? 0.25 : 1);
-    for (const puck of pucks) {
-      const st = sim.status[puck.w];
-      puck.body.setAttribute(
-        "stroke",
-        st === "running" ? "var(--proof-green)" : st === "waiting" ? "var(--warn-amber)" : "var(--ink)",
-      );
+    for (const w of WORKERS) {
+      springs.set(`${w}x`, STATION_X[sim.status[w]]);
+      springs.set(`${w}run`, sim.status[w] === "running" ? 1 : 0);
     }
-    waitBadge.textContent = sim.status.alice === "waiting" ? `WAITING ×${aliceWait}` : "";
-    ringCount.textContent = String(bobLoops);
-    drive.to("ring", ringTurns);
-    drive.to("stamp", lassoSeen || forcedByGate ? 1 : 0);
+    tally.textContent = String(bobLoops);
+    tally.setAttribute("class", lassoSeen ? "k-text k-text--bad" : "k-text");
     for (const button of buttons) button.node.disabled = !enabled(sim, button.kind, button.w);
-    adversary.textContent = auto === null ? "Run adversary scheduler" : "Stop scheduler";
-    fairnessChip.textContent = strong
-      ? "Spec: SF_vars(Enter(w)) /\\ WF_vars(Leave(w))"
-      : "Spec: WF_vars(Next) only";
-    fairnessChip.dataset.tone = strong ? "ok" : "warn";
-    status.textContent = forcedByGate
-      ? `depth ${depth} · Enter("alice") was enabled ${skippedAliceEnter}× and skipped; strong fairness forced it. NoStarvation holds (checker: exit 0).`
-      : lassoSeen
-        ? `depth ${depth} · Bob looped ${bobLoops}× while Alice waited. Weak fairness allows this forever: lasso counterexample, NoStarvation violated (checker: exit 13).`
-        : `depth ${depth} · alice ${sim.status.alice}, bob ${sim.status.bob}, lock ${sim.lock}`;
-    syncActionHighlights(buttons, ctx);
+    adversary.textContent = auto === null ? "Run the unfair scheduler" : "Stop the scheduler";
+    const fairness = strong ? "Strong fairness on Enter makes the scheduler let Alice in." : "Only weak fairness: the scheduler may skip Alice forever.";
+    const plain = describeScheduler({ status: `[alice |-> "${sim.status.alice}", bob |-> "${sim.status.bob}"]`, lock: sim.lock === "free" ? '"free"' : `"${sim.lock}"` });
+    chrome.say(
+      forcedByGate
+        ? `Alice could start ${skippedAliceEnter} times and was skipped, so strong fairness forced her in. Nobody starves.`
+        : lassoSeen
+          ? `Bob ran ${bobLoops} times while Alice waited, and this loop can go on forever, so Alice starves: the rule NoStarvation breaks.`
+          : `${plain} ${fairness}`,
+      lassoSeen && !forcedByGate ? "violated" : null,
+    );
+    chrome.readout([
+      ["status", `[alice |-> "${sim.status.alice}", bob |-> "${sim.status.bob}"]`],
+      ["lock", `"${sim.lock}"`],
+    ]);
+    markTagged(buttons, ctx);
   };
 
   function fire(kind: Kind, w: Worker): void {
     if (!enabled(sim, kind, w)) return;
     const prev = sim;
     sim = apply(sim, kind, w);
-    depth += 1;
-    if (sim.status.alice === "waiting") aliceWait += 1;
-    else aliceWait = 0;
-    if (w === "alice" && kind === "Enter") {
-      lassoSeen = false;
-    }
-    // Bob completing a loop (Leave) while Alice waits: one more turn of the lasso.
+    if (w === "alice" && kind === "Enter") lassoSeen = false;
+    // Bob finishing a turn while Alice waits: one more loop.
     if (w === "bob" && kind === "Leave" && prev.status.alice === "waiting") {
       bobLoops += 1;
       if (bobLoops >= 2 && !strong) lassoSeen = true;
     }
-    if (w === "bob" && sim.status.alice === "waiting") {
-      const idx = LOOP_STATES.indexOf(sim.status.bob);
-      const current = ((ringTurns % 3) + 3) % 3;
-      let deltaSteps = idx - current;
-      if (deltaSteps <= 0) deltaSteps += 3;
-      ringTurns += deltaSteps;
-    }
-    drive.impulse(`${w}press`, 8);
     syncView();
-    const tag = tagOf(kind, w);
-    shell.announce(`${tag} fired. alice ${sim.status.alice}, bob ${sim.status.bob}.`);
-    ctx.onFireAction(tag);
+    ctx.onFireAction(tagOf(kind, w));
   }
 
-  /** Adversary: always prefer Bob's moves; Alice only moves when she must (or when SF forces her in). */
+  /** The unfair scheduler: always prefer Bob; Alice only moves when she must (or when strong fairness forces her in). */
   const adversaryStep = (): void => {
     if (sim.status.alice === "idle") {
       fire("Want", "alice");
@@ -327,7 +222,6 @@ export const mountFairSchedulerToy = (host: HTMLElement, initialCtx: ToyMountCon
       forcedByGate = true;
       fire("Enter", "alice");
       stopAuto();
-      syncView();
       return;
     }
     const bobMove = KINDS.find((kind) => enabled(sim, kind, "bob"));
@@ -351,10 +245,17 @@ export const mountFairSchedulerToy = (host: HTMLElement, initialCtx: ToyMountCon
       stopAuto();
       return;
     }
-    if (forcedByGate) resetSim(true);
-    auto = setInterval(adversaryStep, 520);
+    if (forcedByGate || lassoSeen) resetSim(true);
+    auto = setInterval(adversaryStep, STEP_PACE_MS);
     adversaryStep();
     syncView();
+  }
+
+  function clearLoopStory(): void {
+    bobLoops = 0;
+    skippedAliceEnter = 0;
+    forcedByGate = false;
+    lassoSeen = false;
   }
 
   /** Back to Init; `toStudio` also moves the studio there (Reset and replays, not spec swaps). */
@@ -362,20 +263,9 @@ export const mountFairSchedulerToy = (host: HTMLElement, initialCtx: ToyMountCon
     if (auto !== null) clearInterval(auto);
     auto = null;
     sim = initialState();
-    depth = 1;
     clearLoopStory();
-    drive.snap("ring", 0);
     syncView();
     if (toStudio) ctx.onFireAction("Init");
-  }
-
-  function clearLoopStory(): void {
-    aliceWait = 0;
-    bobLoops = 0;
-    skippedAliceEnter = 0;
-    forcedByGate = false;
-    lassoSeen = false;
-    ringTurns = 0;
   }
 
   /** Mirror the studio's current graph state (trace stepping, graph clicks, new check results). */
@@ -388,20 +278,17 @@ export const mountFairSchedulerToy = (host: HTMLElement, initialCtx: ToyMountCon
       if (auto !== null) clearInterval(auto);
       auto = null;
       clearLoopStory();
-      drive.snap("ring", 0);
-      if (next.status.alice === "waiting") aliceWait = 1;
       sim = next;
     }
-    depth = shown.depth;
     syncView();
   };
 
-  for (const w of WORKERS) drive.snap(`${w}x`, STATION_X.idle);
-  drive.snap("lockY", 82);
-  drive.snap("lockOn", 0.25);
+  for (const w of WORKERS) {
+    springs.set(`${w}x`, STATION_X.idle, true);
+    springs.set(`${w}run`, 0, true);
+  }
   syncView();
   followStudio();
-  paint();
 
   return {
     update: (next) => {
@@ -412,13 +299,15 @@ export const mountFairSchedulerToy = (host: HTMLElement, initialCtx: ToyMountCon
         resetSim(false);
       }
       followStudio();
-      syncActionHighlights(buttons, ctx);
+      gate.poll(ctx);
+      markTagged(buttons, ctx);
     },
     destroy: () => {
+      gate.cancel();
       if (auto !== null) clearInterval(auto);
       auto = null;
-      drive.destroy();
-      shell.destroy();
+      springs.destroy();
+      chrome.destroy();
     },
   };
 };

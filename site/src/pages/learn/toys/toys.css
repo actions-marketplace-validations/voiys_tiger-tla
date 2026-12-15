@@ -1,0 +1,155 @@
+/*
+ * Chapter toys (Ch 1–8): the chrome from toys/chrome.ts and the drawing vocabulary every toy uses.
+ * Interim pass until the isometric machines arrive: one ink, the panel ground, flat 1.5px line
+ * drawings, red only for a broken rule (always with the word "Violated" beside it), green only
+ * for a pass. Buttons are the design system's (.ui-btn); nothing here restyles them beyond the
+ * two studio markers (hovered elsewhere, the step that led here).
+ */
+
+.toy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  min-width: 0;
+}
+
+/* --- stage ------------------------------------------------------------------------------------ */
+.toy-stage { min-width: 0; }
+.toy-stage > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: clamp(200px, 32vh, 280px);
+  overflow: visible;
+}
+.toy-stage--panels { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 768px) {
+  .toy-stage--panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.toy-stage--panels > svg { height: auto; }
+
+/* --- say: tag + one ink sentence ------------------------------------------------------------- */
+.toy-say {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s2) 12px;
+  min-height: 28px;
+  max-width: var(--measure);
+  color: var(--ink);
+}
+.toy-tag { flex: none; }
+.toy-tag[hidden] { display: none; }
+.toy-sentence { min-width: 0; }
+
+/* --- controls -------------------------------------------------------------------------------- */
+.toy-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s3) var(--s4);
+}
+.toy-lead:empty, .toy-aux:empty, .toy-groups:empty { display: none; }
+.toy-groups { display: flex; flex-wrap: wrap; gap: var(--s3) var(--s4); min-width: 0; }
+.toy-group { display: grid; gap: var(--s2); min-width: 0; }
+.toy-group-label {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.toy-buttons, .toy-aux { display: flex; flex-wrap: wrap; gap: var(--s2); }
+/* Studio markers on a line button: the action hovered in the spec or graph, and the step that led here. */
+.toy .ui-btn--line[data-hot="true"] { background: var(--panel-2); }
+.toy .ui-btn--line[data-active="true"] { box-shadow: inset 0 -2px 0 var(--ink); }
+.toy-btn { white-space: nowrap; }
+
+/* --- readout --------------------------------------------------------------------------------- */
+.toy-readout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--muted);
+}
+.toy-value { font-size: inherit; color: inherit; overflow-wrap: anywhere; }
+
+/* --- the drawing vocabulary (SVG) ------------------------------------------------------------ */
+.toy svg * { vector-effect: non-scaling-stroke; }
+.toy svg .k-line { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linecap: square; stroke-linejoin: miter; }
+.toy svg .k-thin { fill: none; stroke: var(--ink); stroke-width: 1; }
+.toy svg .k-soft { fill: none; stroke: var(--faint); stroke-width: 1; }
+.toy svg .k-body { fill: var(--paper); stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: miter; }
+.toy svg .k-ground { fill: var(--panel-2); stroke: var(--ink); stroke-width: 1.5; }
+.toy svg .k-solid { fill: var(--ink); stroke: var(--ink); stroke-width: 1.5; }
+.toy svg .k-hole { fill: var(--panel); stroke: var(--ink); stroke-width: 1.5; }
+.toy svg .k-bad { fill: var(--signal-fill); stroke: var(--ink); stroke-width: 1.5; }
+.toy svg .k-bad-line { fill: none; stroke: var(--signal-fill); stroke-width: 2.5; }
+.toy svg .k-text {
+  fill: var(--ink);
+  stroke: none;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 400;
+}
+.toy svg .k-text--big { font-size: 28px; font-weight: 500; }
+.toy svg .k-text--on-ink { fill: var(--paper); }
+.toy svg .k-text--muted { fill: var(--muted); font-weight: 400; }
+.toy svg .k-text--bad { fill: var(--signal); }
+.toy svg [data-hidden="true"] { display: none; }
+
+/* --- Ch 8 panels: PlusCal lines and the log replay ------------------------------------------- */
+.toy-code {
+  margin: 0;
+  padding: var(--s2) 0;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-x: auto;
+}
+.toy-code > li { display: block; padding-inline: var(--s3); white-space: pre; list-style: none; }
+.toy-code > li[data-yield="true"] { box-shadow: inset 2px 0 0 var(--ink); }
+.toy-code > li[data-hl="true"] { background: var(--panel-2); }
+.toy-log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 20px;
+}
+.toy-log > li {
+  display: grid;
+  grid-template-columns: 3ch 9ch minmax(0, 1fr);
+  gap: var(--s2);
+  padding: 6px var(--s2);
+}
+.toy-log > li + li { border-top: 1px solid var(--rule-soft); }
+.toy-log > li[data-tone="cur"] { background: var(--panel-2); }
+.toy-log-n { color: var(--faint); }
+.toy-log-v { color: var(--muted); }
+.toy-log > li[data-tone="bad"] .toy-log-v { color: var(--signal); font-weight: 500; }
+.toy-log > li[data-tone="ok"] .toy-log-v { color: var(--pass); }
+.toy-log-line { overflow-wrap: anywhere; }
+.toy-note { margin: 0; font-size: 14px; line-height: 20px; color: var(--muted); max-width: var(--measure); }
+.toy-sub { display: grid; gap: var(--s3); min-width: 0; }
+.toy-sub-title {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+pre.toy-code { padding-inline: var(--s3); white-space: pre; }

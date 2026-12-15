@@ -229,10 +229,12 @@ describe("chapters 1–4", () => {
     expect(ch3NoDeadlock.passed, "CHECK_DEADLOCK FALSE").toBe(false);
     const ch3Commented = attempt("03-invariants", fixed("03-invariants"), `${bySlug("03-invariants").challenge.solutionCfg ?? ""}\\* CHECK_DEADLOCK FALSE\n`);
     expect(ch3Commented.passed, "a commented-out CHECK_DEADLOCK FALSE is harmless").toBe(true);
-    // The other documented fix (count inFlight in the rule) must still pass.
+    // Counting inFlight in the rule passes the checker but changes the promise (LEARN.md rule 7):
+    // refused, and the reader is told why in words.
     const ch3Alt = attempt("03-invariants", swap(starter("03-invariants"), "TotalConserved == checking + savings = 100", "TotalConserved == checking + savings + inFlight = 100"));
     expect(ch3Alt.result.status as string).toBe("ok");
-    expect(ch3Alt.passed, "inFlight-aware TotalConserved").toBe(true);
+    expect(ch3Alt.passed, "inFlight-aware TotalConserved changes the promise").toBe(false);
+    expect(bySlug("03-invariants").challenge.verify(ch3Alt.result, swap(starter("03-invariants"), "TotalConserved == checking + savings = 100", "TotalConserved == checking + savings + inFlight = 100"), bySlug("03-invariants").challenge.solutionCfg ?? "").feedback).toContain("different promise");
 
     // Ch 4: dropped/commented invariants, deadlock off, TRUE invariant, wrong client set.
     const ch4Cfg = bySlug("04-sets-functions").challenge.solutionCfg ?? "";

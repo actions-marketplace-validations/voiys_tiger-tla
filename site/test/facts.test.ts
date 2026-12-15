@@ -248,7 +248,6 @@ const skipped = (path: string): boolean =>
  */
 const PENDING: ReadonlyArray<string> = [
   // Found by this guard outside the facts task's ownership (2026-12-15):
-  "src/pages/learn/toys/ch08-conform.ts",
   "src/wasm/client.ts",
 ];
 

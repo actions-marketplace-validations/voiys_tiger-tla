@@ -13,9 +13,13 @@ import {
   defineSpec,
   definitionBody,
   specSource,
+  parseTuple,
   splitPlusCal,
+  unquote,
   type SpecRow,
 } from "../toys/ch05to08-kit.ts";
+import { outgoingEdges } from "../engine/spec.ts";
+import { allStates, intOf, reachableStates } from "../engine/verify.ts";
 
 const CFG = "SPECIFICATION Spec\nINVARIANT NoOverdraft\nCHECK_DEADLOCK FALSE\n";
 
@@ -225,15 +229,24 @@ export const CHAPTER_08: LearnChapterDef = {
           feedback: "Keep balance = 10, amt = 7 and balance := balance - amt. Only the labels should change.",
         };
       }
-      if (res.status !== "ok" || res.exit_code !== 0) {
+      if (res.status !== "ok" || res.exit_code !== 0 || res.graph === undefined) {
         return { passed: false, feedback: `The checker stopped with ${res.status} (exit code ${res.exit_code}).` };
       }
-      const passed = res.distinct === 4;
+      // Judge the goal, not one answer (learn tests pin the supplied solution's 4 states): a machine
+      // can still pay out, and every run ends with both machines done.
+      const reach = [...reachableStates(res)];
+      const states = allStates(res);
+      const done = (index: number): boolean => (parseTuple(states[index]?.pc) ?? []).every((pc) => unquote(pc) === "Done");
+      if (!reach.some((index) => intOf(states[index]?.balance) === 3)) {
+        return { passed: false, feedback: "NoOverdraft holds, but no machine can pay out any more. One of them still has to be able to take 7 when the balance is 10." };
+      }
+      const stuck = reach.find((index) => !done(index) && outgoingEdges(res, index).every((edge) => edge.to === index));
+      if (stuck !== undefined) {
+        return { passed: false, feedback: `State ${stuck + 1} is stuck with a machine that never finishes. Every run has to end with both machines done.` };
+      }
       return {
-        passed,
-        feedback: passed
-          ? "The balance can no longer go below 0. NoOverdraft holds in all 4 states the checker reached."
-          : `The balance stays at 0 or above, but the checker reached ${res.distinct ?? "?"} states where this example should have 4. Put the check and the deduct under one label, with no label between them.`,
+        passed: true,
+        feedback: `The balance can no longer go below 0. NoOverdraft holds in all ${reach.length} states the checker reached, and each machine always finishes.`,
       };
     },
   },

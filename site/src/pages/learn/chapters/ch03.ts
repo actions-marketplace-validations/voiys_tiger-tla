@@ -194,14 +194,15 @@ export const CHAPTER_03: LearnChapterDef = {
       const init = res.graph?.init_indices ?? [];
       const reach = reachableStates(res);
       const start = money(states[init[0] ?? -1]);
-      const inFlightUsed = states.some((state) => money(state).f !== 0);
+      const rule = definitionBody(tla, "TotalConserved");
       const badType = states.findIndex((state) => {
         const { c, s, f } = money(state);
         return !(c >= 0 && c <= 100 && s >= 0 && s <= 100 && (f === 0 || f === 40));
       });
+      // The promise is about the two accounts: 100 between checking and savings in every state.
       const leak = states.findIndex((state) => {
-        const { c, s, f } = money(state);
-        return c + s + f !== 100;
+        const { c, s } = money(state);
+        return c + s !== 100;
       });
       const reachesSavings = allTransitions(res).some(([from, to]) => reach.has(from) && money(states[to]).s >= 40);
       return verdict(
@@ -212,11 +213,13 @@ export const CHAPTER_03: LearnChapterDef = {
           res.status === "invariant" &&
             `${res.violated_name ?? "A rule"} still breaks. Look at the last state in the trace and ask where the 40 is.`,
           !hasCompleteGraph(res) && `${checkerSummary(res)} Fix that, then press Check again.`,
-          !conservesTotal(definitionBody(tla, "TotalConserved"), inFlightUsed) &&
-            "TotalConserved has to keep saying that all the money adds up to 100. Change the steps, not the rule.",
+          rule !== null && /\binFlight\b/.test(rule) &&
+            "TotalConserved now counts the money on its way too. That is a different promise: it can be a sensible rule for a bank, but this exercise keeps the one it started with, checking and savings add up to 100 in every state. Change the steps, not the rule.",
+          !conservesTotal(rule, false) &&
+            "TotalConserved has to keep saying that checking and savings add up to 100. Change the steps, not the rule.",
           (init.length !== 1 || start.c !== 100 || start.s !== 0 || start.f !== 0) && "Keep the start as it was: checking 100, savings 0 and nothing in flight.",
           badType !== -1 && `State ${badType + 1} has a value TypeOK does not allow: ${res.states_text?.[badType]?.replace(/\s*\n\s*/g, " ") ?? "?"}.`,
-          leak !== -1 && `In state ${leak + 1} the money does not add up to 100.`,
+          leak !== -1 && `In state ${leak + 1} checking and savings hold ${money(states[leak]).c + money(states[leak]).s}, not 100: the 40 is in neither account.`,
           !reachesSavings && "No step moves 40 into savings any more. The transfer still has to be possible.",
         ],
         `Both rules hold in all ${reach.size} states the checker reached. The money adds up to 100 in every one of them.`,

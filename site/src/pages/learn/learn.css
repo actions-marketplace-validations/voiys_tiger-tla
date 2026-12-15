@@ -1,0 +1,230 @@
+/*
+ * Learn TLA+ (/learn and /learn/:slug): page layout only. Components come from tokens.css
+ * (.cell, .ui-*), the spec view from components/BilingualSpec.css, the toys from toys/toys.css.
+ * Markup: src/pages/learn/tree.ts (and engine/studio.ts, engine/graph.ts for the live parts).
+ */
+
+/* ============================================================================================ */
+/* Index: the chapter table, every row one link                                                 */
+/* ============================================================================================ */
+
+.learn-chapters tbody tr { position: relative; }
+.learn-chapters tbody tr:hover { background: var(--panel); }
+.learn-row-link { font-weight: 500; text-decoration: none; }
+.learn-row-link::after { content: ""; position: absolute; inset: 0; }
+.learn-chapters tbody tr:hover .learn-row-link { text-decoration: underline 1px var(--ink); text-underline-offset: 3px; }
+/* The ring is drawn around the whole row (the link's overlay), inside the table's rules. */
+.learn-row-link:focus-visible { outline: none; }
+.learn-row-link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -2px; }
+.learn-progress { color: var(--muted); }
+.learn-progress[data-progress="solved"] { color: var(--ink); font-weight: 500; }
+.learn-progress[data-progress="viewed"] { color: var(--ink); }
+.learn-chapters td:first-child { width: 4ch; font-variant-numeric: tabular-nums; color: var(--muted); }
+@media (min-width: 640px) {
+  .learn-chapters td:nth-child(4) { width: 7rem; }
+  .learn-chapters td:nth-child(5) { width: 8rem; }
+}
+/* Below 640 each row is a compact block: number beside the title and the system, then minutes and progress. */
+@media (max-width: 639px) {
+  .learn-chapters.ui-table[data-mobile="stack"] tbody tr {
+    display: grid;
+    grid-template-columns: 3ch minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: var(--s1);
+  }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td { margin-top: 0; min-height: 0; }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td:nth-child(1) { grid-row: 1 / span 4; }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td:is(:nth-child(1), :nth-child(2), :nth-child(3))::before { content: none; }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td:is(:nth-child(4), :nth-child(5)) {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s2);
+  }
+  .learn-chapters.ui-table[data-mobile="stack"] tbody td:nth-child(3) { color: var(--muted); }
+}
+
+/* ============================================================================================ */
+/* Chapter                                                                                       */
+/* ============================================================================================ */
+
+/* Head: breadcrumb (label style), H1, lead. Tight cell so the example starts on the first screen. */
+.learn-crumbs-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.learn-crumbs-list li + li::before { content: "/"; margin-right: var(--s2); color: var(--faint); }
+.learn-crumbs-list [aria-current="page"] { color: var(--ink); }
+@media (max-width: 1023px) {
+  /* 44px tall hit area without moving the line. */
+  .learn-crumbs-list a { display: inline-block; padding-block: 14px; margin-block: -14px; }
+}
+
+.learn-crumbs-row, .learn-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2) var(--s3);
+}
+.learn-title-row { align-items: baseline; justify-content: flex-start; }
+
+/* A lesson: the host runs edge to edge between the frame rules (no inset of ours), right under the lead. */
+.learn-head--lesson { padding-bottom: var(--s4); }
+.learn-lesson-cell { display: block; }
+.learn-lesson-host { min-width: 0; }
+
+/* Studio cells: heading then the part, 16px apart (not the cell's 32). */
+.learn-toy-cell, .learn-spec-cell, .learn-graph-cell { row-gap: var(--s3); }
+.learn-host { min-width: 0; }
+
+@media (min-width: 1024px) {
+  /* The spec never makes the row taller than the example: it fills the cell beside it and scrolls. */
+  .learn-spec-cell { display: flex; flex-direction: column; gap: var(--s3); }
+  .learn-host--spec { position: relative; flex: 1 1 auto; min-height: 320px; }
+  .learn-host--spec > .bspec { position: absolute; inset: 0; }
+}
+@media (max-width: 1023px) {
+  .learn-host--spec > .bspec { --bspec-max-height: min(70vh, 560px); }
+}
+
+/* Verdict: a tag, then one ink sentence. */
+.learn-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s2) 12px;
+  max-width: var(--measure);
+  color: var(--ink);
+}
+.learn-verdict .ui-tag { flex: none; }
+.learn-verdict .ui-tag[hidden] { display: none; }
+
+/* Graph part. */
+.learn-host--graph { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.learn-run[hidden], .learn-trace-controls[hidden] { display: none; }
+.learn-graph { display: grid; gap: var(--s2); min-width: 0; }
+.lg-summary { font-size: 14px; line-height: 20px; color: var(--muted); }
+.lg-summary:empty { display: none; }
+.lg-empty { color: var(--muted); max-width: var(--measure); }
+.lg-scroll {
+  overflow: auto;
+  max-height: 560px;
+  border: 1px solid var(--rule);
+  background: var(--panel);
+}
+.lg-scroll[hidden] { display: none; }
+.lg-svg { display: block; max-width: none; }
+.lg-edge { fill: none; stroke: var(--faint); stroke-width: 1; }
+.lg-edge[data-path="true"] { stroke: var(--ink); stroke-width: 2; }
+.lg-edge[data-hot="true"] { stroke: var(--ink); stroke-width: 2; stroke-dasharray: 5 3; }
+.lg-marker path { fill: none; stroke: var(--faint); stroke-width: 1.5; }
+.lg-marker--path path { stroke: var(--ink); }
+.lg-node { cursor: pointer; }
+.lg-box { fill: var(--paper); stroke: var(--rule); stroke-width: 1; }
+.lg-node:hover .lg-box { fill: var(--panel-2); }
+.lg-node[data-path="true"] .lg-box { stroke: var(--ink); stroke-width: 2; }
+.lg-node[data-current="true"] .lg-box { fill: var(--ink); stroke: var(--ink); stroke-width: 2; }
+.lg-node[data-violated="true"] .lg-box { fill: var(--signal-fill); stroke: var(--ink); stroke-width: 2; }
+.lg-node[data-violated="true"][data-current="true"] .lg-box { stroke-width: 3; }
+.lg-cross { display: none; fill: none; stroke: var(--on-ink); stroke-width: 1.5; }
+.lg-node[data-violated="true"] .lg-cross { display: inline; }
+/* Focus: the standard 2px ring, drawn as a rect around the node (SVG groups have no box to outline). */
+.lg-ring { fill: none; stroke: none; stroke-width: 2; }
+.lg-node:focus { outline: none; }
+.lg-node:focus-visible .lg-ring { stroke: var(--focus); }
+.lg-label {
+  font-family: var(--mono);
+  font-size: 13px;
+  fill: var(--ink);
+  pointer-events: none;
+}
+.lg-label[data-current="true"], .lg-label[data-violated="true"] { fill: var(--on-ink); }
+
+.learn-trace-controls { gap: var(--s2) var(--s3); }
+.learn-position { font-family: var(--mono); font-size: 13px; line-height: 20px; color: var(--muted); }
+.learn-now { max-width: var(--measure); }
+.learn-now:empty { display: none; }
+.learn-static-note { color: var(--muted); }
+
+/* Prose steps, the checkpoint, the challenge: plain ruled blocks at the measure. */
+.learn-step + .learn-step { margin-top: var(--s6); padding-top: var(--s6); border-top: 1px solid var(--rule-soft); }
+.learn-callout { padding-left: var(--s3); border-left: 2px solid var(--rule); color: var(--muted); }
+
+.learn-options { display: grid; gap: var(--s2); max-width: var(--measure); }
+.learn-option { justify-content: flex-start; text-align: left; }
+.learn-option[aria-pressed="true"] { border-style: solid; border-color: var(--ink); color: var(--ink); box-shadow: inset 4px 0 0 var(--ink); cursor: default; }
+.learn-options-static { padding-left: 1.25em; }
+.learn-predict-result { display: grid; gap: var(--s3); }
+
+.learn-host--challenge { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+.learn-editor-frame { min-width: 0; border: 1px solid var(--rule); background: var(--panel); }
+.learn-editor-bar {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding-inline: var(--s3);
+  border-bottom: 1px solid var(--rule-soft);
+}
+.learn-editor-title { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--ink); }
+.learn-editor {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: var(--s3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre;
+  overflow: auto;
+  resize: vertical;
+  tab-size: 2;
+  font-variant-ligatures: none;
+}
+.learn-editor:focus-visible { outline-offset: -2px; }
+@media (max-width: 1023px) {
+  .learn-editor-bar { min-height: 44px; }
+}
+
+/* "Apply fix" and "Back to the starting spec": text buttons, after the hint, never beside Check. */
+.learn-after-hint { display: flex; flex-wrap: wrap; gap: 0 var(--s4); }
+.learn-text-btn {
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline 1px var(--faint);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.learn-text-btn:hover { text-decoration-color: var(--ink); }
+.learn-text-btn:disabled { color: var(--faint); text-decoration: none; cursor: not-allowed; }
+@media (min-width: 1024px) {
+  .learn-text-btn { min-height: 24px; padding-block: 2px; }
+}
+
+.learn-error { color: var(--ink); }
+
+/* Pager: previous and next as a ruled pair. */
+.learn-pager-link { font-size: 20px; line-height: 28px; }
+.learn-pager-cell--next { text-align: right; }
+@media (max-width: 1023px) {
+  .learn-pager-cell--next { text-align: left; }
+}
