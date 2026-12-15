@@ -119,6 +119,8 @@ export const App = Html.component({
     themeChosen: Schema.Boolean,
     apple: Schema.Boolean,
     drawerOpen: Schema.Boolean,
+    /** False in the Worker's render and the first frame it hydrates; true once the app runs in the browser (ReadBrowser). */
+    mounted: Schema.Boolean,
   }),
   message: AppMessage,
 }).make({
@@ -130,6 +132,7 @@ export const App = Html.component({
       themeChosen: false,
       apple: false,
       drawerOpen: false,
+      mounted: false,
     }).run(ReadBrowser.make()),
   update: {
     ChangedRoute: ($, { route }) => {
@@ -138,7 +141,7 @@ export const App = Html.component({
         .run(ApplyTitle.make({ title }))
         .run(SettleNavigation.make().pipe(Command.map((current) => AppMessage.SettledNavigation({ title: current }))));
     },
-    ReadBrowser: ($, { theme, chosen, apple }) => $.evolve({ theme, themeChosen: chosen, apple }),
+    ReadBrowser: ($, { theme, chosen, apple }) => $.evolve({ theme, themeChosen: chosen, apple, mounted: true }),
     ClickedThemeToggle: ($) => {
       const theme: ThemeMode = $.model.theme === "dark" ? "light" : "dark";
       return $.evolve({ theme, themeChosen: true }).run(ApplyTheme.make({ theme, persist: true }));
@@ -201,6 +204,7 @@ export const App = Html.component({
       route,
       theme: model.theme,
       apple: model.apple,
+      interactive: model.mounted,
       drawerOpen: model.drawerOpen,
       onSearch: AppMessage.ClickedSearch(),
       onTheme: AppMessage.ClickedThemeToggle(),

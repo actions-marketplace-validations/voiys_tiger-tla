@@ -4,9 +4,12 @@
  * interactive trees; the footer and the 404 are its kit-generic functions), so the served page and the
  * app are one markup. shell.test.ts holds them equal.
  *
- * The controls that need scripting (search, the theme toggle, Menu) carry `data-requires-js`: without
- * scripting tokens.css hides them and shows the plain "Menu" link to the footer instead, so both are
- * always in the markup and the server and the browser draw the same page.
+ * The header is layout.ts's two headers in one view, switched by `interactive` (the App's `mounted`):
+ * - not interactive (the Worker's render, and the first frame it hydrates): the controls that need
+ *   scripting (search, the theme toggle, Menu) are inert and carry `data-requires-js`, so tokens.css
+ *   hides them without scripting and shows the plain "Menu" link to the footer instead;
+ * - interactive (once the app runs): the controls work, search names its shortcut, and the "Menu" link
+ *   is gone (the drawer does its job).
  */
 import type { Html } from "effect/ui/html";
 
@@ -26,6 +29,8 @@ export interface ShellState<M> {
   /** "⌘K" on Apple platforms, else "Ctrl K" (the accessible shortcut; the visible hint is CSS). */
   readonly apple: boolean;
   readonly drawerOpen: boolean;
+  /** The app runs in the browser: the controls work. False in the Worker's render. */
+  readonly interactive: boolean;
   readonly onSearch: M;
   readonly onTheme: M;
   readonly onMenu: M;
@@ -38,6 +43,9 @@ const brand = (k: K): Node => k.el("a", { class: "site-brand", href: "/" }, [k.e
 
 const navLink = (k: K, item: NavItem, route: SiteRoute, className: string): Node =>
   k.el("a", { class: className, href: item.href, ...(item.isActive(route) ? { "aria-current": "page" } : {}) }, [item.label]);
+
+/** A control the served page shows in its final place before the app runs: inert, and hidden without scripting. */
+const UNTIL_MOUNT = { inert: "", "data-requires-js": "" } as const;
 
 const githubLink = (k: K, className: string): Node =>
   k.el("a", { class: className, href: FACTS.repo.url, rel: "noopener" }, ["GitHub", k.icon("external", "ui-ext")]);
@@ -61,8 +69,7 @@ export const Header = <M>(h: Html.H<M>, k: K, s: ShellState<M>) =>
           class: "site-search",
           type: "button",
           "aria-haspopup": "dialog",
-          "aria-keyshortcuts": s.apple ? "Meta+K" : "Control+K",
-          "data-requires-js": "",
+          ...(s.interactive ? { "aria-keyshortcuts": s.apple ? "Meta+K" : "Control+K" } : UNTIL_MOUNT),
         })
         .on("click", s.onSearch)
         .children(
@@ -80,7 +87,7 @@ export const Header = <M>(h: Html.H<M>, k: K, s: ShellState<M>) =>
           "aria-label": "Dark theme",
           "aria-pressed": s.theme === "dark" ? "true" : "false",
           title: "Dark theme",
-          "data-requires-js": "",
+          ...(s.interactive ? {} : UNTIL_MOUNT),
         })
         .on("click", s.onTheme)
         .children(k.icon("moon"), k.icon("sun")),
@@ -94,12 +101,12 @@ export const Header = <M>(h: Html.H<M>, k: K, s: ShellState<M>) =>
         "aria-haspopup": "dialog",
         "aria-controls": SHELL_IDS.drawer,
         "aria-expanded": s.drawerOpen ? "true" : "false",
-        "data-requires-js": "",
+        ...(s.interactive ? {} : UNTIL_MOUNT),
       })
       .on("click", s.onMenu)
       .children("Menu"),
     // Without scripting the drawer cannot open: "Menu" jumps to the footer's links (tokens.css shows it then).
-    k.el("a", { class: "site-menu-link", href: `#${SHELL_IDS.footerNav}` }, ["Menu"]),
+    s.interactive ? null : k.el("a", { class: "site-menu-link", href: `#${SHELL_IDS.footerNav}` }, ["Menu"]),
   );
 
 /**
