@@ -230,10 +230,6 @@ const skipped = (path: string): boolean =>
 const PENDING: ReadonlyArray<string> = [
   "src/pages/landing/**",
   "src/pages/docs/index.ts",
-  "src/ui/components.ts",
-  // Clean in the working tree; listed until the shell commit (tokens, layout, index.html) lands.
-  "src/layout.ts",
-  "index.html",
   // Found by this guard outside the facts task's ownership (2026-12-15):
   "src/pages/docs/cliBuilder.ts",
   "src/pages/learn/chapters/ch08.ts",

@@ -1,0 +1,451 @@
+/**
+ * The ui kit: escaping, one markup through two renderers (toHtml and Foldkit's
+ * real HtmlBuilder), accessible names, and lossless highlighting.
+ */
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { inertHtml } from "foldkit/html";
+
+import { FACTS } from "../facts.ts";
+import { edgeShellTree, errorTree, loadingTree, notFoundTree, shellDrawerTree, shellFooterTree, shellHeaderTree } from "../layout.ts";
+import {
+  actions,
+  barTable,
+  button,
+  cell,
+  cellRow,
+  checkbox,
+  code,
+  codeBlock,
+  col,
+  commandRow,
+  copyButton,
+  details,
+  flow,
+  heading,
+  inkCell,
+  input,
+  kbd,
+  label,
+  lead,
+  link,
+  liveRegion,
+  platePlaceholder,
+  points,
+  prose,
+  radio,
+  range,
+  ruledList,
+  select,
+  skipLink,
+  small,
+  srOnly,
+  stack,
+  table,
+  tabs,
+  tag,
+  terminalBlock,
+} from "./components.ts";
+import { toFoldkit } from "./foldkit.ts";
+import { LANGS, highlightLines, langFromFence, tokenize, type Lang } from "./highlight.ts";
+import { el, resolveAttributes, text, toHtml, trusted, walk, type UiElement, type UiNode } from "./tree.ts";
+
+const LEASE_TLA = readFileSync("/tmp/tiger-site-redesign/research/illustration-material/lease/buggy.tla", "utf8");
+
+// ---------------------------------------------------------------------------------------------
+// Every component, with realistic content
+// ---------------------------------------------------------------------------------------------
+
+const route = { _tag: "Home" } as const;
+
+const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
+  ["cell", cell({ as: "section", labelledBy: "h-spec", tone: "panel", pad: "tight", id: "spec" }, [heading(2, ["A spec is the steps and the rule."], { id: "h-spec" })])],
+  ["inkCell", inkCell({ as: "section", labelledBy: "h-close" }, [heading(2, ["Start with a spec that already has a bug in it."], { id: "h-close" })])],
+  ["cellRow", cellRow([cell({ span: 6 }, ["left"]), cell({ span: 6, tone: "panel" }, ["right"])])],
+  ["cellRow quad", cellRow([cell({}, ["a"]), cell({}, ["b"]), cell({}, ["c"]), cell({}, ["d"])], { quad: true })],
+  ["col + flow + stack", col(1, 6, [flow([label(["TLA+ model checker"]), heading(1, ["The fastest TLA+ model checker."], { size: "display", second: "One binary, no Java." }), lead(["You write the steps.", el("strong", {}, ["ttla"])]), stack(2, ["x"])])])],
+  ["actions + button", actions([button({ label: "Open the playground", variant: "solid", href: "/playground" }), button({ label: "Read the docs", variant: "line", on: ["open-docs", ""] })])],
+  ["link external", link({ href: FACTS.repo.releasesUrl, label: "Releases" })],
+  ["link internal current", link({ href: "/docs", label: "Docs", current: true })],
+  ["commandRow", commandRow({ command: FACTS.install.unix })],
+  ["copyButton", copyButton({ text: "a<b>&\"c", label: "Copy a" })],
+  ["codeBlock", codeBlock({ title: "Lease.tla", code: LEASE_TLA, lang: "tla", numbered: true, marks: [3], violated: [{ line: 38, note: "violated" }] })],
+  ["terminalBlock", terminalBlock({ command: "ttla -workers auto --diff-trace Lease.tla", output: "Error: Invariant NoStaleWrite is violated.\n12", violated: [{ line: 1 }] })],
+  ["table scroll", table({ caption: "TLA⁺ Arena", head: ["Checker", "CPU time"], rows: [["ttla", "83.7 s"], ["TLC", "2,379.1 s"]], numeric: [1], mobile: "scroll" })],
+  ["table stack", table({ caption: "Other commands", captionHidden: true, head: ["Command", "What it does"], rows: [[[code("ttla lsp")], "Language server."]], mobile: "stack" })],
+  ["barTable", barTable({ caption: "CPU time on the same models. A shorter bar is less time.", nameHeader: "Checker", valueHeader: "CPU time", rows: FACTS.arena.checkers.map((c) => ({ name: c.name, value: c.cpuSeconds, valueText: `${c.cpuSeconds} s`, ours: c.id === "ttla" })) })],
+  ["points", points([{ lead: "Every state once.", body: "Each new state gets a 128-bit fingerprint." }])],
+  ["ruledList", ruledList([["macOS and Linux", commandRow({ command: FACTS.install.unix })]])],
+  ["tags", el("div", {}, [tag("Checked"), tag("Violated", "violated"), tag("Passed", "pass")])],
+  ["label/small/kbd/code", el("div", {}, [label(["Fig 1"], { tone: "ink" }), small(["Exit code 12."]), kbd("⌘K"), code("ttla")])],
+  ["prose", prose([el("p", {}, ["Text ", code("x")])])],
+  ["skipLink", skipLink()],
+  ["srOnly", srOnly(["hidden"])],
+  ["liveRegion", liveRegion({ id: "ui-status" })],
+  ["platePlaceholder", platePlaceholder({ fig: "Fig 1", title: "Lease, stalled holder", viewBox: "0 0 640 420", hint: "Use the buttons to step", readout: "step 8 of 8", stepText: "Step 8 of 8", caption: "Node 1 writes late.", keys: ["Lit: the storage"] })],
+  ["input", input({ id: "q", label: "Spec name", hint: "A .tla file", error: "Not a module name.", value: "Lease", placeholder: "Spec.tla" })],
+  ["input disabled", input({ id: "q2", label: "Workers", disabled: true, value: "auto", mono: true })],
+  ["select", select({ id: "preset", label: "Preset", value: "lease", options: [{ value: "lease", label: "Lease" }, { value: "oversell", label: "Oversell" }] })],
+  ["checkbox", checkbox({ id: "fix", label: "With a fencing token", checked: true })],
+  ["radio", radio({ name: "variant", legend: "Variant", value: "a", options: [{ id: "va", value: "a", label: "As written" }, { id: "vb", value: "b", label: "With the fix", disabled: true }] })],
+  ["range", range({ id: "step", label: "Step", min: 1, max: 8, value: 8 })],
+  ["details", details({ summary: "On this page", open: true }, [el("p", {}, ["Contents"])])],
+  ["tabs static", tabs({ id: "files", label: "Spec files", selected: "tla", items: [{ id: "tla", label: "Lease.tla", panel: ["a"] }, { id: "cfg", label: "Lease.cfg", panel: ["b"] }] })],
+  ["tabs managed", tabs({ id: "pane", label: "Panes", selected: "spec", action: (id) => ["pane", id], items: [{ id: "spec", label: "Spec", panel: ["a"] }, { id: "cfg", label: "Config", panel: ["b"] }] })],
+  ["trusted inner", el("div", { class: "fig-host", "data-mount": "figure:lease", key: "lease", inner: trusted("<svg><path d='M0 0'/></svg>") })],
+  ["shell header (client)", shellHeaderTree({ route, interactive: true, theme: "dark", keyHint: "⌘K", drawerOpen: false })],
+  ["shell header (worker)", shellHeaderTree({ route: { _tag: "DocsIndex" }, interactive: false })],
+  ["shell drawer", shellDrawerTree({ route: { _tag: "LearnIndex" }, theme: "light" })],
+  ["shell footer", shellFooterTree()],
+  ["404", notFoundTree("/no/such/<page>")],
+  ["loading", loadingTree()],
+  ["edge shell", edgeShellTree({ _tag: "NotFound", path: "/x" }, [notFoundTree("/x")])],
+  ["error", errorTree("The docs page could not be loaded.", "TypeError: x")],
+];
+
+// ---------------------------------------------------------------------------------------------
+// A DOM-free walk of Foldkit's real vnodes, normalised to the attribute names of tree.ts
+// ---------------------------------------------------------------------------------------------
+
+interface Shape {
+  readonly tag: string;
+  readonly attrs: Readonly<Record<string, string>>;
+  readonly children: ReadonlyArray<Shape | string>;
+}
+
+const PROP_TO_ATTR: Readonly<Record<string, string>> = {
+  id: "id", href: "href", title: "title", lang: "lang", tabIndex: "tabindex", type: "type", htmlFor: "for", hidden: "hidden",
+  open: "open", dateTime: "datetime", colSpan: "colspan", target: "target", rel: "rel", name: "name", value: "value",
+  placeholder: "placeholder", checked: "checked", selected: "selected", disabled: "disabled", required: "required",
+  readOnly: "readonly", min: "min", max: "max", step: "step", autocomplete: "autocomplete", spellcheck: "spellcheck",
+};
+
+interface VNodeLike {
+  readonly sel?: string;
+  readonly text?: string;
+  readonly data?: {
+    readonly class?: Record<string, boolean>;
+    readonly props?: Record<string, unknown>;
+    readonly attrs?: Record<string, string>;
+    readonly style?: Record<string, string>;
+    readonly props_innerHTML?: string;
+  };
+  readonly children?: ReadonlyArray<VNodeLike | string>;
+}
+
+const fromVNode = (node: VNodeLike | string): Shape | string => {
+  if (typeof node === "string") return node;
+  if (node.sel === undefined) return node.text ?? "";
+  const attrs: Record<string, string> = {};
+  const classes = Object.entries(node.data?.class ?? {}).filter(([, on]) => on).map(([name]) => name);
+  if (classes.length > 0) attrs.class = classes.join(" ");
+  for (const [prop, value] of Object.entries(node.data?.props ?? {})) {
+    if (prop === "innerHTML") {
+      attrs["(inner)"] = String(value);
+      continue;
+    }
+    const name = PROP_TO_ATTR[prop];
+    if (name === undefined) throw new Error(`unmapped Foldkit prop ${prop} on <${node.sel}>`);
+    if (value === true) attrs[name] = "";
+    else if (value !== false && value !== undefined) attrs[name] = String(value);
+  }
+  for (const [name, value] of Object.entries(node.data?.attrs ?? {})) attrs[name] = String(value);
+  const style = node.data?.style;
+  if (style !== undefined && Object.keys(style).length > 0) {
+    attrs.style = Object.entries(style).map(([k, v]) => `${k}:${v}`).join(";");
+  }
+  const children = (node.children ?? []).map(fromVNode).filter((child) => child !== "");
+  if (node.text !== undefined && node.text !== "") children.push(node.text);
+  return { tag: node.sel.split(/[#.]/)[0] ?? node.sel, attrs, children };
+};
+
+const fromTree = (node: UiNode): Shape | string => {
+  if (node.kind === "text") return node.text;
+  const attrs: Record<string, string> = {};
+  for (const attr of resolveAttributes(node)) attrs[attr.name] = attr.value === true ? "" : attr.value;
+  if (node.attrs.inner !== undefined) attrs["(inner)"] = node.attrs.inner.html;
+  return { tag: node.tag, attrs, children: node.children.map(fromTree).filter((child) => child !== "") };
+};
+
+const anyMessage = (name: string, arg: string): never => ({ _tag: "Probe", name, arg }) as never;
+const mountProbe = (): never => inertHtml.DataAttribute("probe-mounted", "yes") as never;
+
+const renderFoldkit = (node: UiElement): Shape | string =>
+  fromVNode(toFoldkit(inertHtml, node, { action: anyMessage, mount: () => null }) as VNodeLike | string);
+
+// ---------------------------------------------------------------------------------------------
+
+describe("toHtml", () => {
+  test("escapes text and attribute values", () => {
+    const node = el("a", { href: "/q?a=1&b=<2>", title: 'say "hi" & <bye>' }, ["<script>alert(1)</script> & done"]);
+    expect(toHtml(node)).toBe(
+      '<a href="/q?a=1&amp;b=&lt;2&gt;" title="say &quot;hi&quot; &amp; &lt;bye&gt;">&lt;script&gt;alert(1)&lt;/script&gt; &amp; done</a>',
+    );
+  });
+
+  test("renders actions, vars, booleans and void elements", () => {
+    expect(toHtml(el("button", { type: "button", on: { click: ["copy", 'a"b'] } }, ["Copy"]))).toBe(
+      '<button type="button" data-action="copy" data-action-arg="a&quot;b">Copy</button>',
+    );
+    expect(toHtml(el("pre", { vars: { "--lines": "30" } }))).toBe('<pre style="--lines:30"></pre>');
+    expect(toHtml(el("input", { type: "checkbox", checked: true, disabled: false }))).toBe('<input type="checkbox" checked>');
+    expect(toHtml(el("details", { open: true, hidden: false }, ["x"]))).toBe("<details open>x</details>");
+  });
+
+  test("emits trusted markup verbatim and nothing else unescaped", () => {
+    expect(toHtml(el("div", { inner: trusted("<svg><path d='M0 0'/></svg>") }))).toBe("<div><svg><path d='M0 0'/></svg></div>");
+    expect(toHtml(text("<b>"))).toBe("&lt;b&gt;");
+  });
+
+  test("refuses unknown attributes, script URLs, hand-written actions and misplaced SVG attributes", () => {
+    expect(() => el("div", { onclick: "x" } as never)).toThrow(/unknown attribute/);
+    expect(() => el("a", { href: " javascript:alert(1)" })).toThrow(/script scheme/);
+    expect(() => el("button", { "data-action": "copy" })).toThrow(/data-action directly/);
+    expect(() => el("div", { d: "M0 0" })).toThrow(/SVG attribute/);
+    expect(() => el("input", {}, ["child"])).toThrow(/void element/);
+    expect(() => el("pre", { vars: { "--Bad Name": "1" } as never })).toThrow(/custom property/);
+  });
+});
+
+describe("toHtml and toFoldkit agree", () => {
+  for (const [name, node] of SAMPLES) {
+    test(name, () => {
+      expect(renderFoldkit(node)).toEqual(fromTree(node));
+    });
+  }
+
+  test("a mount host gets the page's mount attribute, and a host without a handler throws", () => {
+    const host = el("div", { "data-mount": "figure:lease", key: "lease" });
+    const out = toFoldkit(inertHtml, host, { mount: mountProbe }) as VNodeLike;
+    expect(out.data?.attrs?.["data-probe-mounted"]).toBe("yes");
+    expect(() => toFoldkit(inertHtml, host)).toThrow(/mount handler/);
+    expect(() => toFoldkit(inertHtml, el("div", { "data-mount": "x" }), { mount: () => null })).toThrow(/needs a key/);
+  });
+
+  test("a non-behaviour action needs a handler; behaviour actions do not", () => {
+    expect(() => toFoldkit(inertHtml, button({ label: "Go", variant: "solid", on: ["go", ""] }))).toThrow(/no action handler/);
+    expect(() => toFoldkit(inertHtml, copyButton({ text: "x", label: "Copy x" }))).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Accessible names
+// ---------------------------------------------------------------------------------------------
+
+const visibleText = (node: UiNode): string => {
+  if (node.kind === "text") return node.text;
+  if (node.attrs["aria-hidden"] === "true" || node.tag === "svg") return "";
+  return node.children.map(visibleText).join("");
+};
+
+const isInteractive = (node: UiElement): boolean =>
+  (node.tag === "a" && node.attrs.href !== undefined) ||
+  node.tag === "button" ||
+  node.tag === "input" ||
+  node.tag === "select" ||
+  node.tag === "summary" ||
+  node.attrs.tabindex === 0 ||
+  node.attrs.role === "tab" ||
+  node.attrs.role === "region";
+
+const accessibleName = (node: UiElement, root: UiNode): string => {
+  const ariaLabel = node.attrs["aria-label"];
+  if (ariaLabel !== undefined) return ariaLabel;
+  const labelledBy = node.attrs["aria-labelledby"];
+  const byId = (id: string): UiElement | null => {
+    let found: UiElement | null = null;
+    walk(root, (n) => {
+      if (n.kind === "el" && n.attrs.id === id) found = n;
+    });
+    return found;
+  };
+  if (labelledBy !== undefined) return labelledBy.split(" ").map((id) => { const target = byId(id); return target === null ? "" : visibleText(target); }).join(" ");
+  if (node.attrs.id !== undefined) {
+    let viaLabel = "";
+    walk(root, (n, parent) => {
+      if (n.kind === "el" && n.tag === "label" && n.attrs.for === node.attrs.id) viaLabel = visibleText(n);
+      if (n === node && parent?.tag === "label") viaLabel = visibleText(parent);
+    });
+    if (viaLabel.trim() !== "") return viaLabel;
+  }
+  return visibleText(node) || node.attrs.title || "";
+};
+
+describe("every interactive element has an accessible name", () => {
+  for (const [name, root] of SAMPLES) {
+    test(name, () => {
+      const missing: Array<string> = [];
+      walk(root, (node) => {
+        if (node.kind !== "el" || !isInteractive(node)) return;
+        if (accessibleName(node, root).trim() === "") missing.push(toHtml(node).slice(0, 120));
+      });
+      expect(missing).toEqual([]);
+    });
+  }
+
+  test("external links say so to screen readers unless the label does", () => {
+    const releases = toHtml(link({ href: FACTS.repo.releasesUrl, label: "Releases" }));
+    expect(releases).toContain('<span class="sr-only"> (external)</span>');
+    expect(releases).toContain('aria-hidden="true"');
+    expect(toHtml(link({ href: FACTS.repo.url, label: "GitHub", saysExternal: true }))).not.toContain("(external)");
+    expect(toHtml(link({ href: "/docs", label: "Docs" }))).not.toContain("ui-ext");
+  });
+
+  test("the command row's prompt is hidden and not part of the copied text", () => {
+    const row = commandRow({ command: FACTS.install.npx });
+    const html = toHtml(row);
+    expect(html).toContain('<span class="ui-cmd-prompt" aria-hidden="true">$</span>');
+    expect(html).toContain(`data-action-arg="${FACTS.install.npx}"`);
+    expect(html).toContain(`aria-label="Copy command: ${FACTS.install.npx}"`);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Bar table
+// ---------------------------------------------------------------------------------------------
+
+describe("barTable", () => {
+  const rows = FACTS.arena.checkers.map((c) => ({ name: c.name, value: c.cpuSeconds, valueText: `${c.cpuSeconds} s`, ours: c.id === "ttla" }));
+  const node = barTable({ caption: "CPU time on the same models. A shorter bar is less time.", nameHeader: "Checker", valueHeader: "CPU time", rows });
+
+  test("draws no numeral: every digit on the page is visually hidden text", () => {
+    const drawn = (n: UiNode): string =>
+      n.kind === "text" ? n.text : n.attrs.class === "sr-only" || n.tag === "caption" ? "" : n.children.map(drawn).join("");
+    let tbody: UiElement | null = null;
+    walk(node, (n) => {
+      if (n.kind === "el" && n.tag === "tbody") tbody = n;
+    });
+    if (tbody === null) throw new Error("no tbody");
+    expect(drawn(tbody)).not.toMatch(/\d/);
+  });
+
+  test("bar widths are shares of the largest value; the values are in the table as text", () => {
+    const html = toHtml(node);
+    const max = Math.max(...rows.map((r) => r.value));
+    for (const row of rows) {
+      expect(html).toContain(`--bar:${((row.value / max) * 100).toFixed(2)}%`);
+      expect(html).toContain(`<span class="sr-only">${row.valueText}</span>`);
+    }
+    expect(html).toContain('--bar:100.00%');
+    expect((html.match(/data-ours/g) ?? []).length).toBe(1);
+  });
+
+  test("refuses two rows marked ours, and an all-zero chart", () => {
+    expect(() => barTable({ caption: "c", nameHeader: "n", valueHeader: "v", rows: [{ name: "a", value: 1, valueText: "1", ours: true }, { name: "b", value: 2, valueText: "2", ours: true }] })).toThrow(/more than one/);
+    expect(() => barTable({ caption: "c", nameHeader: "n", valueHeader: "v", rows: [{ name: "a", value: 0, valueText: "0" }] })).toThrow(/every value is 0/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Shell
+// ---------------------------------------------------------------------------------------------
+
+describe("shell trees", () => {
+  test("the footer line and project links come from facts", () => {
+    const html = toHtml(shellFooterTree());
+    expect(html).toContain(`tiger-tla ${FACTS.version} · ${FACTS.license}`);
+    for (const url of [FACTS.repo.url, FACTS.repo.releasesUrl, FACTS.repo.benchmarksUrl, FACTS.arena.url, FACTS.fuzztla.findingsUrl]) {
+      expect(html).toContain(`href="${url}"`);
+    }
+  });
+
+  test("the active nav item carries aria-current, in the header and the drawer", () => {
+    const header = toHtml(shellHeaderTree({ route: { _tag: "DocsArticle", quadrant: "reference", slug: "cli" }, interactive: false }));
+    expect(header).toContain('<a class="site-nav-link" href="/docs" aria-current="page">Docs</a>');
+    expect(header).not.toContain('href="/learn" aria-current');
+    const drawer = toHtml(shellDrawerTree({ route: { _tag: "Playground" }, theme: "dark" }));
+    expect(drawer).toContain('<a class="site-drawer-link" href="/playground" aria-current="page">Playground</a>');
+    expect(drawer).toContain('aria-pressed="true"');
+  });
+
+  test("the Worker header has no controls that need scripting", () => {
+    const html = toHtml(shellHeaderTree({ route, interactive: false }));
+    expect(html).not.toContain("<button");
+    expect(html).toContain('href="#site-footer-nav"');
+  });
+
+  test("the Worker page has one main#page-host, one header, one footer, and the skip link first", () => {
+    const html = toHtml(edgeShellTree({ _tag: "Home" }, [el("p", {}, ["body"])]));
+    expect(html.startsWith('<div class="edge-fallback"><a class="ui-skip" href="#page-host">Skip to content</a>')).toBe(true);
+    expect(html.match(/<main /g)?.length).toBe(1);
+    expect(html.match(/<header /g)?.length).toBe(1);
+    expect(html.match(/<footer /g)?.length).toBe(1);
+    expect(html).toContain('<main class="site-main" id="page-host" tabindex="-1"><p>body</p></main>');
+  });
+
+  test("the 404 escapes the path", () => {
+    expect(toHtml(notFoundTree("/a<b>"))).toContain("<code>/a&lt;b&gt;</code>");
+  });
+
+  test("index.html loads nothing from another origin", () => {
+    const html = readFileSync(path.join(import.meta.dir, "../../index.html"), "utf8");
+    const urls = [...html.matchAll(/(?:href|src)="([^"]+)"/g)].map((m) => m[1] ?? "");
+    expect(urls.filter((url) => /^(?:https?:)?\/\//.test(url))).toEqual([]);
+    expect(html).not.toContain("fonts.googleapis");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Highlighting
+// ---------------------------------------------------------------------------------------------
+
+const SHELL_LINE = `curl -fsSL https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh | sh && ttla -workers auto Lease.tla # check`;
+const JSON_SAMPLE = `{"status": "invariant", "exit": 12, "distinct": 145, "violated": "NoStaleWrite", "ok": false, "trace": [null, {"clock": 1}]}\n`;
+const YAML_SAMPLE = `name: spec\non: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: voiys/tiger-tla@v0.12.1 # pin\n        with:\n          version: v0.12.1\n          spec: Lease.tla\n          workers: 4\n`;
+
+describe("highlight", () => {
+  const cases: ReadonlyArray<readonly [Lang, string]> = [
+    ["tla", LEASE_TLA],
+    ["sh", SHELL_LINE],
+    ["json", JSON_SAMPLE],
+    ["yaml", YAML_SAMPLE],
+    ["cfg", "SPECIFICATION Spec\nCONSTANTS\n  Nodes = {n1, n2} \\* two nodes\nINVARIANT NoStaleWrite\n"],
+    ["ts", "const x = `a ${b}` // c\nexport default { n: 1 }\n"],
+    ["c", '#include <tiger_tla.h>\nint main(void) { /* x */ return tt_check("a", 2); }\n'],
+    ["zig", 'const std = @import("std");\npub fn main() !void { // x\n    _ = 0x1f;\n}\n'],
+    ["text", "anything <at> all\n"],
+  ];
+  for (const [lang, source] of cases) {
+    test(`${lang} round-trips the text exactly`, () => {
+      expect(tokenize(source, lang).map((token) => token.text).join("")).toBe(source);
+      expect(highlightLines(source, lang).map((line) => line.map((token) => token.text).join("")).join("\n")).toBe(source);
+    });
+  }
+
+  test("every language is covered by a case", () => {
+    expect(new Set(cases.map(([lang]) => lang))).toEqual(new Set(LANGS.filter((lang) => lang !== "js")));
+  });
+
+  test("TLA+ marks what it can be sure of, and nothing inside words", () => {
+    const kinds = (source: string) => tokenize(source, "tla").filter((t) => t.kind !== "plain").map((t) => `${t.kind}:${t.text}`);
+    expect(kinds("Init == x' = 1 \\* c")).toEqual(["name:Init", "operator:==", "name:x'", "operator:=", "number:1", "comment:\\* c"]);
+    expect(kinds("INITIALLY == 1")).toEqual(["name:INITIALLY", "operator:==", "number:1"]);
+    expect(kinds("x == \\A i \\in S : TRUE")).toContain("keyword:\\A");
+  });
+
+  test("JSON keys are names and values are strings", () => {
+    const toks = tokenize(`{"a": "b"}`, "json").filter((t) => t.kind !== "plain");
+    expect(toks).toEqual([{ kind: "name", text: '"a"' }, { kind: "string", text: '"b"' }]);
+  });
+
+  test("the code block keeps the text, minus decorations, and its copy text is the source", () => {
+    const block = codeBlock({ title: "Lease.tla", code: LEASE_TLA, lang: "tla", numbered: true, violated: [{ line: 2 }] });
+    let body: UiElement | null = null;
+    walk(block, (n) => {
+      if (n.kind === "el" && n.attrs.class === "ui-code-body") body = n;
+    });
+    if (body === null) throw new Error("no code body");
+    const strip = (n: UiNode): string =>
+      n.kind === "text" ? n.text : n.attrs.class === "ui-code-ln" || n.attrs.class === "ui-code-flag" ? "" : n.children.map(strip).join("");
+    expect(strip(body)).toBe(LEASE_TLA.replace(/\n$/, ""));
+    expect(toHtml(block)).toContain(`data-action-arg="${LEASE_TLA.replace(/\n$/, "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}"`);
+  });
+
+  test("fence names resolve or fail loudly", () => {
+    expect(langFromFence("TLA+")).toBe("tla");
+    expect(langFromFence("bash")).toBe("sh");
+    expect(() => langFromFence("cobol")).toThrow(/unknown code language/);
+  });
+});

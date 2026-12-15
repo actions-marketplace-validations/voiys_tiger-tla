@@ -1,36 +1,41 @@
 /**
- * Editorial shell chrome: header (brand, Learn, Docs, Playground, ⌘K Search,
- * theme toggle, GitHub), mobile drawer, footer and the shell-rendered 404.
- * Owned by P-01. Views are generic over the caller's Message type so the
- * router can thread its own `h` builder through; nothing here holds state.
+ * The shell as ui trees (src/ui/tree.ts): header, mobile drawer, footer, the
+ * 404 page, the route loading and error panels. DOM-free, so the router
+ * renders them through `toFoldkit` and the Worker's no-JS HTML through
+ * `toHtml`: one markup, two renderers.
  *
- * Also exports DOM-free link tables (`PRIMARY_NAV`, `FOOTER_COLUMNS`,
- * `renderStaticNavHtml`) that Edge code may reuse for no-JS fallbacks.
+ *   shellHeaderTree({ route, interactive: false })          // Worker: no search, no theme, "Menu" jumps to the footer
+ *   shellHeaderTree({ route, interactive: true, theme, keyHint, drawerOpen })  // client
+ *   shellFooterTree()   notFoundTree(path)   shellDrawerTree({ route, theme })
+ *
+ * Interactive controls declare actions (SHELL_ACTIONS); the router maps them
+ * to its Messages. Every visible word comes from COPY.md "Shell" and "404";
+ * every URL and the version from src/facts.ts.
  */
-import type { Html, HtmlBuilder } from "foldkit/html";
+import type { SiteRoute, ThemeMode } from "./contracts.ts";
+import { FACTS } from "./facts.ts";
+import { button, cell, icon, link, skipLink } from "./ui/components.ts";
+import { cx, el, type Child, type UiElement } from "./ui/tree.ts";
 
-import { GITHUB_REPO_URL, type SiteRoute, type ThemeMode } from "./contracts.ts";
+// ---------------------------------------------------------------------------------------------
+// Link tables
+// ---------------------------------------------------------------------------------------------
 
 export interface NavItem {
   readonly href: string;
   readonly label: string;
   readonly isActive: (route: SiteRoute) => boolean;
+  /** Shown in the header below 1024 too (Learn moves into the drawer). */
+  readonly narrow: boolean;
 }
 
 export const PRIMARY_NAV: ReadonlyArray<NavItem> = [
-  {
-    href: "/learn",
-    label: "Learn",
-    isActive: (route) => route._tag === "LearnIndex" || route._tag === "LearnChapter",
-  },
-  {
-    href: "/docs",
-    label: "Docs",
-    isActive: (route) => route._tag === "DocsIndex" || route._tag === "DocsArticle",
-  },
+  { href: "/learn", label: "Learn", narrow: false, isActive: (route) => route._tag === "LearnIndex" || route._tag === "LearnChapter" },
+  { href: "/docs", label: "Docs", narrow: true, isActive: (route) => route._tag === "DocsIndex" || route._tag === "DocsArticle" },
   {
     href: "/playground",
     label: "Playground",
+    narrow: true,
     isActive: (route) => route._tag === "Playground" || route._tag === "SharedPlayground",
   },
 ];
@@ -38,17 +43,19 @@ export const PRIMARY_NAV: ReadonlyArray<NavItem> = [
 export interface FooterLink {
   readonly href: string;
   readonly label: string;
-  /** External links open in a new tab and are skipped by the client router. */
-  readonly external?: boolean;
+  /** The label already says it leaves the site (no hidden " (external)"). */
+  readonly saysExternal?: boolean;
 }
 
 export interface FooterColumn {
+  readonly id: string;
   readonly heading: string;
   readonly links: ReadonlyArray<FooterLink>;
 }
 
 export const FOOTER_COLUMNS: ReadonlyArray<FooterColumn> = [
   {
+    id: "footer-site",
     heading: "Site",
     links: [
       { href: "/learn", label: "Learn TLA+" },
@@ -58,6 +65,7 @@ export const FOOTER_COLUMNS: ReadonlyArray<FooterColumn> = [
     ],
   },
   {
+    id: "footer-agents",
     heading: "For agents",
     links: [
       { href: "/skill.md", label: "/skill.md" },
@@ -66,258 +74,234 @@ export const FOOTER_COLUMNS: ReadonlyArray<FooterColumn> = [
     ],
   },
   {
+    id: "footer-project",
     heading: "Project",
     links: [
-      { href: GITHUB_REPO_URL, label: "GitHub", external: true },
-      { href: `${GITHUB_REPO_URL}/releases`, label: "Releases", external: true },
-      { href: `${GITHUB_REPO_URL}/blob/main/BENCHMARKS.md`, label: "Benchmarks", external: true },
-      {
-        href: "https://github.com/tlaplus/model-checker-hardening/blob/main/generic/ttla.toml",
-        label: "FuzzTLA (TLA+ Foundation)",
-        external: true,
-      },
+      { href: FACTS.repo.url, label: "GitHub", saysExternal: true },
+      { href: FACTS.repo.releasesUrl, label: "Releases" },
+      { href: FACTS.repo.benchmarksUrl, label: "Benchmarks" },
+      { href: FACTS.arena.url, label: "TLA⁺ Arena" },
+      { href: FACTS.fuzztla.findingsUrl, label: "FuzzTLA findings" },
     ],
   },
 ];
 
-export const SITE_TAGLINE = "A TLA+ model checker. No JVM.";
+/** The footer line: `tiger-tla {version} · MIT`. */
+export const FOOTER_LINE = `tiger-tla ${FACTS.version} · ${FACTS.license}`;
 
-export interface HeaderProps<Message> {
+// ---------------------------------------------------------------------------------------------
+// Actions and ids the router wires
+// ---------------------------------------------------------------------------------------------
+
+export const SHELL_ACTIONS = {
+  search: "shell:search",
+  theme: "shell:theme",
+  openMenu: "shell:open-menu",
+  closeMenu: "shell:close-menu",
+} as const;
+
+export const SHELL_IDS = {
+  drawer: "site-drawer",
+  menuButton: "site-menu-button",
+  footerNav: "site-footer-nav",
+  main: "page-host",
+} as const;
+
+export type ShellAction = (typeof SHELL_ACTIONS)[keyof typeof SHELL_ACTIONS];
+
+// ---------------------------------------------------------------------------------------------
+// Pieces
+// ---------------------------------------------------------------------------------------------
+
+const wordmark = (): UiElement => el("span", { class: "ui-wordmark" }, ["tiger-tla"]);
+
+const brandLink = (): UiElement => el("a", { class: "site-brand", href: "/" }, [wordmark()]);
+
+const navLink = (item: NavItem, route: SiteRoute, className: string): UiElement =>
+  el("a", { class: className, href: item.href, ...(item.isActive(route) ? { "aria-current": "page" } : {}) }, [item.label]);
+
+const themeToggleIcon = (theme: ThemeMode): UiElement =>
+  el(
+    "button",
+    {
+      class: "site-icon-btn theme-toggle",
+      type: "button",
+      // Toggle pattern: a stable name and aria-pressed (COPY.md: "Dark theme", pressed / not pressed).
+      "aria-label": "Dark theme",
+      "aria-pressed": theme === "dark" ? "true" : "false",
+      title: "Dark theme",
+      on: { click: [SHELL_ACTIONS.theme, ""] },
+    },
+    [icon(theme === "dark" ? "sun" : "moon")],
+  );
+
+const githubLink = (className: string): UiElement =>
+  el("a", { class: className, href: FACTS.repo.url, rel: "noopener" }, ["GitHub", icon("external", "ui-ext")]);
+
+export interface ShellHeaderOptions {
   readonly route: SiteRoute;
-  readonly theme: ThemeMode;
-  readonly isNavOpen: boolean;
-  readonly onToggleTheme: Message;
-  readonly onOpenSearch: Message;
-  readonly onToggleNav: Message;
+  /** Client: search, theme toggle and the menu button (with actions). Worker: none of them. */
+  readonly interactive: boolean;
+  /** Required when interactive. */
+  readonly theme?: ThemeMode;
+  /** "⌘K" on Apple platforms, "Ctrl K" elsewhere (ui/behaviors.ts searchKeyHint). Required when interactive. */
+  readonly keyHint?: string;
+  readonly drawerOpen?: boolean;
 }
 
-// --- icons (inline SVG, currentColor, 24px grid) -----------------------------
-
-const icon = <Message>(h: HtmlBuilder<Message>, paths: ReadonlyArray<string>): Html =>
-  h.svg(
-    [
-      h.ViewBox("0 0 24 24"),
-      h.Fill("none"),
-      h.Stroke("currentColor"),
-      h.StrokeWidth("1.75"),
-      h.StrokeLinecap("round"),
-      h.StrokeLinejoin("round"),
-      h.AriaHidden(true),
-    ],
-    paths.map((d) => h.path([h.D(d)], [])),
-  );
-
-const SUN_PATHS = [
-  "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z",
-  "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41",
-];
-const MOON_PATHS = ["M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"];
-const SEARCH_PATHS = ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", "m20 20-3.5-3.5"];
-const MENU_PATHS = ["M4 7h16M4 12h16M4 17h16"];
-const CLOSE_PATHS = ["M6 6l12 12M18 6 6 18"];
-const GITHUB_PATHS = [
-  "M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21",
-];
+/** The site header. */
+export const shellHeaderTree = (opts: ShellHeaderOptions): UiElement => {
+  if (opts.interactive && (opts.theme === undefined || opts.keyHint === undefined)) {
+    throw new Error("[layout] an interactive header needs theme and keyHint");
+  }
+  const theme = opts.theme ?? "light";
+  return el("header", { class: "site-header" }, [
+    brandLink(),
+    el("nav", { class: "site-nav", "aria-label": "Main navigation" }, [
+      el(
+        "ul",
+        { class: "site-nav-list" },
+        PRIMARY_NAV.map((item) => el("li", { class: cx(!item.narrow && "site-nav-item--wide") }, [navLink(item, opts.route, "site-nav-link")])),
+      ),
+    ]),
+    el("div", { class: "site-tools" }, [
+      opts.interactive
+        ? el(
+            "button",
+            {
+              class: "site-search",
+              type: "button",
+              "aria-haspopup": "dialog",
+              "aria-keyshortcuts": opts.keyHint === "⌘K" ? "Meta+K" : "Control+K",
+              on: { click: [SHELL_ACTIONS.search, ""] },
+            },
+            [icon("search"), "Search", el("kbd", { class: "ui-kbd", "aria-hidden": "true" }, [opts.keyHint ?? ""])],
+          )
+        : null,
+      opts.interactive ? themeToggleIcon(theme) : null,
+      githubLink("site-github"),
+    ]),
+    opts.interactive
+      ? el(
+          "button",
+          {
+            class: "site-menu-btn",
+            id: SHELL_IDS.menuButton,
+            type: "button",
+            "aria-haspopup": "dialog",
+            "aria-controls": SHELL_IDS.drawer,
+            "aria-expanded": opts.drawerOpen === true ? "true" : "false",
+            on: { click: [SHELL_ACTIONS.openMenu, ""] },
+          },
+          ["Menu"],
+        )
+      : el("a", { class: "site-menu-link", href: `#${SHELL_IDS.footerNav}` }, ["Menu"]),
+  ]);
+};
 
 /**
- * 24px brand emblem, distilled from the State-Space Mark: a warm-paper tile,
- * an ink frame, the torn vermilion slash and the black defect square. The
- * linocut artwork smudges at 24px; this stays crisp. Colours are fixed (it is
- * artwork, not chrome) so it reads the same in both themes.
+ * The drawer below 1024: a native modal `<dialog>` (focus moves in, the page behind is inert,
+ * Escape closes). The router opens and closes it with showModal()/close() and returns focus to
+ * the menu button.
  */
-const brandMark = <Message>(h: HtmlBuilder<Message>): Html =>
-  h.svg(
-    [h.Class("site-brand-mark"), h.ViewBox("0 0 24 24"), h.Width("24"), h.Height("24"), h.AriaHidden(true)],
-    [
-      h.rect([h.Width("24"), h.Height("24"), h.Fill("#f4ebda")], []),
-      h.rect([h.X("3.25"), h.Y("3.25"), h.Width("17.5"), h.Height("17.5"), h.Fill("none"), h.Stroke("#121211"), h.StrokeWidth("2.5")], []),
-      h.path([h.D("M0 18.5 24 5v5L0 23.5Z"), h.Fill("#e8320a")], []),
-      h.rect([h.X("13.4"), h.Y("9.9"), h.Width("3.2"), h.Height("3.2"), h.Fill("#121211")], []),
-    ],
-  );
-
-// --- header --------------------------------------------------------------------
-
-export const siteHeaderView = <Message>(h: HtmlBuilder<Message>, props: HeaderProps<Message>): Html => {
-  const navLink = (item: NavItem, className: string): Html =>
-    h.li(
-      [],
-      [
-        h.a(
-          [
-            h.Href(item.href),
-            h.Class(className),
-            ...(item.isActive(props.route) ? [h.AriaCurrent("page")] : []),
-          ],
-          [item.label],
+export const shellDrawerTree = (opts: { readonly route: SiteRoute; readonly theme: ThemeMode }): UiElement =>
+  el("dialog", { class: "site-drawer", id: SHELL_IDS.drawer, "aria-label": "Menu", key: "site-drawer" }, [
+    el("div", { class: "site-drawer-frame" }, [
+      el("div", { class: "site-drawer-head" }, [
+        brandLink(),
+        button({ label: "Close menu", variant: "line", on: [SHELL_ACTIONS.closeMenu, ""] }),
+      ]),
+      el("nav", { class: "site-drawer-nav", "aria-label": "Main navigation" }, [
+        el("ul", { class: "site-drawer-list" }, PRIMARY_NAV.map((item) => el("li", {}, [navLink(item, opts.route, "site-drawer-link")]))),
+      ]),
+      el("div", { class: "site-drawer-tools" }, [
+        el("button", { class: "ui-btn ui-btn--line", type: "button", "aria-haspopup": "dialog", on: { click: [SHELL_ACTIONS.search, ""] } }, [
+          "Search",
+        ]),
+        el(
+          "button",
+          {
+            class: "ui-btn ui-btn--line site-theme-switch theme-toggle",
+            type: "button",
+            "aria-pressed": opts.theme === "dark" ? "true" : "false",
+            on: { click: [SHELL_ACTIONS.theme, ""] },
+          },
+          ["Dark theme", el("span", { class: "site-theme-box", "aria-hidden": "true" })],
         ),
-      ],
-    );
+        githubLink("ui-btn ui-btn--line"),
+      ]),
+    ]),
+  ]);
 
-  const nextTheme: ThemeMode = props.theme === "dark" ? "light" : "dark";
-
-  return h.header(
-    [h.Class("site-header")],
-    [
-      h.div(
-        [h.Class("site-header-inner")],
-        [
-          h.a(
-            [h.Href("/"), h.Class("site-brand"), h.AriaLabel("tiger-tla home")],
-            [brandMark(h), "tiger-tla"],
-          ),
-          h.nav(
-            [h.AriaLabel("Primary"), h.Class("site-nav")],
-            [h.ul([h.Class("site-nav-links")], PRIMARY_NAV.map((item) => navLink(item, "site-nav-link")))],
-          ),
-          h.div(
-            [h.Class("site-nav-actions")],
-            [
-              h.button(
-                [
-                  h.Type("button"),
-                  h.Class("search-trigger"),
-                  h.AriaLabel("Search docs, chapters and presets"),
-                  h.AriaHasPopup("dialog"),
-                  h.OnClick(props.onOpenSearch),
-                ],
-                [
-                  icon(h, SEARCH_PATHS),
-                  h.span([h.Class("search-label")], ["Search"]),
-                  h.kbd([h.Class("kbd")], ["⌘K"]),
-                ],
+/** The site footer: wordmark, three link groups, the version line in a 64px bar. */
+export const shellFooterTree = (): UiElement =>
+  el("footer", { class: "site-footer" }, [
+    el("div", { class: "site-footer-grid" }, [
+      el("div", { class: "site-footer-brand" }, [brandLink()]),
+      el(
+        "nav",
+        { class: "site-footer-nav", id: SHELL_IDS.footerNav, "aria-label": "Footer navigation" },
+        FOOTER_COLUMNS.map((column) =>
+          el("div", { class: "site-footer-group" }, [
+            el("p", { class: "ui-label", id: column.id }, [column.heading]),
+            el(
+              "ul",
+              { class: "site-footer-list", "aria-labelledby": column.id },
+              column.links.map((item) =>
+                el("li", {}, [link({ href: item.href, label: item.label, ...(item.saysExternal === true ? { saysExternal: true } : {}) })]),
               ),
-              h.button(
-                [
-                  h.Type("button"),
-                  h.Class("icon-btn theme-toggle"),
-                  // Toggle pattern: a stable name + aria-pressed (a name that
-                  // flips with the state would make screen readers say
-                  // "Switch to light theme, pressed").
-                  h.AriaLabel("Dark theme"),
-                  h.AriaPressed(props.theme === "dark" ? "true" : "false"),
-                  h.Title(`Switch to ${nextTheme} theme`),
-                  h.OnClick(props.onToggleTheme),
-                ],
-                [icon(h, props.theme === "dark" ? SUN_PATHS : MOON_PATHS)],
-              ),
-              h.a(
-                [
-                  h.Href(GITHUB_REPO_URL),
-                  h.Class("icon-btn"),
-                  h.AriaLabel("tiger-tla on GitHub"),
-                  h.Title("GitHub"),
-                  h.Target("_blank"),
-                  h.Rel("noopener noreferrer"),
-                ],
-                [icon(h, GITHUB_PATHS)],
-              ),
-              h.button(
-                [
-                  h.Type("button"),
-                  h.Class("icon-btn nav-menu-btn"),
-                  h.AriaLabel(props.isNavOpen ? "Close menu" : "Open menu"),
-                  h.AriaExpanded(props.isNavOpen),
-                  h.AriaControls("site-drawer"),
-                  h.OnClick(props.onToggleNav),
-                ],
-                [icon(h, props.isNavOpen ? CLOSE_PATHS : MENU_PATHS)],
-              ),
-            ],
-          ),
-        ],
-      ),
-      h.div(
-        [h.Id("site-drawer"), h.Class("site-drawer"), h.DataAttribute("open", props.isNavOpen ? "true" : "false")],
-        [
-          h.nav(
-            [h.AriaLabel("Mobile")],
-            [h.ul([h.Class("site-drawer-links")], PRIMARY_NAV.map((item) => navLink(item, "site-drawer-link")))],
-          ),
-        ],
-      ),
-    ],
-  );
-};
-
-// --- footer --------------------------------------------------------------------
-
-const footerLink = <Message>(h: HtmlBuilder<Message>, link: FooterLink): Html =>
-  h.li(
-    [],
-    [
-      h.a(
-        link.external === true
-          ? [h.Href(link.href), h.Target("_blank"), h.Rel("noopener noreferrer")]
-          : [h.Href(link.href)],
-        [link.label],
-      ),
-    ],
-  );
-
-export const siteFooterView = <Message>(h: HtmlBuilder<Message>): Html =>
-  h.footer(
-    [h.Class("site-footer")],
-    [
-      h.div(
-        [h.Class("site-footer-inner")],
-        [
-          h.div(
-            [h.Class("site-footer-col")],
-            [
-              h.a(
-                [h.Href("/"), h.Class("site-brand")],
-                [brandMark(h), "tiger-tla"],
-              ),
-              h.p([h.Class("site-footer-tagline")], [SITE_TAGLINE]),
-            ],
-          ),
-          ...FOOTER_COLUMNS.map((column) =>
-            h.div(
-              [h.Class("site-footer-col")],
-              [h.p([h.Class("eyebrow")], [column.heading]), h.ul([], column.links.map((link) => footerLink(h, link)))],
             ),
-          ),
-        ],
+          ]),
+        ),
       ),
-      h.p([h.Class("site-footer-meta")], ["tiger-tla · MIT"]),
-    ],
-  );
+    ]),
+    el("div", { class: "site-footer-bar" }, [el("p", { class: "site-footer-line" }, [FOOTER_LINE])]),
+  ]);
 
-// --- shell-rendered 404 ------------------------------------------------------------
+/** The 404 page: one ink cell filling the page (COPY.md "404"). */
+export const notFoundTree = (path: string): UiElement =>
+  cell({ as: "section", labelledBy: "not-found-title", tone: "ink", class: "site-not-found" }, [
+    el("div", { class: "c-1-8 ui-flow" }, [
+      el("h1", { class: "ui-display", id: "not-found-title" }, ["404"]),
+      el("p", { class: "ui-lead" }, ["There is no page at ", el("code", {}, [path]), "."]),
+      el("div", { class: "ui-actions" }, [
+        button({ label: "Home", variant: "solid", href: "/" }),
+        button({ label: "Learn", variant: "line", href: "/learn" }),
+        button({ label: "Docs", variant: "line", href: "/docs" }),
+        button({ label: "Playground", variant: "line", href: "/playground" }),
+      ]),
+    ]),
+  ]);
 
-export const notFoundView = <Message>(h: HtmlBuilder<Message>, path: string): Html =>
-  h.section(
-    [h.Class("not-found"), h.AriaLabelledBy("not-found-title")],
-    [
-      h.p([h.Class("eyebrow")], ["404"]),
-      h.h1([h.Id("not-found-title")], ["Unreachable state."]),
-      h.p([], [`No route leads to ${path}.`]),
-      h.div(
-        [h.Class("not-found-links")],
-        [
-          h.a([h.Href("/"), h.Class("btn btn-primary")], ["Home"]),
-          h.a([h.Href("/learn"), h.Class("btn btn-ghost")], ["Learn TLA+"]),
-          h.a([h.Href("/docs"), h.Class("btn btn-ghost")], ["Docs"]),
-          h.a([h.Href("/playground"), h.Class("btn btn-ghost")], ["Playground"]),
-        ],
-      ),
-    ],
-  );
+/** The route chunk loading panel: one muted line in a cell, no spinner. */
+export const loadingTree = (): UiElement =>
+  cell({ class: "page-loading-cell" }, [el("p", { class: "page-loading", role: "status" }, ["Loading…"])]);
 
-// --- DOM-free helpers for Edge fallbacks ------------------------------------------
+/** The route error panel: an ink-ruled cell with the message, a Reload button and the error text. */
+export const errorTree = (message: string, detail: string): UiElement =>
+  cell({ as: "section", labelledBy: "page-error-title", class: "page-error" }, [
+    el("div", { class: "c-1-8 ui-flow", role: "alert" }, [
+      el("p", { class: "ui-label" }, ["Error"]),
+      el("h1", { class: "ui-h1", id: "page-error-title" }, [message]),
+      el("div", { class: "ui-actions" }, [el("button", { class: "ui-btn ui-btn--solid page-error-reload", type: "button" }, ["Reload"])]),
+      el("pre", { class: "page-error-detail" }, [detail]),
+    ]),
+  ]);
 
-const escapeAttr = (value: string): string =>
-  value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** `<nav>` with the primary + agent links as plain HTML (for no-JS crawlers). */
-export const renderStaticNavHtml = (): string => {
-  const links = [
-    { href: "/", label: "tiger-tla" },
-    ...PRIMARY_NAV.map(({ href, label }) => ({ href, label })),
-    { href: "/skill.md", label: "skill.md" },
-    { href: "/llms.txt", label: "llms.txt" },
-  ];
-  const items = links.map((link) => `<li><a href="${escapeAttr(link.href)}">${escapeAttr(link.label)}</a></li>`).join("");
-  return `<nav aria-label="Site"><ul>${items}</ul></nav>`;
-};
+/**
+ * The whole no-JS page body for the Worker: skip link, then the frame with the static header,
+ * `main#page-host` holding `main`, and the footer. Render with `toHtml` into `<div id="root">`;
+ * the client replaces it on boot with the same markup from the router.
+ *
+ *   semanticFallbackHtml = toHtml(edgeShellTree({ _tag: "DocsIndex" }, [cell(...), ...]))
+ */
+export const edgeShellTree = (route: SiteRoute, main: ReadonlyArray<Child>): UiElement =>
+  el("div", { class: "edge-fallback" }, [
+    skipLink(`#${SHELL_IDS.main}`),
+    el("div", { class: "site-frame" }, [
+      shellHeaderTree({ route, interactive: false }),
+      el("main", { id: SHELL_IDS.main, class: "site-main", tabindex: -1 }, main),
+      shellFooterTree(),
+    ]),
+  ]);

@@ -1,7 +1,20 @@
 /**
- * Root Foldkit application (owned by P-01): editorial shell (header, mobile
- * drawer, footer), URL routing, theme persistence, ⌘K, View Transitions and the
- * keyed page host that mounts each Wave 3 `PageView`. Wave 3 never edits this.
+ * Root Foldkit application: the shell (header, mobile drawer, footer, 404,
+ * skip link, live region; markup from layout.ts trees rendered with
+ * ui/foldkit.ts), URL routing, theme persistence, ⌘K, View Transitions and the
+ * keyed page host that mounts each `PageView`.
+ *
+ * Shell behaviour (DESIGN.md 3 and 5)
+ * - Theme: the inline script in index.html sets data-theme before first paint
+ *   (stored choice, else prefers-color-scheme). Until the user toggles, the
+ *   page keeps following the system setting; a toggle stores the choice.
+ *   <meta name="theme-color"> always equals the computed --paper.
+ * - Drawer (below 1024): a dialog opened with Dom.showDialog (focus moves in,
+ *   background inert, Escape closes) and closed with Dom.closeDialog (focus
+ *   returns to the menu button). It closes itself when the viewport grows
+ *   past 1023px.
+ * - After a client navigation, focus moves to main#page-host and the new
+ *   <title> is announced in the shared polite #ui-status region.
  *
  * Page lifecycle (DESIGN_SPEC §3.2)
  * - The page host is ONE keyed `<main id="page-host">` whose key is the page id
@@ -56,7 +69,20 @@ import {
   type ThemeMode,
   type WasmClient,
 } from "./contracts.ts";
-import { notFoundView, siteFooterView, siteHeaderView } from "./layout.ts";
+import {
+  SHELL_ACTIONS,
+  SHELL_IDS,
+  errorTree,
+  loadingTree,
+  notFoundTree,
+  shellDrawerTree,
+  shellFooterTree,
+  shellHeaderTree,
+} from "./layout.ts";
+import { announce, searchKeyHint } from "./ui/behaviors.ts";
+import { STATUS_REGION_ID, liveRegion, skipLink } from "./ui/components.ts";
+import { toFoldkit, toFoldkitElement } from "./ui/foldkit.ts";
+import { toHtml } from "./ui/tree.ts";
 import { leaseWasmClient } from "./wasm/client.ts";
 
 // ============================================================================
@@ -124,7 +150,6 @@ export const pageInstanceKey = (route: SiteRoute): string => `page:${pageIdForRo
 // Theme store (document is the source of truth before boot; the Model after)
 // ============================================================================
 
-const THEME_COLOR: Readonly<Record<ThemeMode, string>> = { dark: "#121211", light: "#f4ebda" };
 const themeListeners = new Set<(theme: ThemeMode) => void>();
 let activeTheme: ThemeMode | null = null;
 
@@ -135,19 +160,51 @@ const currentTheme = (): ThemeMode => {
   return activeTheme;
 };
 
-const syncThemeColor = (theme: ThemeMode): void => {
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLOR[theme]);
+/**
+ * One <meta name="theme-color"> whose content is the computed --paper of the
+ * applied theme (index.html ships two, one per prefers-color-scheme, for the
+ * first paint; the inline script and this keep exactly one afterwards).
+ */
+const syncThemeColor = (): void => {
+  const paper = getComputedStyle(document.documentElement).getPropertyValue("--paper").trim();
+  if (paper === "") {
+    console.error("[tiger-tla] --paper is not defined; is src/tokens.css loaded? theme-color left as is");
+    return;
+  }
+  const metas = [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')];
+  const [keep, ...extra] = metas;
+  for (const meta of extra) meta.remove();
+  const meta = keep ?? document.head.appendChild(document.createElement("meta"));
+  meta.name = "theme-color";
+  meta.removeAttribute("media");
+  meta.content = paper;
 };
 
-/** Applies + persists a theme and notifies `PageContext.onThemeChange` listeners. */
-const applyTheme = (theme: ThemeMode): void => {
+/** The stored theme choice, or null when the page follows the system setting. */
+const storedTheme = (): ThemeMode | null => {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    return saved === "light" || saved === "dark" ? saved : null;
+  } catch (error) {
+    console.warn("[tiger-tla] cannot read the stored theme (localStorage unavailable):", error);
+    return null;
+  }
+};
+
+/**
+ * Applies a theme and notifies `PageContext.onThemeChange` listeners. `persist`
+ * stores it (a user choice); a system change applies without storing.
+ */
+const applyTheme = (theme: ThemeMode, persist = true): void => {
   const root = document.documentElement;
   if (root.dataset.theme !== theme) root.dataset.theme = theme;
-  syncThemeColor(theme);
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch (error) {
-    console.warn("[tiger-tla] theme applied but not persisted (localStorage unavailable):", error);
+  syncThemeColor();
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch (error) {
+      console.warn("[tiger-tla] theme applied but not persisted (localStorage unavailable):", error);
+    }
   }
   if (theme === currentTheme()) return;
   activeTheme = theme;
@@ -368,31 +425,16 @@ class PageSession {
   }
 
   private renderLoading(): void {
-    const status = document.createElement("p");
-    status.className = "page-loading";
-    status.setAttribute("role", "status");
-    status.textContent = "Loading…";
-    this.slot.replaceChildren(status);
+    // Trees from layout.ts; toHtml escapes every text node and attribute.
+    this.slot.innerHTML = toHtml(loadingTree());
   }
 
   private renderError(message: string, error: unknown): void {
-    const panel = document.createElement("section");
-    panel.className = "page-error";
-    panel.setAttribute("role", "alert");
-    const eyebrow = document.createElement("p");
-    eyebrow.className = "eyebrow eyebrow-accent";
-    eyebrow.textContent = "Something broke";
-    const heading = document.createElement("h1");
-    heading.textContent = message;
-    const reload = document.createElement("button");
-    reload.type = "button";
-    reload.className = "btn btn-primary";
-    reload.textContent = "Reload page";
+    const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    this.slot.innerHTML = toHtml(errorTree(message, detail));
+    const reload = this.slot.querySelector<HTMLButtonElement>(".page-error-reload");
+    if (reload === null) throw new Error("[tiger-tla] errorTree lost its Reload button");
     reload.addEventListener("click", () => window.location.reload());
-    const detail = document.createElement("pre");
-    detail.textContent = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    panel.append(eyebrow, heading, reload, detail);
-    this.slot.replaceChildren(panel);
   }
 }
 
@@ -404,9 +446,23 @@ let pendingNavigation: { readonly href: string } | null = null;
 /** Bumped by every navigation start and every URL change; stale preloads give up. */
 let navigationSequence = 0;
 
-/** Scroll + focus after a client navigation, once the DOM shows its route. */
+const ANNOUNCE_DELAY_MS = 300;
+let announceTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Says the new page's <title> in the shared polite region. Waits a moment so a
+ * page that refines its title (setPageTitle) right after mounting is read once,
+ * with the final words.
+ */
+const announceRouteTitle = (): void => {
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => announce(document.title), ANNOUNCE_DELAY_MS);
+};
+
+/** Scroll + focus + announcement after a client navigation, once the DOM shows its route. */
 const settleNavigation = (): void => {
   if (pendingNavigation === null) return;
+  announceRouteTitle();
   const target = new URL(pendingNavigation.href, window.location.href);
   if (target.pathname !== window.location.pathname || target.search !== window.location.search) return;
   pendingNavigation = null;
@@ -531,6 +587,10 @@ export const Model = Schema.Struct({
   title: Schema.String,
   /** Origin for <link rel="canonical"> (the Edge's SITE_ORIGIN when it injected one). */
   canonicalOrigin: Schema.String,
+  /** Search shortcut as shown: "⌘K" on Apple platforms, "Ctrl K" elsewhere. */
+  keyHint: Schema.String,
+  /** True once the user picked a theme (stored); until then the page follows the system. */
+  isThemeChosen: Schema.Boolean,
 });
 export type Model = typeof Model.Type;
 
@@ -538,13 +598,15 @@ export const Flags = Schema.Struct({
   title: Schema.String,
   theme: ThemeModeSchema,
   canonicalOrigin: Schema.String,
+  keyHint: Schema.String,
+  isThemeChosen: Schema.Boolean,
 });
 export type Flags = typeof Flags.Type;
 
 /** Boot flags read from the Edge-rendered document (title, theme, canonical origin). */
 export const readBootFlags = (): Flags => {
   const theme = currentTheme();
-  syncThemeColor(theme);
+  syncThemeColor();
   const canonicalHref = document.querySelector('link[rel="canonical"]')?.getAttribute("href") ?? null;
   let canonicalOrigin = window.location.origin;
   if (canonicalHref !== null) {
@@ -555,7 +617,13 @@ export const readBootFlags = (): Flags => {
     }
   }
   const title = document.title.trim();
-  return { title: title === "" ? SITE_TITLES.home : title, theme, canonicalOrigin };
+  return {
+    title: title === "" ? SITE_TITLES.home : title,
+    theme,
+    canonicalOrigin,
+    keyHint: searchKeyHint(),
+    isThemeChosen: storedTheme() !== null,
+  };
 };
 
 export const Message = defineMessageUnion({
@@ -573,7 +641,11 @@ export const Message = defineMessageUnion({
   RequestedSearch: {},
   CompletedOpenSearch: {},
   ClickedNavToggle: {},
+  ClickedCloseMenu: {},
   PressedEscape: {},
+  ChangedSystemTheme: { theme: ThemeModeSchema },
+  WidenedPastDrawer: {},
+  CompletedSyncDrawer: {},
   RequestedPageTitle: { title: Schema.String, path: Schema.String },
   MountedActivePage: {},
   CompletedSyncActivePage: {},
@@ -591,6 +663,8 @@ export const init: Runtime.RoutingApplicationInit<Model, Message, Flags> = (flag
     isNavOpen: false,
     title: flags.title,
     canonicalOrigin: flags.canonicalOrigin,
+    keyHint: flags.keyHint,
+    isThemeChosen: flags.isThemeChosen,
   },
 });
 
@@ -635,13 +709,29 @@ const LoadExternal = Command.define("LoadExternal", {
 });
 
 const ApplyTheme = Command.define("ApplyTheme", {
-  args: { theme: ThemeModeSchema },
+  args: { theme: ThemeModeSchema, persist: Schema.Boolean },
   messages: [Message.CompletedApplyTheme],
-  execute: ({ theme }) =>
+  execute: ({ theme, persist }) =>
     Effect.sync(() => {
-      applyTheme(theme);
+      applyTheme(theme, persist);
       return Message.CompletedApplyTheme();
     }),
+});
+
+/** Opens or closes the drawer dialog to match the Model (focus in on open, back to the menu button on close). */
+const SyncDrawer = Command.define("SyncDrawer", {
+  args: { isOpen: Schema.Boolean },
+  messages: [Message.CompletedSyncDrawer],
+  execute: ({ isOpen }) => {
+    const selector = `#${SHELL_IDS.drawer}`;
+    if (!isOpen) return Dom.closeDialog(selector).pipe(Effect.orDie, Effect.as(Message.CompletedSyncDrawer()));
+    // Focus lands on the link to the page you are on, else the first link.
+    return Effect.suspend(() => {
+      const current = `${selector} .site-drawer-link[aria-current="page"]`;
+      const focusSelector = document.querySelector(current) !== null ? current : `${selector} .site-drawer-link`;
+      return Dom.showDialog(selector, { isModal: true, focusSelector });
+    }).pipe(Effect.orDie, Effect.as(Message.CompletedSyncDrawer()));
+  },
 });
 
 const OpenSearch = Command.define("OpenSearch", {
@@ -702,8 +792,8 @@ const navigateTo = (model: Model, href: string): UpdateReturn => {
 };
 
 const setTheme = (model: Model, theme: ThemeMode): UpdateReturn => ({
-  model: modifyFields(model, { theme: () => theme }),
-  commands: [ApplyTheme({ theme })],
+  model: modifyFields(model, { theme: () => theme, isThemeChosen: () => true }),
+  commands: [ApplyTheme({ theme, persist: true })],
 });
 
 const openSearch = (model: Model): UpdateReturn => ({
@@ -711,7 +801,7 @@ const openSearch = (model: Model): UpdateReturn => ({
   commands: [OpenSearch({ route: model.route })],
 });
 
-export const update = (model: Model, message: Message): UpdateReturn =>
+const baseUpdate = (model: Model, message: Message): UpdateReturn =>
   Message.match<UpdateReturn>(message, {
     ClickedLink: ({ request }) =>
       UrlRequest.match<UpdateReturn>(request, {
@@ -737,7 +827,14 @@ export const update = (model: Model, message: Message): UpdateReturn =>
     PressedSearchShortcut: () => openSearch(model),
     RequestedSearch: () => openSearch(model),
     ClickedNavToggle: () => ({ model: modifyFields(model, { isNavOpen: (isOpen) => !isOpen }) }),
+    ClickedCloseMenu: () => ({ model: closeNav(model) }),
     PressedEscape: () => ({ model: closeNav(model) }),
+    WidenedPastDrawer: () => ({ model: closeNav(model) }),
+    ChangedSystemTheme: ({ theme }) =>
+      model.isThemeChosen || theme === model.theme
+        ? { model }
+        : { model: modifyFields(model, { theme: () => theme }), commands: [ApplyTheme({ theme, persist: false })] },
+    CompletedSyncDrawer: () => ({ model }),
     RequestedPageTitle: ({ title, path }) =>
       normalizeSitePath(path) === routePathname(model.route) && title.trim() !== ""
         ? { model: modifyFields(model, { title: () => title.trim() }) }
@@ -750,6 +847,13 @@ export const update = (model: Model, message: Message): UpdateReturn =>
     MountedActivePage: () => ({ model }),
     CompletedSyncActivePage: () => ({ model }),
   });
+
+/** Every transition of `isNavOpen` (toggle, Escape, navigation, search, resize) also opens or closes the dialog. */
+export const update = (model: Model, message: Message): UpdateReturn => {
+  const result = baseUpdate(model, message);
+  if (result.model.isNavOpen === model.isNavOpen) return result;
+  return { ...result, commands: [...(result.commands ?? []), SyncDrawer({ isOpen: result.model.isNavOpen })] };
+};
 
 // ============================================================================
 // Subscriptions
@@ -776,6 +880,18 @@ export const subscriptions = Subscription.make<Model, Message>()((entry) => ({
           ],
         }),
     },
+  ),
+  systemTheme: Subscription.persistentEntry(
+    Dom.streamFromMediaQuery({
+      query: "(prefers-color-scheme: dark)",
+      mapMatches: (isDark) => Message.ChangedSystemTheme({ theme: isDark ? "dark" : "light" }),
+    }),
+  ),
+  drawerBreakpoint: Subscription.persistentEntry(
+    Dom.streamFromMediaQuery({
+      query: "(min-width: 1024px)",
+      mapMatches: (isWide) => (isWide ? Message.WidenedPastDrawer() : Message.CompletedSyncDrawer()),
+    }),
   ),
   navigateRequests: Subscription.persistentEntry(
     Dom.streamFromEventFilterMap({
@@ -836,12 +952,28 @@ export const subscriptions = Subscription.make<Model, Message>()((entry) => ({
 // View
 // ============================================================================
 
+/** Shell actions (layout.ts SHELL_ACTIONS) to Messages. Anything else is a wiring bug. */
+const shellAction = (name: string): Message => {
+  switch (name) {
+    case SHELL_ACTIONS.search:
+      return Message.ClickedSearch();
+    case SHELL_ACTIONS.theme:
+      return Message.ClickedThemeToggle();
+    case SHELL_ACTIONS.openMenu:
+      return Message.ClickedNavToggle();
+    case SHELL_ACTIONS.closeMenu:
+      return Message.ClickedCloseMenu();
+    default:
+      throw new Error(`[tiger-tla] unknown shell action "${name}"`);
+  }
+};
+
 const pageHostView = (route: AppRoute, h: HtmlBuilder<Message>): Html =>
   h.keyed("main")(
     pageInstanceKey(route),
-    [h.Id("page-host"), h.Class("page-host"), h.Tabindex(-1), h.OnMount(MountActivePage({ route }))],
+    [h.Id(SHELL_IDS.main), h.Class("site-main"), h.Tabindex(-1), h.OnMount(MountActivePage({ route }))],
     // Page routes: no vnode children, so the differ never touches the page's DOM.
-    route._tag === "NotFound" ? [notFoundView(h, route.path)] : [],
+    route._tag === "NotFound" ? [toFoldkit(h, notFoundTree(route.path), shellAction)] : [],
   );
 
 export const view = (model: Model, h: HtmlBuilder<Message>): Document => {
@@ -855,17 +987,21 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Document => {
     body: h.div(
       [h.Class("site-shell")],
       [
-        h.a([h.Href("#page-host"), h.Class("skip-link")], ["Skip to content"]),
-        siteHeaderView(h, {
-          route,
-          theme: model.theme,
-          isNavOpen: model.isNavOpen,
-          onToggleTheme: Message.ClickedThemeToggle(),
-          onOpenSearch: Message.ClickedSearch(),
-          onToggleNav: Message.ClickedNavToggle(),
-        }),
-        pageHostView(model.route, h),
-        siteFooterView(h),
+        toFoldkit(h, skipLink(`#${SHELL_IDS.main}`), shellAction),
+        h.div(
+          [h.Class("site-frame")],
+          [
+            toFoldkitElement(
+              h,
+              shellHeaderTree({ route, interactive: true, theme: model.theme, keyHint: model.keyHint, drawerOpen: model.isNavOpen }),
+              shellAction,
+            ),
+            pageHostView(model.route, h),
+            toFoldkitElement(h, shellFooterTree(), shellAction),
+          ],
+        ),
+        toFoldkitElement(h, shellDrawerTree({ route, theme: model.theme }), shellAction),
+        toFoldkitElement(h, liveRegion({ id: STATUS_REGION_ID }), shellAction),
       ],
     ),
   };

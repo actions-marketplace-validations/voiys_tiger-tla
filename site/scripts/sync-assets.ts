@@ -93,11 +93,12 @@ const ENTRIES: ReadonlyArray<SyncEntry> = [
       },
     ],
   },
-  { sources: ["docs/favicon.svg"], dest: "favicon.svg" },
-  { sources: ["docs/favicon.ico"], dest: "favicon.ico" },
-  { sources: ["docs/favicon.png"], dest: "favicon.png" },
-  { sources: ["docs/favicon-32.png"], dest: "favicon-32.png" },
-  { sources: ["docs/apple-touch-icon.png"], dest: "apple-touch-icon.png" },
+  // Favicons: drawn for the site, sources in site/src/assets/brand/ (see its README.md).
+  { sources: ["site/src/assets/brand/favicon.svg"], dest: "favicon.svg" },
+  { sources: ["site/src/assets/brand/favicon.ico"], dest: "favicon.ico" },
+  { sources: ["site/src/assets/brand/favicon.png"], dest: "favicon.png" },
+  { sources: ["site/src/assets/brand/favicon-32.png"], dest: "favicon-32.png" },
+  { sources: ["site/src/assets/brand/apple-touch-icon.png"], dest: "apple-touch-icon.png" },
   { sources: ["bench/PROGRESSION.md"], dest: "progression.md" },
 ];
 

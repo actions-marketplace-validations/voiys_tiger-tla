@@ -1,34 +1,45 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- First paint: one theme-color per system scheme (values are --paper in each theme; contrast.test.ts checks them). -->
+    <meta name="theme-color" content="#fcfbf8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121110" media="(prefers-color-scheme: dark)" />
     <script>
+      // Before first paint: the stored choice wins, else the system setting. Keeps one theme-color.
       (() => {
+        const root = document.documentElement;
+        let saved = null;
         try {
-          const saved = localStorage.getItem("tiger-tla-theme");
-          const theme = saved === "dark" || saved === "light" ? saved : "dark";
-          document.documentElement.dataset.theme = theme;
-        } catch {
-          document.documentElement.dataset.theme = "dark";
+          saved = localStorage.getItem("tiger-tla-theme");
+        } catch (error) {
+          console.warn("[tiger-tla] cannot read the stored theme:", error);
+        }
+        const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        const theme = saved === "light" || saved === "dark" ? saved : system;
+        root.dataset.theme = theme;
+        const metas = document.querySelectorAll('meta[name="theme-color"]');
+        for (const meta of metas) {
+          const media = meta.getAttribute("media") || "";
+          if (media.includes(theme)) meta.removeAttribute("media");
+          else meta.remove();
         }
       })();
     </script>
     <!--tiger:head:start-->
-    <title>tiger-tla — a TLA+ model checker, no JVM</title>
-    <meta name="description" content="tiger-tla is a zero-JVM TLA+ model checker with a native JIT, PlusCal, LSP 3.17 and a WebAssembly playground. Learn TLA+ interactively and check specs in your browser." />
+    <title>tiger-tla</title>
     <!--tiger:head:end-->
-    <meta name="theme-color" content="#121211" />
-    <meta name="color-scheme" content="dark light" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=Geist+Mono:wght@400;500;600&display=swap" />
+    <link rel="preload" href="/src/assets/fonts/ibm-plex-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="stylesheet" href="/src/tokens.css" />
+    <!-- Figure plates (global: the Worker's no-JS HTML renders them too); reads the --fig-* tokens. -->
+    <link rel="stylesheet" href="/src/figures/figures.css" />
     <link rel="stylesheet" href="/visualizer.css" />
   </head>
   <body>

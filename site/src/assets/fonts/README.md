@@ -1,43 +1,61 @@
-# OG card fonts
+# Fonts
 
-Static TrueType fonts for the Edge OG PNG renderer (`@cf-wasm/og/workerd`,
-Satori 0.32). Owned by P-01; P-06 imports `OG_FONTS` / `OG_FONT_FAMILY` from
-`./index.ts`.
+Two sets live here: the **web fonts** the site serves (woff2, declared in
+`src/tokens.css`) and the **OG card fonts** the Edge PNG renderer bundles
+(`*.ttf.bin`, exported from `./index.ts`). Both families are IBM Plex
+(DESIGN.md v2); the Inter and JetBrains Mono `.ttf.bin` files stay only until
+`src/server/og.ts` switches to `OG_PLEX_FONTS`.
 
-| File | Family | Weight | Source package | Glyphs |
-|---|---|---|---|---|
-| `inter-latin-400.ttf.bin` | Inter | 400 | `@expo-google-fonts/inter@0.4.2` (`400Regular/Inter_400Regular.ttf`) | 359 |
-| `inter-latin-700.ttf.bin` | Inter | 700 | `@expo-google-fonts/inter@0.4.2` (`700Bold/Inter_700Bold.ttf`) | 359 |
-| `jetbrains-mono-latin-400.ttf.bin` | JetBrains Mono | 400 | `@expo-google-fonts/jetbrains-mono@0.4.1` (`400Regular/JetBrainsMono_400Regular.ttf`) | 315 |
-| `jetbrains-mono-latin-700.ttf.bin` | JetBrains Mono | 700 | `@expo-google-fonts/jetbrains-mono@0.4.1` (`700Bold/JetBrainsMono_700Bold.ttf`) | 315 |
+## Web fonts (woff2, latin subset)
 
-Both families are licensed under the SIL Open Font License 1.1 with no
-Reserved Font Names; the license texts are `OFL-*.txt` in this folder and must
-ship alongside the fonts.
+| File | Family | Axes / weight | Source package (via `npm pack`, no install) |
+|---|---|---|---|
+| `ibm-plex-sans-latin-wght-normal.woff2` | IBM Plex Sans | variable `wght` 100-700 | `@fontsource-variable/ibm-plex-sans@5.3.1` `files/` |
+| `ibm-plex-mono-latin-400-normal.woff2` | IBM Plex Mono | 400 | `@fontsource/ibm-plex-mono@5.3.2` `files/` |
+| `ibm-plex-mono-latin-500-normal.woff2` | IBM Plex Mono | 500 | `@fontsource/ibm-plex-mono@5.3.2` `files/` |
 
-## Why `.ttf.bin`
+Copied byte for byte. Latin range: `U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC,
+U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191,
+U+2193, U+2212, U+2215, U+FEFF, U+FFFD`.
 
-`Cloudflare.Website.Vite` does not take custom module `rules`, so only
-workerd's defaults apply in the Worker build: `*.wasm` CompiledWasm, `*.bin`
-Data (`ArrayBuffer`), `*.txt|html|sql` Text. Naming the fonts `*.ttf.bin` makes
-each import an `ArrayBuffer` (typed in `src/modules.d.ts`). Satori cannot read
-WOFF2, so these are plain TTF (magic `00 01 00 00`).
+**Not covered** (fall back to a system font): `← → ↗ ⌘ ⁺`. The kit draws the
+external-link arrow as SVG; `⌘K` only shows on Apple platforms (system font has
+it); keep `←`, `→` and `⁺` out of UI strings where the fallback would show.
 
-## Subsetting
+Plex Sans digits are tabular by default (all 600 units), so
+`font-variant-numeric: tabular-nums` is a no-op for the sans and safe to keep.
 
-Packages fetched with `npm pack` (no install), then subset with fonttools
-4.60.1, hinting dropped:
+Fallback metric overrides in `tokens.css` (measured with fonttools 4.x, weighted
+English letter widths):
 
-```sh
-uvx --from fonttools==4.60.1 pyftsubset <font>.ttf --no-hinting --output-file=<name>.ttf.bin \
-  --unicodes="U+0020-007E,U+00A0-00FF,U+0131,U+0152-0153,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2190-21FF,U+2200-22FF,U+2300-23FF,U+25A0-25FF,U+2713-2717"
-```
+- Plex Sans vs Arial / Liberation Sans / Arimo: `size-adjust: 101.26%`,
+  `ascent-override: 101.23%`, `descent-override: 27.16%`, `line-gap-override: 0%`.
+- Plex Mono (advance 0.600em) vs Menlo / DejaVu Sans Mono / Liberation Mono
+  (0.600-0.602em): `size-adjust: 99.66%`; vs Consolas (0.5498em): `109.13%`.
 
-Coverage after subsetting (each font only keeps what it actually has):
+## OG card fonts (`*.ttf.bin`)
 
-- Inter: Latin-1, general punctuation, arrows `← → ↑ ↓ ↔ ⇒ ⇔`, `≤ ≥ ≠ ≈ ∞`, `⌘ ⌥ ⇧`, `✓ ✗`.
-- JetBrains Mono: Latin-1, arrows `← → ↔`, TLA+ math `∀ ∃ ∈ ∉ ∧ ∨ ⊆ ⊂ ≡ ≠ ≤ ≥`, `⌘`, `✕`.
+| File | Family | Weight | Source |
+|---|---|---|---|
+| `ibm-plex-sans-400.ttf.bin` | IBM Plex Sans | 400 | `@ibm/plex-sans@2.0.0` `fonts/complete/woff/IBMPlexSans-Regular.woff` |
+| `ibm-plex-sans-500.ttf.bin` | IBM Plex Sans | 500 | `@ibm/plex-sans@2.0.0` `fonts/complete/woff/IBMPlexSans-Medium.woff` |
+| `ibm-plex-mono-400.ttf.bin` | IBM Plex Mono | 400 | `@ibm/plex-mono@2.5.0` `fonts/complete/woff/IBMPlexMono-Regular.woff` |
+| `ibm-plex-mono-500.ttf.bin` | IBM Plex Mono | 500 | `@ibm/plex-mono@2.5.0` `fonts/complete/woff/IBMPlexMono-Medium.woff` |
+| `inter-latin-{400,700}.ttf.bin` | Inter | 400, 700 | `@expo-google-fonts/inter@0.4.2`, subset (legacy, delete after the OG switch) |
+| `jetbrains-mono-latin-{400,700}.ttf.bin` | JetBrains Mono | 400, 700 | `@expo-google-fonts/jetbrains-mono@0.4.1`, subset (legacy) |
 
-Not covered by any font: `⇄` (use `↔` or ASCII `<->`), `∪`, `∩`. Satori renders
-missing glyphs as blank boxes, so keep OG text inside these sets (TLA+ snippets
-are ASCII: `/\`, `\/`, `\in`, `'`).
+The `@ibm` packages ship no TTF, only WOFF/WOFF2. The Plex `.ttf.bin` files are
+the WOFF containers unwrapped to plain sfnt with fonttools (`TTFont(woff,
+lazy=True)`, `flavor=None`, `reorderTables=False`); every table is byte-identical
+to the WOFF's, checked after writing. They are **not subset**: the `@ibm`
+licence reserves the font name "Plex", and subsetting is a modification under
+the OFL, so these are the complete fonts (about 170-210 KB each).
+
+Why `.ttf.bin`: `Cloudflare.Website.Vite` applies only workerd's default module
+rules (`*.bin` -> `ArrayBuffer`), and Satori cannot read WOFF2.
+
+## Licences
+
+SIL Open Font License 1.1. `OFL-IBMPlex.txt` (from `@ibm/plex-sans@2.0.0`,
+identical in `@ibm/plex-mono@2.5.0`; it names the reserved font name "Plex"),
+`OFL-Inter.txt`, `OFL-JetBrainsMono.txt`. They ship alongside the fonts.

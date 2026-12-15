@@ -15,6 +15,10 @@ import interBold from "./inter-latin-700.ttf.bin";
 import interRegular from "./inter-latin-400.ttf.bin";
 import jetBrainsMonoBold from "./jetbrains-mono-latin-700.ttf.bin";
 import jetBrainsMonoRegular from "./jetbrains-mono-latin-400.ttf.bin";
+import plexMonoMedium from "./ibm-plex-mono-500.ttf.bin";
+import plexMonoRegular from "./ibm-plex-mono-400.ttf.bin";
+import plexSansMedium from "./ibm-plex-sans-500.ttf.bin";
+import plexSansRegular from "./ibm-plex-sans-400.ttf.bin";
 
 /** CSS `fontFamily` names to use in Satori element styles. */
 export const OG_FONT_FAMILY = {
@@ -30,4 +34,23 @@ export const OG_FONTS: ReadonlyArray<Font> = [
   { name: OG_FONT_FAMILY.sans, data: interBold, weight: 700, style: "normal" },
   { name: OG_FONT_FAMILY.mono, data: jetBrainsMonoRegular, weight: 400, style: "normal" },
   { name: OG_FONT_FAMILY.mono, data: jetBrainsMonoBold, weight: 700, style: "normal" },
+];
+
+/**
+ * IBM Plex for the redesigned OG cards (DESIGN.md v2: site and cards in one
+ * family). Same use as OG_FONTS: `fonts: [...OG_PLEX_FONTS]`, then
+ * `fontFamily: OG_PLEX_FONT_FAMILY.sans | .mono`. Weights 400 and 500 only
+ * (the site uses no other). The Inter/JetBrains exports above stay until the
+ * OG renderer switches; then they and their files go.
+ */
+export const OG_PLEX_FONT_FAMILY = {
+  sans: "IBM Plex Sans",
+  mono: "IBM Plex Mono",
+} as const;
+
+export const OG_PLEX_FONTS: ReadonlyArray<Font> = [
+  { name: OG_PLEX_FONT_FAMILY.sans, data: plexSansRegular, weight: 400, style: "normal" },
+  { name: OG_PLEX_FONT_FAMILY.sans, data: plexSansMedium, weight: 500, style: "normal" },
+  { name: OG_PLEX_FONT_FAMILY.mono, data: plexMonoRegular, weight: 400, style: "normal" },
+  { name: OG_PLEX_FONT_FAMILY.mono, data: plexMonoMedium, weight: 500, style: "normal" },
 ];
