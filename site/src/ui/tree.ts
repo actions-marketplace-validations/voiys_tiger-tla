@@ -23,9 +23,9 @@ export type HtmlTag =
   | "tfoot" | "th" | "thead" | "time" | "tr" | "ul";
 
 /** Void HTML elements the kit renders (no children, no end tag). */
-export type VoidTag = "input" | "br" | "hr";
+export type VoidTag = "input" | "br" | "hr" | "wbr";
 
-export const VOID_TAGS: ReadonlySet<Tag> = new Set<Tag>(["input", "br", "hr"]);
+export const VOID_TAGS: ReadonlySet<Tag> = new Set<Tag>(["input", "br", "hr", "wbr"]);
 
 /** SVG elements the kit renders (icons, the wordmark's drawn parts). */
 export type SvgTag = "svg" | "g" | "path" | "rect" | "line" | "polyline" | "circle";

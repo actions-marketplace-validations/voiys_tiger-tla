@@ -108,6 +108,11 @@ const SAMPLES: ReadonlyArray<readonly [string, UiElement]> = [
   ["tabs managed", tabs({ id: "pane", label: "Panes", selected: "spec", action: (id) => ["pane", id], items: [{ id: "spec", label: "Spec", panel: ["a"] }, { id: "cfg", label: "Config", panel: ["b"] }] })],
   ["trusted inner", el("div", { class: "fig-host", "data-mount": "figure:lease", key: "lease", inner: trusted("<svg><path d='M0 0'/></svg>") })],
   ["shell header (client)", shellHeaderTree({ route, interactive: true, theme: "dark", keyHint: "⌘K", drawerOpen: false })],
+  ["code long (pieces + wbr)", el("p", {}, [code("ttla check --config=Oversell.cfg examples/Oversell.tla")])],
+  ["commandRow PowerShell + URL", commandRow({ command: "irm https://tiger-tla.dev/install.ps1 | iex", prompt: "PS>" })],
+  ["checkbox describedBy", checkbox({ id: "dt2", label: [code("--diff-trace")], checked: true, describedBy: ["dt2-hint", "dt2-error"] })],
+  ["button disabled", button({ label: "Check", variant: "solid", disabled: true, describedBy: ["why"] })],
+  ["table stack labels", table({ caption: "Exit codes", head: ["Code", "Name", "Meaning"], rows: [["12", [code("violation")], "An invariant failed."]], numeric: [0], mobile: "stack" })],
   ["shell header (worker)", shellHeaderTree({ route: { _tag: "DocsIndex" }, interactive: false })],
   ["shell drawer", shellDrawerTree({ route: { _tag: "LearnIndex" }, theme: "light" })],
   ["shell footer", shellFooterTree()],
@@ -472,7 +477,8 @@ describe("kit round 3", () => {
     const t = table({ caption: "Flags", head: [[code("--flag")], "What it does", "Use instead"], rows: [["-workers", [code("auto"), " or a number"], ""]], mobile: "stack" });
     expect(toHtml(t)).toContain('<th role="columnheader" scope="col"><code class="ui-inline-code">--flag</code></th>');
     const cells = find(t, (n) => n.tag === "td" || (n.tag === "th" && n.attrs.scope === "row"));
-    expect(cells.map((n) => n.attrs["data-label"])).toEqual(["--flag", "What it does", "Use instead"]);
+    // Round 4: the first cell is the row's title and prints no label.
+    expect(cells.map((n) => n.attrs["data-label"])).toEqual([undefined, "What it does", "Use instead"]);
     // The empty cell has no children (tokens.css hides it, label included, when stacked).
     expect(cells[2]?.children).toEqual([]);
   });
@@ -530,7 +536,10 @@ describe("shell trees", () => {
   });
 
   test("the 404 escapes the path", () => {
-    expect(toHtml(notFoundTree("/a<b>"))).toContain("<code>/a&lt;b&gt;</code>");
+    expect(toHtml(notFoundTree("/a<b>"))).toContain('<span class="ui-code-piece">/</span><wbr><span class="ui-code-piece">a&lt;b&gt;</span></code>');
+    // Round 4: the path breaks only after a slash.
+    const html = toHtml(notFoundTree("/docs/reference/no-such-page"));
+    expect(html).toContain('<span class="ui-code-piece">docs/</span><wbr><span class="ui-code-piece">reference/</span><wbr><span class="ui-code-piece">no-such-page</span>');
   });
 
   test("index.html loads nothing from another origin", () => {
@@ -603,5 +612,116 @@ describe("highlight", () => {
     expect(langFromFence("TLA+")).toBe("tla");
     expect(langFromFence("bash")).toBe("sh");
     expect(() => langFromFence("cobol")).toThrow(/unknown code language/);
+  });
+});
+
+describe("kit round 4", () => {
+  const find = (root: UiNode, predicate: (node: UiElement) => boolean): ReadonlyArray<UiElement> => {
+    const out: Array<UiElement> = [];
+    walk(root, (node) => {
+      if (node.kind === "el" && predicate(node)) out.push(node);
+    });
+    return out;
+  };
+  const hasClass = (node: UiElement, name: string): boolean => (node.attrs.class ?? "").split(" ").includes(name);
+  const stackLabels = (t: UiElement): ReadonlyArray<unknown> =>
+    find(t, (n) => n.tag === "td" || (n.tag === "th" && n.attrs.scope === "row")).map((n) => n.attrs["data-label"]);
+
+  test("a stacked two-column table prints no labels: the first cell is the title, the second its text", () => {
+    const t = table({ caption: "Other commands", head: ["Command", "What it does"], rows: [[[code("ttla lsp")], "Language server."]], mobile: "stack" });
+    expect(stackLabels(t)).toEqual([undefined, undefined]);
+    // The head stays in the table, for screen readers.
+    expect(toHtml(t)).toContain('<th role="columnheader" scope="col">What it does</th>');
+  });
+
+  test("from three columns, every column after the first keeps its label, unless the table says otherwise", () => {
+    const head = ["Code", "Name", "Meaning"];
+    const rows = [["12", "violation", "An invariant failed."]];
+    expect(stackLabels(table({ caption: "c", head, rows, mobile: "stack" }))).toEqual([undefined, "Name", "Meaning"]);
+    expect(stackLabels(table({ caption: "c", head, rows, mobile: "stack", stackLabels: false }))).toEqual([undefined, undefined, undefined]);
+    expect(stackLabels(table({ caption: "c", head, rows, mobile: "stack", stackLabels: [2] }))).toEqual([undefined, undefined, "Meaning"]);
+    expect(stackLabels(table({ caption: "c", head: ["A", "B"], rows: [["1", "2"]], mobile: "stack", stackLabels: true }))).toEqual([undefined, "B"]);
+    expect(stackLabels(table({ caption: "c", head, rows, mobile: "stack", rowHeaders: false, stackLabels: [0, 1] }))).toEqual(["Code", "Name", undefined]);
+    // A scrolling table never carries stacked labels.
+    expect(stackLabels(table({ caption: "c", head, rows, mobile: "scroll" }))).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("stackLabels fails loudly on a column that is not there or is the row's title", () => {
+    const head = ["Code", "Name", "Meaning"];
+    const rows = [["12", "violation", "An invariant failed."]];
+    expect(() => table({ caption: "c", head, rows, mobile: "stack", stackLabels: [3] })).toThrow(/names column 3, the table has 3/);
+    expect(() => table({ caption: "c", head, rows, mobile: "stack", stackLabels: [0] })).toThrow(/row's title/);
+  });
+
+  test("inline code up to 30 characters is one unbroken element", () => {
+    expect(toHtml(code("--diff-trace"))).toBe('<code class="ui-inline-code">--diff-trace</code>');
+    expect(toHtml(code("ttla check --workers auto Spe.tla"))).toContain("ui-inline-code--long");
+    expect(toHtml(code("x".repeat(30)))).toBe(`<code class="ui-inline-code">${"x".repeat(30)}</code>`);
+  });
+
+  test("longer inline code breaks only after a space, /, = or , and copies back exactly", () => {
+    const value = "ttla check --config=Oversell.cfg examples/Oversell.tla";
+    const node = code(value);
+    expect(textOf(node)).toBe(value);
+    expect(toHtml(node)).toBe(
+      '<code class="ui-inline-code ui-inline-code--long"><span class="ui-code-piece">ttla</span> <span class="ui-code-piece">check</span> ' +
+        '<span class="ui-code-piece">--config=</span><wbr><span class="ui-code-piece">Oversell.cfg</span> ' +
+        '<span class="ui-code-piece">examples/</span><wbr><span class="ui-code-piece">Oversell.tla</span></code>',
+    );
+    // Never between two slashes, never at the end, and a hyphen is never a piece edge.
+    const url = toHtml(code("https://tiger-tla.dev/docs/reference/cli/"));
+    expect(url).toContain('<span class="ui-code-piece">https://</span><wbr><span class="ui-code-piece">tiger-tla.dev/</span><wbr>');
+    expect(url.endsWith('<span class="ui-code-piece">cli/</span></code>')).toBe(true);
+    // The last resort: a piece longer than 30 characters is left as text (CSS may break it anywhere).
+    const long = code(`run ${"a-".repeat(20)}`);
+    expect(toHtml(long)).toContain(` ${"a-".repeat(20)}</code>`);
+  });
+
+  test("a command row takes a PowerShell prompt; $ stays the default", () => {
+    expect(toHtml(commandRow({ command: "ttla Spec.tla" }))).toContain('<span class="ui-cmd-prompt" aria-hidden="true">$</span>');
+    const ps = commandRow({ command: "irm https://tiger-tla.dev/install.ps1 | iex", prompt: "PS>" });
+    expect(ps.attrs["data-prompt"]).toBe("PS>");
+    expect(toHtml(ps)).toContain('<span class="ui-cmd-prompt" aria-hidden="true">PS&gt;</span>');
+    // The prompt is never copied.
+    const [copy] = find(ps, (n) => hasClass(n, "ui-copy"));
+    expect(copy?.attrs.on?.click).toEqual(["copy", "irm https://tiger-tla.dev/install.ps1 | iex"]);
+  });
+
+  test("a command argument with a slash breaks only after a slash; the text is still the command", () => {
+    const command = "curl -fsSL https://tiger-tla.dev/install.sh | sh";
+    const row = commandRow({ command });
+    const [codeEl] = find(row, (n) => hasClass(n, "ui-cmd-text"));
+    if (codeEl === undefined) throw new Error("no ui-cmd-text");
+    expect(textOf(codeEl)).toBe(command);
+    const url = find(codeEl, (n) => hasClass(n, "ui-cmd-arg")).find((n) => textOf(n).startsWith("https"));
+    if (url === undefined) throw new Error("no URL argument");
+    expect(toHtml(url)).toBe(
+      '<span class="ui-cmd-arg"><span class="ui-code-piece">https://</span><wbr><span class="ui-code-piece">tiger-tla.dev/</span><wbr><span class="ui-code-piece">install.sh</span></span>',
+    );
+    // An argument without a slash is one text node, as before.
+    const flag = find(codeEl, (n) => hasClass(n, "ui-cmd-arg")).find((n) => textOf(n) === "-fsSL");
+    expect(flag?.children).toEqual([text("-fsSL")]);
+  });
+
+  test("checkbox takes describedBy: ids as a list or a string; empty ids drop out", () => {
+    const input = (node: UiElement): UiElement | undefined => find(node, (n) => n.tag === "input")[0];
+    expect(input(checkbox({ id: "a", label: "A", checked: false, describedBy: ["a-hint", "a-error"] }))?.attrs["aria-describedby"]).toBe("a-hint a-error");
+    expect(input(checkbox({ id: "a", label: "A", checked: false, describedBy: "a-hint" }))?.attrs["aria-describedby"]).toBe("a-hint");
+    expect(input(checkbox({ id: "a", label: "A", checked: false, describedBy: "" }))?.attrs["aria-describedby"]).toBeUndefined();
+    expect(input(checkbox({ id: "a", label: "A", checked: false, describedBy: ["", "a-hint"] }))?.attrs["aria-describedby"]).toBe("a-hint");
+    expect(() => checkbox({ id: "a", label: "A", checked: false, describedBy: ["a hint"] })).toThrow(/whitespace/);
+  });
+
+  test("button({ disabled }) is off but reachable: aria-disabled, no action, never a link", () => {
+    const off = button({ label: "Step back", variant: "line", on: ["step", "-1"], disabled: true, describedBy: "why" });
+    expect(toHtml(off)).toBe('<button class="ui-btn ui-btn--line" type="button" aria-describedby="why" aria-disabled="true">Step back</button>');
+    expect(off.attrs.on).toBeUndefined();
+    expect(() => button({ label: "Docs", variant: "line", href: "/docs", disabled: true })).toThrow(/never disabled/);
+  });
+
+  test("disabled controls draw a solid soft rule, never a dashed one", () => {
+    const css = readFileSync(path.join(import.meta.dir, "../tokens.css"), "utf8");
+    expect(css).not.toMatch(/\bdashed\b(?![^*]*\*\/)/);
+    expect(css).toMatch(/\.ui-btn\[aria-disabled="true"\], \.ui-btn:disabled \{\s*border-style: solid;\s*border-color: var\(--rule-soft\);/);
   });
 });

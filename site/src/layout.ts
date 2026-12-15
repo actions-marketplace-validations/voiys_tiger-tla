@@ -14,7 +14,7 @@
  */
 import type { SiteRoute, ThemeMode } from "./contracts.ts";
 import { FACTS } from "./facts.ts";
-import { button, cell, icon, link, skipLink, withTlaPlus } from "./ui/components.ts";
+import { button, cell, codePieces, icon, link, skipLink, withTlaPlus } from "./ui/components.ts";
 import { cx, el, type Child, type UiElement } from "./ui/tree.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -274,7 +274,8 @@ export const notFoundTree = (path: string): UiElement =>
   cell({ as: "section", labelledBy: "not-found-title", tone: "ink", class: "site-not-found" }, [
     el("div", { class: "c-1-8 ui-flow" }, [
       el("h1", { class: "ui-display", id: "not-found-title" }, ["404"]),
-      el("p", { class: "ui-lead" }, ["There is no page at ", el("code", {}, [path]), "."]),
+      // The path breaks only after a "/", never at a hyphen (inline code is otherwise unbroken).
+      el("p", { class: "ui-lead" }, ["There is no page at ", el("code", { class: "ui-inline-code ui-inline-code--long" }, codePieces(path, "/")), "."]),
       el("div", { class: "ui-actions" }, [
         button({ label: "Home", variant: "solid", href: "/" }),
         button({ label: "Learn", variant: "line", href: "/learn" }),

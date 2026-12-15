@@ -376,8 +376,13 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 :not(pre) > code, .ui-inline-code {
   font-size: 0.875em;
   color: var(--ink);
-  overflow-wrap: anywhere;
+  /* Code in prose never breaks, least of all at a hyphen (--diff-trace). */
+  white-space: nowrap;
 }
+/* Longer code (code() past INLINE_CODE_WRAP_AT) breaks only between its pieces: after a space,
+   "/", "=" or ",". A piece too long to fit is plain text and may break anywhere: the last resort. */
+.ui-inline-code--long { white-space: normal; overflow-wrap: anywhere; }
+.ui-code-piece { white-space: nowrap; }
 
 /* "TLA" + a real <sup>+</sup>, sized and raised to sit like the ⁺ glyph, without opening the line. */
 .ui-tlaplus { white-space: nowrap; }
@@ -649,8 +654,9 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .ui-btn--text:hover { text-decoration-color: var(--ink); }
 .ui-btn--text:focus-visible { outline-offset: 4px; }
 .ui-btn:focus-visible { outline-offset: 2px; }
+/* Off, not missing: a solid soft rule (a dashed one all but vanished on dark) and faint content. */
 .ui-btn[aria-disabled="true"], .ui-btn:disabled {
-  border-style: dashed;
+  border-style: solid;
   border-color: var(--rule-soft);
   background: transparent;
   color: var(--faint);
@@ -728,8 +734,12 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   overflow-wrap: anywhere;
 }
 .ui-cmd > .ui-copy { align-self: stretch; min-height: 46px; }
-/* Lines break only between arguments; an argument wider than the row (a URL) may break inside. */
+/* Lines break only between arguments; an argument wider than the row breaks inside, and one with
+   a "/" (a URL, a path) only after a "/" (its pieces never break, see codePieces). */
 .ui-cmd-arg { display: inline-block; max-width: 100%; vertical-align: top; }
+/* A piece is a box too: it never breaks while it fits the row; one wider than the row (a 26-character
+   host at 320px) breaks inside rather than run under the copy button. */
+.ui-cmd-arg > .ui-code-piece { display: inline-block; max-width: 100%; vertical-align: top; white-space: pre-wrap; }
 
 /* --- code and terminal blocks --------------------------------------------------------------- */
 .ui-code {
@@ -916,7 +926,8 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   }
   .ui-table[data-mobile="stack"] :is(th, td):empty { display: none; }
   .ui-table[data-mobile="stack"] :is(th, td) + :is(th, td) { margin-top: var(--s2); }
-  .ui-table[data-mobile="stack"] :is(th, td)::before {
+  /* Only a cell that keeps its label prints it (table({ stackLabels }) decides which). */
+  .ui-table[data-mobile="stack"] :is(th, td)[data-label]::before {
     content: attr(data-label);
     display: block;
     font-family: var(--mono);
@@ -1069,8 +1080,8 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   background-repeat: no-repeat;
 }
 .ui-field--invalid :is(.ui-input, .ui-select) { border-color: var(--signal); box-shadow: inset 0 0 0 1px var(--signal); }
-:is(.ui-input, .ui-select):disabled {
-  border-style: dashed;
+:is(.ui-input, .ui-select):is(:disabled, [aria-disabled="true"]) {
+  border-style: solid;
   border-color: var(--rule-soft);
   background: transparent;
   color: var(--faint);
@@ -1113,8 +1124,13 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   rotate: -45deg;
 }
 .ui-radio:checked::after { content: ""; width: 10px; height: 10px; background: var(--ink); }
-.ui-check-input:disabled { border-style: dashed; border-color: var(--rule-soft); background: transparent; cursor: not-allowed; }
+.ui-check-input:is(:disabled, [aria-disabled="true"]) { border-style: solid; border-color: var(--rule-soft); background: transparent; cursor: not-allowed; }
+/* A disabled box that is ticked still shows its tick, in faint. */
+.ui-checkbox:checked:is(:disabled, [aria-disabled="true"]) { border-color: var(--faint); background: var(--faint); }
+.ui-radio:checked:is(:disabled, [aria-disabled="true"])::after { background: var(--faint); }
 .ui-check--disabled { color: var(--faint); cursor: not-allowed; }
+/* Code in an off control's label is off too (inline code is otherwise always ink). */
+:is(.ui-check--disabled, .ui-field--disabled, .ui-btn[aria-disabled="true"], .ui-btn:disabled) :not(pre) > code { color: inherit; }
 
 /* Range: a 1px ink track, a 16px square thumb (the hit area is the 44px-tall input). */
 .ui-range {
@@ -1141,7 +1157,10 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .ui-range:hover::-webkit-slider-thumb { background: var(--ink-hover); }
 .ui-range:focus-visible { outline-offset: 0; }
 .ui-range:disabled { cursor: not-allowed; opacity: 1; }
-.ui-range:disabled::-webkit-slider-thumb { background: var(--paper); border: 1px dashed var(--rule-soft); }
+.ui-range:disabled::-webkit-slider-thumb { background: var(--faint); border: 1px solid var(--faint); }
+.ui-range:disabled::-moz-range-thumb { background: var(--faint); border: 1px solid var(--faint); }
+.ui-range:disabled::-webkit-slider-runnable-track { background: var(--rule-soft); }
+.ui-range:disabled::-moz-range-track { background: var(--rule-soft); }
 
 /* Details: a 44px summary row between soft rules, a drawn plus that becomes a minus. */
 .ui-details { border-top: 1px solid var(--rule-soft); border-bottom: 1px solid var(--rule-soft); }

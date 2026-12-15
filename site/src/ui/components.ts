@@ -209,8 +209,60 @@ export type CalloutTone = "note" | "tip" | "important" | "warning";
 export const callout = (opts: { readonly label: string; readonly tone?: CalloutTone; readonly class?: string }, children: ReadonlyArray<Child>): UiElement =>
   el("div", { class: cx("ui-callout ui-flow", opts.class), role: "note", "data-kind": opts.tone ?? "note" }, [label([opts.label], { as: "p" }), ...children]);
 
-/** Inline code (mono 0.875em, ink, no background). */
-export const code = (value: string): UiElement => el("code", { class: "ui-inline-code" }, [value]);
+/** Inline code longer than this may wrap (only where `codePieces` allows); shorter code never does. */
+export const INLINE_CODE_WRAP_AT = 30;
+
+/**
+ * Code text cut where a line may break: after a run of spaces, and after each character in
+ * `breakAfter`. Each piece is a `span.ui-code-piece` that never breaks inside (so `--diff-trace`
+ * never splits at its hyphen), joined by `<wbr>` (no text: copying gives the value back, character
+ * for character). A piece longer than INLINE_CODE_WRAP_AT is left as plain text: the last resort,
+ * where the container's `overflow-wrap: anywhere` may break it rather than overflow the page.
+ */
+export const codePieces = (value: string, breakAfter: string): ReadonlyArray<Child> => {
+  const out: Array<string | UiElement> = [];
+  const piece = (text: string): void => {
+    if (text === "") return;
+    out.push(text.length > INLINE_CODE_WRAP_AT ? text : el("span", { class: "ui-code-piece" }, [text]));
+  };
+  const chars = Array.from(value);
+  let current = "";
+  chars.forEach((char, index) => {
+    if (char === " ") {
+      piece(current);
+      current = "";
+      const last = out[out.length - 1];
+      if (typeof last === "string" && /^ +$/.test(last)) out[out.length - 1] = `${last} `;
+      else out.push(" ");
+      return;
+    }
+    current += char;
+    // Break after the last of a run ("https://" breaks after the second slash, never between them).
+    const next = chars[index + 1];
+    if (breakAfter.includes(char) && (next === undefined || !breakAfter.includes(next))) {
+      piece(current);
+      current = "";
+      out.push(el("wbr"));
+    }
+  });
+  piece(current);
+  // A <wbr> at the very end, or right before a space (already a break), adds nothing.
+  return out.filter((node, index) => {
+    if (typeof node === "string" || node.tag !== "wbr") return true;
+    const next = out[index + 1];
+    return next !== undefined && !(typeof next === "string" && /^ +$/.test(next));
+  });
+};
+
+/**
+ * Inline code (mono 0.875em, ink, no background). It never breaks at a hyphen: up to
+ * INLINE_CODE_WRAP_AT characters it does not break at all; longer code may break only after a
+ * space, `/`, `=` or `,` (`ui-inline-code--long`, cut by `codePieces`).
+ */
+export const code = (value: string): UiElement =>
+  value.length > INLINE_CODE_WRAP_AT
+    ? el("code", { class: "ui-inline-code ui-inline-code--long" }, codePieces(value, "/=,"))
+    : el("code", { class: "ui-inline-code" }, [value]);
 
 export const kbd = (value: string): UiElement => el("kbd", { class: "ui-kbd" }, [value]);
 
@@ -245,15 +297,26 @@ export interface ButtonOptions {
   readonly ariaLabel?: string;
   readonly id?: string;
   readonly class?: string;
+  /**
+   * Off for now: `aria-disabled="true"` (it stays in the tab order, so its reason can be read) and
+   * no click action. Drawn as a control that is off: solid soft rule, faint label. Buttons only.
+   */
+  readonly disabled?: boolean;
+  /** ids of the text that says why it is off, or what it does (`aria-describedby`). */
+  readonly describedBy?: string | ReadonlyArray<string>;
 }
 
 export const button = (opts: ButtonOptions): UiElement => {
   if (opts.href !== undefined && opts.on !== undefined) throw new Error("[ui] button: give href or on, not both");
+  if (opts.href !== undefined && opts.disabled === true) throw new Error("[ui] button: a link is never disabled; leave it out, or render a button");
+  const described = describedByIds(opts.describedBy);
   const shared: Attrs = {
     class: cx("ui-btn", `ui-btn--${opts.variant}`, opts.class),
     ...(opts.id !== undefined ? { id: opts.id } : {}),
     ...(opts.ariaLabel !== undefined ? { "aria-label": opts.ariaLabel } : {}),
+    ...(described !== undefined ? { "aria-describedby": described } : {}),
   };
+  if (opts.disabled === true) return el("button", { ...shared, type: "button", "aria-disabled": "true" }, [opts.label]);
   return opts.href !== undefined
     ? el("a", { ...shared, href: opts.href }, [opts.label])
     : el("button", { ...shared, type: "button", ...(opts.on !== undefined ? { on: { click: opts.on } } : {}) }, [opts.label]);
@@ -311,19 +374,24 @@ export const copyButton = (opts: { readonly text: string; readonly label: string
 /** One shell command on a panel row: `$` prompt (aria-hidden, never copied), wraps, separate copy button. */
 /**
  * A command split into arguments: each argument is a `span.ui-cmd-arg` that does not break inside
- * (so `--diff-trace` never splits at a hyphen); only an argument wider than the row (a URL) may break.
+ * (so `--diff-trace` never splits at a hyphen). Only an argument wider than the row breaks, and an
+ * argument with a `/` (a URL, a path) breaks only after a `/` (`codePieces`).
  * The spaces between arguments stay real text, so the text content is the command, character for character.
  */
 const commandArgs = (command: string): ReadonlyArray<Child> =>
   command
     .split(/( +)/)
     .filter((part) => part !== "")
-    .map((part) => (/^ +$/.test(part) ? part : el("span", { class: "ui-cmd-arg" }, [part])));
+    .map((part) => (/^ +$/.test(part) ? part : el("span", { class: "ui-cmd-arg" }, part.includes("/") ? codePieces(part, "/") : [part])));
 
-export const commandRow = (opts: { readonly command: string; readonly class?: string }): UiElement => {
+/** The shell a command row is typed into: `$` (POSIX shells, the default) or `PS>` (PowerShell). */
+export type CommandPrompt = "$" | "PS>";
+
+export const commandRow = (opts: { readonly command: string; readonly prompt?: CommandPrompt; readonly class?: string }): UiElement => {
   if (opts.command.includes("\n")) throw new Error("[ui] commandRow takes one line; use codeBlock for scripts");
-  return el("div", { class: cx("ui-cmd", opts.class) }, [
-    el("span", { class: "ui-cmd-prompt", "aria-hidden": "true" }, ["$"]),
+  const prompt = opts.prompt ?? "$";
+  return el("div", { class: cx("ui-cmd", opts.class), ...(prompt !== "$" ? { "data-prompt": prompt } : {}) }, [
+    el("span", { class: "ui-cmd-prompt", "aria-hidden": "true" }, [prompt]),
     el("code", { class: "ui-cmd-text" }, commandArgs(opts.command)),
     copyButton({ text: opts.command, label: `Copy command: ${opts.command}` }),
   ]);
@@ -480,10 +548,36 @@ export interface TableOptions {
   readonly numeric?: ReadonlyArray<number>;
   /** Below 640px: scroll inside a focusable region, or reflow each row into a stacked block. */
   readonly mobile: "scroll" | "stack";
+  /**
+   * Stacked rows only: which cells print their column's label above them. The first cell is the
+   * row's title and prints none. Default: no labels in a two-column table (title, then its text);
+   * from three columns up, every column after the first keeps its label. `false`: no labels.
+   * `true`: every column after the first. A list: only those 0-based columns (0 only when
+   * `rowHeaders: false`). The head stays in the table for screen readers either way.
+   */
+  readonly stackLabels?: boolean | ReadonlyArray<number>;
   readonly class?: string;
 }
 
 const cellChildren = (value: TableCell): ReadonlyArray<Child> => (typeof value === "string" ? [value] : value);
+
+/** The 0-based columns whose stacked cells print their label (see `TableOptions.stackLabels`). */
+const stackLabelColumns = (opts: TableOptions, width: number, rowHeaders: boolean): ReadonlySet<number> => {
+  const setting = opts.stackLabels;
+  const afterFirst = (): ReadonlyArray<number> => Array.from({ length: Math.max(0, width - 1) }, (_, index) => index + 1);
+  if (setting === undefined) return new Set(width <= 2 ? [] : afterFirst());
+  if (setting === false) return new Set();
+  if (setting === true) return new Set(afterFirst());
+  for (const index of setting) {
+    if (!Number.isInteger(index) || index < 0 || index >= width) {
+      throw new Error(`[ui] table "${opts.caption}" stackLabels names column ${index}, the table has ${width}`);
+    }
+    if (index === 0 && rowHeaders) {
+      throw new Error(`[ui] table "${opts.caption}" stackLabels names column 0, which is the row's title (pass rowHeaders: false to label it)`);
+    }
+  }
+  return new Set(setting);
+};
 
 export const table = (opts: TableOptions): UiElement => {
   const width = opts.head.length;
@@ -493,6 +587,7 @@ export const table = (opts: TableOptions): UiElement => {
   const stackMode = opts.mobile === "stack";
   const numeric = new Set(opts.numeric ?? []);
   const rowHeaders = opts.rowHeaders ?? true;
+  const labelled = stackLabelColumns(opts, width, rowHeaders);
   // Reflowed tables keep their semantics explicitly (display changes can drop them).
   const role = (value: string): Attrs => (stackMode ? { role: value } : {});
   const numClass = (index: number): string | undefined => (numeric.has(index) ? "ui-num" : undefined);
@@ -514,7 +609,7 @@ export const table = (opts: TableOptions): UiElement => {
           row.map((value, index) => {
             const head = opts.head[index] ?? "";
             const header = typeof head === "string" ? head : textOf(el("span", {}, head));
-            const stackLabel: Attrs = stackMode ? { "data-label": header } : {};
+            const stackLabel: Attrs = stackMode && labelled.has(index) ? { "data-label": header } : {};
             return index === 0 && rowHeaders
               ? el("th", { scope: "row", class: numClass(index), ...stackLabel, ...role("rowheader") }, cellChildren(value))
               : el("td", { class: numClass(index), ...stackLabel, ...role("cell") }, cellChildren(value));
@@ -659,7 +754,7 @@ export const platePlaceholder = (opts: PlatePlaceholderOptions): UiElement => {
 
 // ---------------------------------------------------------------------------------------------
 // Form controls (DESIGN.md 3a): 44px tall, --rule borders, hover --panel, the standard focus ring,
-// disabled = --faint text + dashed --rule-soft border, invalid = --signal border + a text message.
+// disabled = --faint text + solid --rule-soft border, invalid = --signal border + a text message.
 // ---------------------------------------------------------------------------------------------
 
 export interface FieldOptions {
@@ -760,9 +855,20 @@ export interface CheckOptions {
   readonly value?: string;
   readonly checked: boolean;
   readonly disabled?: boolean;
+  /** ids of the text that describes the control (a hint, an error): its `aria-describedby`. Empty ids are dropped. */
+  readonly describedBy?: string | ReadonlyArray<string>;
   /** Foldkit action on click (the arg should carry the next state, e.g. ["toggle-fixed", "on"]). */
   readonly on?: Action;
 }
+
+const describedByIds = (value: string | ReadonlyArray<string> | undefined): string | undefined => {
+  if (value === undefined) return undefined;
+  const ids = (typeof value === "string" ? value.split(/\s+/) : value).filter((id) => id !== "");
+  for (const id of ids) {
+    if (/\s/.test(id)) throw new Error(`[ui] describedBy id "${id}" has whitespace; pass ids as separate entries`);
+  }
+  return ids.length > 0 ? ids.join(" ") : undefined;
+};
 
 const check = (type: "checkbox" | "radio", opts: CheckOptions): UiElement =>
   el("label", { class: cx("ui-check", opts.disabled === true && "ui-check--disabled"), for: opts.id }, [
@@ -773,6 +879,7 @@ const check = (type: "checkbox" | "radio", opts: CheckOptions): UiElement =>
       ...(opts.name !== undefined ? { name: opts.name } : {}),
       ...(opts.value !== undefined ? { value: opts.value } : {}),
       ...(opts.checked ? { checked: true } : {}),
+      ...(describedByIds(opts.describedBy) !== undefined ? { "aria-describedby": describedByIds(opts.describedBy) } : {}),
       ...(opts.disabled === true ? { disabled: true, "aria-disabled": "true" } : {}),
       ...(opts.on !== undefined ? { on: { click: opts.on } } : {}),
     }),

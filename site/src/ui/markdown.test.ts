@@ -266,7 +266,7 @@ const renderedWords = (nodes: ReadonlyArray<UiNode>): Map<string, number> => {
 
 /** Every tag renderMarkdown may emit (components included). */
 const ALLOWED_TAGS = new Set([
-  "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "del", "a", "code", "span", "div", "pre", "button", "svg", "path", "br", "hr", "blockquote",
+  "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "del", "a", "code", "span", "div", "pre", "button", "svg", "path", "br", "hr", "wbr", "blockquote",
   "table", "caption", "thead", "tbody", "tr", "th", "td",
 ]);
 
