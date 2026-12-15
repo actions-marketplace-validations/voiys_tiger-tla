@@ -83,7 +83,7 @@ export interface ChannelSnippet {
 export interface ChannelTab {
   /** The tab's label in the install tabs (home and /downloads). */
   readonly label: string;
-  /** The small line under the command in the tab. */
+  /** The small line under the command in the tab. The tab shows the channel's first command only. */
   readonly note?: string;
   /** Position in the tab row (COPY.md "Install": Homebrew, Shell, PowerShell, npm, Nix, MCP, WASM SDK, PyPI). */
   readonly order: number;
@@ -264,12 +264,17 @@ const CHANNELS: ReadonlyArray<Channel> = [
     label: "MCP server",
     group: "tools",
     status: "live",
-    commands: [`npx -y ${CLI_NPM} mcp`],
+    // The two `mcp add` lines follow each CLI's own `--help` usage, read from the installed binaries on
+    // 2026-12-15: `claude mcp add [options] <name> <commandOrUrl> [args...]` (its stdio example puts the
+    // server command after `--`) and `codex mcp add [OPTIONS] <NAME> (--url <URL> | -- <COMMAND>...)`
+    // (also `override_usage` in openai/codex codex-rs/cli/src/mcp_cmd.rs). Codex stores servers as TOML,
+    // so the JSON entry is not for it.
+    commands: [`npx -y ${CLI_NPM} mcp`, `claude mcp add ${CLI_NPM} -- npx -y ${CLI_NPM} mcp`, `codex mcp add ${CLI_NPM} -- npx -y ${CLI_NPM} mcp`],
     snippet: { title: "MCP config", lang: "json", code: MCP_CONFIG },
-    note: "For Claude Code, Cursor, Codex and any agent that speaks MCP. With ttla installed, `ttla mcp` does the same.",
+    note: "The first line starts the server. The next two add it to Claude Code and to Codex. Any other agent that speaks MCP takes the JSON entry below. With ttla installed, `ttla mcp` does the same.",
     links: [],
     os: EVERY_OS,
-    tab: { label: "MCP", note: "For coding agents. Editor config is on [the downloads page](/downloads#channel-mcp).", order: 6 },
+    tab: { label: "MCP", note: "For coding agents. [Setup for Claude Code, Codex and others](/downloads#channel-mcp).", order: 6 },
   },
   /** skills/tiger-tla/SKILL.md on main answers 200 (checked 2026-12-15); README "Coding agent skill … via skills.sh". The `skills add` run itself was not tried. */
   {

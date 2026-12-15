@@ -57,7 +57,8 @@ export const notePlain = (note: string): string =>
   note.replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1");
 
 const panel = (channel: Channel & { readonly tab: { readonly note?: string } }): ReadonlyArray<Child> => [
-  ...channel.commands.map((command) => commandRow({ command })),
+  // A tab is the quick start: the channel's first command. Its row on /downloads lists every command.
+  ...channel.commands.slice(0, 1).map((command) => commandRow({ command })),
   channel.tab.note === undefined ? null : small(noteNodes(channel.tab.note)),
 ];
 

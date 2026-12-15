@@ -85,6 +85,19 @@ describe("downloads structure", () => {
     }
   });
 
+  test("a tab is the quick start (one command); the MCP row adds the one-line setup for Claude Code and Codex", () => {
+    const mcp = fmt.channel("mcp");
+    expect(mcp.commands.length).toBe(3);
+    const [launch, ...adds] = mcp.commands;
+    for (const add of adds) expect(add.endsWith(` -- ${launch}`)).toBe(true);
+    const tabs = textOf(installTabsTree({ selected: "mcp" }));
+    expect(tabs).toContain(launch!);
+    for (const add of adds) {
+      expect(tabs).not.toContain(add);
+      expect(textOf(edge)).toContain(add);
+    }
+  });
+
   test("the MCP row has the copyable config, the same launcher as its command", () => {
     const mcp = fmt.channel("mcp");
     expect(mcp.snippet?.lang).toBe("json");
