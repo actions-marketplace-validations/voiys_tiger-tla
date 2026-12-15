@@ -10,7 +10,10 @@
     "plan": "alchemy plan",
     "deploy": "bun run sync-assets && alchemy deploy",
     "destroy": "alchemy destroy",
-    "test": "bun test"
+    "test": "bun test",
+    "figures": "bun scripts/build-figures.ts",
+    "figures:check": "bun scripts/build-figures.ts --check && bun scripts/build-traces.ts --check",
+    "traces": "bun scripts/build-traces.ts"
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
