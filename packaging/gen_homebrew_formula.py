@@ -189,16 +189,16 @@ end
         skill_text = re.sub(r"^version:\s*[^\s]+", f"version: {ver}", skill_text, count=1, flags=re.MULTILINE)
         skill_md.write_text(skill_text, encoding="utf-8")
 
-    contracts_ts = root / "site" / "src" / "contracts.ts"
-    if contracts_ts.exists():
-        cts = contracts_ts.read_text(encoding="utf-8")
-        cts = re.sub(
-            r'export const SITE_VERSION\s*=\s*"[^"]+"',
-            f'export const SITE_VERSION = "{ver}"',
-            cts,
+    identity_ts = root / "site" / "src" / "facts" / "identity.ts"
+    if identity_ts.exists():
+        its = identity_ts.read_text(encoding="utf-8")
+        its = re.sub(
+            r'export const VERSION\s*=\s*"[^"]+"',
+            f'export const VERSION = "{ver}"',
+            its,
             count=1,
         )
-        contracts_ts.write_text(cts, encoding="utf-8")
+        identity_ts.write_text(its, encoding="utf-8")
 
     print(f"Updated Formula/tiger-tla.rb, flake.nix, npm/pypi/MCP manifests, and skills for {tag}")
     return 0

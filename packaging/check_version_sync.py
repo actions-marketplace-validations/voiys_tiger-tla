@@ -47,7 +47,7 @@ def main() -> int:
     check_regex("src/skill.zig", r'pub const skill_version\s*=\s*"([^"]+)";', ver, errors)
     check_regex("src/skill.zig", r'\\\\version:\s*([0-9]+\.[0-9]+\.[0-9]+[^\s]*)', ver, errors)
     check_regex("skills/tiger-tla/SKILL.md", r'^version:\s*([^\s]+)\s*$', ver, errors)
-    check_regex("site/src/contracts.ts", r'export const SITE_VERSION\s*=\s*"([^"]+)"', ver, errors)
+    check_regex("site/src/facts/identity.ts", r'export const VERSION\s*=\s*"([^"]+)"', ver, errors)
     check_regex("packaging/pypi/pyproject.toml", r'^version\s*=\s*"([^"]+)"', ver, errors)
     check_regex("packaging/pypi/src/tiger_tla/__init__.py", r'^__version__\s*=\s*"([^"]+)"', ver, errors)
 
