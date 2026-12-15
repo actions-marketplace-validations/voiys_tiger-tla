@@ -5,11 +5,20 @@
  *
  * The chapter page does three things with it:
  *   hasLesson(slug)                 -> render the lesson in place of toy + studio + challenge
- *   lessonHostTree(slug)            -> the lesson's first screen as a `src/ui` tree, complete as static HTML
- *   mountLesson(host, deps)         -> bring that markup to life; call `destroy` on unmount
+ *   lessonHostTree(slug)            -> the lesson's first screen as a `src/ui` tree, complete as static HTML.
+ *                                      Put it inside a flush cell, as opaque markup (`inner: trusted(toHtml(tree))`):
+ *                                      the lesson updates its own elements in place, Foldkit must not diff them.
+ *   mountLesson(host, deps)         -> bring that markup to life (host: the element holding it); call `destroy` on unmount
+ *
+ * Inside: engine.ts (pure state machine), panel.ts (the view as data), tree.ts (markup), mount.ts (DOM),
+ * stage.ts (the drawing), ch02.ts (chapter 2's script), lesson.css (layout only).
  */
 import type { LearnChapterSlug, WasmClient } from "../../../contracts.ts";
 import type { UiElement } from "../../../ui/tree.ts";
+import { SCRIPT as CH02 } from "./ch02.ts";
+import { mountScript } from "./mount.ts";
+import type { LessonScript } from "./script.ts";
+import { lessonTree } from "./tree.ts";
 
 /** "viewed": watched the worked example or reached the end without an edit of their own. "solved": their own edit passed. */
 export type LessonProgress = "viewed" | "solved";
@@ -26,15 +35,30 @@ export interface LessonController {
   readonly destroy: () => void;
 }
 
-/** Slugs that have a lesson. Empty until the first lesson lands. */
-const LESSONS: ReadonlySet<string> = new Set<string>();
+/** Every lesson, by chapter slug. */
+const SCRIPTS: ReadonlyMap<string, LessonScript> = new Map([[CH02.slug, CH02]]);
+
+/** Slugs whose lesson is switched on (a script can exist, and be tested, before the page shows it). */
+const LESSONS: ReadonlySet<string> = new Set<string>(["02-nondeterminism"]);
 
 export const hasLesson = (slug: LearnChapterSlug | string): boolean => LESSONS.has(slug);
 
+const scriptFor = (slug: string): LessonScript => {
+  const script = SCRIPTS.get(slug);
+  if (script === undefined) throw new Error(`[lesson] no lesson for "${slug}" (call hasLesson first)`);
+  return script;
+};
+
 export function lessonHostTree(slug: LearnChapterSlug | string): UiElement {
-  throw new Error(`[lesson] no lesson for "${slug}" (call hasLesson first)`);
+  if (!hasLesson(slug)) throw new Error(`[lesson] no lesson for "${slug}" (call hasLesson first)`);
+  return lessonTree(scriptFor(slug));
 }
 
-export function mountLesson(host: HTMLElement, _deps: LessonDeps): LessonController {
-  throw new Error(`[lesson] no lesson to mount in <${host.tagName.toLowerCase()} data-lesson="${host.dataset.lesson ?? ""}">`);
+/** The markup of a scripted lesson whether or not it is switched on (tests, previews). */
+export const scriptedLessonTree = (slug: string): UiElement => lessonTree(scriptFor(slug));
+
+export function mountLesson(host: HTMLElement, deps: LessonDeps): LessonController {
+  const slug = host.dataset.lesson ?? host.closest<HTMLElement>("[data-lesson]")?.dataset.lesson;
+  if (slug === undefined) throw new Error(`[lesson] <${host.tagName.toLowerCase()}> has no data-lesson (which lesson to mount?)`);
+  return mountScript(host, scriptFor(slug), deps);
 }
