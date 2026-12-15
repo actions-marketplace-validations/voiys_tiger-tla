@@ -442,7 +442,7 @@ const tlxArena = arenaChecker("tlx");
 const HEADLINE = "The fastest TLA+ model checker.";
 /** COPY.md v4, Home, Hero, Lead (the bold `ttla` is markup, not text). */
 const LEAD =
-  "ttla runs your design's steps in every order and shows you the shortest one that breaks it. You write the steps and a rule in TLA+, a small language for exactly that. ttla does the search.";
+  "One item left, two shoppers, and both get charged. ttla finds bugs like that. You write down the steps your app can take and a rule that must never break, in a small language called TLA+. ttla tries the steps in every order and shows you the shortest one that breaks the rule.";
 
 export const CLAIMS = {
   /**
@@ -463,7 +463,7 @@ export const CLAIMS = {
   description: `${HEADLINE} ${LEAD}`,
   /** COPY.md v4 home meta description, verbatim (143 characters). */
   metaDescription:
-    "The fastest TLA+ model checker. One binary, no Java. It runs your design's steps in every order and shows the shortest one that breaks your rule.",
+    "The fastest TLA+ model checker. One binary, no Java. It tries your app's steps in every order and shows the shortest one that breaks your rule.",
   /** The plain answer to "is it really the fastest", without numerals. Opens the benchmarks article. */
   fastestBasis: `On the TLA+ Arena, an independent benchmark, ttla used the lowest total CPU time of the ${fmt.word(FACTS.arena.checkers.length)} checkers it timed.`,
   /** The Arena result, with its date, measured version and conditions. Never a rank. */

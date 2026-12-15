@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 /**
  * Deterministically populates `site/public/` from the read-only sources in the
- * repo (`zig-out/bin`, `docs/`, `bench/`). Never writes outside `site/public/`
- * and never runs `zig build`: if the wasm is missing it fails loudly and tells
- * you which command to run.
+ * repo (`zig-out/bin`, `docs/`) and from the site's own generated modules (the
+ * spec files the home page offers as downloads, `public/specs/`). Never writes
+ * outside `site/public/` and never runs `zig build`: if the wasm is missing it
+ * fails loudly and tells you which command to run.
  *
  *   bun run scripts/sync-assets.ts          # sync (idempotent, skips unchanged files)
  *   bun run scripts/sync-assets.ts --check  # verify public/ is in sync, exit 1 if not
@@ -12,6 +13,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+
+import { SPEC_FILES } from "../src/pages/landing/copy.ts";
 
 const SITE_DIR = path.resolve(import.meta.dir, "..");
 const REPO_DIR = path.resolve(SITE_DIR, "..");
@@ -51,14 +54,6 @@ const validateWasm = (bytes: Uint8Array, source: string): void => {
   }
 };
 
-const validateJson = (bytes: Uint8Array, source: string): void => {
-  try {
-    JSON.parse(new TextDecoder().decode(bytes));
-  } catch (error) {
-    fail(`${source} is not valid JSON: ${String(error)}`);
-  }
-};
-
 const ENTRIES: ReadonlyArray<SyncEntry> = [
   {
     sources: ["zig-out/bin/tiger-tla.wasm", "docs/tiger-tla.wasm"],
@@ -78,29 +73,44 @@ const ENTRIES: ReadonlyArray<SyncEntry> = [
     ],
   },
   { sources: ["docs/presets.js"], dest: "presets.js" },
-  { sources: ["docs/stats.json"], dest: "stats.json", validate: validateJson },
   { sources: ["docs/bus.js"], dest: "bus.js" },
   { sources: ["docs/visualizer.js"], dest: "visualizer.js" },
   { sources: ["docs/visualizer.css"], dest: "visualizer.css" },
-  {
-    sources: ["docs/benchmarks.js"],
-    dest: "benchmarks.js",
-    patches: [
-      {
-        description: "fetch the synced /progression.md from the site root instead of a page-relative ./PROGRESSION.md",
-        find: 'const LOCAL_URL = "./PROGRESSION.md";',
-        replace: 'const LOCAL_URL = "/progression.md";',
-      },
-    ],
-  },
   // Favicons: drawn for the site, sources in site/src/assets/brand/ (see its README.md).
   { sources: ["site/src/assets/brand/favicon.svg"], dest: "favicon.svg" },
   { sources: ["site/src/assets/brand/favicon.ico"], dest: "favicon.ico" },
   { sources: ["site/src/assets/brand/favicon.png"], dest: "favicon.png" },
   { sources: ["site/src/assets/brand/favicon-32.png"], dest: "favicon-32.png" },
   { sources: ["site/src/assets/brand/apple-touch-icon.png"], dest: "apple-touch-icon.png" },
-  { sources: ["bench/PROGRESSION.md"], dest: "progression.md" },
 ];
+
+/** Files earlier versions of this script wrote and nothing reads any more (the old landing page's data). */
+const RETIRED_PUBLIC_FILES: ReadonlyArray<string> = ["stats.json", "benchmarks.js", "progression.md"];
+
+/**
+ * The spec files the home page links as downloads (`/specs/Oversell.tla`, ...), written from
+ * src/figures/specs.gen.ts through the page's own list. The CLI requires a file named after its
+ * module, so the names come from each spec's `MODULE` header. `public/_headers` serves them as
+ * plain text with `Content-Disposition: attachment`.
+ */
+const SPECS_DEST_DIR = "specs";
+
+interface GeneratedFile {
+  readonly dest: string;
+  readonly source: string;
+  readonly text: string;
+}
+
+const specFiles = (): ReadonlyArray<GeneratedFile> =>
+  Object.entries(SPEC_FILES).flatMap(([id, spec]) => {
+    const header = spec.tla.split("\n")[0] ?? "";
+    if (header !== `---- MODULE ${spec.module} ----`) fail(`specs.gen.ts ${id}: first line ${JSON.stringify(header)} does not declare MODULE ${spec.module}`);
+    if (!spec.tla.endsWith("\n") || !spec.cfg.endsWith("\n")) fail(`specs.gen.ts ${id}: a spec file does not end with a newline`);
+    return [
+      { dest: `${SPECS_DEST_DIR}/${spec.module}.tla`, source: `SPECS.${id} (src/figures/specs.gen.ts)`, text: spec.tla },
+      { dest: `${SPECS_DEST_DIR}/${spec.module}.cfg`, source: `SPECS.${id} (src/figures/specs.gen.ts)`, text: spec.cfg },
+    ];
+  });
 
 /** Every docs/graph/*.js module is mirrored to public/graph/ (stale extras are removed). */
 const GRAPH_SOURCE_DIR = "docs/graph";
@@ -144,18 +154,34 @@ const syncOne = async (entry: SyncEntry): Promise<SyncResult> => {
     bytes = new TextEncoder().encode(patched);
   }
   entry.validate?.(bytes, source);
+  return writeIfChanged(entry.dest, source, bytes);
+};
 
-  const destPath = path.join(PUBLIC_DIR, entry.dest);
+/** Writes `bytes` to public/<dest> unless it already holds them (in --check mode only compares). */
+const writeIfChanged = async (dest: string, source: string, bytes: Uint8Array): Promise<SyncResult> => {
+  const destPath = path.join(PUBLIC_DIR, dest);
   const existing = existsSync(destPath) ? new Uint8Array(await readFile(destPath)) : null;
   if (existing !== null && sha256(existing) === sha256(bytes)) {
-    return { dest: entry.dest, source, bytes: bytes.byteLength, status: "unchanged" };
+    return { dest, source, bytes: bytes.byteLength, status: "unchanged" };
   }
   if (CHECK_ONLY) {
-    return { dest: entry.dest, source, bytes: bytes.byteLength, status: "out-of-sync" };
+    return { dest, source, bytes: bytes.byteLength, status: "out-of-sync" };
   }
   await mkdir(path.dirname(destPath), { recursive: true });
   await writeFile(destPath, bytes);
-  return { dest: entry.dest, source, bytes: bytes.byteLength, status: "written" };
+  return { dest, source, bytes: bytes.byteLength, status: "written" };
+};
+
+/** Files in public/specs/ that the page no longer offers, plus the retired files. */
+const removeStaleGenerated = async (specs: ReadonlyArray<GeneratedFile>): Promise<ReadonlyArray<string>> => {
+  const stale: string[] = RETIRED_PUBLIC_FILES.filter((name) => existsSync(path.join(PUBLIC_DIR, name)));
+  const specDir = path.join(PUBLIC_DIR, SPECS_DEST_DIR);
+  if (existsSync(specDir)) {
+    const keep = new Set(specs.map((file) => path.basename(file.dest)));
+    for (const name of await readdir(specDir)) if (!keep.has(name)) stale.push(`${SPECS_DEST_DIR}/${name}`);
+  }
+  if (!CHECK_ONLY) await Promise.all(stale.map((name) => rm(path.join(PUBLIC_DIR, name), { force: true })));
+  return stale;
 };
 
 const graphEntries = async (): Promise<ReadonlyArray<SyncEntry>> => {
@@ -216,7 +242,12 @@ const main = async (): Promise<void> => {
     if (TRACKED_PUBLIC_FILES.has(entry.dest)) fail(`refusing to generate tracked file public/${entry.dest}`);
     results.push(await syncOne(entry));
   }
-  const stale = await removeStaleGraphModules(graph);
+  const specs = specFiles();
+  for (const file of specs) {
+    if (TRACKED_PUBLIC_FILES.has(file.dest)) fail(`refusing to generate tracked file public/${file.dest}`);
+    results.push(await writeIfChanged(file.dest, file.source, new TextEncoder().encode(file.text)));
+  }
+  const stale = [...(await removeStaleGraphModules(graph)), ...(await removeStaleGenerated(specs))];
 
   for (const tracked of TRACKED_PUBLIC_FILES) {
     if (!existsSync(path.join(PUBLIC_DIR, tracked))) fail(`tracked file public/${tracked} is missing`);
@@ -245,7 +276,7 @@ const main = async (): Promise<void> => {
   if (!CHECK_ONLY) {
     if (wasmBytes === 0) fail("public/tiger-tla.wasm is missing or empty after sync");
     const presets = await countPresets();
-    console.log(`ok: public/tiger-tla.wasm ${wasmBytes} B, ${presets} presets, ${graph.length} graph modules`);
+    console.log(`ok: public/tiger-tla.wasm ${wasmBytes} B, ${presets} presets, ${graph.length} graph modules, ${specs.length} spec files`);
   }
 };
 

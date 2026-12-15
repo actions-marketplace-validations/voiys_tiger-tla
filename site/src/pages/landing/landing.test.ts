@@ -1,315 +1,469 @@
 /**
- * Landing page (P-02) pure modules:
- *  - heroSpec: HERO_SPEC / HERO_FIXED_SPEC line tables (BP §4 HERO SPEC),
- *  - sim: the toy's step semantics and the NeverOversold check,
- *  - wasmResult: `summarizeCheck` against the REAL public/tiger-tla.wasm,
- *  - bench: /stats.json parsing, dynamic ranking and malformed-input rejection.
- * index.ts is not imported (it pulls CSS and the DOM runtime).
+ * Home page: the tree both renderers share (tree.ts), the words (copy.ts) and the captured CLI output
+ * it shows (fixtures/). Pins DESIGN.md 4-7 and COPY.md v5 "Home":
+ *  - one h1, the nine cells' headings in order, no skipped level, every section labelled;
+ *  - no Arena numeral, run date or measured version anywhere a reader can see (the bar values are
+ *    visually hidden text inside the bar table, as COPY.md asks);
+ *  - none of DESIGN.md 7's banned words in any string of copy.ts;
+ *  - the terminal output agrees with the generated traces, and the log with its source file;
+ *  - every link points at a route the router knows, a docs page that exists, an id on the page or a
+ *    spec file sync-assets publishes;
+ *  - the phone order of the hero and the search cell; a figure that is not ready keeps its story.
  */
-import { beforeAll, describe, expect, test } from "bun:test";
-import * as Schema from "effect/Schema";
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
-import type { WasmCheckRequest, WasmCheckResult } from "../../contracts.ts";
-import { RIVAL_ROWS, StatsSchema, parseMegabytes, parseSeconds, rankBench, tigerRowFrom, type BenchRow } from "./bench.ts";
-import { HERO_ACTIONS, HERO_CFG, HERO_FIXED_SPEC, HERO_INVARIANT, HERO_SPEC, specSource } from "./heroSpec.ts";
-import { INITIAL_STATE, buyerStage, isBuyer, stateKey, step, violatesNeverOversold, type TicketState } from "./sim.ts";
-import { summarizeCheck } from "./wasmResult.ts";
+import { SITE_TITLES, parseSitePath } from "../../contracts.ts";
+import { DOCS_CATALOG } from "../../content/docs/index.ts";
+import { FACTS, fmt } from "../../facts.ts";
+import { TRACES as LEASE } from "../../figures/lease/trace.gen.ts";
+import { RUNS } from "../../figures/oracle/session.gen.ts";
+import { TRACES as OVERSELL } from "../../figures/oversell/trace.gen.ts";
+import { SPECS } from "../../figures/specs.gen.ts";
+import { el, textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
+import * as COPY from "./copy.ts";
+import { FIGURES, HEADINGS, HERO, SPEC_FILES, WRITE, specHref, specName } from "./copy.ts";
+import { RUN_LOG_SOURCE, RUN_LOG_TARGET, runLogModule } from "./fixtures/run-log.build.ts";
+import { OVERSELL_DIFF_TRACE } from "./fixtures/oversell-diff-trace.ts";
+import { RETRY_TRACE_CHECK } from "./fixtures/retry-trace-check.ts";
+import { FIGURE_FALLBACK, type FigureStaticApi } from "./figures.ts";
+import { landingTree } from "./tree.ts";
 
-// ---------------------------------------------------------------------------
-// Real wasm, driven exactly like public/worker.js.
-// ---------------------------------------------------------------------------
+const tree = landingTree();
 
-const FLAG_NO_DEADLOCK = 4;
-const FLAG_GRAPH = 32;
+const elements = (root: UiNode): UiElement[] => {
+  const out: UiElement[] = [];
+  walk(root, (node) => {
+    if (node.kind === "el") out.push(node);
+  });
+  return out;
+};
+const ALL = elements(tree);
+const classes = (node: UiElement): ReadonlyArray<string> => (node.attrs.class ?? "").split(/\s+/);
+const hasClass = (node: UiElement, name: string): boolean => classes(node).includes(name);
+const headings = ALL.filter((node) => /^h[1-4]$/.test(node.tag));
+const byId = new Map(ALL.filter((node) => node.attrs.id !== undefined).map((node) => [node.attrs.id, node] as const));
 
-interface WasmExports {
-  readonly memory: WebAssembly.Memory;
-  readonly wasm_alloc: (len: number) => number;
-  readonly wasm_free: (ptr: number, len: number) => void;
-  readonly wasm_check: (tla: number, tlaLen: number, cfg: number, cfgLen: number, flags: number) => number;
-  readonly wasm_result_len: () => number;
+// ============================================================================
+// Structure
+// ============================================================================
+
+describe("home structure", () => {
+  test("exactly one h1: the headline, with the second line inside it", () => {
+    const h1 = headings.filter((node) => node.tag === "h1");
+    expect(h1.length).toBe(1);
+    expect(textOf(h1[0]!)).toBe(`${HERO.h1} ${HERO.h1Second}`);
+  });
+
+  test("every cell heading renders once, in page order", () => {
+    const texts = headings.filter((node) => node.tag === "h2").map((node) => textOf(node));
+    expect(texts).toEqual([...HEADINGS]);
+  });
+
+  test("no skipped heading level", () => {
+    let previous = 0;
+    for (const node of headings) {
+      const level = Number(node.tag.slice(1));
+      expect({ heading: textOf(node), ok: level <= previous + 1 }).toEqual({ heading: textOf(node), ok: true });
+      previous = level;
+    }
+  });
+
+  test("every section is labelled by a heading on the page", () => {
+    const sections = ALL.filter((node) => node.tag === "section");
+    expect(sections.length).toBeGreaterThanOrEqual(10);
+    for (const section of sections) {
+      const ref = section.attrs["aria-labelledby"];
+      expect(ref).toBeDefined();
+      const target = byId.get(ref!);
+      expect({ ref, heading: target !== undefined && /^h[1-4]$/.test(target.tag) }).toEqual({ ref, heading: true });
+    }
+  });
+
+  test("ids are unique", () => {
+    const ids = ALL.map((node) => node.attrs.id).filter((id): id is string => id !== undefined);
+    expect(ids.length).toBe(new Set(ids).size);
+  });
+
+  test("the document title is the one SITE_TITLES builds", () => {
+    expect(SITE_TITLES.home).toBe("tiger-tla: the fastest TLA+ model checker");
+  });
+});
+
+// ============================================================================
+// Phone order (DOM order is the order below 1024)
+// ============================================================================
+
+const order = (predicate: (node: UiElement) => boolean): number => {
+  const index = ALL.findIndex(predicate);
+  if (index < 0) throw new Error("element not found");
+  return index;
+};
+
+describe("phone order", () => {
+  test("hero: label, H1, lead, primary button, Fig 1, then the benchmarks link and the command", () => {
+    const h1 = order((node) => node.tag === "h1");
+    const button = order((node) => node.tag === "a" && node.attrs.href === HERO.primary.href && hasClass(node, "ui-btn"));
+    const figure = order((node) => node.attrs["data-figure-slot"] === "oversell");
+    const benchmarks = order((node) => node.tag === "a" && node.attrs.href === "#benchmarks");
+    const command = order((node) => hasClass(node, "ui-cmd"));
+    expect([h1 < button, button < figure, figure < benchmarks, benchmarks < command]).toEqual([true, true, true, true]);
+  });
+
+  test("what you write: the points come before the files", () => {
+    const points = order((node) => hasClass(node, "home-write-points"));
+    const files = order((node) => hasClass(node, "home-write-files"));
+    expect(points).toBeLessThan(files);
+  });
+
+  test("how the search works: the first point comes before Fig 3, the others after it", () => {
+    const head = order((node) => hasClass(node, "home-search-head"));
+    const figure = order((node) => node.attrs["data-figure-slot"] === "checker");
+    const rest = order((node) => hasClass(node, "home-search-rest"));
+    expect([head < figure, figure < rest]).toEqual([true, true]);
+    expect(textOf(ALL[head]!)).toContain(COPY.SEARCH_CELL.points[0].lead);
+  });
+});
+
+// ============================================================================
+// Figures
+// ============================================================================
+
+describe("figures", () => {
+  test("every figure on the page is the figures API's host, labelled by its place", () => {
+    const hosts = ALL.filter((node) => node.attrs["data-mount"] !== undefined);
+    expect(hosts.map((node) => node.attrs["data-mount"])).toEqual(COPY.FIGURE_ORDER.map((id) => `figure:${id}`));
+    hosts.forEach((host, index) => {
+      const id = COPY.FIGURE_ORDER[index]!;
+      expect(host.attrs.inner?.html).toContain(`<span class="fig-label">${FIGURES[id].fig}</span>`);
+    });
+  });
+
+  test("a figure that is not ready keeps its story: the step sentences as an ordered list", () => {
+    const FALLBACK = elements(landingTree(FIGURE_FALLBACK));
+    const expected: Record<string, number> = {
+      oversell: OVERSELL.buggy.states.length,
+      lease: LEASE.buggy.states.length,
+      checker: FIGURES.checker.steps.length,
+      oracle: RUNS.diverging.lines.length,
+    };
+    for (const id of COPY.FIGURE_ORDER) {
+      const slot = FALLBACK.find((node) => node.attrs["data-figure-slot"] === id);
+      expect(slot).toBeDefined();
+      const list = elements(slot!).find((node) => node.tag === "ol");
+      expect({ id, items: list?.children.length }).toEqual({ id, items: expected[id] });
+      expect(textOf(slot!)).toContain(FIGURES[id].caption);
+      expect(textOf(slot!)).toContain(FIGURES[id].fig);
+    }
+  });
+
+  test("figure labels follow the page order", () => {
+    expect(COPY.FIGURE_ORDER.map((id) => FIGURES[id].fig)).toEqual(["Fig 1", "Fig 2", "Fig 3", "Fig 4"]);
+  });
+
+  test("a ready figure renders the figures API's host with the page's label, nothing else", () => {
+    const calls: string[] = [];
+    const ready: FigureStaticApi = {
+      isFigureReady: () => true,
+      figureHostTree: (id, { fig }) => {
+        calls.push(`${id}:${fig}`);
+        return el("div", { "data-mount": `figure:${id}`, key: id }, [fig]);
+      },
+    };
+    const withFigures = elements(landingTree(ready));
+    expect(calls).toEqual(["oversell:Fig 1", "lease:Fig 2", "checker:Fig 3", "oracle:Fig 4"]);
+    expect(withFigures.filter((node) => node.attrs["data-mount"] !== undefined).length).toBe(4);
+    expect(withFigures.some((node) => hasClass(node, "home-steps"))).toBe(false);
+  });
+
+  test("step counts and rule names come from the traces", () => {
+    expect(FIGURES.oversell.steps.length - 1).toBe(OVERSELL.buggy.states.length - 1);
+    expect(FIGURES.oversell.lastReadout).toBe(`${OVERSELL.buggy.states.at(-1)!.action} · ${OVERSELL.buggy.violated} broken`);
+    expect(COPY.BUGS.cards.at(-1)!.rule).toBe(LEASE.buggy.violated!);
+    expect(COPY.BUGS.cards.at(-1)!.steps).toBe(LEASE.buggy.states.length - 1);
+  });
+});
+
+// ============================================================================
+// No numerals from the benchmark (DESIGN.md 6, v3)
+// ============================================================================
+
+/** FACTS.arena as needles, the way test/facts.test.ts builds them: decimals, large integers, dates, versions. */
+const arenaNeedles = (): ReadonlyArray<string> => {
+  const out = new Set<string>();
+  const add = (value: string | number): void => {
+    if (typeof value === "number") {
+      if (!Number.isInteger(value)) {
+        out.add(String(value));
+        out.add(value.toLocaleString("en-US", { maximumFractionDigits: 6 }));
+      } else if (Math.abs(value) >= 100) {
+        out.add(String(value));
+        out.add(value.toLocaleString("en-US"));
+      }
+      return;
+    }
+    if (/^https?:\/\//.test(value) || value.length < 5) return; // links to the Arena are wanted; names are not numerals
+    out.add(value);
+  };
+  const leaves = (value: unknown): void => {
+    if (typeof value === "string" || typeof value === "number") add(value);
+    else if (Array.isArray(value)) value.forEach(leaves);
+    else if (typeof value === "object" && value !== null) Object.values(value).forEach(leaves);
+  };
+  const { checkers, ...rest } = FACTS.arena;
+  leaves(rest);
+  for (const checker of checkers) {
+    add(checker.cpuSeconds);
+    add(checker.medianPeakMemoryMb >= 100 ? checker.medianPeakMemoryMb : fmt.megabytes(checker.medianPeakMemoryMb));
+    out.add(fmt.arenaCpu(checker.id));
+    out.add(fmt.arenaSolved(checker.id));
+    out.add(fmt.arenaMemory(checker.id));
+  }
+  for (const text of [fmt.arenaDate(), fmt.arenaMeasuredVersion(), fmt.arenaTimesLessCpuThanTlc(), fmt.arenaAgreement(), `${FACTS.arena.defaultOrder.position}th`])
+    out.add(text);
+  // Names of checkers are not numerals.
+  for (const checker of checkers) out.delete(checker.name);
+  return [...out];
+};
+
+const containsNeedle = (haystack: string, text: string): boolean => {
+  const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const head = /^\d/.test(text) ? "(?<![\\d.,])" : "";
+  const tail = /\d$/.test(text) ? "(?!\\d|[.,]\\d)" : "";
+  return new RegExp(`${head}${escaped}${tail}`).test(haystack);
+};
+
+/** The page minus the bar table's visually hidden values (COPY.md: values only as hidden text). */
+const withoutHiddenBarValues = (node: UiNode): UiNode | null => {
+  if (node.kind === "text") return node;
+  if (hasClass(node, "sr-only") && node.children.some((child) => child.kind === "text" && /\d/.test(child.text))) {
+    return null;
+  }
+  const children = node.children.map(withoutHiddenBarValues).filter((child): child is UiNode => child !== null);
+  return { ...node, children };
+};
+
+describe("no benchmark numerals on the home page", () => {
+  const needles = arenaNeedles();
+  // Drawings are geometry: their coordinates are not text a reader sees.
+  const visible = toHtml(withoutHiddenBarValues(tree)!).replace(/<svg[\s\S]*?<\/svg>/g, "");
+
+  test("the needles cover the Arena run", () => {
+    for (const text of ["83.7", "2,379.1", fmt.arenaDate(), FACTS.arena.runDate, fmt.arenaMeasuredVersion(), FACTS.arena.measuredRevision])
+      expect(needles).toContain(text);
+  });
+
+  test("no Arena numeral, run date or measured version appears outside the hidden bar values", () => {
+    expect(needles.filter((text) => containsNeedle(visible, text))).toEqual([]);
+  });
+
+  test("the bar values exist only as visually hidden text inside the bar table", () => {
+    const bars = ALL.find((node) => hasClass(node, "ui-bars"));
+    expect(bars).toBeDefined();
+    const hidden = elements(bars!).filter((node) => hasClass(node, "sr-only")).map((node) => textOf(node));
+    expect(hidden).toEqual(FACTS.arena.checkers.map((checker) => fmt.seconds(checker.cpuSeconds)));
+    expect(toHtml(tree).split(fmt.arenaCpu("ttla")).length - 1).toBe(1);
+  });
+});
+
+// ============================================================================
+// Words (DESIGN.md 7)
+// ============================================================================
+
+const BANNED: ReadonlyArray<string> = [
+  "blazing", "lightning", "powerful", "seamless", "simple", "easy", "robust", "modern", "next-generation",
+  "cutting-edge", "best-in-class", "world-class", "revolutionary", "game-changing", "supercharge", "unlock",
+  "unleash", "elevate", "empower", "leverage", "delve", "effortless", "magic", "beautiful", "elegant", "rich",
+  "comprehensive", "state of the art", "at scale", "production-ready", "battle-tested", "developer experience",
+  "built for", "designed to", "to the next level", "say goodbye to", "not just", "whether you are",
+  // COPY.md v4/v5: nothing about networking or telemetry; the Arena does not rank.
+  "telemetry", "outbound", "phone home", "phones home", "#1", "ranked first",
+];
+
+/** Every string reachable from copy.ts's exports (functions are called with their own data). */
+const copyStrings = (): string[] => {
+  const out: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): void => {
+    if (typeof value === "string") out.push(value);
+    else if (Array.isArray(value)) value.forEach(visit);
+    else if (typeof value === "object" && value !== null && !seen.has(value)) {
+      seen.add(value);
+      Object.values(value).forEach(visit);
+    }
+  };
+  visit(Object.fromEntries(Object.entries(COPY).filter(([, value]) => typeof value !== "function")));
+  for (const card of COPY.BUGS.cards) out.push(COPY.BUGS.ruleLine(card));
+  return out;
+};
+
+describe("words", () => {
+  const strings = copyStrings();
+  const page = textOf(tree);
+
+  test("copy.ts holds the page's words", () => {
+    expect(strings.length).toBeGreaterThan(150);
+    for (const heading of HEADINGS) expect(page).toContain(heading);
+  });
+
+  test("no banned word in copy.ts or on the page", () => {
+    const hits = BANNED.flatMap((word) => {
+      const re = new RegExp(`(^|[^a-z0-9])${word.replace(/[.*+?^${}()|[\]\\#]/g, "\\$&")}($|[^a-z0-9])`, "i");
+      return [...strings, page].filter((text) => re.test(text)).map((text) => `${word}: ${text.slice(0, 80)}`);
+    });
+    expect(hits).toEqual([]);
+  });
+
+  test("no exclamation marks; questions only where COPY.md lets the reader ask", () => {
+    const prose = (node: UiNode): string =>
+      node.kind === "text" ? node.text : node.tag === "code" || node.tag === "pre" ? " " : node.children.map(prose).join("");
+    expect(prose(tree).includes("!")).toBe(false);
+    const questions = [...new Set(strings.flatMap((text) => text.split(/(?<=[.?:])\s+/).filter((part) => part.endsWith("?"))))];
+    expect(questions.sort()).toEqual(["Already write PlusCal?", "How does it know there is no shorter way?", "can a slow save undo a newer one?"]);
+  });
+
+  test("the product is ttla in prose; tiger-tla only as a package name", () => {
+    const prose = strings.filter((text) => !text.startsWith("npx ") && !text.includes("voiys/tiger-tla") && !text.includes("tiger-tla/core"));
+    expect(prose.filter((text) => /tiger-tla/.test(text))).toEqual([]);
+  });
+});
+
+// ============================================================================
+// Captured output agrees with the generated traces
+// ============================================================================
+
+interface PrintedState {
+  readonly n: number;
+  readonly action: string | null;
+  readonly changed: Record<string, string>;
 }
 
-let wasm: WasmExports;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-const alloc = (bytes: Uint8Array): number => {
-  if (bytes.length === 0) return 0;
-  const ptr = wasm.wasm_alloc(bytes.length);
-  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
-  return ptr;
-};
-
-const check = (req: WasmCheckRequest): WasmCheckResult => {
-  const tla = encoder.encode(req.tla);
-  const cfg = encoder.encode(req.cfg);
-  const tlaPtr = alloc(tla);
-  const cfgPtr = alloc(cfg);
-  let flags = 0;
-  if (!req.deadlock) flags |= FLAG_NO_DEADLOCK;
-  if (req.graph !== false) flags |= FLAG_GRAPH;
-  try {
-    const resPtr = wasm.wasm_check(tlaPtr, tla.length, cfgPtr, cfg.length, flags);
-    const resLen = wasm.wasm_result_len();
-    const text = decoder.decode(new Uint8Array(wasm.memory.buffer, resPtr, resLen).slice());
-    wasm.wasm_free(resPtr, resLen);
-    return { ...(JSON.parse(text) as Omit<WasmCheckResult, "elapsed_ms">), elapsed_ms: 0 };
-  } finally {
-    if (tlaPtr !== 0) wasm.wasm_free(tlaPtr, tla.length);
-    if (cfgPtr !== 0) wasm.wasm_free(cfgPtr, cfg.length);
+/** States of TLC-style output (`--diff-trace` prints only what changed; a lone var has no `/\`). */
+const printedStates = (output: string): PrintedState[] => {
+  const states: PrintedState[] = [];
+  let current: { n: number; action: string | null; changed: Record<string, string> } | null = null;
+  for (const line of output.split("\n")) {
+    const head = /^State (\d+): <(.+?)(?: line \d+, col \d+ to line \d+, col \d+ of module \w+)?>/.exec(line);
+    if (head !== null) {
+      current = { n: Number(head[1]), action: head[2] === "Initial predicate" ? null : head[2]!, changed: {} };
+      states.push(current);
+      continue;
+    }
+    const assignment = /^(?:\/\\ )?(\w+) = (.*)$/.exec(line);
+    if (current !== null && assignment !== null) current.changed[assignment[1]!] = assignment[2]!;
+    else if (line.trim() === "") current = null;
   }
+  return states;
 };
 
-const checkSpec = (fixed: boolean): WasmCheckResult => {
-  const spec = fixed ? HERO_FIXED_SPEC : HERO_SPEC;
-  return check({ tla: specSource(spec), cfg: spec.cfg, deadlock: spec.checkOptions.deadlock, graph: true });
-};
+describe("fixtures", () => {
+  test("the oversell output is what the spec produces: every printed state agrees with TRACES.buggy", () => {
+    const trace = OVERSELL.buggy;
+    const output = OVERSELL_DIFF_TRACE.output;
+    expect(output.split("\n")[0]).toBe(`Error: Invariant ${trace.violated} is violated.`);
+    const printed = printedStates(output);
+    expect(printed.length).toBe(trace.states.length);
+    let vars: Record<string, string> = {};
+    printed.forEach((state, index) => {
+      const expected = trace.states[index]!;
+      expect(state.n).toBe(index + 1);
+      expect(state.action).toBe(expected.action);
+      vars = index === 0 ? { ...state.changed } : { ...vars, ...state.changed };
+      expect(vars).toEqual({ ...expected.vars });
+      if (index > 0) expect(Object.keys(state.changed).sort()).toEqual([...expected.changed].sort());
+    });
+    expect(output).toContain(`${trace.totals.generated} states generated, ${trace.totals.distinct} distinct states found`);
+    expect(output).toContain(`The depth of the complete state graph search is ${trace.totals.depth}.`);
+    expect(OVERSELL_DIFF_TRACE.exitCode).toBe(12);
+  });
 
-beforeAll(async () => {
-  const bytes = await Bun.file(new URL("../../../public/tiger-tla.wasm", import.meta.url)).arrayBuffer();
-  const { instance } = await WebAssembly.instantiate(bytes, {});
-  wasm = instance.exports as unknown as WasmExports;
+  test("the trace check excerpt on the page is the start of the real output", () => {
+    expect(RETRY_TRACE_CHECK.output.startsWith(`${COPY.RUN_CELL.terminal.output}\n`)).toBe(true);
+    expect(COPY.RUN_CELL.terminal.output.split("\n").at(-1)).toStartWith("Candidate actions:");
+  });
+
+  test("the printed excerpt and the marked line are real lines of that output", () => {
+    expect(OVERSELL_DIFF_TRACE.output.endsWith(WRITE.printed.output)).toBe(true);
+    expect(WRITE.printed.output.split("\n")).toContain(WRITE.printed.bugLine);
+    expect(WRITE.printed.output.startsWith(`State ${OVERSELL.buggy.states.length}: <${OVERSELL.buggy.states.at(-1)!.action}`)).toBe(true);
+  });
+
+  test("the trace check output agrees with the real TraceSession run", () => {
+    const run = RUNS.diverging;
+    const diverged = run.lines.find((line) => line.status === "diverged")!;
+    const diff = diverged.diffs[0]!;
+    const out = RETRY_TRACE_CHECK.output;
+    expect(out.split("\n")[0]).toBe(`Trace validation: diverged (exit ${diverged.exitCode})`);
+    expect(out).toContain(`Lines: ${run.log.length}, matched: ${diverged.line - 1},`);
+    expect(out).toContain(`Diverged at line: ${diverged.line}`);
+    expect(out.split("\n")).toContain(`  - ${diff.variable}: expected ${diff.expected}, observed ${diff.observed}`);
+    const prefix = printedStates(out.slice(out.indexOf("Matched prefix:")).replace(/ \[line \d+\]/g, "").replace(/^ {2}/gm, ""));
+    expect(prefix.map((state) => state.action?.replace(/\(.*\)$/, "") ?? null)).toEqual(run.log.slice(0, diverged.line - 1).map((line) => line.action));
+    expect(RETRY_TRACE_CHECK.exitCode as number).toBe(diverged.exitCode);
+  });
+
+  test("run-log.gen.ts is the oracle's diverging.ndjson, byte for byte", () => {
+    expect(readFileSync(RUN_LOG_TARGET, "utf8")).toBe(runLogModule(readFileSync(RUN_LOG_SOURCE, "utf8")));
+  });
 });
 
-// ---------------------------------------------------------------------------
-// heroSpec
-// ---------------------------------------------------------------------------
+// ============================================================================
+// Links
+// ============================================================================
 
-describe("heroSpec", () => {
-  test("HERO_SPEC is the 35-line buggy model, numbered 1..35", () => {
-    expect(HERO_SPEC.lines).toHaveLength(35);
-    HERO_SPEC.lines.forEach((line, index) => expect(line.line).toBe(index + 1));
-    expect(specSource(HERO_SPEC).split("\n")).toHaveLength(35);
+describe("links", () => {
+  const links = ALL.filter((node) => node.tag === "a").map((node) => node.attrs.href ?? "");
+
+  test("every link has an href", () => {
+    expect(links.filter((href) => href === "")).toEqual([]);
   });
 
-  test("HERO_FIXED_SPEC adds exactly two `tickets > 0` guards (37 lines)", () => {
-    expect(HERO_FIXED_SPEC.lines).toHaveLength(37);
-    HERO_FIXED_SPEC.lines.forEach((line, index) => expect(line.line).toBe(index + 1));
-    expect(specSource(HERO_FIXED_SPEC).split("\n")).toHaveLength(37);
-    const guards = (spec: typeof HERO_SPEC): number => spec.lines.filter((line) => line.tla.trim() === "/\\ tickets > 0").length;
-    expect(guards(HERO_FIXED_SPEC) - guards(HERO_SPEC)).toBe(2);
-    const added = HERO_FIXED_SPEC.lines.filter(
-      (line) => line.tla.trim() === "/\\ tickets > 0" && (line.actionTag === "AliceBuys" || line.actionTag === "BobBuys"),
-    );
-    expect(added.map((line) => line.actionTag).sort()).toEqual(["AliceBuys", "BobBuys"]);
-  });
-
-  test("every line has 1:1 tla/en parity (blank iff blank, same action tag)", () => {
-    for (const spec of [HERO_SPEC, HERO_FIXED_SPEC]) {
-      for (const line of spec.lines) {
-        expect(line.tla.trim() === "").toBe(line.en.trim() === "");
-        expect(line.tla.includes("\n")).toBe(false);
-        expect(line.en.includes("\n")).toBe(false);
-        if (line.role === "blank") expect(line.tla).toBe("");
+  test("every internal link is a route the router knows, a docs page that exists, an id here or a published spec", () => {
+    const docs = new Set(DOCS_CATALOG.map((doc) => `/docs/${doc.quadrant}/${doc.slug}`));
+    const specFiles = new Set((Object.keys(SPEC_FILES) as Array<keyof typeof SPEC_FILES>).flatMap((id) => [specHref(id, "tla"), specHref(id, "cfg")]));
+    const bad: string[] = [];
+    for (const href of links) {
+      if (/^https:\/\//.test(href)) continue;
+      if (href.startsWith("#")) {
+        if (!byId.has(href.slice(1))) bad.push(href);
+        continue;
       }
-    }
-  });
-
-  test("every hero action has a header line and the invariant line exists", () => {
-    for (const action of HERO_ACTIONS) {
-      expect(HERO_SPEC.lines.some((line) => line.role === "action_header" && line.actionTag === action)).toBe(true);
-    }
-    expect(specSource(HERO_SPEC)).toContain(`${HERO_INVARIANT} ==`);
-    expect(HERO_SPEC.cfg).toBe(HERO_CFG);
-    expect(HERO_CFG).toContain(`INVARIANT ${HERO_INVARIANT}`);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// sim
-// ---------------------------------------------------------------------------
-
-const run = (actions: ReadonlyArray<(typeof HERO_ACTIONS)[number]>, fixed: boolean): TicketState => {
-  let state = INITIAL_STATE;
-  for (const action of actions) {
-    const result = step(state, action, fixed);
-    if (!result.enabled) throw new Error(`${action} blocked: ${result.reason}`);
-    state = result.next;
-  }
-  return state;
-};
-
-describe("sim", () => {
-  test("initial state and key", () => {
-    expect(INITIAL_STATE).toEqual({ tickets: 1, alice: "browsing", bob: "browsing" });
-    expect(stateKey(INITIAL_STATE)).toBe("browsing|browsing|1");
-  });
-
-  test("transitions report the variables they change", () => {
-    const checks = step(INITIAL_STATE, "AliceChecks", false);
-    expect(checks).toEqual({ enabled: true, next: { tickets: 1, alice: "buying", bob: "browsing" }, changedVars: ["alice"] });
-    if (!checks.enabled) throw new Error("unreachable");
-    const buys = step(checks.next, "AliceBuys", false);
-    expect(buys).toEqual({ enabled: true, next: { tickets: 0, alice: "done", bob: "browsing" }, changedVars: ["tickets", "alice"] });
-  });
-
-  test("guards block steps with the spec's plain-English reason", () => {
-    expect(step(INITIAL_STATE, "AliceBuys", false)).toEqual({ enabled: false, reason: 'only if alice is "buying"' });
-    expect(step(INITIAL_STATE, "BobBuys", true)).toEqual({ enabled: false, reason: 'only if bob is "buying"' });
-    const sold = run(["AliceChecks", "AliceBuys"], false);
-    expect(step(sold, "BobChecks", false)).toEqual({ enabled: false, reason: "only if tickets > 0" });
-    expect(step(sold, "AliceChecks", false)).toEqual({ enabled: false, reason: 'only if alice is "browsing"' });
-  });
-
-  test("the race oversells the buggy spec and is blocked by the fix", () => {
-    const race = run(["AliceChecks", "BobChecks", "AliceBuys", "BobBuys"], false);
-    expect(race).toEqual({ tickets: -1, alice: "done", bob: "done" });
-    expect(violatesNeverOversold(race)).toBe(true);
-
-    const fixedMid = run(["AliceChecks", "BobChecks", "AliceBuys"], true);
-    expect(step(fixedMid, "BobBuys", true)).toEqual({ enabled: false, reason: "only if tickets > 0" });
-    expect(step(fixedMid, "BobBuys", false).enabled).toBe(true);
-  });
-
-  test("violatesNeverOversold, buyerStage, isBuyer", () => {
-    expect(violatesNeverOversold({ ...INITIAL_STATE, tickets: 0 })).toBe(false);
-    expect(violatesNeverOversold({ ...INITIAL_STATE, tickets: -1 })).toBe(true);
-    expect([buyerStage("browsing"), buyerStage("buying"), buyerStage("done")]).toEqual([0, 1, 2]);
-    expect(isBuyer("buying")).toBe(true);
-    expect(isBuyer("sold")).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// wasmResult.summarizeCheck on the real wasm
-// ---------------------------------------------------------------------------
-
-describe("summarizeCheck (real tiger-tla.wasm)", () => {
-  test("HERO_SPEC: exit 12, NeverOversold violated, 9 distinct states, a counterexample to tickets = -1", () => {
-    const outcome = summarizeCheck(checkSpec(false), false);
-    if (!outcome.ok) throw new Error(outcome.error);
-    const { check: summary } = outcome;
-    expect(summary.fixed).toBe(false);
-    expect(summary.status).toBe("invariant");
-    expect(summary.exitCode).toBe(12);
-    expect(summary.violatedName).toBe("NeverOversold");
-    expect(summary.distinct).toBe(9);
-    expect(summary.nodes).toHaveLength(9);
-    expect(summary.nodes[0]?.state).toEqual(INITIAL_STATE);
-    expect(summary.nodes.filter((node) => violatesNeverOversold(node.state))).toHaveLength(1);
-
-    const trace = summary.trace;
-    expect(trace.length).toBeGreaterThan(1);
-    expect(trace[0]?.action).toBeNull();
-    expect(trace[0]?.state).toEqual(INITIAL_STATE);
-    expect(violatesNeverOversold(trace[trace.length - 1]!.state)).toBe(true);
-    // The trace replays through the toy's own semantics.
-    const replayed = run(trace.slice(1).map((entry) => entry.action!), false);
-    expect(replayed).toEqual(trace[trace.length - 1]!.state);
-  });
-
-  test("HERO_FIXED_SPEC: exit 0, 8 distinct states, no trace", () => {
-    const outcome = summarizeCheck(checkSpec(true), true);
-    if (!outcome.ok) throw new Error(outcome.error);
-    expect(outcome.check.fixed).toBe(true);
-    expect(outcome.check.status).toBe("ok");
-    expect(outcome.check.exitCode).toBe(0);
-    expect(outcome.check.distinct).toBe(8);
-    expect(outcome.check.nodes).toHaveLength(8);
-    expect(outcome.check.trace).toEqual([]);
-    expect(outcome.check.nodes.some((node) => violatesNeverOversold(node.state))).toBe(false);
-  });
-
-  test("every graph edge agrees with the toy's step function", () => {
-    for (const fixed of [false, true]) {
-      const outcome = summarizeCheck(checkSpec(fixed), fixed);
-      if (!outcome.ok) throw new Error(outcome.error);
-      const { nodes, edges } = outcome.check;
-      expect(edges.length).toBeGreaterThan(0);
-      for (const edge of edges) {
-        const from = nodes[edge.from]!.state;
-        const result = step(from, edge.action, fixed);
-        if (!result.enabled) throw new Error(`${edge.action} disabled in toy but present in wasm graph`);
-        expect(result.next).toEqual(nodes[edge.to]!.state);
+      if (href.startsWith("/specs/")) {
+        if (!specFiles.has(href)) bad.push(href);
+        continue;
       }
+      const url = new URL(href, "https://tiger-tla.dev");
+      const route = parseSitePath(url.pathname, url.search);
+      if (route._tag === "NotFound") bad.push(href);
+      if (route._tag === "DocsArticle" && !docs.has(url.pathname)) bad.push(href);
     }
+    expect(bad).toEqual([]);
   });
 
-  test("parse errors from the wasm become an error string", () => {
-    const result = check({ tla: "---- MODULE Broken ----\nVARIABLES x\nInit == x = \n====", cfg: HERO_CFG, deadlock: false, graph: true });
-    const outcome = summarizeCheck(result, false);
-    expect(outcome.ok).toBe(false);
-    if (outcome.ok) return;
-    expect(outcome.error).toContain("tiger-tla.wasm returned");
+  test("the playground links name the example each cell explains", () => {
+    const presets = links.filter((href) => href.startsWith("/playground?preset="));
+    expect(new Set(presets)).toEqual(new Set(["oversell", "lease", "retry", "cache", "crash"].map((id) => `/playground?preset=${id}`)));
   });
 
-  test("missing or inconsistent graph data is rejected, never guessed", () => {
-    const good = checkSpec(false);
-    const noGraph = summarizeCheck({ ...good, graph: undefined }, false);
-    expect(noGraph).toEqual({ ok: false, error: "tiger-tla.wasm returned no state graph (graph/states_text missing)." });
-
-    const mismatch = summarizeCheck({ ...good, states_text: good.states_text?.slice(1) }, false);
-    expect(mismatch.ok).toBe(false);
-    if (!mismatch.ok) expect(mismatch.error).toContain("state graph mismatch");
-
-    const noCounts = summarizeCheck({ ...good, distinct: undefined }, false);
-    expect(noCounts).toEqual({ ok: false, error: "tiger-tla.wasm result is missing distinct/generated/depth." });
-
-    const badState = summarizeCheck({ ...good, states_text: good.states_text?.map((text, i) => (i === 0 ? "/\\ alice = 7" : text)) }, false);
-    expect(badState.ok).toBe(false);
-    if (!badState.ok) expect(badState.error).toContain("could not read state 1");
-
-    const badTrace = summarizeCheck({ ...good, trace_text: "not a trace" }, false);
-    expect(badTrace).toEqual({ ok: false, error: "could not read the counterexample trace from tiger-tla.wasm." });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// bench
-// ---------------------------------------------------------------------------
-
-const decodeStats = Schema.decodeUnknownSync(StatsSchema);
-
-describe("bench", () => {
-  test("public/stats.json decodes and yields the tiger row", async () => {
-    const raw: unknown = await Bun.file(new URL("../../../public/stats.json", import.meta.url)).json();
-    const stats = decodeStats(raw);
-    const row = tigerRowFrom(stats);
-    if (typeof row === "string") throw new Error(row);
-    expect(row.isTiger).toBe(true);
-    expect(row.seconds).toBe(parseSeconds(stats.suite2_total)!);
-    expect(row.megabytes).toBe(parseMegabytes(stats.peak_ram)!);
+  test("the spec downloads carry the module name (the CLI requires File.tla for MODULE File)", () => {
+    for (const id of Object.keys(SPEC_FILES) as Array<keyof typeof SPEC_FILES>) {
+      const file = SPEC_FILES[id];
+      expect(file.tla.split("\n")[0]).toBe(`---- MODULE ${file.module} ----`);
+      expect(specName(id, "tla")).toBe(`${file.module}.tla`);
+    }
+    expect(SPEC_FILES.oversell).toBe(SPECS.oversell.buggy);
+    expect(SPEC_FILES.lease).toBe(SPECS.lease.buggy);
+    expect(links).toContain(specHref("oversell", "tla"));
+    expect(links).toContain(specHref("oversell", "cfg"));
   });
 
-  test("duration and size parsing", () => {
-    expect(parseSeconds("4.49 s")).toBe(4.49);
-    expect(parseSeconds("85.7 ms")).toBeCloseTo(0.0857, 10);
-    expect(parseSeconds("1,204.5 s")).toBe(1204.5);
-    expect(parseSeconds("fast")).toBeNull();
-    expect(parseSeconds("4.49")).toBeNull();
-    expect(parseMegabytes("227 MB")).toBe(227);
-    expect(parseMegabytes("1.16 GB")).toBe(1160);
-    expect(parseMegabytes("227")).toBeNull();
-    expect(parseMegabytes("lots MB")).toBeNull();
-  });
-
-  test("malformed stats are rejected", () => {
-    expect(() => decodeStats({ release: "v0.9.0" })).toThrow();
-    expect(() => decodeStats({ release: 1, speedup_vs_tlc: "x", quick_suite: "x", suite2_total: "x", peak_ram: "x" })).toThrow();
-    expect(() => decodeStats(JSON.parse("[]"))).toThrow();
-    expect(() => JSON.parse("{ not json")).toThrow();
-    const base = { release: "v0", speedup_vs_tlc: "1×", quick_suite: "1 s", suite2_total: "4.49 s", peak_ram: "227 MB" };
-    expect(tigerRowFrom({ ...base, suite2_total: "soon" })).toBe('stats.json suite2_total is not a duration: "soon"');
-    expect(tigerRowFrom({ ...base, peak_ram: "small" })).toBe('stats.json peak_ram is not a size: "small"');
-  });
-
-  const tiger = (seconds: number, megabytes: number): BenchRow => ({ name: "tiger-tla", seconds, megabytes, warmCache: false, isTiger: true });
-
-  test("ranks are computed from the numbers", () => {
-    const current = rankBench(tiger(3.46, 227));
-    expect(current.rows).toHaveLength(RIVAL_ROWS.length + 1);
-    expect(current.rows.map((row) => row.seconds)).toEqual([...current.rows.map((row) => row.seconds)].sort((a, b) => a - b));
-    expect(current.speedRank).toBe(1);
-    expect(current.instantSpeedRank).toBe(1);
-    expect(current.ramRank).toBe(1);
-    expect(current.maxSeconds).toBe(32.875);
-    expect(current.maxMegabytes).toBe(1881.8);
-
-    const fastest = rankBench(tiger(1, 100));
-    expect([fastest.speedRank, fastest.instantSpeedRank, fastest.ramRank]).toEqual([1, 1, 1]);
-
-    const slow = rankBench(tiger(25, 1000));
-    expect([slow.speedRank, slow.instantSpeedRank, slow.ramRank]).toEqual([4, 4, 3]);
+  test("the install rows and the hero command come from facts.ts and the spec", () => {
+    expect(HERO.command).toBe(`npx ${FACTS.sdk.cliNpmPackage} -workers auto --diff-trace ${SPECS.oversell.buggy.module}.tla`);
+    const commands = [...COPY.INSTALL.rows, ...COPY.INSTALL.moreRows].map((row) => row.command);
+    for (const id of ["unix", "windows", "brew", "nix", "mise", "npmSdk"] as const) {
+      expect(commands).toContain(fmt.installers().find((entry) => entry.id === id)!.command);
+    }
+    expect(COPY.INSTALL.action.snippet).toBe(fmt.actionSnippet());
+    expect(COPY.INSTALL.action.snippet).toContain(`version: ${FACTS.install.actionVersionInput}`);
   });
 });
