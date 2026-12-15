@@ -15,12 +15,12 @@
 import { Context, Effect, Fiber, Layer, PubSub, Queue, Schema, Stream } from "effect";
 import { Component, Mount } from "effect/ui";
 
-import { traceFromLive, type CheckResult as FigureCheckResult } from "../../figures/runtime/trace.ts";
-import { isFigureId, isFigureReady } from "../../figures/parts.ts";
+import type { CheckResult as FigureCheckResult } from "../../figures/runtime/trace.ts";
 import { WasmClient } from "../../wasm/WasmClient.ts";
 import { ClearResult, GoStep, GotoLine, MarkFix, PeekChecker, RunCheck, SetPlaying, WatchChecker } from "./commands.ts";
 import { PlaygroundMessage as Msg, type PlaygroundMessage } from "./messages.ts";
-import type { FigureState, Summary } from "./model.ts";
+import { figureOf } from "./liveFigure.ts";
+import type { Summary } from "./model.ts";
 import { Studio, type StudioEvent, type StudioLsp } from "./studio.ts";
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -190,12 +190,6 @@ const silent = <A>(run: (studio: Studio, args: A) => void) =>
       });
   });
 
-/** A run's figure: the example's drawing of this trace, if the example has one and the run broke a rule. */
-const figureOf = (figure: { readonly id: string; readonly kind: "buggy" | "fixed" } | null, result: FigureCheckResult): FigureState | null => {
-  if (figure === null || result.status === "ok" || !isFigureId(figure.id) || !isFigureReady(figure.id)) return null;
-  return { status: "shown", id: figure.id, live: traceFromLive(figure.id, figure.kind, result) };
-};
-
 /**
  * Everything the page needs from its Studio: the service itself (for the mounts) and the Commands over
  * it, all on ONE Studio per page instance.
@@ -232,8 +226,10 @@ export const studioLayer = Layer.mergeAll(
           const result = yield* wasm
             .check({ tla, cfg, deadlock: flags.deadlock, symbolic: flags.symbolic, symmetry: flags.symmetry, graph: true })
             .pipe(Effect.mapError((error) => error.message));
+          // Whatever the status, the run ends as a Message: a throw here would end the page's runtime.
           const summary: Summary = yield* Effect.try({ try: () => studio.showResult(result, { presetId, title, tla, cfg }), catch: messageOf });
-          return Msg.CompletedCheck({ seq, summary, figure: figureOf(figure, result as unknown as FigureCheckResult) });
+          const live = yield* Effect.try({ try: () => figureOf(figure, result as unknown as FigureCheckResult), catch: messageOf });
+          return Msg.CompletedCheck({ seq, summary, figure: live });
         }).pipe(
           Effect.catch((message) =>
             Effect.sync(() => {
