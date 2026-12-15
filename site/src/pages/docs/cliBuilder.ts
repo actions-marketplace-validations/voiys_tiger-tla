@@ -20,6 +20,8 @@
  * the fallback strings are the usage text in `src/main.zig`.
  */
 import type { CliFlagDef, ExitCodeEntry } from "../../contracts.ts";
+import { EXIT_STATUS } from "../../content/agent/facts.ts";
+import { FACTS } from "../../facts.ts";
 
 export type Subcommand = "check" | "pcal" | "conform" | "lsp";
 export type CheckMode = "bfs" | "simulate" | "symbolic" | "prove" | "trace";
@@ -28,7 +30,7 @@ export const SUBCOMMANDS: ReadonlyArray<{ readonly id: Subcommand; readonly labe
   { id: "check", label: "check", usage: "ttla [options] SPEC[.tla]", blurb: "Model-check a spec (TLC-compatible command line)." },
   { id: "pcal", label: "pcal", usage: "ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]", blurb: "Translate a PlusCal algorithm into TLA+." },
   { id: "conform", label: "conform", usage: "ttla conform [options] SPEC[.tla] TRACE", blurb: "Check that a recorded execution trace is a behaviour of the spec." },
-  { id: "lsp", label: "lsp", usage: "ttla lsp", blurb: "Start the TLA+/PlusCal LSP 3.17 server on stdio." },
+  { id: "lsp", label: "lsp", usage: "ttla lsp", blurb: `Start the TLA+/PlusCal LSP ${FACTS.lspVersion} server on stdio.` },
 ];
 
 export const CHECK_MODES: ReadonlyArray<{ readonly id: CheckMode; readonly label: string; readonly flag: string | null; readonly blurb: string }> = [
@@ -258,7 +260,13 @@ export const summaryFor = (flag: string, fallback: string, flags: ReadonlyArray<
   return match?.summary ?? fallback;
 };
 
-const CHECK_EXIT_CODES = [0, 1, 10, 11, 12, 13, 150, 151, 255];
+/**
+ * The checker's verdicts: every exit status that carries a `CheckStatus` label (src/types.zig,
+ * through EXIT_STATUS: 0, 10-14, 75-77, 150, 151, 255) plus the usage error 1.
+ */
+const CHECK_EXIT_CODES: ReadonlyArray<number> = [1, ...EXIT_STATUS.filter((entry) => entry.status !== "-").map((entry) => entry.code)].sort(
+  (a, b) => a - b,
+);
 /** `execute_conform`: 0, usage 1, the checker's 10/12/13, conform's 20/21/22 (conform.zig), setup errors 255. */
 const CONFORM_EXIT_CODES = [0, 1, 10, 12, 13, 20, 21, 22, 255];
 /** `prove_exit_code`: proved 0, CTI 12, unknown / setup error 255 (+ usage 1). */

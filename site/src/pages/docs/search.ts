@@ -18,6 +18,7 @@
  */
 import type { OpenGlobalSearch, PageContext } from "../../contracts.ts";
 import { DOCS_CATALOG } from "../../content/docs/index.ts";
+import { isApplePlatform } from "../../ui/behaviors.ts";
 import { orderDocs } from "./catalog.ts";
 import {
   CATEGORY_LABEL,
@@ -25,12 +26,16 @@ import {
   buildDocItems,
   buildLearnItems,
   buildPresetItems,
-  highlightRange,
+  highlightRanges,
   parsePresetModule,
   searchItems,
   type SearchCategory,
   type SearchItem,
 } from "./searchIndex.ts";
+
+/** COPY.md "Shell": the dialog's name and the field's placeholder, and the no-result line. */
+const SEARCH_LABEL = "Search docs, chapters and presets";
+const noMatch = (query: string): string => `Nothing matches "${query}".`;
 
 const PRESETS_MODULE_URL = "/presets.js";
 const COUNT_FORMAT = new Intl.NumberFormat("en-US");
@@ -72,18 +77,16 @@ const loadLearnItems = (): Promise<ReadonlyArray<SearchItem>> => {
 const docItems = (): ReadonlyArray<SearchItem> => buildDocItems(orderDocs(DOCS_CATALOG));
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-/** Same magnifying glass as the header search trigger (layout.ts SEARCH_PATHS). */
-const SEARCH_ICON_PATHS = ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", "m20 20-3.5-3.5"];
+/** The kit's search icon (src/ui/components.ts ICON_PATHS.search): 16px grid, 1px stroke. */
+const SEARCH_ICON_PATHS = ["M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Z", "m10.25 10.25 3.25 3.25"];
 
 const searchIcon = (): SVGSVGElement => {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "sm-glyph");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "20");
-  svg.setAttribute("height", "20");
+  svg.setAttribute("class", "ui-icon docs-search-glyph");
+  svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-width", "1");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
@@ -91,6 +94,7 @@ const searchIcon = (): SVGSVGElement => {
   for (const d of SEARCH_ICON_PATHS) {
     const path = document.createElementNS(SVG_NS, "path");
     path.setAttribute("d", d);
+    path.setAttribute("vector-effect", "non-scaling-stroke");
     svg.append(path);
   }
   return svg;
@@ -111,13 +115,20 @@ const el = <K extends keyof HTMLElementTagNameMap>(
   return node;
 };
 
-/** Title with the first matching token wrapped in <mark> (text nodes only). */
+/** Text with every match of the query wrapped in <mark> (text nodes only, never markup). */
 const highlighted = (text: string, query: string): ReadonlyArray<Node | string> => {
-  const range = highlightRange(text, query);
-  if (range === null) return [text];
-  const [start, end] = range;
-  return [text.slice(0, start), el("mark", "", [text.slice(start, end)]), text.slice(end)];
+  const out: Array<Node | string> = [];
+  let at = 0;
+  for (const [start, end] of highlightRanges(text, query)) {
+    if (start > at) out.push(text.slice(at, start));
+    out.push(el("mark", "", [text.slice(start, end)]));
+    at = end;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
 };
+
+const kbd = (key: string): HTMLElement => el("kbd", "ui-kbd", [key]);
 
 let paletteSequence = 0;
 
@@ -141,6 +152,8 @@ class SearchPalette {
   readonly dialog: HTMLDialogElement;
   private readonly input: HTMLInputElement;
   private readonly list: HTMLUListElement;
+  /** The no-result line and its ways out: outside the listbox (a listbox holds options only). */
+  private readonly empty: HTMLDivElement;
   private readonly status: HTMLParagraphElement;
   private readonly pills = new Map<CategoryFilter, HTMLButtonElement>();
   private readonly listId: string;
@@ -168,37 +181,37 @@ class SearchPalette {
     const active = document.activeElement;
     this.restoreFocus = active instanceof HTMLElement && active !== document.body ? active : null;
 
-    this.dialog = el("dialog", "search-modal-root");
+    this.dialog = el("dialog", "search-modal-root docs-search");
     this.dialog.setAttribute("aria-labelledby", `${id}-title`);
 
-    const title = el("h2", "sr-only", ["Search docs, Learn chapters and presets"]);
+    const title = el("h2", "sr-only", [SEARCH_LABEL]);
     title.id = `${id}-title`;
 
-    this.input = el("input", "sm-input");
+    this.input = el("input", "sm-input docs-search-input");
     this.input.type = "search";
-    this.input.placeholder = "Search docs, chapters, presets…";
+    this.input.placeholder = SEARCH_LABEL;
     this.input.autocomplete = "off";
     this.input.spellcheck = false;
     this.input.setAttribute("role", "combobox");
     this.input.setAttribute("aria-autocomplete", "list");
     this.input.setAttribute("aria-expanded", "true");
     this.input.setAttribute("aria-controls", this.listId);
-    this.input.setAttribute("aria-label", "Search");
+    this.input.setAttribute("aria-labelledby", `${id}-title`);
     this.input.setAttribute("enterkeyhint", "go");
 
-    const close = el("button", "sm-close", [el("span", "kbd", ["Esc"])]);
+    // Named by its content: "Close search" (hidden) plus the visible key, so the name holds what is seen.
+    const close = el("button", "sm-close docs-search-close", [el("span", "sr-only", ["Close search "]), kbd("Esc")]);
     close.type = "button";
-    close.setAttribute("aria-label", "Close search");
     close.addEventListener("click", () => this.close());
 
-    const head = el("div", "sm-head", [searchIcon(), this.input, close]);
+    const head = el("div", "sm-head docs-search-head", [searchIcon(), this.input, close]);
 
-    const pillRow = el("div", "sm-pills");
+    const pillRow = el("div", "sm-pills docs-search-pills");
     pillRow.setAttribute("role", "group");
     pillRow.setAttribute("aria-label", "Filter by category");
     const categories = ["all", ...SEARCH_CATEGORIES] as ReadonlyArray<CategoryFilter>;
     categories.forEach((category, index) => {
-      const pill = el("button", "sm-pill");
+      const pill = el("button", "sm-pill docs-search-pill");
       pill.type = "button";
       pill.dataset.category = category;
       pill.addEventListener("click", () => {
@@ -225,23 +238,29 @@ class SearchPalette {
       pillRow.append(pill);
     });
 
-    this.status = el("p", "sm-status");
+    this.status = el("p", "sm-status ui-small docs-search-status");
     this.status.setAttribute("role", "status");
     this.status.setAttribute("aria-live", "polite");
 
-    this.list = el("ul", "sm-list");
+    this.list = el("ul", "sm-list docs-search-list");
     this.list.id = this.listId;
     this.list.setAttribute("role", "listbox");
     this.list.setAttribute("aria-label", "Results");
 
-    const foot = el("div", "sm-foot", [
-      el("span", "", [el("span", "kbd", ["↑"]), " ", el("span", "kbd", ["↓"]), " move"]),
-      el("span", "", [el("span", "kbd", ["Enter"]), " open"]),
-      el("span", "", [el("span", "kbd", ["Esc"]), " close"]),
+    this.empty = el("div", "sm-empty docs-search-empty");
+    this.empty.hidden = true;
+
+    // Key hints are decoration (aria-hidden); the platform decides ⌘ or Ctrl.
+    const mod = isApplePlatform() ? "⌘" : "Ctrl";
+    const foot = el("div", "sm-foot ui-small docs-search-foot", [
+      el("span", "", [kbd("↑"), " ", kbd("↓"), " move"]),
+      el("span", "", [kbd("Enter"), " open"]),
+      el("span", "", [kbd(mod), " ", kbd("Enter"), " new tab"]),
+      el("span", "", [kbd("Esc"), " close"]),
     ]);
     foot.setAttribute("aria-hidden", "true");
 
-    const panel = el("div", "sm-panel", [title, head, pillRow, this.status, this.list, foot]);
+    const panel = el("div", "sm-panel docs-search-panel", [title, head, pillRow, this.status, this.list, this.empty, foot]);
     this.dialog.append(panel);
 
     this.input.addEventListener("input", () => {
@@ -370,30 +389,32 @@ class SearchPalette {
     let lastCategory: SearchCategory | null = null;
     this.results.forEach((item, index) => {
       if (showGroups && item.category !== lastCategory) {
-        const header = el("li", "sm-group", [CATEGORY_LABEL[item.category]]);
+        const header = el("li", "sm-group ui-label docs-search-group", [CATEGORY_LABEL[item.category]]);
         header.setAttribute("role", "presentation");
         rows.push(header);
         lastCategory = item.category;
       }
-      const link = el("a", "sm-link", [
-        el("span", `sm-tag sm-tag-${item.category}`, [item.tag]),
-        el("span", "sm-text", [
-          el("span", "sm-title", [...highlighted(item.title, query)]),
-          el("span", "sm-sub", [item.subtitle]),
+      // The option is the target: no link inside it (an option's children are presentational).
+      const link = el("div", "sm-link docs-search-link", [
+        el("span", "docs-search-text", [
+          el("span", "sm-title docs-search-title", [...highlighted(item.title, query)]),
+          el("span", "sm-sub ui-small docs-search-sub", [...highlighted(item.subtitle, query)]),
         ]),
-        el("span", "sm-cat", [CATEGORY_LABEL[item.category]]),
+        el("span", "sm-cat ui-label docs-search-kind", [item.tag]),
       ]);
-      link.href = item.href;
-      link.tabIndex = -1;
-      const row = el("li", "sm-option", [link]);
+      const row = el("li", "sm-option docs-search-option", [link]);
       row.id = `${this.listId}-${index}`;
       row.dataset.index = String(index);
       row.setAttribute("role", "option");
       rows.push(row);
     });
     const loading = this.state.learnLoading || this.state.presetsLoading;
-    if (this.results.length === 0 && !loading) rows.push(this.emptyRow(query));
     this.list.replaceChildren(...rows);
+    const isEmpty = this.results.length === 0 && !loading;
+    this.list.hidden = isEmpty;
+    this.input.setAttribute("aria-expanded", String(!isEmpty));
+    if (isEmpty) this.empty.replaceChildren(...this.emptyContent(query));
+    this.empty.hidden = !isEmpty;
 
     // status line: counts, loading and load failures (details go to the console)
     const notes: string[] = [];
@@ -409,11 +430,11 @@ class SearchPalette {
     this.syncActive(true);
   }
 
-  /** Empty state: ways out instead of a dead end. */
-  private emptyRow(query: string): HTMLLIElement {
+  /** Empty state: the COPY.md line, then the ways out. */
+  private emptyContent(query: string): ReadonlyArray<HTMLElement> {
     const actions: HTMLButtonElement[] = [];
     if (query.trim() !== "") {
-      const clear = el("button", "sm-empty-btn", ["Clear search"]);
+      const clear = el("button", "ui-btn ui-btn--line", ["Clear search"]);
       clear.type = "button";
       clear.addEventListener("click", () => {
         this.input.value = "";
@@ -424,7 +445,7 @@ class SearchPalette {
       actions.push(clear);
     }
     if (this.category !== "all") {
-      const all = el("button", "sm-empty-btn", ["Search all"]);
+      const all = el("button", "ui-btn ui-btn--line", ["Search all"]);
       all.type = "button";
       all.addEventListener("click", () => {
         this.setCategory("all");
@@ -432,11 +453,8 @@ class SearchPalette {
       });
       actions.push(all);
     }
-    const scope = this.category === "all" ? "" : ` in ${CATEGORY_LABEL[this.category]}`;
-    const text = query.trim() === "" ? `Nothing${scope} yet.` : `No matches for “${query.trim()}”${scope}.`;
-    const row = el("li", "sm-empty", [el("p", "sm-empty-text", [text]), el("div", "sm-empty-actions", actions)]);
-    row.setAttribute("role", "presentation");
-    return row;
+    const text = query.trim() === "" ? `Nothing in ${CATEGORY_LABEL[this.category === "all" ? "docs" : this.category]} yet.` : noMatch(query.trim());
+    return [el("p", "", [text]), el("div", "ui-actions", actions)];
   }
 
   private syncActive(scroll: boolean): void {
@@ -505,12 +523,16 @@ class SearchPalette {
   }
 
   private onListClick(event: MouseEvent): void {
-    const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a.sm-link") : null;
-    if (link === null) return;
-    // Modified / middle clicks: let the browser open a new tab, keep the palette.
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault(); // the router's document listener skips prevented clicks
-    this.go(link.getAttribute("href") ?? "/");
+    const option = event.target instanceof Element ? event.target.closest<HTMLElement>(".sm-option[data-index]") : null;
+    if (option === null) return;
+    const item = this.results[Number(option.dataset.index)];
+    if (item === undefined) throw new Error(`[docs/search] clicked option ${option.dataset.index ?? "?"} has no result`);
+    // ⌘ / Ctrl click opens a new tab and keeps the palette, like ⌘ / Ctrl Enter.
+    if (event.metaKey || event.ctrlKey) {
+      window.open(item.href, "_blank", "noopener");
+      return;
+    }
+    this.go(item.href);
   }
 
   private go(href: string): void {

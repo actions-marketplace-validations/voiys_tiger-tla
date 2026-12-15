@@ -3,7 +3,7 @@
  * DOM-free so it is unit-testable and safe to share with the search index.
  */
 import { DOC_QUADRANTS, type DocEntry, type DocQuadrant } from "../../contracts.ts";
-import { countWords } from "./markdown.ts";
+import { countWords } from "../../ui/markdown.ts";
 
 export interface QuadrantMeta {
   readonly quadrant: DocQuadrant;
@@ -66,12 +66,12 @@ export const COMPASS_ORDER: ReadonlyArray<DocQuadrant> = ["tutorials", "guides",
 const quadrantRank = (quadrant: DocQuadrant): number => DOC_QUADRANTS.indexOf(quadrant);
 
 /** Catalog in reading order: quadrant (tutorials, guides, reference, explanation), then `order`. */
-export const orderDocs = (catalog: ReadonlyArray<DocEntry>): ReadonlyArray<DocEntry> =>
+export const orderDocs = <T extends DocEntry>(catalog: ReadonlyArray<T>): ReadonlyArray<T> =>
   [...catalog].sort(
     (a, b) => quadrantRank(a.quadrant) - quadrantRank(b.quadrant) || a.order - b.order || a.title.localeCompare(b.title),
   );
 
-export const docsInQuadrant = (catalog: ReadonlyArray<DocEntry>, quadrant: DocQuadrant): ReadonlyArray<DocEntry> =>
+export const docsInQuadrant = <T extends DocEntry>(catalog: ReadonlyArray<T>, quadrant: DocQuadrant): ReadonlyArray<T> =>
   orderDocs(catalog).filter((doc) => doc.quadrant === quadrant);
 
 export const WORDS_PER_MINUTE = 220;
@@ -90,12 +90,12 @@ export const readingMinutes = (doc: DocEntry): number => {
   return minutes;
 };
 
-export interface Neighbours {
-  readonly prev: DocEntry | undefined;
-  readonly next: DocEntry | undefined;
+export interface Neighbours<T extends DocEntry = DocEntry> {
+  readonly prev: T | undefined;
+  readonly next: T | undefined;
 }
 
-export const neighboursOf = (catalog: ReadonlyArray<DocEntry>, doc: DocEntry): Neighbours => {
+export const neighboursOf = <T extends DocEntry>(catalog: ReadonlyArray<T>, doc: Pick<DocEntry, "quadrant" | "slug">): Neighbours<T> => {
   const ordered = orderDocs(catalog);
   const index = ordered.findIndex((entry) => entry.quadrant === doc.quadrant && entry.slug === doc.slug);
   if (index === -1) return { prev: undefined, next: undefined };

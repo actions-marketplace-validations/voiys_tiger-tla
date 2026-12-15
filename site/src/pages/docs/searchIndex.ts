@@ -13,7 +13,7 @@ import {
   type LearnChapterSlug,
 } from "../../contracts.ts";
 import { QUADRANT_META } from "./catalog.ts";
-import { stripFrontmatter } from "./markdown.ts";
+import { stripFrontmatter } from "../../ui/markdown.ts";
 
 export type SearchCategory = "docs" | "learn" | "presets";
 
@@ -267,4 +267,29 @@ export const highlightRange = (text: string, query: string): readonly [number, n
     if (at !== -1 && (best === null || at < best[0])) best = [at, at + token.length];
   }
   return best;
+};
+
+/**
+ * Every case-insensitive occurrence of every query token in `text`, merged and in order, for
+ * `<mark>` (DESIGN 3a: an ink underline on --panel-2).
+ */
+export const highlightRanges = (text: string, query: string): ReadonlyArray<readonly [number, number]> => {
+  const haystack = text.toLowerCase();
+  const found: Array<readonly [number, number]> = [];
+  for (const token of tokenize(query)) {
+    if (token === "") continue;
+    let at = haystack.indexOf(token);
+    while (at !== -1) {
+      found.push([at, at + token.length]);
+      at = haystack.indexOf(token, at + token.length);
+    }
+  }
+  found.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: Array<readonly [number, number]> = [];
+  for (const range of found) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && range[0] <= last[1]) merged[merged.length - 1] = [last[0], Math.max(last[1], range[1])];
+    else merged.push(range);
+  }
+  return merged;
 };

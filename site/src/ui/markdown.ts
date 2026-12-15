@@ -1,16 +1,30 @@
 /**
- * Small, safe Markdown -> AST parser for the docs article view.
+ * The site's one Markdown renderer: source -> AST -> ui trees (tree.ts) built
+ * from the kit's components (components.ts). DOM-free, no CSS, no Foldkit:
+ * the browser renders the result with `toFoldkit`, the Worker with `toHtml`.
  *
- * Pure and DOM-free (unit tested with `bun test`). It never produces HTML
- * strings: the view turns the AST into Foldkit VDOM text nodes, so doc bodies
- * cannot inject markup. Raw HTML in the source is kept as literal text.
+ *   renderMarkdown(source, { topLevel: 2, heading: "Options" })   // -> UiNode[]
+ *   const blocks = parseMarkdown(source, { slugs });              // AST, for a table of contents
+ *   collectHeadings(blocks); renderBlocks(blocks, { heading });
  *
- * Supported: ATX headings, paragraphs, fenced (``` / ~~~) and indented code,
- * GFM tables (with alignment), blockquotes, GFM alerts (`> [!NOTE]`) and
- * `> **Tip:**` callouts, ordered / unordered / nested lists, thematic breaks,
- * YAML frontmatter stripping. Inline: code spans, strong, em, strikethrough,
- * links, autolinks, images (rendered as links), hard breaks, escapes.
+ * Safety: the AST holds text, never markup. Raw HTML in the source stays
+ * literal text (toHtml escapes it), link targets go through `safeHref`
+ * (http, https, mailto, same-site paths and fragments only), and `el()`
+ * re-checks every attribute. A construct the kit cannot draw (a thematic
+ * break, a plain block quote, a hard line break) throws with its line, so an
+ * article that uses one fails its test instead of losing text.
+ *
+ * Grammar (ported from the docs page's parser): ATX headings, paragraphs,
+ * fenced code (``` and ~~~, info string `lang title="file.ext"`), indented
+ * code, GFM tables with alignment, GFM alerts (`> [!NOTE]`, TIP, IMPORTANT,
+ * WARNING, CAUTION, PITFALL) and bold-lead callouts (`> **Tip:** ...`),
+ * ordered / unordered / nested lists (tight and loose), YAML frontmatter
+ * stripping. Inline: code spans, strong, em, strikethrough, links,
+ * autolinks, images (drawn as a link to the image), escapes.
  */
+import { code, codeBlock, commandRow, heading, label, link, table } from "./components.ts";
+import { langFromFence, type Lang } from "./highlight.ts";
+import { el, type Child, type UiElement, type UiNode } from "./tree.ts";
 
 // ============================================================================
 // AST
@@ -25,13 +39,23 @@ export type Inline =
   | { readonly t: "link"; readonly href: string; readonly c: ReadonlyArray<Inline> }
   | { readonly t: "br" };
 
-export type CalloutKind = "note" | "tip" | "pitfall";
+export type CalloutKind = "note" | "tip" | "important" | "warning";
 export type TableAlign = "left" | "center" | "right" | null;
 
-export type Block =
+/** Source lines a block came from: [first, end) as 0-based indexes into the lines its parser saw. */
+export type Span = readonly [from: number, to: number];
+
+export type Block = (
   | { readonly t: "heading"; readonly level: 1 | 2 | 3 | 4 | 5 | 6; readonly id: string; readonly c: ReadonlyArray<Inline>; readonly text: string }
   | { readonly t: "paragraph"; readonly c: ReadonlyArray<Inline> }
-  | { readonly t: "code"; readonly lang: string; readonly text: string }
+  | {
+      readonly t: "code";
+      /** First word of the info string, lowercased ("" when absent). */
+      readonly lang: string;
+      /** `title="..."` from the info string, or null. */
+      readonly title: string | null;
+      readonly text: string;
+    }
   | { readonly t: "list"; readonly ordered: boolean; readonly start: number; readonly tight: boolean; readonly items: ReadonlyArray<ReadonlyArray<Block>> }
   | { readonly t: "quote"; readonly c: ReadonlyArray<Block> }
   | { readonly t: "callout"; readonly kind: CalloutKind; readonly label: string; readonly c: ReadonlyArray<Block> }
@@ -41,7 +65,8 @@ export type Block =
       readonly head: ReadonlyArray<ReadonlyArray<Inline>>;
       readonly rows: ReadonlyArray<ReadonlyArray<ReadonlyArray<Inline>>>;
     }
-  | { readonly t: "hr" };
+  | { readonly t: "hr" }
+) & { readonly span: Span };
 
 export interface HeadingRef {
   readonly level: number;
@@ -63,7 +88,7 @@ export const stripFrontmatter = (source: string): string => {
   return after === -1 ? "" : normalized.slice(after + 1);
 };
 
-/** GitHub-style heading slug: lowercase, punctuation dropped, spaces -> dashes. */
+/** GitHub-style heading slug: lowercase, punctuation dropped, spaces -> dashes (same as content/docs headingId). */
 export const slugify = (text: string): string => {
   const slug = text
     .toLowerCase()
@@ -149,7 +174,6 @@ const findClosingBracket = (text: string, open: number): number => {
       continue;
     }
     if (ch === "`") {
-      // skip code span
       let run = 1;
       while (text[i + run] === "`") run += 1;
       const close = text.indexOf("`".repeat(run), i + run);
@@ -180,7 +204,8 @@ const readLinkTarget = (text: string, start: number): readonly [string, number] 
       depth -= 1;
       if (depth === 0) {
         const inner = text.slice(start + 1, i).trim();
-        const urlPart = inner.startsWith("<") ? inner.slice(1, inner.indexOf(">") === -1 ? undefined : inner.indexOf(">")) : inner.split(/\s+/)[0] ?? "";
+        const close = inner.indexOf(">");
+        const urlPart = inner.startsWith("<") ? inner.slice(1, close === -1 ? undefined : close) : (inner.split(/\s+/)[0] ?? "");
         return [urlPart, i + 1];
       }
     } else if (ch === "\n" && depth === 1 && text[i + 1] === "\n") return null;
@@ -209,10 +234,9 @@ const findEmphasisClose = (text: string, from: number, delim: string): number =>
     }
     if (text.startsWith(delim, i)) {
       const before = text[i - 1];
-      if (before === undefined || /\s/.test(before)) continue; // closer must not follow whitespace
+      if (before === undefined || /\s/.test(before)) continue; // a closer never follows whitespace
       if (delim.length === 1 && text[i + 1] === delim[0]) {
-        // `**` inside `*...*`: skip the pair
-        i += 1;
+        i += 1; // `**` inside `*...*`: skip the pair
         continue;
       }
       if (delim[0] === "_" && isWordChar(text[i + delim.length])) continue; // intraword underscore
@@ -226,12 +250,11 @@ export const parseInline = (source: string): ReadonlyArray<Inline> => {
   const out: Inline[] = [];
   let buffer = "";
   const flush = (): void => {
-    if (buffer !== "") {
-      const last = out[out.length - 1];
-      if (last !== undefined && last.t === "text") out[out.length - 1] = { t: "text", v: last.v + buffer };
-      else out.push({ t: "text", v: buffer });
-      buffer = "";
-    }
+    if (buffer === "") return;
+    const last = out[out.length - 1];
+    if (last !== undefined && last.t === "text") out[out.length - 1] = { t: "text", v: last.v + buffer };
+    else out.push({ t: "text", v: buffer });
+    buffer = "";
   };
   const push = (node: Inline): void => {
     flush();
@@ -261,7 +284,7 @@ export const parseInline = (source: string): ReadonlyArray<Inline> => {
       continue;
     }
 
-    // hard break: two+ spaces before newline
+    // hard break: two or more spaces before a newline; otherwise a soft break is one space
     if (ch === "\n") {
       if (/ {2,}$/.test(buffer)) {
         buffer = buffer.replace(/ +$/, "");
@@ -282,9 +305,9 @@ export const parseInline = (source: string): ReadonlyArray<Inline> => {
       const fence = "`".repeat(run);
       const close = text.indexOf(fence, i + run);
       if (close !== -1 && text[close + run] !== "`") {
-        let code = text.slice(i + run, close).replace(/\n/g, " ");
-        if (code.length > 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") code = code.slice(1, -1);
-        push({ t: "code", v: code });
+        let value = text.slice(i + run, close).replace(/\n/g, " ");
+        if (value.length > 2 && value.startsWith(" ") && value.endsWith(" ") && value.trim() !== "") value = value.slice(1, -1);
+        push({ t: "code", v: value });
         i = close + run;
         continue;
       }
@@ -321,15 +344,15 @@ export const parseInline = (source: string): ReadonlyArray<Inline> => {
         const target = readLinkTarget(text, close + 1);
         if (target !== null) {
           const [rawHref, end] = target;
-          const label = parseInline(text.slice(open + 1, close));
+          const linkLabel = parseInline(text.slice(open + 1, close));
           const href = safeHref(rawHref);
           if (href === null) {
-            for (const node of label) push(node);
+            for (const node of linkLabel) push(node);
           } else if (isImage) {
-            const alt = inlineText(label);
+            const alt = inlineText(linkLabel);
             push({ t: "link", href, c: [{ t: "text", v: alt === "" ? "image" : alt }] });
           } else {
-            push({ t: "link", href, c: label });
+            push({ t: "link", href, c: linkLabel });
           }
           i = end;
           continue;
@@ -356,8 +379,7 @@ export const parseInline = (source: string): ReadonlyArray<Inline> => {
       const delim = double ? ch + ch : ch;
       const after = text[i + delim.length];
       const before = text[i - 1];
-      const canOpen =
-        after !== undefined && !/\s/.test(after) && !(ch === "_" && isWordChar(before));
+      const canOpen = after !== undefined && !/\s/.test(after) && !(ch === "_" && isWordChar(before));
       if (canOpen) {
         const close = findEmphasisClose(text, i + delim.length, delim);
         if (close !== -1 && close > i + delim.length) {
@@ -390,7 +412,7 @@ export const parseInline = (source: string): ReadonlyArray<Inline> => {
 // Block parsing
 // ============================================================================
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`]*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const BULLET = /^( {0,3})([-*+])([ \t]+)(.*)$/;
@@ -398,6 +420,19 @@ const ORDERED = /^( {0,3})(\d{1,9})([.)])([ \t]+)(.*)$/;
 const TABLE_DELIM = /^ {0,3}\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
 
 const isBlank = (line: string): boolean => line.trim() === "";
+
+/** `lang title="Spec.tla"` (or `title='...'`) -> lang and title. Anything else after the language throws. */
+export const parseFenceInfo = (info: string): { readonly lang: string; readonly title: string | null } => {
+  const trimmed = info.trim();
+  const lang = (trimmed.split(/\s+/)[0] ?? "").toLowerCase();
+  const rest = trimmed.slice(lang.length).trim();
+  if (rest === "") return { lang, title: null };
+  const title = /^title=(?:"([^"]*)"|'([^']*)')$/.exec(rest);
+  if (title === null) throw new Error(`[ui/markdown] fence info "${trimmed}": after the language only title="..." is understood`);
+  const value = (title[1] ?? title[2] ?? "").trim();
+  if (value === "") throw new Error(`[ui/markdown] fence info "${trimmed}" has an empty title`);
+  return { lang, title: value };
+};
 
 /** Splits a table row on `|`, honouring `\|` escapes and code spans. */
 export const splitTableRow = (line: string): string[] => {
@@ -451,25 +486,23 @@ const CALLOUT_LEAD = /^\*\*(Note|Tip|Pitfall|Warning|Caution|Important|Heads up)
 const calloutKindOf = (word: string): CalloutKind => {
   const w = word.toLowerCase();
   if (w === "tip") return "tip";
-  if (w === "warning" || w === "caution" || w === "pitfall") return "pitfall";
+  if (w === "important") return "important";
+  if (w === "warning" || w === "caution" || w === "pitfall") return "warning";
   return "note";
 };
 
+/** The word printed on the callout: the author's own word, in sentence case. */
 const calloutLabelOf = (word: string): string => {
   const w = word.toLowerCase();
-  if (w === "heads up") return "Heads up";
   return w.charAt(0).toUpperCase() + w.slice(1);
 };
 
-/** Removes up to `n` columns of leading indentation (tabs count as 4). */
+/** Removes up to `n` columns of leading indentation. Tabs were expanded to 4 spaces before parsing. */
 const dedent = (line: string, n: number): string => {
   let col = 0;
   let i = 0;
-  while (i < line.length && col < n) {
-    const ch = line[i];
-    if (ch === " ") col += 1;
-    else if (ch === "\t") col += 4;
-    else break;
+  while (i < line.length && col < n && line[i] === " ") {
+    col += 1;
     i += 1;
   }
   return line.slice(i);
@@ -479,7 +512,6 @@ const indentOf = (line: string): number => {
   let col = 0;
   for (const ch of line) {
     if (ch === " ") col += 1;
-    else if (ch === "\t") col += 4;
     else break;
   }
   return col;
@@ -490,12 +522,10 @@ interface ParseState {
 }
 
 const startsBlock = (line: string): boolean =>
-  FENCE.test(line) ||
-  HEADING.test(line) ||
-  HR.test(line) ||
-  /^ {0,3}>/.test(line) ||
-  BULLET.test(line) ||
-  ORDERED.test(line);
+  FENCE.test(line) || HEADING.test(line) || HR.test(line) || /^ {0,3}>/.test(line) || BULLET.test(line) || ORDERED.test(line);
+
+const isTableStart = (line: string, next: string | undefined): boolean =>
+  line.includes("|") && next !== undefined && TABLE_DELIM.test(next) && next.includes("-");
 
 const parseBlocks = (lines: ReadonlyArray<string>, state: ParseState): Block[] => {
   const blocks: Block[] = [];
@@ -506,30 +536,34 @@ const parseBlocks = (lines: ReadonlyArray<string>, state: ParseState): Block[] =
       i += 1;
       continue;
     }
+    const from = i;
 
     // fenced code
     const fence = FENCE.exec(line);
     if (fence !== null) {
       const marker = fence[1] ?? "```";
-      const lang = (fence[2] ?? "").toLowerCase();
+      const { lang, title } = parseFenceInfo(fence[2] ?? "");
       const indent = indentOf(line);
+      const closer = new RegExp(`^ {0,3}${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
       const body: string[] = [];
+      let closed = false;
       i += 1;
       while (i < lines.length) {
         const current = lines[i] ?? "";
-        const closer = new RegExp(`^ {0,3}${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
         if (closer.test(current)) {
           i += 1;
+          closed = true;
           break;
         }
         body.push(dedent(current, indent));
         i += 1;
       }
-      blocks.push({ t: "code", lang, text: body.join("\n") });
+      if (!closed) throw new Error(`[ui/markdown] line ${from + 1}: the code fence ${marker}${lang} is never closed`);
+      blocks.push({ t: "code", lang, title, text: body.join("\n"), span: [from, i] });
       continue;
     }
 
-    // indented code (4+ spaces), never continues a paragraph
+    // indented code (4+ spaces); never continues a paragraph
     if (indentOf(line) >= 4) {
       const body: string[] = [];
       while (i < lines.length) {
@@ -544,30 +578,29 @@ const parseBlocks = (lines: ReadonlyArray<string>, state: ParseState): Block[] =
         i += 1;
       }
       while (body.length > 0 && body[body.length - 1] === "") body.pop();
-      blocks.push({ t: "code", lang: "", text: body.join("\n") });
+      blocks.push({ t: "code", lang: "", title: null, text: body.join("\n"), span: [from, i] });
       continue;
     }
 
     // heading
-    const heading = HEADING.exec(line);
-    if (heading !== null) {
-      const level = (heading[1] ?? "#").length as 1 | 2 | 3 | 4 | 5 | 6;
-      const raw = (heading[2] ?? "").trim();
-      const c = parseInline(raw);
+    const head = HEADING.exec(line);
+    if (head !== null) {
+      const level = (head[1] ?? "#").length as 1 | 2 | 3 | 4 | 5 | 6;
+      const c = parseInline((head[2] ?? "").trim());
       const text = inlineText(c);
-      blocks.push({ t: "heading", level, id: state.slugs.next(text), c, text });
       i += 1;
+      blocks.push({ t: "heading", level, id: state.slugs.next(text), c, text, span: [from, i] });
       continue;
     }
 
     // thematic break
     if (HR.test(line)) {
-      blocks.push({ t: "hr" });
       i += 1;
+      blocks.push({ t: "hr", span: [from, i] });
       continue;
     }
 
-    // blockquote / callout
+    // block quote / callout
     if (/^ {0,3}>/.test(line)) {
       const inner: string[] = [];
       while (i < lines.length) {
@@ -580,22 +613,22 @@ const parseBlocks = (lines: ReadonlyArray<string>, state: ParseState): Block[] =
           i += 1;
         } else break;
       }
-      const first = inner[0] ?? "";
-      const alert = CALLOUT_ALERT.exec(first.trim());
+      const first = (inner[0] ?? "").trim();
+      const alert = CALLOUT_ALERT.exec(first);
       if (alert !== null) {
         const word = alert[1] ?? "note";
         const rest = [alert[2] ?? "", ...inner.slice(1)];
-        blocks.push({ t: "callout", kind: calloutKindOf(word), label: calloutLabelOf(word), c: parseBlocks(rest, state) });
+        blocks.push({ t: "callout", kind: calloutKindOf(word), label: calloutLabelOf(word), c: parseBlocks(rest, state), span: [from, i] });
         continue;
       }
-      const lead = CALLOUT_LEAD.exec(first.trim());
+      const lead = CALLOUT_LEAD.exec(first);
       if (lead !== null) {
         const word = lead[1] ?? "note";
-        const rest = [first.trim().slice(lead[0].length), ...inner.slice(1)];
-        blocks.push({ t: "callout", kind: calloutKindOf(word), label: calloutLabelOf(word), c: parseBlocks(rest, state) });
+        const rest = [first.slice(lead[0].length), ...inner.slice(1)];
+        blocks.push({ t: "callout", kind: calloutKindOf(word), label: calloutLabelOf(word), c: parseBlocks(rest, state), span: [from, i] });
         continue;
       }
-      blocks.push({ t: "quote", c: parseBlocks(inner, state) });
+      blocks.push({ t: "quote", c: parseBlocks(inner, state), span: [from, i] });
       continue;
     }
 
@@ -619,8 +652,7 @@ const parseBlocks = (lines: ReadonlyArray<string>, state: ParseState): Block[] =
         const markerWidth = isOrdered
           ? (o?.[1] ?? "").length + (o?.[2] ?? "").length + 1 + Math.min((o?.[4] ?? " ").length, 4)
           : (b?.[1] ?? "").length + 1 + Math.min((b?.[3] ?? " ").length, 4);
-        const firstContent = isOrdered ? (o?.[5] ?? "") : (b?.[4] ?? "");
-        const itemLines: string[] = [firstContent];
+        const itemLines: string[] = [isOrdered ? (o?.[5] ?? "") : (b?.[4] ?? "")];
         i += 1;
         let blankRun = 0;
         while (i < lines.length) {
@@ -649,27 +681,32 @@ const parseBlocks = (lines: ReadonlyArray<string>, state: ParseState): Block[] =
         sawBlankBetween = blankRun > 0;
         items.push(parseBlocks(itemLines, state));
       }
-      blocks.push({ t: "list", ordered: isOrdered, start, tight, items });
+      // The blank lines after the last item are the gap to the next block, not part of the list.
+      let end = i;
+      while (end > from && isBlank(lines[end - 1] ?? "")) end -= 1;
+      blocks.push({ t: "list", ordered: isOrdered, start, tight, items, span: [from, end] });
       continue;
     }
 
     // table: header row + delimiter row
     const delimLine = lines[i + 1];
-    if (line.includes("|") && delimLine !== undefined && TABLE_DELIM.test(delimLine) && delimLine.includes("-")) {
-      const head = splitTableRow(line);
+    if (isTableStart(line, delimLine) && delimLine !== undefined) {
+      const headCells = splitTableRow(line);
       const align = splitTableRow(delimLine).map(parseAlign);
-      if (align.length === head.length) {
+      if (align.length === headCells.length) {
         i += 2;
         const rows: Array<ReadonlyArray<ReadonlyArray<Inline>>> = [];
         while (i < lines.length) {
           const current = lines[i] ?? "";
           if (isBlank(current) || !current.includes("|") || startsBlock(current)) break;
           const cells = splitTableRow(current);
-          const normalized = head.map((_, col) => parseInline(cells[col] ?? ""));
-          rows.push(normalized);
+          if (cells.length > headCells.length) {
+            throw new Error(`[ui/markdown] line ${i + 1}: table row has ${cells.length} cells, the header has ${headCells.length}`);
+          }
+          rows.push(headCells.map((_, col) => parseInline(cells[col] ?? "")));
           i += 1;
         }
-        blocks.push({ t: "table", align, head: head.map((cell) => parseInline(cell)), rows });
+        blocks.push({ t: "table", align, head: headCells.map((cell) => parseInline(cell)), rows, span: [from, i] });
         continue;
       }
     }
@@ -679,13 +716,11 @@ const parseBlocks = (lines: ReadonlyArray<string>, state: ParseState): Block[] =
     i += 1;
     while (i < lines.length) {
       const current = lines[i] ?? "";
-      if (isBlank(current) || startsBlock(current)) break;
-      const nextLine = lines[i + 1];
-      if (current.includes("|") && nextLine !== undefined && TABLE_DELIM.test(nextLine) && nextLine.includes("-")) break;
+      if (isBlank(current) || startsBlock(current) || isTableStart(current, lines[i + 1])) break;
       para.push(current.trimStart());
       i += 1;
     }
-    blocks.push({ t: "paragraph", c: parseInline(para.join("\n")) });
+    blocks.push({ t: "paragraph", c: parseInline(para.join("\n")), span: [from, i] });
   }
   return blocks;
 };
@@ -697,13 +732,15 @@ export interface ParseOptions {
   readonly slugs?: SlugRegistry;
 }
 
+/** The lines the parser reads: frontmatter stripped, CRLF normalised, tabs expanded to 4 spaces. */
+export const sourceLines = (source: string): ReadonlyArray<string> => stripFrontmatter(source).replace(/\t/g, "    ").split("\n");
+
 export const parseMarkdown = (source: string, options: ParseOptions = {}): ReadonlyArray<Block> => {
   const slugs = options.slugs ?? new SlugRegistry(options.reservedIds ?? []);
-  const lines = stripFrontmatter(source).replace(/\t/g, "    ").split("\n");
-  return parseBlocks(lines, { slugs });
+  return parseBlocks(sourceLines(source), { slugs });
 };
 
-/** Headings in document order (for the on-page TOC). */
+/** Headings in document order (for "On this page"). */
 export const collectHeadings = (blocks: ReadonlyArray<Block>, maxLevel = 3): HeadingRef[] => {
   const out: HeadingRef[] = [];
   for (const block of blocks) {
@@ -712,16 +749,7 @@ export const collectHeadings = (blocks: ReadonlyArray<Block>, maxLevel = 3): Hea
   return out;
 };
 
-/** True when the body contains a fenced TLA+/PlusCal/cfg block. */
-export const hasTlaCode = (blocks: ReadonlyArray<Block>): boolean =>
-  blocks.some((block) => {
-    if (block.t === "code") return block.lang === "tla" || block.lang === "tlaplus" || block.lang === "pluscal";
-    if (block.t === "list") return block.items.some(hasTlaCode);
-    if (block.t === "quote" || block.t === "callout") return hasTlaCode(block.c);
-    return false;
-  });
-
-/** Plain-text word count of Markdown (frontmatter and syntax stripped roughly). */
+/** Plain-text word count of Markdown (frontmatter, fenced code and syntax stripped roughly). */
 export const countWords = (source: string): number => {
   const text = stripFrontmatter(source)
     .replace(/```[\s\S]*?```/g, " ")
@@ -729,3 +757,266 @@ export const countWords = (source: string): number => {
   const words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’.]*/gu);
   return words === null ? 0 : words.length;
 };
+
+// ============================================================================
+// Rendering: AST -> ui trees
+// ============================================================================
+
+export interface RenderOptions {
+  /**
+   * The shallowest heading level the source may use. Default 2: the page owns the one `<h1>`,
+   * so a `#` heading in the body throws.
+   */
+  readonly topLevel?: 1 | 2 | 3;
+  /**
+   * The heading the body sits under (a section's H2). Tables take their caption from the nearest
+   * heading before them; this is the one before the first heading of the body.
+   */
+  readonly heading?: string;
+  /** Accessible names already used on the page. Share one across every body of a page. */
+  readonly names?: RegionNames;
+}
+
+/**
+ * Hands out unique accessible names for the page's scroll regions (code blocks, tables), so two
+ * "JSON" blocks are two distinct landmarks: the second becomes "JSON, <its heading>".
+ */
+export class RegionNames {
+  private readonly used = new Set<string>();
+
+  /** `first` when it is free, else `nth(2)`, `nth(3)`, ... */
+  claim(first: string, nth: (n: number) => string): string {
+    let name = first;
+    let n = 2;
+    while (this.used.has(name)) {
+      name = nth(n);
+      n += 1;
+    }
+    this.used.add(name);
+    return name;
+  }
+}
+
+/** Fence languages the highlighter does not know and that are shown as plain text on purpose. */
+const PLAIN_LANGS: ReadonlySet<string> = new Set(["lua", "toml", "nix", "ini", "diff", "makefile", "dockerfile"]);
+
+/** Shell fences: a single command in one of these becomes a command row. */
+const SHELL_LANGS: ReadonlySet<string> = new Set(["sh", "bash", "shell", "zsh", "console"]);
+
+/**
+ * Title-bar words for an untitled block (`title="..."` in the fence wins; a TLA+ module names its
+ * own file). They name the language, so "Copy {title}" reads "Copy Shell", "Copy JSON".
+ */
+const LANG_TITLE: Readonly<Record<string, string>> = {
+  tla: "TLA+",
+  tlaplus: "TLA+",
+  "tla+": "TLA+",
+  pluscal: "PlusCal",
+  pcal: "PlusCal",
+  cfg: "Model config",
+  sh: "Shell",
+  bash: "Shell",
+  shell: "Shell",
+  zsh: "Shell",
+  console: "Shell",
+  powershell: "PowerShell",
+  ps1: "PowerShell",
+  json: "JSON",
+  jsonc: "JSON",
+  ndjson: "NDJSON",
+  yaml: "YAML",
+  yml: "YAML",
+  ts: "TypeScript",
+  typescript: "TypeScript",
+  tsx: "TypeScript",
+  js: "JavaScript",
+  javascript: "JavaScript",
+  mjs: "JavaScript",
+  jsx: "JavaScript",
+  c: "C",
+  h: "C",
+  cpp: "C++",
+  "c++": "C++",
+  cc: "C++",
+  hpp: "C++",
+  zig: "Zig",
+  lua: "Lua",
+  toml: "TOML",
+  nix: "Nix",
+  ini: "INI",
+  diff: "Diff",
+  makefile: "Makefile",
+  dockerfile: "Dockerfile",
+  text: "Text",
+  txt: "Text",
+  plain: "Text",
+  output: "Output",
+  "": "Text",
+};
+
+const langOf = (fenceLang: string): Lang => (PLAIN_LANGS.has(fenceLang) ? "text" : langFromFence(fenceLang));
+
+/** `---- MODULE Lease ----` names its file `Lease.tla` (TLA+ requires the file name to match). */
+const moduleFileName = (text: string): string | null => {
+  const first = text.split("\n").find((line) => line.trim() !== "");
+  const match = first === undefined ? null : /^\s*-{4,}\s*MODULE\s+([A-Za-z0-9_]+)\s*-{4,}\s*$/.exec(first);
+  return match === null ? null : `${match[1] ?? ""}.tla`;
+};
+
+export const codeTitle = (block: { readonly lang: string; readonly title: string | null; readonly text: string }): string => {
+  if (block.title !== null) return block.title;
+  const lang = langOf(block.lang);
+  if (lang === "tla") {
+    const file = moduleFileName(block.text);
+    if (file !== null) return file;
+  }
+  const word = LANG_TITLE[block.lang];
+  if (word === undefined) throw new Error(`[ui/markdown] no title-bar word for fence language "${block.lang}"`);
+  return word;
+};
+
+/** A one-line shell fence (no comment, no continuation) is a command, drawn as a command row. */
+const singleCommand = (block: { readonly lang: string; readonly title: string | null; readonly text: string }): string | null => {
+  if (block.title !== null || !SHELL_LANGS.has(block.lang)) return null;
+  const lines = block.text.split("\n").filter((line) => line.trim() !== "");
+  if (lines.length !== 1) return null;
+  const only = (lines[0] ?? "").trim();
+  if (only.startsWith("#") || only.endsWith("\\") || only.startsWith("$")) return null;
+  return only;
+};
+
+/** Numbers as tables print them: `1,234.5`, `12/12`, `27.0×`, `227.1 MB`, `183 ms*`, `-`. */
+const NUMBER_CELL = /^(?:[~≈<>]\s?)?[-+−]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:\s?(?:%|×|x|ms|s|min|h|KiB|MiB|GiB|KB|MB|GB|B|k|M|states))?\*?$|^\d+\/\d+$|^[-–—]$/;
+
+/** 0-based columns whose body cells are all numbers (empty and dash cells allowed), or that the source right-aligns. */
+export const numericColumns = (block: Extract<Block, { t: "table" }>): ReadonlyArray<number> =>
+  block.head
+    .map((_, col) => col)
+    .filter((col) => {
+      if (block.align[col] === "right") return true;
+      const cells = block.rows.map((row) => row[col] ?? []);
+      const values = cells.map((cell) => (cell.every((node) => node.t === "text") ? inlineText(cell).trim() : null));
+      const filled = values.filter((value) => value !== "" && value !== null && !/^[-–—]$/.test(value));
+      return filled.length > 0 && values.every((value) => value !== null && (value === "" || NUMBER_CELL.test(value)));
+    });
+
+interface RenderState {
+  readonly topLevel: 1 | 2 | 3;
+  readonly names: RegionNames;
+  /** Nearest heading text so far. */
+  heading: string;
+}
+
+const unsupported = (what: string, block: Block, why: string): Error =>
+  new Error(`[ui/markdown] line ${block.span[0] + 1}: ${what} is not supported (${why})`);
+
+const renderInline = (nodes: ReadonlyArray<Inline>, block: Block): ReadonlyArray<Child> =>
+  nodes.map((node): Child => {
+    switch (node.t) {
+      case "text":
+        return node.v;
+      case "code":
+        return code(node.v);
+      case "strong":
+        return el("strong", {}, renderInline(node.c, block));
+      case "em":
+        return el("em", {}, renderInline(node.c, block));
+      case "del":
+        return el("del", {}, renderInline(node.c, block));
+      case "link":
+        return link({ href: node.href, label: renderInline(node.c, block) });
+      case "br":
+        throw unsupported("a hard line break", block, "src/ui/tree.ts has no <br>; end the sentence or start a new paragraph");
+    }
+  });
+
+/** Table header cells are plain strings in the kit: markup inside them is flattened to its text. */
+const headText = (cell: ReadonlyArray<Inline>): string => inlineText(cell);
+
+const renderTable = (block: Extract<Block, { t: "table" }>, state: RenderState): UiElement => {
+  if (state.heading === "") throw unsupported("a table before any heading", block, "its caption comes from the nearest heading");
+  const heading = state.heading;
+  const caption = state.names.claim(heading, (n) => `${heading}, table ${n}`);
+  const numeric = numericColumns(block);
+  return table({
+    caption,
+    captionHidden: true,
+    head: block.head.map(headText),
+    // One span per cell: a stacked table (below 640px) lays each cell out as a grid, where every
+    // loose text run and inline code would otherwise become its own row.
+    rows: block.rows.map((row) => row.map((cell) => [el("span", {}, renderInline(cell, block))])),
+    numeric,
+    // Rows of numbers are compared across, so they keep their columns and scroll; text rows reflow.
+    mobile: numeric.length > 0 ? "scroll" : "stack",
+  });
+};
+
+const renderList = (block: Extract<Block, { t: "list" }>, state: RenderState): UiElement => {
+  const items = block.items.map((item, index) => {
+    const first = item[0];
+    const value = index === 0 && block.ordered && block.start !== 1 ? { value: String(block.start) } : {};
+    // A tight item with a paragraph: its text sits in the <li> itself (no paragraph margins).
+    const content: ReadonlyArray<Child> =
+      block.tight && first !== undefined && first.t === "paragraph"
+        ? [...renderInline(first.c, first), ...renderBlockList(item.slice(1), state)]
+        : renderBlockList(item, state);
+    return el("li", value, content);
+  });
+  return el(block.ordered ? "ol" : "ul", {}, items);
+};
+
+const renderBlock = (block: Block, state: RenderState): ReadonlyArray<UiNode> => {
+  switch (block.t) {
+    case "heading": {
+      if (block.level < state.topLevel) {
+        throw unsupported(`a level-${block.level} heading`, block, `this body starts at level ${state.topLevel}; the page owns the levels above`);
+      }
+      state.heading = block.text;
+      const level = Math.min(block.level, 4) as 1 | 2 | 3 | 4;
+      if (block.level > 4) throw unsupported(`a level-${block.level} heading`, block, "the kit draws h1 to h4");
+      return [heading(level, renderInline(block.c, block), { id: block.id })];
+    }
+    case "paragraph":
+      return [el("p", {}, renderInline(block.c, block))];
+    case "code": {
+      const command = singleCommand(block);
+      if (command !== null) return [commandRow({ command })];
+      const title = codeTitle(block);
+      const where = state.heading;
+      const region = state.names.claim(title, (n) => (where === "" ? `${title} ${n}` : n === 2 ? `${title}, ${where}` : `${title}, ${where} ${n - 1}`));
+      return [codeBlock({ title, code: block.text, lang: langOf(block.lang), ...(region === title ? {} : { regionLabel: region }) })];
+    }
+    case "list":
+      return [renderList(block, state)];
+    case "table":
+      return [renderTable(block, state)];
+    case "callout":
+      return [
+        el("div", { class: "ui-callout ui-flow", role: "note", "data-kind": block.kind }, [
+          label([block.label], { as: "p" }),
+          ...renderBlockList(block.c, state),
+        ]),
+      ];
+    case "quote":
+      throw unsupported("a block quote", block, "src/ui/tree.ts has no <blockquote>; use a callout (> [!NOTE])");
+    case "hr":
+      throw unsupported("a thematic break", block, "src/ui/tree.ts has no <hr>; start a new section with a heading");
+  }
+};
+
+const renderBlockList = (blocks: ReadonlyArray<Block>, state: RenderState): ReadonlyArray<UiNode> =>
+  blocks.flatMap((block) => renderBlock(block, state));
+
+/** Renders parsed blocks with the kit. Throws on a construct the kit cannot draw (see the module comment). */
+export const renderBlocks = (blocks: ReadonlyArray<Block>, options: RenderOptions = {}): ReadonlyArray<UiNode> =>
+  renderBlockList(blocks, { topLevel: options.topLevel ?? 2, heading: options.heading ?? "", names: options.names ?? new RegionNames() });
+
+/** One line of inline Markdown (code spans, emphasis, links) -> children, e.g. a lead or a table cell. */
+export const renderInlineMarkdown = (source: string): ReadonlyArray<Child> => {
+  const nodes = parseInline(source);
+  return renderInline(nodes, { t: "paragraph", c: nodes, span: [0, 1] });
+};
+
+/** Markdown source -> ui nodes. */
+export const renderMarkdown = (source: string, options: RenderOptions & ParseOptions = {}): ReadonlyArray<UiNode> =>
+  renderBlocks(parseMarkdown(source, options), options);

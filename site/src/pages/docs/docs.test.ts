@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
 import { LEARN_CHAPTER_SLUGS, type DocEntry } from "../../contracts.ts";
-import { DOCS_CATALOG } from "../../content/docs/index.ts";
+import { EXIT_STATUS } from "../../content/agent/facts.ts";
+import { DOCS_CATALOG, EXIT_CODES } from "../../content/docs/index.ts";
+import { inlineText, parseInline } from "../../ui/markdown.ts";
+import { textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
 import { LEARN_CHAPTERS } from "../learn/chapters/index.ts";
+import { builderTree } from "./builderTree.ts";
 import { neighboursOf, orderDocs, pageMarkdown, readingMinutes } from "./catalog.ts";
 import {
   BUILDER_OPTIONS,
+  CHECK_MODES,
   INITIAL_BUILDER,
+  SUBCOMMANDS,
   buildCommand,
   exitCodesFor,
   filterExitCodes,
@@ -18,97 +24,9 @@ import {
   validateWorkers,
   type BuilderState,
 } from "./cliBuilder.ts";
-import { SlugRegistry, collectHeadings, inlineText, parseInline, parseMarkdown, safeHref, stripFrontmatter, type Block } from "./markdown.ts";
-import { buildDocItems, buildLearnItems, buildPresetItems, parsePresetModule, searchItems } from "./searchIndex.ts";
-
-// ---------------------------------------------------------------------------
-// Markdown
-// ---------------------------------------------------------------------------
-
-describe("markdown", () => {
-  test("strips YAML frontmatter", () => {
-    expect(stripFrontmatter("---\ntitle: x\n---\n# Hi\n")).toBe("# Hi\n");
-    expect(stripFrontmatter("# no frontmatter")).toBe("# no frontmatter");
-  });
-
-  test("raw HTML stays literal text (never markup)", () => {
-    const blocks = parseMarkdown('<script>alert("x")</script>\n\nHello <b>there</b>');
-    expect(blocks).toHaveLength(2);
-    const first = blocks[0];
-    expect(first?.t).toBe("paragraph");
-    if (first?.t === "paragraph") expect(inlineText(first.c)).toBe('<script>alert("x")</script>');
-  });
-
-  test("rejects javascript: and data: links", () => {
-    expect(safeHref("javascript:alert(1)")).toBeNull();
-    expect(safeHref("JaVaScRiPt:alert(1)")).toBeNull();
-    expect(safeHref("data:text/html,x")).toBeNull();
-    expect(safeHref("//evil.example")).toBeNull();
-    // the URL parser strips tab/LF/CR and treats `\` as `/`
-    expect(safeHref("java\tscript:alert(1)")).toBeNull();
-    expect(safeHref("java\nscript:alert(1)")).toBeNull();
-    expect(safeHref("\u0001javascript:alert(1)")).toBeNull();
-    expect(safeHref("/\\evil.example")).toBeNull();
-    expect(safeHref("/docs path")).toBeNull();
-    expect(safeHref("/docs/reference/cli.md")).toBe("/docs/reference/cli.md");
-    expect(safeHref("https://github.com/voiys/tiger-tla")).toBe("https://github.com/voiys/tiger-tla");
-    const inline = parseInline("[click](javascript:alert(1))");
-    expect(inline.some((node) => node.t === "link")).toBe(false);
-    expect(inlineText(inline)).toBe("click");
-  });
-
-  test("inline: code, strong, em, links, escapes", () => {
-    const nodes = parseInline("Run `ttla -json` **now**, *please* see [docs](/docs) \\*not em\\* snake_case_name");
-    expect(nodes.map((node) => node.t)).toEqual(["text", "code", "text", "strong", "text", "em", "text", "link", "text"]);
-    expect(inlineText(nodes)).toBe("Run ttla -json now, please see docs *not em* snake_case_name");
-  });
-
-  test("fenced code keeps content verbatim", () => {
-    const blocks = parseMarkdown("```tla\nInit == x = 0\n  Next == x' = x + 1\n```\n");
-    expect(blocks).toEqual([{ t: "code", lang: "tla", text: "Init == x = 0\n  Next == x' = x + 1" }]);
-  });
-
-  test("GFM table with alignment, escaped pipes and code spans", () => {
-    const blocks = parseMarkdown("| Code | Meaning |\n|---:|:---|\n| `0` | ok \\| fine |\n| `12` | `a|b` safety |\n");
-    const table = blocks[0];
-    expect(table?.t).toBe("table");
-    if (table?.t !== "table") return;
-    expect(table.align).toEqual(["right", "left"]);
-    expect(table.rows).toHaveLength(2);
-    expect(inlineText(table.rows[0]?.[1] ?? [])).toBe("ok | fine");
-    expect(inlineText(table.rows[1]?.[1] ?? [])).toBe("a|b safety");
-  });
-
-  test("callouts from GFM alerts and bold leads", () => {
-    const blocks = parseMarkdown("> [!TIP]\n> Use `-workers auto`.\n\n> **Pitfall:** forgetting UNCHANGED.\n\n> plain quote");
-    expect(blocks.map((block) => block.t)).toEqual(["callout", "callout", "quote"]);
-    const [tip, pitfall] = blocks;
-    if (tip?.t === "callout") expect(tip.kind).toBe("tip");
-    if (pitfall?.t === "callout") {
-      expect(pitfall.kind).toBe("pitfall");
-      const para = pitfall.c[0];
-      if (para?.t === "paragraph") expect(inlineText(para.c)).toBe("forgetting UNCHANGED.");
-    }
-  });
-
-  test("nested lists and ordered start", () => {
-    const blocks = parseMarkdown("3. three\n4. four\n   - nested a\n   - nested b\n");
-    const list = blocks[0];
-    expect(list?.t).toBe("list");
-    if (list?.t !== "list") return;
-    expect(list.ordered).toBe(true);
-    expect(list.start).toBe(3);
-    expect(list.items).toHaveLength(2);
-    const nested = list.items[1]?.find((block): block is Extract<Block, { t: "list" }> => block.t === "list");
-    expect(nested?.items).toHaveLength(2);
-  });
-
-  test("heading ids are unique and avoid reserved ids", () => {
-    const slugs = new SlugRegistry(["usage"]);
-    const blocks = parseMarkdown("## Usage\n\n### Exit codes\n\n### Exit codes\n", { slugs });
-    expect(collectHeadings(blocks).map((heading) => heading.id)).toEqual(["usage-1", "exit-codes", "exit-codes-1"]);
-  });
-});
+import { DOCS_COPY } from "./copy.ts";
+import { buildDocItems, buildLearnItems, buildPresetItems, highlightRanges, parsePresetModule, searchItems } from "./searchIndex.ts";
+import { DOCS_IDS, docsArticleTree, docsIndexTree, isCliReference, tocIds, tocOf } from "./tree.ts";
 
 // ---------------------------------------------------------------------------
 // CLI builder
@@ -217,6 +135,7 @@ describe("cli builder", () => {
   });
 
   test("exit codes per command", () => {
+    expect(exitCodesFor(INITIAL_BUILDER)).toEqual([0, 1, 10, 11, 12, 13, 14, 75, 76, 77, 150, 151, 255]);
     expect(exitCodesFor(INITIAL_BUILDER)).toContain(11);
     expect(exitCodesFor(withOn(INITIAL_BUILDER, "deadlock"))).not.toContain(11);
     expect(exitCodesFor({ ...INITIAL_BUILDER, sub: "conform" })).toEqual([0, 1, 10, 12, 13, 20, 21, 22, 255]);
@@ -231,6 +150,19 @@ describe("cli builder", () => {
     ];
     expect(filterExitCodes(codes, "1").map((entry) => entry.code)).toEqual([11, 12, 150]);
     expect(filterExitCodes(codes, "deadlock").map((entry) => entry.code)).toEqual([11]);
+  });
+  test("every code a command line can return is a real exit status with a row in the docs table", () => {
+    const states: BuilderState[] = [
+      ...SUBCOMMANDS.map((entry) => ({ ...INITIAL_BUILDER, sub: entry.id })),
+      ...CHECK_MODES.map((entry) => ({ ...INITIAL_BUILDER, mode: entry.id })),
+      withOn({ ...INITIAL_BUILDER, mode: "trace" }, "requireActions"),
+    ];
+    for (const state of states) {
+      for (const code of exitCodesFor(state)) {
+        expect({ state: `${state.sub}/${state.mode}`, code, status: EXIT_STATUS.some((entry) => entry.code === code) }).toEqual({ state: `${state.sub}/${state.mode}`, code, status: true });
+        expect({ state: `${state.sub}/${state.mode}`, code, row: EXIT_CODES.some((entry) => entry.code === code) }).toEqual({ state: `${state.sub}/${state.mode}`, code, row: true });
+      }
+    }
   });
 });
 
@@ -301,4 +233,149 @@ describe("catalog", () => {
     expect(next?.slug).toBe("cli");
     expect(readingMinutes(middle)).toBe(2);
   });
+});
+
+describe("search highlighting", () => {
+  test("every match of every token is marked, overlaps merged", () => {
+    expect(highlightRanges("Trace conformance: check a trace", "trace")).toEqual([[0, 5], [27, 32]]);
+    expect(highlightRanges("abcdef", "abc cde")).toEqual([[0, 5]]);
+    expect(highlightRanges("nothing", "zzz")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Page trees: the markup the browser and the Worker both render
+// ---------------------------------------------------------------------------
+
+const elementsOf = (root: UiNode): UiElement[] => {
+  const out: UiElement[] = [];
+  walk(root, (node) => (node.kind === "el" ? out.push(node) : undefined));
+  return out;
+};
+
+const classesOf = (node: UiElement): ReadonlyArray<string> => (node.attrs.class ?? "").split(/\s+/);
+
+const HEADING_LEVEL: Readonly<Record<string, number>> = { h1: 1, h2: 2, h3: 3, h4: 4 };
+
+/** Problems with the heading outline: not exactly one h1, or a level skipped on the way down. */
+const outlineProblems = (root: UiNode): ReadonlyArray<string> => {
+  const headings = elementsOf(root).filter((node) => HEADING_LEVEL[node.tag] !== undefined);
+  const problems: string[] = [];
+  const h1s = headings.filter((node) => node.tag === "h1").length;
+  if (h1s !== 1) problems.push(`${h1s} h1 elements`);
+  let previous = 0;
+  for (const node of headings) {
+    const level = HEADING_LEVEL[node.tag] ?? 0;
+    if (level > previous + 1) problems.push(`<${node.tag}> "${textOf(node)}" follows an h${previous}`);
+    previous = level;
+  }
+  return problems;
+};
+
+const duplicateIds = (root: UiNode): ReadonlyArray<string> => {
+  const seen = new Map<string, number>();
+  for (const node of elementsOf(root)) if (node.attrs.id !== undefined) seen.set(node.attrs.id, (seen.get(node.attrs.id) ?? 0) + 1);
+  return [...seen].filter(([, n]) => n > 1).map(([id]) => id);
+};
+
+const interactiveTree = (doc: (typeof DOCS_CATALOG)[number]): UiElement =>
+  docsArticleTree(doc, {
+    builder: isCliReference(doc) ? builderTree(INITIAL_BUILDER) : null,
+    activeSection: tocIds(tocOf(doc, isCliReference(doc)))[0] ?? null,
+    copyStatus: "",
+    drawerOpen: false,
+  });
+
+describe("docs index tree", () => {
+  const tree = docsIndexTree();
+
+  test("one h1, the COPY.md words, one catalog row per article in reading order", () => {
+    expect(outlineProblems(tree)).toEqual([]);
+    const h1 = elementsOf(tree).find((node) => node.tag === "h1");
+    expect(h1 === undefined ? "" : textOf(h1)).toBe(DOCS_COPY.index.h1);
+    const caption = elementsOf(tree).find((node) => node.tag === "caption");
+    expect(caption === undefined ? "" : textOf(caption)).toBe(DOCS_COPY.index.catalogCaption);
+    const rows = elementsOf(tree).filter((node) => node.tag === "tr").slice(1);
+    expect(rows.map((row) => elementsOf(row).find((node) => node.tag === "a")?.attrs.href)).toEqual(orderDocs(DOCS_CATALOG).map((doc) => doc.path));
+    expect(elementsOf(tree).filter((node) => node.tag === "th").every((th) => th.attrs.scope === "col" || th.attrs.scope === "row")).toBe(true);
+  });
+
+  test("static HTML: no action wiring, nothing the Worker cannot serve", () => {
+    const html = toHtml(tree);
+    expect(html).not.toContain("data-action");
+    expect(html).toContain('<h1 class="ui-h1" id="docs-index-title">Documentation.</h1>');
+  });
+});
+
+describe("docs article trees (every article, static and interactive)", () => {
+  for (const doc of DOCS_CATALOG) {
+    describe(doc.path, () => {
+      const trees = { static: docsArticleTree(doc), interactive: interactiveTree(doc) };
+
+      test("one h1 and no skipped heading level; unique ids", () => {
+        for (const [kind, tree] of Object.entries(trees)) {
+          expect({ kind, problems: outlineProblems(tree) }).toEqual({ kind, problems: [] });
+          expect({ kind, duplicates: duplicateIds(tree) }).toEqual({ kind, duplicates: [] });
+        }
+      });
+
+      test("every code block has a labelled scroll region and a named copy button; command rows too", () => {
+        const all = elementsOf(trees.interactive);
+        const blocks = all.filter((node) => classesOf(node).includes("ui-code"));
+        for (const block of blocks) {
+          const inner = elementsOf(block);
+          const pre = inner.find((node) => node.tag === "pre");
+          expect({ region: pre?.attrs.role, label: (pre?.attrs["aria-label"] ?? "").length > 0, tab: pre?.attrs.tabindex }).toEqual({ region: "region", label: true, tab: 0 });
+          const copy = inner.find((node) => node.tag === "button" && classesOf(node).includes("ui-copy"));
+          expect((copy?.attrs["aria-label"] ?? "").startsWith("Copy ")).toBe(true);
+        }
+        const regions = all.filter((node) => node.attrs.role === "region").map((node) => node.attrs["aria-label"] ?? "");
+        expect(regions.filter((name, index) => regions.indexOf(name) !== index)).toEqual([]);
+        for (const row of all.filter((node) => classesOf(node).includes("ui-cmd"))) {
+          const copy = elementsOf(row).find((node) => node.tag === "button");
+          expect(copy?.attrs["aria-label"]).toBe(`Copy command: ${textOf(elementsOf(row).find((node) => classesOf(node).includes("ui-cmd-text")) ?? [])}`);
+        }
+      });
+
+      test("every table has a caption and every header cell a scope", () => {
+        for (const table of elementsOf(trees.interactive).filter((node) => node.tag === "table")) {
+          const caption = table.children.find((child): child is UiElement => child.kind === "el" && child.tag === "caption");
+          expect((caption === undefined ? "" : textOf(caption)).trim().length).toBeGreaterThan(0);
+          for (const th of elementsOf(table).filter((node) => node.tag === "th")) expect(["col", "row"]).toContain(th.attrs.scope ?? "");
+        }
+      });
+
+      test("breadcrumbs and the sidebar mark this page with aria-current", () => {
+        for (const tree of Object.values(trees)) {
+          const crumbs = elementsOf(tree).find((node) => node.tag === "nav" && node.attrs["aria-label"] === DOCS_COPY.nav.breadcrumb);
+          const current = crumbs === undefined ? [] : elementsOf(crumbs).filter((node) => node.attrs["aria-current"] === "page");
+          expect(current.map((node) => [node.tag, textOf(node)])).toEqual([["span", doc.title]]);
+          const sidebar = elementsOf(tree).find((node) => node.attrs.id === DOCS_IDS.sidebar);
+          const active = sidebar === undefined ? [] : elementsOf(sidebar).filter((node) => node.attrs["aria-current"] === "page");
+          expect(active.map((node) => node.attrs.href)).toEqual([doc.path]);
+        }
+      });
+
+      test("the direct answer is the lead; page actions; previous and next", () => {
+        const all = elementsOf(trees.interactive);
+        const leadNode = all.find((node) => classesOf(node).includes("ui-lead"));
+        expect(leadNode === undefined ? "" : textOf(leadNode)).toBe(inlineText(parseInline(doc.directAnswer)));
+        const labels = all.filter((node) => classesOf(node).includes("ui-btn")).map((node) => textOf(node));
+        expect(labels).toContain(DOCS_COPY.actions.copyPage);
+        expect(labels).toContain(DOCS_COPY.actions.viewMarkdown);
+        const md = all.find((node) => textOf(node) === DOCS_COPY.actions.viewMarkdown && node.tag === "a");
+        expect(md?.attrs.href).toBe(`${doc.path}.md`);
+        // The Worker's page has no copy button (it needs the client).
+        expect(elementsOf(trees.static).some((node) => textOf(node) === DOCS_COPY.actions.copyPage)).toBe(false);
+        const { prev, next } = neighboursOf(DOCS_CATALOG, doc);
+        const pager = all.filter((node) => node.attrs.rel === "prev" || node.attrs.rel === "next").map((node) => node.attrs.href);
+        expect(pager).toEqual([prev, next].flatMap((entry) => (entry === undefined ? [] : [entry.path])));
+      });
+
+      test("every 'On this page' entry points at a heading on the page", () => {
+        const ids = new Set(elementsOf(trees.interactive).map((node) => node.attrs.id).filter((id): id is string => id !== undefined));
+        for (const id of tocIds(tocOf(doc, isCliReference(doc)))) expect({ id, onPage: ids.has(id) }).toEqual({ id, onPage: true });
+      });
+    });
+  }
 });
