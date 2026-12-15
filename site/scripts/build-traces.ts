@@ -1,6 +1,8 @@
 /**
- * `bun run traces`: run every figure's specs through the real checker (site/public/tiger-tla.wasm, the
- * same calling convention as public/worker.js) and write `<figure>/trace.gen.ts`. No trace is typed by hand.
+ * `bun run traces`: run every spec folder through the real checker (site/public/tiger-tla.wasm, the
+ * same calling convention as public/worker.js) and write `<folder>/trace.gen.ts`. No trace is typed by hand.
+ * Every `src/figures/<id>/spec/` is traced, whether or not `<id>` has a figure (build.ts) yet
+ * (`traceDirs()` in src/figures/build/discover.ts); `<id>/data.build.ts` files run too.
  *
  * Spec convention, per figure: `<figure>/spec/<kind>.cfg` (+ `<kind>.tla`; without one, the kind's prefix
  * before the last `-` names the module file: `fixed-witness.cfg` runs `fixed.tla`).
@@ -15,7 +17,7 @@
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { figureDirs, type FigureDir } from "../src/figures/build/discover.ts";
+import { traceDirs, type FigureDir } from "../src/figures/build/discover.ts";
 import { searchStatsOf, traceFromResult, type CheckResult } from "../src/figures/runtime/trace.ts";
 import type { SearchStats, Trace } from "../src/figures/runtime/types.ts";
 
@@ -124,16 +126,26 @@ export function renderTraceModule(figure: FigureDir, data: FigureTraces): string
   ].join("\n");
 }
 
+/**
+ * Figures whose data is not a checker trace (a TraceSession run, search statistics): an optional
+ * `<figure>/data.build.ts` exporting `generate(): Record<string, string>` (or a Promise of one), file name
+ * (`*.gen.ts`, written beside it) to content. Written and checked exactly like trace.gen.ts.
+ */
+export async function generatedFiles(figure: FigureDir): Promise<Record<string, string> | null> {
+  const path = join(figure.dir, "data.build.ts");
+  if (!existsSync(path)) return null;
+  const module = (await import(path)) as { generate?: () => Record<string, string> | Promise<Record<string, string>> };
+  if (typeof module.generate !== "function") throw new Error(`${figure.id}/data.build.ts must export generate()`);
+  const files = await module.generate();
+  for (const name of Object.keys(files)) if (!/^[\w-]+\.gen\.ts$/.test(name)) throw new Error(`${figure.id}/data.build.ts: "${name}" must be a *.gen.ts file name`);
+  return files;
+}
+
 if (import.meta.main) {
   const checkOnly = process.argv.includes("--check");
   let stale = 0;
-  for (const figure of figureDirs()) {
-    const data = runFigureSpecs(figure);
-    if (!data) continue;
-    const path = join(figure.dir, "trace.gen.ts");
-    const text = renderTraceModule(figure, data);
+  const emit = (path: string, text: string, summary: string): void => {
     const current = existsSync(path) ? readFileSync(path, "utf8") : null;
-    const summary = Object.entries(data.traces).map(([kind, t]) => `${kind}: ${t.verdict}${t.violated ? ` ${t.violated}` : ""}, ${t.states.length} states, ${t.totals.distinct} distinct`).join(" · ");
     if (current === text) console.log(`ok     ${relative(process.cwd(), path)}  ${summary}`);
     else if (checkOnly) {
       stale++;
@@ -142,6 +154,14 @@ if (import.meta.main) {
       writeFileSync(path, text);
       console.log(`wrote  ${relative(process.cwd(), path)}  ${summary}`);
     }
+  };
+  for (const figure of traceDirs()) {
+    const data = runFigureSpecs(figure);
+    if (data) {
+      const summary = Object.entries(data.traces).map(([kind, t]) => `${kind}: ${t.verdict}${t.violated ? ` ${t.violated}` : ""}, ${t.states.length} states, ${t.totals.distinct} distinct`).join(" · ");
+      emit(join(figure.dir, "trace.gen.ts"), renderTraceModule(figure, data), summary);
+    }
+    for (const [name, text] of Object.entries((await generatedFiles(figure)) ?? {})) emit(join(figure.dir, name), text, "data.build.ts");
   }
   if (stale) process.exit(1);
 }

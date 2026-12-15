@@ -1,22 +1,30 @@
 /**
  * The figures contract, enforced. Picks up every figure automatically (src/figures/<id>/build.ts and the
- * fixtures under runtime/__fixtures__/) and passes with zero real figures.
+ * fixtures under runtime/__fixtures__/) and every spec folder (src/figures/<id>/spec/).
  *   (a) every committed trace.gen.ts equals a fresh run of its specs through site/public/tiger-tla.wasm
  *   (b) every figure's FigureDef reads/poses/describes every state of every trace; every model step poses
- *       only parts and texts the art has; posedSvg works at every step; .art.ts and figures.css are in sync
- *   (c) the vendored kit is build-time only, and verbatim
+ *       only parts and texts the art has; posedSvg works at every step; .art.ts, figures.css and
+ *       static.gen.ts are in sync
+ *   (c) the card: markup, the page-owner API (static.ts, host.ts), platePlaceholder parity, contrast
+ *   (d) the vendored kit is build-time only, and verbatim
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { figureDirs, FIGURES_DIR, type FigureDir } from "./build/discover.ts";
+import { platePlaceholder } from "../ui/components.ts";
+import { toHtml } from "../ui/tree.ts";
+import { figureDirs, FIGURES_DIR, traceDirs, type FigureDir } from "./build/discover.ts";
+import { figureHostTree } from "./host.ts";
 import { FIGURES } from "./registry.ts";
-import { figureCardHtml } from "./runtime/chrome.ts";
+import { CONTROLS, figureCardHtml } from "./runtime/chrome.ts";
 import { posedSvg } from "./runtime/stepper.ts";
-import { modelFromTrace } from "./runtime/trace.ts";
+import { isLiveTrace, liveTraceId, modelFromLive, modelFromTrace, traceFromLive } from "./runtime/trace.ts";
 import type { CardMeta, FigureArt, FigureDef, FigureModels, StepperModel, Trace } from "./runtime/types.ts";
-import { renderTraceModule, runFigureSpecs } from "../../scripts/build-traces.ts";
+import { FIGURE_IDS, isFigureReady, staticFigureCardHtml, type FigureId } from "./static.ts";
+import { READY } from "./static.gen.ts";
+import { check, renderTraceModule, runFigureSpecs } from "../../scripts/build-traces.ts";
+import { readyFigureIds, renderStaticModule, STATIC_PATH } from "../../scripts/build-figures.ts";
 
 const SITE = join(FIGURES_DIR, "..", "..");
 const ALL = figureDirs();
@@ -49,6 +57,7 @@ function checkModel(name: string, model: StepperModel, art: FigureArt): void {
   const parts = idsIn(art.svg, /<g data-part="([^"]+)"/g);
   const texts = idsIn(art.svg, /<text[^>]* data-text="([^"]+)"/g);
   let violations = 0;
+  let positions = 0;
   for (let step = 0; step < model.count; step++) {
     const pose = model.stateAt(step);
     const info = model.infoAt(step);
@@ -57,24 +66,37 @@ function checkModel(name: string, model: StepperModel, art: FigureArt): void {
     for (const [key, offset] of Object.entries(pose.move)) expect(offset.every(Number.isFinite), `${name} step ${step}: move.${key} is not finite`).toBe(true);
     expect(info.readout.trim().length, `${name} step ${step}: empty readout`).toBeGreaterThan(0);
     expect(info.spoken, `${name} step ${step}: spoken must be one plain sentence`).toMatch(/^[^\n]+[.!?]$/);
+    if (info.position !== undefined) {
+      positions++;
+      expect(info.position.trim().length, `${name} step ${step}: empty position`).toBeGreaterThan(0);
+      expect(info.spoken.startsWith(info.position), `${name} step ${step}: spoken repeats the position (the runtime adds it)`).toBe(false);
+    }
     if (info.violated) violations++;
     expect(() => posedSvg(art, model, step), `${name} step ${step}: posedSvg`).not.toThrow();
   }
   expect(violations, `${name}: at most one violated step`).toBeLessThanOrEqual(1);
+  expect([0, model.count], `${name}: give every step a position, or none`).toContain(positions);
 }
 
 describe("figures: discovery and registry", () => {
-  test("every real figure directory is registered and every registry entry has a directory", () => {
+  test("every folder with a build.ts is registered and every registry entry has a build.ts", () => {
     expect(Object.keys(FIGURES).sort()).toEqual(REAL.map((figure) => figure.id));
   });
   test("the fixture is discovered but never registered", () => {
     expect(ALL.some((figure) => figure.fixture && figure.id === "demo")).toBe(true);
     expect(Object.keys(FIGURES)).not.toContain("demo");
   });
+  test("spec folders without a figure are traced but need no registry line", () => {
+    const traced = traceDirs({ fixtures: false }).map((dir) => dir.id);
+    for (const dir of readdirSync(FIGURES_DIR)) {
+      if (existsSync(join(FIGURES_DIR, dir, "spec")) && !["kit", "runtime", "build"].includes(dir)) expect(traced, dir).toContain(dir);
+    }
+    for (const id of traced.filter((id) => !existsSync(join(FIGURES_DIR, id, "build.ts")))) expect(Object.keys(FIGURES)).not.toContain(id);
+  });
 });
 
 describe("figures: traces equal a fresh checker run (a)", () => {
-  for (const figure of ALL) {
+  for (const figure of traceDirs()) {
     const path = join(figure.dir, "trace.gen.ts");
     if (!existsSync(join(figure.dir, "spec"))) continue;
     test(`${figure.id}: trace.gen.ts is byte-identical to the WASM output`, () => {
@@ -99,44 +121,276 @@ describe("figures: models, art and markup agree (b)", () => {
       }
       checkModel(`${figure.id}/MODELS.default`, loaded.MODELS.default, loaded.art);
       if (loaded.MODELS.fixed) checkModel(`${figure.id}/MODELS.fixed`, loaded.MODELS.fixed, loaded.art);
-      for (const field of ["fig", "title", "hint", "caption", "label"] as const) expect(loaded.CARD[field].trim().length, `${figure.id}: CARD.${field}`).toBeGreaterThan(0);
-      const html = figureCardHtml({ ...loaded.CARD, id: figure.id, svg: posedSvg(loaded.art, loaded.MODELS.default, 0), readout: "r", step: 0, count: loaded.MODELS.default.count, spoken: "s.", violated: false, interactive: true });
+      for (const field of ["title", "hint", "caption", "label"] as const) expect(loaded.CARD[field].trim().length, `${figure.id}: CARD.${field}`).toBeGreaterThan(0);
+      const variants = loaded.CARD.variants;
+      if (variants) expect(Boolean(variants.fixed), `${figure.id}: CARD.variants.fixed and MODELS.fixed come together`).toBe(Boolean(loaded.MODELS.fixed));
+      const model = loaded.MODELS.default;
+      const info = model.infoAt(model.count - 1);
+      const html = figureCardHtml({ ...loaded.CARD, variants: undefined, id: figure.id, svg: posedSvg(loaded.art, model, model.count - 1), readout: info.readout, step: model.count - 1, count: model.count, spoken: info.spoken, violated: info.violated, interactive: true });
       expect(html).toContain('role="slider"');
     });
   }
 
-  test("every .art.ts and the figures.css KIT block are in sync with build.ts (figures:check)", () => {
+  test("every .art.ts, the figures.css KIT block and static.gen.ts are in sync (figures:check)", () => {
     const run = Bun.spawnSync(["bun", "scripts/build-figures.ts", "--check"], { cwd: SITE, stdout: "pipe", stderr: "pipe" });
     expect(run.exitCode, `${run.stdout.toString()}${run.stderr.toString()}`).toBe(0);
+    expect(readFileSync(STATIC_PATH, "utf8")).toBe(renderStaticModule(readyFigureIds()));
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// (c) The card
+// ---------------------------------------------------------------------------------------------------------
 
 describe("figures: card chrome", () => {
-  const base = { id: "x", fig: "Fig 1", title: "T", hint: "h", caption: "c", keys: ["k"], label: "L", svg: "<svg></svg>", readout: "r", spoken: "s.", violated: true };
-  test("interactive card: slider stage, five real buttons with names, step text, empty live region", () => {
-    const html = figureCardHtml({ ...base, step: 0, count: 3, interactive: true, variants: { active: "default" } });
-    expect(html).toContain('tabindex="0" role="slider"');
-    for (const name of ["first", "prev", "play", "next", "last"]) expect(html).toMatch(new RegExp(`<button type="button"[^>]* data-control="${name}" aria-label="[^"]+"`));
-    expect(html).toContain('<span class="fig-stepcount" data-stepcount>Step 1 of 3</span>');
-    expect(html).toContain('<p class="fig-sr" role="status" aria-live="polite" data-status></p>');
-    expect(html).toContain('data-variant="default" aria-pressed="true">As written');
-    expect(html).toContain('data-variant="fixed" aria-pressed="false">With the fix');
-    expect(html).toContain("<figcaption");
-    expect(html).toContain("data-violated");
-  });
-  test("no-JS card: nothing focusable, no slider", () => {
-    const html = figureCardHtml({ ...base, step: 2, count: 3, interactive: false });
+  const base = { id: "x", fig: "Fig 1", title: "T", hint: "h", caption: "c", keys: ["term · what it is"], label: "L", svg: "<svg></svg>", readout: "r", spoken: "s.", violated: true };
+  test("mountable card: inert until mounted (no focusable stage, controls invisible), every control named by COPY", () => {
+    const html = figureCardHtml({ ...base, step: 2, count: 3 });
     expect(html).not.toContain("tabindex");
-    expect(html).not.toContain("<button");
-    expect(html).toContain("Step 3 of 3");
+    expect(html).not.toContain('role="slider"');
+    expect(html).toContain('data-stage data-label="L"');
+    expect(html).toContain('<span class="fig-buttons fig-js">');
+    for (const name of ["first", "prev", "next", "last"] as const) expect(html).toContain(`data-control="${name}" aria-label="${CONTROLS[name]}"`);
+    expect(html).toMatch(/data-control="play" data-playing="false">Replay<\/button>/);
+    expect(html).toContain('data-control="next" aria-label="Next step" aria-disabled="true"');
+    expect(html).toContain('data-control="first" aria-label="First step" aria-disabled="false"');
+    expect(html).toContain('<span class="fig-stepcount" data-stepcount>Step 3 of 3</span>');
+    expect(html).toContain('<p class="fig-sr" role="status" aria-live="polite" data-status></p>');
+    expect(html).toContain('<span class="fig-key-term">term</span> · what it is');
+    expect(figureCardHtml({ ...base, readout: "a · b", step: 0, count: 3 })).toContain("data-readout>a\u00a0· b</span>");
+    expect(html).toContain("data-violated");
+    for (const match of html.matchAll(/<button [^>]*>/g)) expect(match[0]).toMatch(/class="ui-btn ui-btn--(line|solid) fig-btn/);
   });
-  test("class names are fig- or iso- prefixed", () => {
-    const html = figureCardHtml({ ...base, step: 0, count: 3, interactive: true, variants: { active: "fixed" } });
-    for (const match of html.matchAll(/class="([^"]+)"/g)) for (const name of match[1]!.split(/\s+/)) expect(name).toMatch(/^(fig-|iso)/);
+  test("interactive: the stage is a slider from the first byte, spoken `position: sentence`; the one counter is the position", () => {
+    const html = figureCardHtml({ ...base, step: 0, count: 3, position: "Start", interactive: true });
+    expect(html).toContain('tabindex="0" role="slider" aria-label="L" aria-valuemin="1" aria-valuemax="3" aria-valuenow="1" aria-valuetext="Start: s."');
+    expect(html).toContain('<span class="fig-stepcount" data-stepcount>Start</span>');
+    expect(html).toMatch(/data-control="play" data-playing="false">Play<\/button>/);
+    expect(html.match(/Step \d+ of/g)).toBeNull();
+  });
+  test("stageLabel names the slider; the keyboard hint is aria-hidden, with the touch hint beside it", () => {
+    const html = figureCardHtml({ ...base, stageLabel: "Stage words.", hintTouch: "TAP", step: 0, count: 3, interactive: true });
+    expect(html).toContain('aria-label="Stage words."');
+    expect(html).toContain('<span class="fig-hint" aria-hidden="true"><span class="fig-hint-keys">h</span><span class="fig-hint-touch">TAP</span></span>');
+  });
+  test("variants: labels, captions and legends per variant; the pressed one is solid; the other caption is hidden", () => {
+    const variants = { default: { label: "A", caption: "cap A", keys: ["ka"] }, fixed: { label: "B", caption: "cap B", keys: ["kb"] } };
+    const html = figureCardHtml({ ...base, variants, active: "fixed", step: 0, count: 3 });
+    expect(html).toContain('class="ui-btn ui-btn--line fig-btn fig-variant" data-variant="default" aria-pressed="false">A</button>');
+    expect(html).toContain('class="ui-btn ui-btn--solid fig-btn fig-variant" data-variant="fixed" aria-pressed="true">B</button>');
+    expect(html).toContain('<ul class="fig-keys" data-for="default" hidden><li>ka</li></ul><p data-for="default" hidden>cap A</p>');
+    expect(html).toContain('<ul class="fig-keys" data-for="fixed"><li>kb</li></ul><p data-for="fixed">cap B</p>');
+    expect(html).toContain('data-variant="fixed"');
+  });
+  test("older callers: `variants: { active }` renders the fallback labels and one caption; no fig means no label", () => {
+    const html = figureCardHtml({ ...base, fig: undefined, variants: { active: "default" }, step: 0, count: 3, interactive: true });
+    expect(html).toContain('aria-pressed="true">As written</button>');
+    expect(html).toContain('aria-pressed="false">With the fix</button>');
+    expect(html).not.toContain("data-for");
+    expect(html).not.toContain("fig-label");
+  });
+  test("bad input fails loudly", () => {
+    expect(() => figureCardHtml({ ...base, step: 3, count: 3 })).toThrow(/out of range/);
+    expect(() => figureCardHtml({ ...base, active: "fixed", step: 0, count: 3 })).toThrow(/no fixed variant/);
   });
 });
 
-describe("figures: the kit is build-time only and verbatim (c)", () => {
+describe("figures: the page-owner API (static.ts, host.ts)", () => {
+  test("FigureId is exactly the registry", () => {
+    expect([...FIGURE_IDS].sort() as string[]).toEqual(Object.keys(FIGURES).sort());
+  });
+  test("every registered figure is either ready or reported not ready, never a crash", () => {
+    for (const id of FIGURE_IDS) {
+      const ready = isFigureReady(id);
+      expect(ready).toBe(READY[id] !== undefined);
+      if (ready) expect(() => staticFigureCardHtml(id)).not.toThrow();
+      else expect(() => staticFigureCardHtml(id)).toThrow(/not ready/);
+    }
+    expect(Object.keys(READY).sort()).toEqual(readyFigureIds());
+  });
+  for (const id of FIGURE_IDS) {
+    test(`${id}: the static card opens on the last step of each variant, with the page's label only`, () => {
+      if (!isFigureReady(id)) return;
+      const figure = READY[id]!;
+      for (const variant of ["default", "fixed"] as const) {
+        const model = variant === "fixed" ? figure.models.fixed : figure.models.default;
+        if (!model) {
+          expect(() => staticFigureCardHtml(id, { variant })).toThrow(/no fixed model/);
+          continue;
+        }
+        const html = staticFigureCardHtml(id, { variant, fig: "Fig 7" });
+        const last = model.count - 1;
+        const info = model.infoAt(last);
+        expect(html).toContain(posedSvg(figure.art, model, last));
+        expect(html).toContain(`<span class="fig-label">Fig 7</span>`);
+        expect(html).toContain(`data-variant="${variant}"`);
+        expect(html).not.toContain("tabindex");
+        expect(html).toMatch(/>Replay<\/button>/);
+        if (info.position !== undefined) expect(html).toContain(`data-stepcount>${info.position.replace(/&/g, "&amp;")}</span>`);
+      }
+      expect(staticFigureCardHtml(id)).not.toContain("fig-label");
+    });
+  }
+  test("figureHostTree: a keyed div[data-mount=figure:<id>] holding the static card as trusted markup", () => {
+    const id = FIGURE_IDS.find((candidate) => isFigureReady(candidate));
+    if (!id) return;
+    const node = figureHostTree(id, { fig: "Fig 1" });
+    expect(node.attrs.key).toBe(`figure:${id}`);
+    expect(node.attrs["data-mount"]).toBe(`figure:${id}`);
+    expect(toHtml(node)).toBe(`<div class="fig-host" data-mount="figure:${id}">${staticFigureCardHtml(id, { fig: "Fig 1" })}</div>`);
+  });
+});
+
+/** Element paths with classes, `figure.a > div.b > span.c`, in document order (a structural fingerprint). */
+function classPaths(html: string): string[] {
+  const out: string[] = [];
+  const stack: string[] = [];
+  for (const match of html.matchAll(/<(\/?)([a-z][\w-]*)([^>]*?)(\/?)>/g)) {
+    const [, close, tag, attrs, self] = match;
+    if (close) {
+      stack.pop();
+      continue;
+    }
+    const classes = attrs!.match(/ class="([^"]*)"/)?.[1]?.split(/\s+/).filter(Boolean) ?? [];
+    const step = `${tag}${classes.map((name) => `.${name}`).join("")}`;
+    const path = [...stack, step].join(" > ");
+    if (classes.length) out.push(path);
+    if (!self && tag !== "path") stack.push(step);
+  }
+  return out;
+}
+
+describe("figures: the card is platePlaceholder box for box", () => {
+  for (const id of FIGURE_IDS) {
+    test(`${id}: every classed element of the placeholder is in the card at the same place; same stage ratio`, () => {
+      if (!isFigureReady(id)) return;
+      const figure = READY[id]!;
+      const viewBox = figure.art.svg.match(/viewBox="([^"]+)"/)?.[1];
+      expect(viewBox).toBeDefined();
+      const placeholder = toHtml(platePlaceholder({ fig: "Fig 1", title: figure.card.title, viewBox: viewBox!, hint: figure.card.hint, readout: "r", stepText: "Start", caption: figure.card.caption, keys: figure.card.keys }));
+      const card = staticFigureCardHtml(id, { fig: "Fig 1" });
+      const normalise = (path: string): string => path.replace(/\.ui-plate-placeholder/g, "").replace(/\.fig-controls-static/g, "");
+      const cardPaths = new Set(classPaths(card));
+      const missing = classPaths(placeholder).map(normalise).filter((path) => !cardPaths.has(path));
+      expect(missing).toEqual([]);
+      expect(card).toContain(`viewBox="${viewBox}"`);
+    });
+  }
+});
+
+// Contrast (DESIGN 5): every text on the plate, in both themes, from tokens.css and the figures.css ramp.
+const TOKENS_CSS = readFileSync(join(FIGURES_DIR, "..", "tokens.css"), "utf8");
+const FIGURES_CSS = readFileSync(join(FIGURES_DIR, "figures.css"), "utf8");
+
+function declarations(css: string, selector: string): Record<string, string> {
+  const start = css.indexOf(`${selector} {`);
+  if (start < 0) throw new Error(`no "${selector} {" block`);
+  const body = css.slice(css.indexOf("{", start) + 1, css.indexOf("}", start));
+  return Object.fromEntries([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
+}
+const SITE_ROOT = declarations(TOKENS_CSS, ":root");
+const THEMES = {
+  light: { site: { ...declarations(TOKENS_CSS, ':root, :root[data-theme="light"]'), ...SITE_ROOT }, ramp: declarations(FIGURES_CSS, ".iso") },
+  dark: {
+    site: { ...declarations(TOKENS_CSS, ':root[data-theme="dark"]'), ...SITE_ROOT },
+    ramp: { ...declarations(FIGURES_CSS, ".iso"), ...declarations(FIGURES_CSS, ':root[data-theme="dark"] .iso') },
+  },
+} as const;
+type Rgb = readonly [number, number, number];
+const hex = (value: string): Rgb => {
+  if (!/^#[0-9a-f]{6}$/i.test(value)) throw new Error(`not #rrggbb: ${value}`);
+  const n = Number.parseInt(value.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+function colour(theme: keyof typeof THEMES, name: string, depth = 0): Rgb {
+  if (depth > 12) throw new Error(`var() cycle at ${name}`);
+  const { site, ramp } = THEMES[theme];
+  const raw = ramp[name as keyof typeof ramp] ?? site[name as keyof typeof site];
+  if (raw === undefined) throw new Error(`${theme}: ${name} is not defined`);
+  const ref = raw.match(/^var\((--[\w-]+)\)$/);
+  if (ref) return colour(theme, ref[1]!, depth + 1);
+  const mix = raw.match(/^color-mix\(in srgb, var\((--[\w-]+)\) ([\d.]+)%, var\((--[\w-]+)\)\)$/);
+  if (mix) {
+    const p = Number(mix[2]) / 100;
+    const a = colour(theme, mix[1]!, depth + 1);
+    const b = colour(theme, mix[3]!, depth + 1);
+    return [0, 1, 2].map((i) => a[i]! * p + b[i]! * (1 - p)) as unknown as Rgb;
+  }
+  return hex(raw);
+}
+const luminance = (rgb: Rgb): number => {
+  const c = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+};
+const ratio = (a: Rgb, b: Rgb): number => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+};
+const FILLS = ["--anatomy-card", "--anatomy-top", "--anatomy-face", "--anatomy-lit-top", "--anatomy-shade-0", "--anatomy-shade-1", "--anatomy-shade-2", "--anatomy-shade-3", "--anatomy-lit-shade"];
+type Pair = readonly [fg: string, bg: string, floor: number, why: string];
+const PLATE_PAIRS: ReadonlyArray<Pair> = [
+  ["--fig-ink", "--fig-paper", 7, "Fig n, readout, position, button labels"],
+  ["--fig-muted", "--fig-paper", 7, "title and hint corners (muted: AAA)"],
+  ["--ink", "--panel-2", 7, "a button label while hovered"],
+  ["--on-ink", "--ink", 7, "the pressed variant (solid)"],
+  ["--faint", "--fig-paper", 4.5, "a disabled button's label"],
+  ["--fig-muted", "--paper", 7, "caption and legend on a paper ground"],
+  ["--fig-muted", "--panel", 7, "caption and legend on a panel ground"],
+  ["--fig-ink", "--paper", 7, "legend terms on paper"],
+  ...FILLS.map((fill): Pair => ["--anatomy-hi", fill, 4.5, "machine digits (tone hi) on the drawing"]),
+  ...FILLS.map((fill): Pair => ["--fig-red-text", fill, 4.5, "a red machine digit (the violation)"]),
+  ["--fig-rule", "--paper", 3, "the plate's frame on paper"],
+  ["--fig-rule", "--fig-paper", 3, "the plate's frame against its own fill"],
+  ["--fig-focus", "--fig-paper", 3, "focus ring inside the plate"],
+  ["--anatomy-red", "--anatomy-top", 3, "a red lamp or receipt on the drawing"],
+  ["--anatomy-green", "--anatomy-top", 3, "a green lamp on the drawing"],
+];
+
+describe("figures: contrast on the plate (DESIGN 5)", () => {
+  for (const theme of ["light", "dark"] as const) {
+    test(`${theme}: every text and meaningful mark meets its floor`, () => {
+      const lines = PLATE_PAIRS.map(([fg, bg, floor, why]) => {
+        const value = ratio(colour(theme, fg), colour(theme, bg));
+        return `${theme} ${fg} on ${bg}: ${value.toFixed(2)} (>= ${floor}, ${why})${value + 1e-9 < floor ? "  FAIL" : ""}`;
+      });
+      if (process.env.CONTRAST_REPORT === "1") console.log(lines.join("\n"));
+      expect(lines.filter((line) => line.endsWith("FAIL"))).toEqual([]);
+    });
+  }
+  test("the ramp types no colour: only site tokens and color-mix of two", () => {
+    const ramp = FIGURES_CSS.slice(FIGURES_CSS.indexOf("/* ==== 1. TOKENS"), FIGURES_CSS.indexOf("/* ==== 2. KIT"));
+    expect(ramp.match(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/gi)).toBeNull();
+    const chrome = FIGURES_CSS.slice(FIGURES_CSS.indexOf("/* ==== 3. CHROME"));
+    expect(chrome.match(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/gi)).toBeNull();
+  });
+  test("the dark ramp is the same with data-theme and with a dark system", () => {
+    expect(declarations(FIGURES_CSS, ':root:not([data-theme]) .iso')).toEqual(declarations(FIGURES_CSS, ':root[data-theme="dark"] .iso'));
+  });
+});
+
+describe("figures: live results drive a figure", () => {
+  test("modelFromLive: a real WASM counterexample with a `<figure>.<kind>-live` id the figure understands", async () => {
+    const { FIGURE } = (await import("./oversell/model.ts")) as { FIGURE: FigureDef<unknown> };
+    const spec = join(FIGURES_DIR, "oversell", "spec");
+    const result = check(readFileSync(join(spec, "buggy.tla"), "utf8"), readFileSync(join(spec, "buggy.cfg"), "utf8"));
+    const model = modelFromLive(FIGURE, "buggy", result, { spec: "Oversell" });
+    const last = model.count - 1;
+    expect(model.infoAt(last).violated).toBe(true);
+    expect(model.infoAt(last).readout).toContain("NoOversell broken");
+    const trace = traceFromLive("oversell", "buggy", result);
+    expect(trace.id).toBe(liveTraceId("oversell", "buggy"));
+    expect(trace.id).toBe("oversell.buggy-live");
+    expect(isLiveTrace(trace)).toBe(true);
+    expect(trace.purpose).toBe("counterexample");
+  });
+  test("a run that passed has no path: it says so instead of drawing nothing", () => {
+    const spec = join(FIGURES_DIR, "oversell", "spec");
+    const result = check(readFileSync(join(spec, "fixed.tla"), "utf8"), readFileSync(join(spec, "fixed.cfg"), "utf8"));
+    expect(() => traceFromLive("oversell", "fixed", result)).toThrow(/passed/);
+  });
+});
+
+describe("figures: the kit is build-time only and verbatim (d)", () => {
   const KIT_SHA = "e9fc988c61a11bfac1f097e62419915ea86b2130ab091f1b50c0e019c907e253";
   test("iso-kit.ts is upstream anatomy@1482e84 byte for byte below its one @ts-nocheck line", () => {
     const text = readFileSync(join(FIGURES_DIR, "kit", "iso-kit.ts"), "utf8");
@@ -165,3 +419,7 @@ describe("figures: the kit is build-time only and verbatim (c)", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+// Type-level: the API names page owners code against today.
+const _api: ReadonlyArray<FigureId> = FIGURE_IDS;
+void _api;

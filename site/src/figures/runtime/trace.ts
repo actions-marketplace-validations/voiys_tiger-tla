@@ -90,16 +90,20 @@ export function searchStatsOf(result: CheckResult, trace: Trace): SearchStats {
   const generated = Array.from({ length: depth }, () => 0);
   for (const level of graph.level) distinct[level - 1]! += 1;
   generated[0] = graph.init_indices.length;
+  // Successors of the last level: in a finished search every one of them was already on file
+  // (a spec with a cycle, e.g. crash and restart), so they form a final level with nothing new.
+  let beyond = 0;
   for (let index = 0; index < graph.state_count; index++) {
     const out = graph.offsets[index + 1]! - graph.offsets[index]!;
     const next = graph.level[index]!; // 0-based slot of level + 1
     if (out > 0) {
-      if (next >= depth) throw new Error(`${trace.id}: state ${index} at the last level has successors`);
-      generated[next]! += out;
+      if (next >= depth) beyond += out;
+      else generated[next]! += out;
     }
   }
   if (result.level_counts && result.level_counts.join() !== distinct.join()) throw new Error(`${trace.id}: per-level distinct ${distinct.join()} differs from level_counts ${result.level_counts.join()}`);
   const levels = distinct.map((count, slot) => ({ level: slot + 1, distinct: count, generated: generated[slot]!, duplicates: generated[slot]! - count }));
+  if (beyond > 0) levels.push({ level: depth + 1, distinct: 0, generated: beyond, duplicates: beyond });
   const levelTotal = levels.reduce((sum, level) => sum + level.generated, 0);
   if (levelTotal !== result.generated) throw new Error(`${trace.id}: per-level generated sums to ${levelTotal}, checker says ${result.generated}`);
   let violatingChain: SearchStats["violatingChain"] = null;
@@ -146,4 +150,33 @@ export function modelFromTrace<V>(def: FigureDef<V>, trace: Trace): StepperModel
     infoAt: (step) => def.infoOf(views[check(step)]!, ctx(step)),
     ...(def.between ? { between: def.between } : {}),
   };
+}
+
+/** Which spec a live run checked: the figure's buggy spec or its fixed one (the wording differs). */
+export type LiveKind = "buggy" | "fixed";
+
+/**
+ * Id of a trace from a live run: `<figure>.<kind>-live` (`oversell.buggy-live`). Figures read the spec
+ * from the part after the dot (`kind.startsWith("buggy")`, as for `buggy-witness`), and the `-live`
+ * suffix tells them it is not one of their canned traces, so canned sentences keyed by step do not apply.
+ */
+export const liveTraceId = (figure: string, kind: LiveKind): string => `${figure}.${kind}-live`;
+
+/** True for a trace made by `traceFromLive`. */
+export const isLiveTrace = (trace: Pick<Trace, "id">): boolean => trace.id.endsWith("-live");
+
+/**
+ * A live WASM result (the playground, a Learn studio) -> Trace. A violation is a real counterexample
+ * (red allowed on its last state), on either spec. A run that passed has no path: it throws, so the
+ * caller shows the pass instead of a figure.
+ */
+export function traceFromLive(figure: string, kind: LiveKind, result: CheckResult, options: { readonly spec?: string } = {}): Trace {
+  if (kind !== "buggy" && kind !== "fixed") throw new Error(`${figure}: live kind must be "buggy" or "fixed", got ${JSON.stringify(kind)}`);
+  if (result.status === "ok") throw new Error(`${figure}: the ${kind} run passed, so there is no path to show (show the pass, not the figure)`);
+  return traceFromResult(result, { id: liveTraceId(figure, kind), spec: options.spec ?? figure, purpose: "counterexample" });
+}
+
+/** A figure driven by a live result: `modelFromTrace(def, traceFromLive(def.id, kind, result))`. */
+export function modelFromLive<V>(def: FigureDef<V>, kind: LiveKind, result: CheckResult, options: { readonly spec?: string } = {}): StepperModel {
+  return modelFromTrace(def, traceFromLive(def.id, kind, result, options));
 }

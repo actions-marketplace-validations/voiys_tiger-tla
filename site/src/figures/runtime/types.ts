@@ -17,12 +17,19 @@ export interface Pose {
 }
 
 export interface StepInfo {
-  /** Short card readout, real numbers: `NoOversell · stock 1 · sold 2`. */
+  /** Short card readout (a corner label), real numbers, no step counter: `Checkout(bob) · NoOversell broken`. */
   readonly readout: string;
-  /** One plain-English sentence for screen readers, announced once per step change. */
+  /** One plain-English sentence for screen readers (no position prefix: the runtime adds it). */
   readonly spoken: string;
   /** True only on the state where a checked rule is violated. Drives the red. */
   readonly violated: boolean;
+  /**
+   * The plate's ONE counter, in the figure's own words: "Start", "Step 3 of 7", "After 2 steps",
+   * "Line 5 of 7", "Shortest way found". The card shows it as the position text and speaks
+   * `position + ": " + spoken`. Absent (older figures): the card counts "Step n of N" from 1, and
+   * speaks "Step n of N. " + spoken.
+   */
+  readonly position?: string;
 }
 
 /** What the runtime consumes: a numbered sequence of poses. */
@@ -42,19 +49,45 @@ export interface FigureArt {
   readonly axes: { readonly x: Flat; readonly y: Flat; readonly z: Flat };
 }
 
+/** Words of one variant of a figure (COPY.md): the switch label, and the legend and caption shown with it. */
+export interface CardVariant {
+  /** The variant switch's button label ("Read, then write"). */
+  readonly label: string;
+  readonly caption: string;
+  /** Legend items, `term · what it shows`. */
+  readonly keys: ReadonlyArray<string>;
+}
+
 /** Card words, kept next to the model (DOM-free, kit-free) so the Foldkit view, the Worker and previews share them. */
 export interface CardMeta {
-  /** `Fig 3`. */
-  readonly fig: string;
+  /**
+   * `Fig 3`. The page that shows a figure numbers it (figureHostTree / staticFigureCardHtml take `fig`);
+   * a figure module may leave it out. Shown only by the low-level figureCardHtml and previews.
+   */
+  readonly fig?: string;
+  /** Corner label, set uppercase by the CSS. */
   readonly title: string;
-  /** Interaction hint, e.g. `← → step · space plays`. */
+  /** Keyboard hint (a corner label; aria-hidden, uppercase), e.g. `ARROW KEYS STEP · SPACE PLAYS`. */
   readonly hint: string;
-  /** One or two true sentences under the card. */
+  /** The hint at touch widths (`(hover: none), (max-width: 767px)`), e.g. `TAP PLAY TO WATCH IT HAPPEN`. Without it the keyboard hint stays. */
+  readonly hintTouch?: string;
+  /** The default variant's caption: the fallback when `variants` is absent. */
   readonly caption: string;
-  /** Legend keys: what to watch. */
+  /** The default variant's legend: the fallback when `variants` is absent. */
   readonly keys: ReadonlyArray<string>;
-  /** aria-label of the stage (what it is and the keys). */
+  /**
+   * aria-label of the drawing (the art's `<svg>` carries the same words from build time). Cards without
+   * `stageLabel` (older figures) also use it as the stepper's aria-label.
+   */
   readonly label: string;
+  /** aria-label of the stepper stage (the slider): what it is and the keys. */
+  readonly stageLabel?: string;
+  /**
+   * Per-variant words. `fixed` turns on the variant switch with these labels; each variant's caption and
+   * legend show while it is selected. Absent: one caption and legend (`caption`, `keys`) and, if the
+   * figure has a fixed model, the fallback labels "As written" / "With the fix".
+   */
+  readonly variants?: { readonly default: CardVariant; readonly fixed?: CardVariant };
 }
 
 // ---------------------------------------------------------------------------
@@ -115,8 +148,10 @@ export interface FigureDef<V> {
   readonly between?: StepperModel["between"];
 }
 
-/** What every `<name>/model.ts` exports as `MODELS`. `fixed` turns on the "As written / With the fix" switch. */
+/** What every `<name>/model.ts` exports as `MODELS`. `fixed` turns on the variant switch (labels: `CardMeta.variants`). */
 export interface FigureModels {
   readonly default: StepperModel;
   readonly fixed?: StepperModel;
 }
+
+export type FigureVariant = "default" | "fixed";

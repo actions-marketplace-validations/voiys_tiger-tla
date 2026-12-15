@@ -4,13 +4,19 @@
  *
  * It finds `<g data-part>` and `<text data-text>` in the art and, per step, writes:
  * `transform` (eased between poses, one rAF loop that stops when settled or offscreen),
- * `data-on` and `textContent` (on arrival), the readout, the "Step n of N" text, aria value text,
- * `data-violated` on the card, and one sentence to the polite live region.
- * Reduced motion and offscreen: instant. No idle tour.
+ * `data-on` and `textContent` (on arrival), the readout, the position text (the plate's one counter),
+ * the slider's aria values, `data-violated` on the card, and Play's label (Play, Pause, Replay).
+ *
+ * Behaviour (DESIGN 3a "Figures"): opens on the LAST step; nothing moves until the reader asks; Play
+ * from the last step starts again from the first and stops at the end; the live region is written
+ * only when the step changes while focus is not on the stage (the focused slider speaks its own
+ * value text); reduced motion and offscreen are instant.
  */
+import { playText, positionText, readoutText, spokenText } from "./chrome.ts";
 import type { FigureArt, Point3, Pose, StepperModel } from "./types.ts";
 
 export interface StepperOptions {
+  /** Step to open on. Default: the last step (the violation is visible without a click). */
   readonly initialStep?: number;
   /** Autoplay delay between steps, ms. Autoplay only starts on request. */
   readonly playMs?: number;
@@ -87,6 +93,8 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   const stepCount = required<HTMLElement>(root, "[data-stepcount]");
   const control = (name: string): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>(`[data-control="${name}"]`);
   const playButton = control("play");
+  const stageLabel = stage.dataset.label ?? stage.getAttribute("aria-label");
+  if (!stageLabel) throw new Error("[figure] the stage has no data-label (render the card with figureCardHtml)");
 
   // The SVG may already be in the DOM (server or first paint); only parse it when it is not.
   if (!stage.querySelector("svg")) stage.innerHTML = art.svg;
@@ -100,16 +108,21 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   const playMs = options.playMs ?? 1400;
 
   let model = initial;
-  const clamp = (step: number): number => Math.max(0, Math.min(model.count - 1, Math.round(step)));
-  let current = clamp(options.initialStep ?? 0);
+  const lastStep = (): number => model.count - 1;
+  const clamp = (step: number): number => Math.max(0, Math.min(lastStep(), Math.round(step)));
+  let current = clamp(options.initialStep ?? lastStep());
   let shown: Pose["move"] = model.stateAt(current).move;
+  /** Where the running tween started from, and the clock of its first frame (-1 before it). */
   let from: Pose["move"] = shown;
   let started = -1;
+  /** True while a tween toward `current` is still to be drawn. Only this may (re)start the frame loop. */
+  let tweening = false;
   let span = tweenMs;
   let frame = 0;
   let visible = false;
   let playTimer = 0;
   let playing = false;
+  let destroyed = false;
 
   const checkKeys = (pose: Pose): void => {
     for (const key of [...Object.keys(pose.move), ...Object.keys(pose.on)]) if (!parts.has(key)) throw new Error(`[figure] pose names part "${key}" but the art has no <g data-part="${key}">`);
@@ -129,6 +142,25 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     const button = control(name);
     if (button) button.setAttribute("aria-disabled", disabled ? "true" : "false");
   };
+  const syncPlay = (): void => {
+    if (!playButton) return;
+    const label = playText(playing, current, model.count);
+    if (playButton.textContent !== label) playButton.textContent = label;
+    playButton.dataset.playing = playing ? "true" : "false";
+  };
+  /** What assistive tech and the controls report: written the moment the step changes, not when the parts land. */
+  const writeAria = (step: number): void => {
+    stage.setAttribute("aria-valuemin", "1");
+    stage.setAttribute("aria-valuemax", String(model.count));
+    stage.setAttribute("aria-valuenow", String(step + 1));
+    stage.setAttribute("aria-valuetext", spokenText(model.infoAt(step), step, model.count));
+    setDisabled("first", step === 0);
+    setDisabled("prev", step === 0);
+    setDisabled("next", step === lastStep());
+    setDisabled("last", step === lastStep());
+    syncPlay();
+  };
+  /** What the eye reads: lands with the parts (lamps, digits, readout, the counter). */
   const writeDiscrete = (step: number): void => {
     const pose = model.stateAt(step);
     checkKeys(pose);
@@ -138,48 +170,44 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
       if (value !== undefined && node.textContent !== value) node.textContent = value;
     }
     const info = model.infoAt(step);
-    readout.textContent = info.readout;
-    stepCount.textContent = `Step ${step + 1} of ${model.count}`;
+    readout.textContent = readoutText(info.readout);
+    stepCount.textContent = positionText(info, step, model.count);
     root.toggleAttribute("data-violated", info.violated);
-    stage.setAttribute("aria-valuemin", "1");
-    stage.setAttribute("aria-valuemax", String(model.count));
-    stage.setAttribute("aria-valuenow", String(step + 1));
-    stage.setAttribute("aria-valuetext", `Step ${step + 1} of ${model.count}. ${info.spoken}`);
-    setDisabled("first", step === 0);
-    setDisabled("prev", step === 0);
-    setDisabled("next", step === model.count - 1);
-    setDisabled("last", step === model.count - 1);
+    writeAria(step);
   };
+  /** The focused slider announces its own value text; anything else (a button, Play) needs the live region. */
   const announce = (step: number): void => {
-    status.textContent = `Step ${step + 1} of ${model.count}. ${model.infoAt(step).spoken}`;
+    const doc = root.ownerDocument ?? document;
+    if (doc.activeElement === stage) return;
+    status.textContent = spokenText(model.infoAt(step), step, model.count);
   };
 
-  const tick = (now: number): void => {
-    frame = 0;
-    // Start the clock on the first frame: rAF timestamps and performance.now() differ, and t < 0 would extrapolate.
-    if (started < 0) started = now;
-    const t = still.matches ? 1 : Math.min(1, Math.max(0, (now - started) / span));
-    const goal = model.stateAt(current);
-    shown = t >= 1 ? goal.move : (model.between ?? lerpMove)({ move: from, on: {}, text: {} }, goal, ease(t));
-    writeMove(shown);
-    if (t < 1 && visible) frame = requestAnimationFrame(tick);
-    else if (t >= 1) writeDiscrete(current);
-    else {
-      // Went offscreen mid-tween: land now.
-      shown = goal.move;
-      writeMove(shown);
-      writeDiscrete(current);
-    }
-  };
-  const kick = (): void => {
-    if (!frame) frame = requestAnimationFrame(tick);
-  };
+  /** Draw `step` at rest now: stops any tween, so nothing can replay toward it later. */
   const land = (step: number): void => {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
+    tweening = false;
+    started = -1;
     shown = model.stateAt(step).move;
+    from = shown;
     writeMove(shown);
     writeDiscrete(step);
+  };
+  const tick = (now: number): void => {
+    frame = 0;
+    if (!tweening) return;
+    // Offscreen or reduced motion: land now (and forget the tween).
+    if (!visible || still.matches) return land(current);
+    // Start the clock on the first frame: rAF timestamps and performance.now() differ, and t < 0 would extrapolate.
+    if (started < 0) started = now;
+    const t = Math.min(1, Math.max(0, (now - started) / span));
+    if (t >= 1) return land(current);
+    shown = (model.between ?? lerpMove)({ move: from, on: {}, text: {} }, model.stateAt(current), ease(t));
+    writeMove(shown);
+    frame = requestAnimationFrame(tick);
+  };
+  const kick = (): void => {
+    if (!frame) frame = requestAnimationFrame(tick);
   };
 
   const goTo = (step: number, { instant = false } = {}): void => {
@@ -190,31 +218,32 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     current = next;
     started = -1;
     if (instant || still.matches || !visible) land(next);
-    else kick();
+    else {
+      tweening = true;
+      writeAria(next);
+      kick();
+    }
     announce(next);
     options.onStep?.(next);
   };
 
-  const setPlayLabel = (label: "Play" | "Pause"): void => {
-    if (!playButton) return;
-    playButton.textContent = label;
-    playButton.setAttribute("aria-label", label === "Play" ? "Play the trace" : "Pause");
-    playButton.dataset.playing = label === "Pause" ? "true" : "false";
-  };
   const pause = (): void => {
     playing = false;
     window.clearTimeout(playTimer);
-    setPlayLabel("Play");
+    syncPlay();
   };
   const play = (): void => {
-    if (current >= model.count - 1) goTo(0, { instant: true });
+    if (playing) return;
+    // Replay: from the last step, start again from the first.
+    if (current >= lastStep()) goTo(0, { instant: true });
     playing = true;
-    setPlayLabel("Pause");
+    syncPlay();
     const stepOn = (): void => {
       if (!playing) return;
-      if (current >= model.count - 1) return pause();
       goTo(current + 1);
-      playTimer = window.setTimeout(stepOn, playMs);
+      // At the end Play stops; its label becomes "Replay".
+      if (current >= lastStep()) pause();
+      else playTimer = window.setTimeout(stepOn, playMs);
     };
     playTimer = window.setTimeout(stepOn, playMs / 2);
   };
@@ -222,11 +251,11 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
   const onKey = (event: KeyboardEvent): void => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     let to: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "PageDown") to = current + 1;
-    else if (event.key === "ArrowLeft" || event.key === "ArrowDown" || event.key === "PageUp") to = current - 1;
+    if (event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "PageUp") to = current + 1;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowDown" || event.key === "PageDown") to = current - 1;
     else if (event.key === "Home") to = 0;
-    else if (event.key === "End") to = model.count - 1;
-    else if (event.key === " " || event.key === "k") {
+    else if (event.key === "End") to = lastStep();
+    else if (event.key === " ") {
       event.preventDefault();
       if (playing) pause();
       else play();
@@ -250,20 +279,27 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
     if (name === "first") goTo(0);
     else if (name === "prev") goTo(current - 1);
     else if (name === "next") goTo(current + 1);
-    else if (name === "last") goTo(model.count - 1);
+    else if (name === "last") goTo(lastStep());
+    else throw new Error(`[figure] unknown control "${name}"`);
   };
   const observer = new IntersectionObserver(
     (entries) => {
       visible = Boolean(entries[entries.length - 1]?.isIntersecting);
-      if (visible && frame === 0 && started >= 0) kick();
+      // Only a tween that is still owed may restart the loop; a landed step never replays.
+      if (visible && tweening && frame === 0) kick();
     },
     { rootMargin: "120px 0px" },
   );
 
+  // Upgrade the card: the stage becomes the slider, the controls appear (CSS: .fig-root[data-mounted]).
+  stage.setAttribute("tabindex", "0");
+  stage.setAttribute("role", "slider");
+  stage.setAttribute("aria-label", stageLabel);
   stage.addEventListener("keydown", onKey);
   root.addEventListener("click", onClick);
   observer.observe(stage);
   land(current);
+  root.setAttribute("data-mounted", "");
 
   return {
     step: () => current,
@@ -281,17 +317,27 @@ export function mountStepper(root: HTMLElement, art: FigureArt, initial: Stepper
       current = target;
       started = -1;
       if (instant || still.matches || !visible) land(target);
-      else kick();
+      else {
+        tweening = true;
+        writeAria(target);
+        kick();
+      }
       announce(target);
       options.onStep?.(target);
     },
     destroy: () => {
+      if (destroyed) return;
+      destroyed = true;
       pause();
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
+      tweening = false;
       observer.disconnect();
       stage.removeEventListener("keydown", onKey);
       root.removeEventListener("click", onClick);
+      // Back to the inert card: nothing focusable that does nothing.
+      root.removeAttribute("data-mounted");
+      for (const name of ["tabindex", "role", "aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-valuetext"]) stage.removeAttribute(name);
     },
   };
 }

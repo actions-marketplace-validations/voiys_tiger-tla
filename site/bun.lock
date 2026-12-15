@@ -18,6 +18,7 @@
       "devDependencies": {
         "@cloudflare/workers-types": "5.20261117.1",
         "@foldkit/vite-plugin": "0.29.1",
+        "@tiger-tla/core": "0.12.1",
         "@types/bun": "^1.4.3",
         "typescript": "^5.9.3",
         "vite": "^8.3.5",
@@ -214,6 +215,8 @@
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.1", "", {}, "sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA=="],
 
     "@shuding/opentype.js": ["@shuding/opentype.js@1.4.0-beta.0", "", { "dependencies": { "fflate": "^0.7.3", "string.prototype.codepointat": "^0.2.1" }, "bin": { "ot": "bin/ot" } }, "sha512-3NgmNyH3l/Hv6EvsWJbsvpcpUba6R8IREQ83nH83cyakCw7uM1arZKNfHwv1Wz6jgqrF/j4x5ELvR6PnK9nTcA=="],
+
+    "@tiger-tla/core": ["@tiger-tla/core@0.12.1", "", {}, "sha512-jzQ5YDHPprlNOnjw/fTwKSDSQlJcjgEbrDpLGpQ1gO3xaYe22eL53wedZedifl2tIh7hXab59vMLQdppESDziQ=="],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 

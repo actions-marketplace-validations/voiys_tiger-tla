@@ -1,85 +1,102 @@
 /*
- * Figures: anatomy kit styles + figure card chrome. Global stylesheet (the Worker's no-JS HTML needs it too).
+ * Figures: the drawing's tones, the anatomy kit's styles and the plate (figure card) chrome. Global
+ * stylesheet, loaded after src/tokens.css (the Worker's no-JS HTML needs it too).
  *
  * Three parts, in this order:
- *   1. TOKENS   — PROVISIONAL, NEUTRAL. The only place figure colours live. Retune here.
- *   2. KIT      — generated from the vendored kit's ISO_CSS by scripts/build-figures.ts (do not edit).
- *   3. CHROME   — shared .fig-* card, controls, states, focus, 390 px and reduced-motion rules.
+ *   1. TOKENS   the drawing's tones, derived from the site tokens (DESIGN.md 2). No colour is typed here:
+ *               every value is a site token or a color-mix of two (figures.test.ts checks contrast).
+ *   2. KIT      generated from the vendored kit's ISO_CSS by scripts/build-figures.ts (do not edit).
+ *   3. CHROME   the plate: corner labels, stage, controls, caption, states, focus, 480 px, touch, reduced motion.
  *
- * Theme follows the page: dark is the default under `.iso`, light under `:root[data-theme="light"] .iso`.
- * Site-side overrides (set them on :root per theme and every figure follows):
- *   --fig-paper --fig-ink --fig-rule --fig-muted --fig-violation --fig-pass --fig-focus --fig-mono
- * Red is ONLY for a violated rule, green ONLY for a passing check.
+ * Site tokens read: --fig-paper --fig-ink --fig-rule --fig-muted --fig-violation --fig-pass --fig-focus
+ * --fig-mono (tokens.css maps them), plus --paper --ink --muted --rule-soft --signal --panel-2 for the ramp
+ * and the controls. Red is ONLY for a violated rule, green ONLY for a passing check.
  */
 
-/* ==== 1. TOKENS (provisional, neutral; the design-system owner retunes this block) ==================== */
+/* ==== 1. TOKENS ============================================================================================ */
+/* Light is the primary design. The ramp: fills step from the plate toward ink (shades) or paper (tops);
+   lines are ink mixed into the plate. Keep every value `var(--x)` or `color-mix(in srgb, var(--a) N%, var(--b))`. */
 .iso {
-  /* card and text */
-  --anatomy-page: #0c0c0d;
-  --anatomy-card: var(--fig-paper, #141415);
-  --anatomy-text: #b4b4b8;
-  --anatomy-strong: var(--fig-ink, #ececee);
-  --anatomy-muted: var(--fig-muted, #929298);
-  --fig-card-rule: var(--fig-rule, #3a3a3e);
-  --fig-focus-ring: var(--fig-focus, #ececee);
-  /* solids: paper fill, four side shades (~3% apart), lighter top, lit accent fills */
-  --anatomy-paper: var(--fig-paper, #141415);
-  --anatomy-face: #1c1c1e;
-  --anatomy-top: #1d1d1f;
-  --anatomy-shade-0: #0f0f10;
-  --anatomy-shade-1: #131314;
-  --anatomy-shade-2: #161617;
-  --anatomy-shade-3: #19191a;
-  --anatomy-lit-top: #28282a;
-  --anatomy-lit-shade: #1f1f21;
-  /* line tones */
-  --anatomy-hi: var(--fig-ink, #d6d6d9);
-  --anatomy-mid: #6c6c71;
-  --anatomy-lo: #414145;
-  --anatomy-faint: #2b2b2e;
-  --anatomy-lit: #ffffff;
-  /* halo, dots */
-  --anatomy-halo: #050505;
-  --anatomy-halo-opacity: 0.9;
-  --anatomy-dot: #e8e8ea;
-  /* meaning colours */
-  --anatomy-red: var(--fig-violation, #ff6b61);
-  --anatomy-green: var(--fig-pass, #4cc38a);
-  --anatomy-blue: #6b9bff;
-  /* type, motion */
+  /* the plate and its words */
+  --anatomy-card: var(--fig-paper);
+  --anatomy-paper: var(--fig-paper);
+  --anatomy-page: var(--paper);
+  --anatomy-text: var(--fig-ink);
+  --anatomy-strong: var(--fig-ink);
+  --anatomy-muted: var(--fig-muted);
+  --anatomy-mono: var(--fig-mono);
+  --fig-card-rule: var(--fig-rule);
+  --fig-focus-ring: var(--fig-focus);
+  /* meaning: red fills and lamps (the ink outline stays), red machine digits (text), green for a pass */
+  --anatomy-red: var(--fig-violation);
+  --fig-red-text: var(--signal);
+  --anatomy-green: var(--fig-pass);
+  /* no hue but red and green: the kit's blue tone draws as a strong line */
+  --anatomy-blue: var(--anatomy-hi);
+  /* the darker direction, for shading lamp faces */
+  --fig-depth: var(--ink);
+  /* solids */
+  --anatomy-face: color-mix(in srgb, var(--paper) 50%, var(--fig-paper));
+  --anatomy-top: color-mix(in srgb, var(--paper) 50%, var(--fig-paper));
+  --anatomy-shade-0: color-mix(in srgb, var(--fig-ink) 15%, var(--fig-paper));
+  --anatomy-shade-1: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+  --anatomy-shade-2: color-mix(in srgb, var(--fig-ink) 7.5%, var(--fig-paper));
+  --anatomy-shade-3: color-mix(in srgb, var(--fig-ink) 4%, var(--fig-paper));
+  --anatomy-lit-top: var(--paper);
+  --anatomy-lit-shade: color-mix(in srgb, var(--fig-ink) 3%, var(--paper));
+  /* lines */
+  --anatomy-hi: color-mix(in srgb, var(--fig-ink) 86%, var(--fig-paper));
+  --anatomy-mid: color-mix(in srgb, var(--fig-ink) 52%, var(--fig-paper));
+  --anatomy-lo: color-mix(in srgb, var(--fig-ink) 32%, var(--fig-paper));
+  --anatomy-faint: color-mix(in srgb, var(--fig-ink) 17%, var(--fig-paper));
+  --anatomy-lit: var(--fig-ink);
+  --anatomy-dot: color-mix(in srgb, var(--fig-ink) 86%, var(--fig-paper));
+  --anatomy-halo: var(--fig-ink);
+  --anatomy-halo-opacity: 0.16;
+  /* line weight, motion */
   --anatomy-weight: 0.6px;
   --anatomy-ease: cubic-bezier(0.32, 0.72, 0, 1);
-  --anatomy-mono: var(--fig-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
   --anatomy-lift: none;
 }
-:root[data-theme="light"] .iso {
-  --anatomy-page: #f4f4f3;
-  --anatomy-card: var(--fig-paper, #ffffff);
-  --anatomy-text: #46464b;
-  --anatomy-strong: var(--fig-ink, #18181a);
-  --anatomy-muted: var(--fig-muted, #66666c);
-  --fig-card-rule: var(--fig-rule, #cfcfd3);
-  --fig-focus-ring: var(--fig-focus, #18181a);
-  --anatomy-paper: var(--fig-paper, #ffffff);
-  --anatomy-face: #ffffff;
-  --anatomy-top: #ffffff;
-  --anatomy-shade-0: #dcdcde;
-  --anatomy-shade-1: #e5e5e7;
-  --anatomy-shade-2: #ededef;
-  --anatomy-shade-3: #f5f5f6;
-  --anatomy-lit-top: #ffffff;
-  --anatomy-lit-shade: #eeeef0;
-  --anatomy-hi: var(--fig-ink, #222225);
-  --anatomy-mid: #85858b;
-  --anatomy-lo: #b2b2b7;
-  --anatomy-faint: #d6d6d9;
-  --anatomy-lit: #000000;
-  --anatomy-halo: #808086;
-  --anatomy-halo-opacity: 0.3;
-  --anatomy-dot: #38383c;
-  --anatomy-red: var(--fig-violation, #cc2a1f);
-  --anatomy-green: var(--fig-pass, #1a7f45);
-  --anatomy-blue: #3e63dd;
+/* Dark: tops lift toward ink, shades sink toward paper (the darkest site tone). Two selectors, one ramp:
+   the explicit theme, and no data-theme with a dark system (as tokens.css); figures.test.ts keeps them equal. */
+:root[data-theme="dark"] .iso {
+  --fig-depth: var(--paper);
+  --anatomy-face: color-mix(in srgb, var(--fig-ink) 4%, var(--fig-paper));
+  --anatomy-top: color-mix(in srgb, var(--fig-ink) 5%, var(--fig-paper));
+  --anatomy-shade-0: color-mix(in srgb, var(--paper) 70%, var(--fig-paper));
+  --anatomy-shade-1: color-mix(in srgb, var(--paper) 30%, var(--fig-paper));
+  --anatomy-shade-2: color-mix(in srgb, var(--fig-ink) 1%, var(--fig-paper));
+  --anatomy-shade-3: color-mix(in srgb, var(--fig-ink) 2.5%, var(--fig-paper));
+  --anatomy-lit-top: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+  --anatomy-lit-shade: color-mix(in srgb, var(--fig-ink) 6%, var(--fig-paper));
+  --anatomy-hi: color-mix(in srgb, var(--fig-ink) 84%, var(--fig-paper));
+  --anatomy-mid: color-mix(in srgb, var(--fig-ink) 40%, var(--fig-paper));
+  --anatomy-lo: color-mix(in srgb, var(--fig-ink) 22%, var(--fig-paper));
+  --anatomy-faint: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+  --anatomy-dot: var(--fig-ink);
+  --anatomy-halo: var(--paper);
+  --anatomy-halo-opacity: 1;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .iso {
+    --fig-depth: var(--paper);
+    --anatomy-face: color-mix(in srgb, var(--fig-ink) 4%, var(--fig-paper));
+    --anatomy-top: color-mix(in srgb, var(--fig-ink) 5%, var(--fig-paper));
+    --anatomy-shade-0: color-mix(in srgb, var(--paper) 70%, var(--fig-paper));
+    --anatomy-shade-1: color-mix(in srgb, var(--paper) 30%, var(--fig-paper));
+    --anatomy-shade-2: color-mix(in srgb, var(--fig-ink) 1%, var(--fig-paper));
+    --anatomy-shade-3: color-mix(in srgb, var(--fig-ink) 2.5%, var(--fig-paper));
+    --anatomy-lit-top: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+    --anatomy-lit-shade: color-mix(in srgb, var(--fig-ink) 6%, var(--fig-paper));
+    --anatomy-hi: color-mix(in srgb, var(--fig-ink) 84%, var(--fig-paper));
+    --anatomy-mid: color-mix(in srgb, var(--fig-ink) 40%, var(--fig-paper));
+    --anatomy-lo: color-mix(in srgb, var(--fig-ink) 22%, var(--fig-paper));
+    --anatomy-faint: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+    --anatomy-dot: var(--fig-ink);
+    --anatomy-halo: var(--paper);
+    --anatomy-halo-opacity: 1;
+  }
 }
 
 /* ==== 2. KIT (generated from ISO_CSS, anatomy@1482e84; do not edit) ==== BEGIN */
@@ -169,70 +186,100 @@
 @media (prefers-reduced-motion:reduce){.iso-line[data-flow],.iso-dots circle[data-pulse]{animation:none}}
 /* ==== 2. KIT ==== END */
 
-/* ==== 3. CHROME ============================================================================================ */
-.fig-root { margin: 32px 0 36px; color: var(--anatomy-text); }
-.fig-plate.iso-plate { padding: 16px 20px 14px; border-radius: 0; box-shadow: 0 0 0 1px var(--fig-card-rule); }
-.fig-head, .fig-foot { display: flex; align-items: center; gap: 12px; font: 12px/1.3 var(--anatomy-mono); letter-spacing: 0.02em; }
-.fig-head { min-height: 32px; flex-wrap: wrap; row-gap: 8px; }
-.fig-label { color: var(--anatomy-text); white-space: nowrap; }
-.fig-title { color: var(--anatomy-muted); text-transform: uppercase; letter-spacing: 0.08em; margin-right: auto; white-space: nowrap; }
-.fig-foot { justify-content: space-between; flex-wrap: wrap; row-gap: 4px; margin-top: 6px; }
-.fig-hint { color: var(--anatomy-muted); }
-.fig-readout { color: var(--anatomy-text); font-size: 12.5px; font-variant-numeric: tabular-nums; margin-left: auto; text-align: right; }
-.fig-root[data-violated] .fig-readout { color: var(--anatomy-red); }
+/* ==== 3. CHROME: the plate (DESIGN 3 "Plate", 3a "Figures") ================================================ */
+.fig-root { margin: 0; min-width: 0; color: var(--fig-ink); font-family: var(--sans); }
+.fig-root [hidden] { display: none !important; }
+.fig-plate.iso-plate { padding: var(--s3); border: 1px solid var(--fig-card-rule); border-radius: 0; box-shadow: none; background: var(--anatomy-card); }
 
-.fig-stage { position: relative; margin: 6px 0 0; overflow: hidden; touch-action: pan-y; }
+/* Four corner labels (Label role: mono 12/16, 0.06em): Fig n and the title on top, the hint and the readout below. */
+.fig-head, .fig-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s1) var(--s3);
+  font-family: var(--fig-mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+.fig-label { color: var(--fig-ink); white-space: nowrap; }
+.fig-title { margin-left: auto; color: var(--fig-muted); text-align: right; text-transform: uppercase; }
+.fig-hint { color: var(--fig-muted); text-transform: uppercase; }
+.fig-hint-touch { display: none; }
+.fig-readout { min-width: 0; margin-left: auto; color: var(--fig-ink); font-weight: 400; letter-spacing: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-wrap: balance; }
+
+.fig-stage { position: relative; margin-block: var(--s3); overflow: hidden; touch-action: pan-y; }
 .fig-stage:focus { outline: none; }
-.fig-stage:focus-visible { outline: 2px solid var(--fig-focus-ring); outline-offset: 4px; }
+.fig-stage:focus-visible { outline: 2px solid var(--fig-focus-ring); outline-offset: 2px; }
 
-.fig-controls { display: flex; align-items: center; gap: 6px; margin-top: 10px; font: 12px/1 var(--anatomy-mono); }
-.fig-stepcount { margin-left: auto; color: var(--anatomy-text); font-variant-numeric: tabular-nums; }
-.fig-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; padding: 0 10px; font: 12px/1 var(--anatomy-mono); color: var(--anatomy-strong); background: transparent; border: 1px solid var(--anatomy-mid); border-radius: 4px; cursor: pointer; }
-.fig-btn:hover { border-color: var(--anatomy-strong); }
-.fig-btn:focus { outline: none; }
-.fig-btn:focus-visible { outline: 2px solid var(--fig-focus-ring); outline-offset: 2px; }
-.fig-btn[aria-disabled="true"] { color: var(--anatomy-muted); cursor: default; border-color: var(--fig-card-rule); }
-.fig-btn .fig-icon { width: 14px; height: 14px; fill: currentColor; }
-.fig-play { min-width: 64px; }
-.fig-variants { display: inline-flex; gap: 4px; margin-left: auto; }
-.fig-variant { white-space: nowrap; }
-.fig-variant[aria-pressed="true"] { color: var(--anatomy-card); background: var(--anatomy-strong); border-color: var(--anatomy-strong); }
+/* Controls row: the transport, the one counter, the variant pair. Always 44px tall, with or without script. */
+.fig-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  min-height: 44px;
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--rule-soft);
+}
+.fig-buttons, .fig-variants { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.fig-btn--icon { width: 44px; padding: 0; }
+.fig-play { min-width: 96px; }
+.fig-variant { white-space: normal; }
+.fig-plate .ui-btn--line:hover { background: var(--panel-2); }
+.fig-plate .ui-btn[aria-disabled="true"]:hover { background: transparent; }
+.fig-stepcount { margin-right: auto; color: var(--fig-ink); font-family: var(--fig-mono); font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
+/* Script-only controls and the hint keep their box but stay invisible (and unfocusable) until the stepper mounts.
+   The Worker's no-JS page (tokens.css section 9) is replaced whole when the client boots, so there they collapse. */
+.fig-root:not([data-mounted]) :is(.fig-js, .fig-hint) { visibility: hidden; }
+.edge-fallback .fig-root:not([data-mounted]) .fig-js { display: none; }
 
-.fig-caption { margin-top: 10px; color: var(--anatomy-muted); font-size: 14px; line-height: 1.55; }
-.fig-caption p { margin: 4px 0 0; }
-.fig-keys { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; padding: 0; list-style: none; }
+/* Legend and caption under the plate, as real text (Small role). */
+.fig-caption { display: grid; gap: var(--s2); margin-top: var(--s3); color: var(--fig-muted); font-size: 14px; line-height: 20px; }
+.fig-caption p { margin: 0; max-width: var(--measure); }
+.fig-keys { display: grid; gap: var(--s1); margin: 0; padding: 0; list-style: none; }
+.fig-key-term { color: var(--fig-ink); font-family: var(--fig-mono); font-size: 12px; }
 .fig-sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Machine-displayed digits (textSlot) and the shared part states (part(id, svg, { className })). */
 .fig-digits { font-family: var(--anatomy-mono); font-variant-numeric: tabular-nums; }
 .fig-lamp[data-on] .iso-top, .fig-lamp[data-on] .iso-fill { fill: var(--anatomy-red); }
-.fig-lamp[data-on] .iso-shade[data-shade="0"] { fill: color-mix(in srgb, var(--anatomy-red) 62%, #000); }
-.fig-lamp[data-on] .iso-shade[data-shade="1"] { fill: color-mix(in srgb, var(--anatomy-red) 72%, #000); }
-.fig-lamp[data-on] .iso-shade[data-shade="2"] { fill: color-mix(in srgb, var(--anatomy-red) 82%, #000); }
-.fig-lamp[data-on] .iso-shade[data-shade="3"] { fill: color-mix(in srgb, var(--anatomy-red) 92%, #000); }
-.fig-lamp[data-on] .iso-edge, .fig-lamp[data-on] .iso-line { stroke: var(--anatomy-red); }
-.fig-lamp[data-on] .fig-digits { fill: var(--anatomy-red); }
+.fig-lamp[data-on] .iso-shade[data-shade="0"] { fill: color-mix(in srgb, var(--anatomy-red) 62%, var(--fig-depth)); }
+.fig-lamp[data-on] .iso-shade[data-shade="1"] { fill: color-mix(in srgb, var(--anatomy-red) 72%, var(--fig-depth)); }
+.fig-lamp[data-on] .iso-shade[data-shade="2"] { fill: color-mix(in srgb, var(--anatomy-red) 82%, var(--fig-depth)); }
+.fig-lamp[data-on] .iso-shade[data-shade="3"] { fill: color-mix(in srgb, var(--anatomy-red) 92%, var(--fig-depth)); }
+.fig-lamp[data-on] .fig-digits { fill: var(--fig-red-text); }
 .fig-pass[data-on] .iso-top, .fig-pass[data-on] .iso-fill { fill: var(--anatomy-green); }
-.fig-pass[data-on] .iso-shade[data-shade="0"] { fill: color-mix(in srgb, var(--anatomy-green) 62%, #000); }
-.fig-pass[data-on] .iso-shade[data-shade="1"] { fill: color-mix(in srgb, var(--anatomy-green) 72%, #000); }
-.fig-pass[data-on] .iso-shade[data-shade="2"] { fill: color-mix(in srgb, var(--anatomy-green) 82%, #000); }
-.fig-pass[data-on] .iso-shade[data-shade="3"] { fill: color-mix(in srgb, var(--anatomy-green) 92%, #000); }
-.fig-pass[data-on] .iso-edge, .fig-pass[data-on] .iso-line { stroke: var(--anatomy-green); }
+.fig-pass[data-on] .iso-shade[data-shade="0"] { fill: color-mix(in srgb, var(--anatomy-green) 62%, var(--fig-depth)); }
+.fig-pass[data-on] .iso-shade[data-shade="1"] { fill: color-mix(in srgb, var(--anatomy-green) 72%, var(--fig-depth)); }
+.fig-pass[data-on] .iso-shade[data-shade="2"] { fill: color-mix(in srgb, var(--anatomy-green) 82%, var(--fig-depth)); }
+.fig-pass[data-on] .iso-shade[data-shade="3"] { fill: color-mix(in srgb, var(--anatomy-green) 92%, var(--fig-depth)); }
 .fig-lit[data-on] .iso-top { fill: var(--anatomy-lit-top); }
 .fig-lit[data-on] .iso-shade { fill: var(--anatomy-lit-shade); }
 .fig-lit[data-on] .iso-edge { stroke: var(--anatomy-lit); }
 .fig-hide { opacity: 0; transition: opacity 0.3s var(--anatomy-ease); }
 .fig-hide[data-on] { opacity: 1; }
 
-/* Phones: touch-size controls, and the drawing scaled up a little inside the stage (keep fitProjection pad >= 30). */
-@media (pointer: coarse), (max-width: 560px) {
-  .fig-btn { min-width: 44px; min-height: 44px; }
+/* Touch widths: the touch hint replaces the keyboard hint. */
+@media (hover: none), (max-width: 767px) {
+  .fig-hint-keys { display: none; }
+  .fig-hint-touch { display: inline; }
 }
+/* Phones: the drawing scaled up a little inside the stage (keep fitProjection pad >= 30). */
 @media (max-width: 560px) {
-  .fig-plate.iso-plate { padding: 12px 12px 12px; }
   .fig-stage .iso-svg { width: 112%; margin: -2% -6% -1%; }
-  .fig-controls { flex-wrap: wrap; }
-  .fig-stepcount { flex-basis: 100%; margin: 4px 0 0; }
+}
+/* Below 480 the corner labels stack in pairs and the readout wraps inside the plate. */
+@media (max-width: 479px) {
+  .fig-plate.iso-plate { padding: 12px; }
+  .fig-head, .fig-foot { flex-direction: column; align-items: flex-start; }
+  .fig-title, .fig-readout { margin-left: 0; text-align: left; }
+  .fig-buttons { gap: var(--s1); }
+  .fig-play { min-width: 88px; }
+  .fig-variants, .fig-variant { flex: 1 1 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   .fig-root *, .fig-root *::before, .fig-root *::after { transition: none !important; animation: none !important; }

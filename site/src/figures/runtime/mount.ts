@@ -1,57 +1,80 @@
 /**
- * What a Foldkit `Mount` calls (inside Effect.acquireRelease; `destroy` is the release).
- * `root` is the card rendered with the `figureCardHtml` structure; the stage may already hold the
- * posed SVG (no re-parse) or be empty (the art is inserted).
+ * What a Foldkit `Mount` calls (inside Effect.acquireRelease; `destroy` is the release), and what
+ * host.ts `mountFigureHost` calls on a server-rendered card. `root` is the card rendered by
+ * `figureCardHtml`; the stage may already hold the posed SVG (no re-parse) or be empty (the art is
+ * inserted). The card's own `data-variant` (from static.ts) picks the variant unless `variant` is given.
  */
 import { mountStepper, type StepperController, type StepperOptions } from "./stepper.ts";
-import type { FigureArt, FigureModels } from "./types.ts";
+import type { FigureArt, FigureModels, FigureVariant } from "./types.ts";
 
 export interface MountFigureOptions extends StepperOptions {
   readonly art: FigureArt;
   readonly models: FigureModels;
-  /** Which variant to show first when the figure has a fixed model. */
-  readonly variant?: "default" | "fixed";
-  readonly onVariant?: (variant: "default" | "fixed") => void;
+  /** Which variant to show first. Default: the card's `data-variant`, else "default". */
+  readonly variant?: FigureVariant;
+  readonly onVariant?: (variant: FigureVariant) => void;
 }
 
 export interface FigureController extends StepperController {
-  readonly variant: () => "default" | "fixed";
-  readonly setVariant: (variant: "default" | "fixed") => void;
+  readonly variant: () => FigureVariant;
+  /** Switches the trace; the reader stays on the LAST step of the new variant (its outcome). */
+  readonly setVariant: (variant: FigureVariant) => void;
 }
+
+const isVariant = (value: string | undefined): value is FigureVariant => value === "default" || value === "fixed";
 
 export function mountFigure(root: HTMLElement, options: MountFigureOptions): FigureController {
   const { art, models } = options;
-  let variant: "default" | "fixed" = options.variant === "fixed" && models.fixed ? "fixed" : "default";
-  const modelFor = (which: "default" | "fixed") => (which === "fixed" && models.fixed ? models.fixed : models.default);
-  const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-variant]")];
+  const buttons = [...root.querySelectorAll<HTMLButtonElement>("button[data-variant]")];
   if (buttons.length > 0 && !models.fixed) throw new Error("[figure] card renders a variant switch but the figure has no fixed model");
-  if (models.fixed && buttons.length !== 2) throw new Error("[figure] figure has a fixed model but the card has no variant switch (pass `variants` to figureCardHtml)");
-  const stepper = mountStepper(root, art, modelFor(variant), options);
+  if (models.fixed && buttons.length !== 2) throw new Error("[figure] figure has a fixed model but the card has no variant switch (give CardMeta.variants a fixed entry)");
+  const declared = root.dataset.variant;
+  if (declared !== undefined && !isVariant(declared)) throw new Error(`[figure] card has data-variant="${declared}"`);
+  let variant: FigureVariant = options.variant ?? declared ?? "default";
+  if (variant === "fixed" && !models.fixed) throw new Error("[figure] variant \"fixed\" asked for, but the figure has no fixed model");
+  const modelFor = (which: FigureVariant) => (which === "fixed" ? models.fixed! : models.default);
+  /** Captions and legends per variant (cards whose variants share one caption have none). */
+  const texts = [...root.querySelectorAll<HTMLElement>("[data-for]")];
 
   const sync = (): void => {
-    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.variant === variant));
+    root.setAttribute("data-variant", variant);
+    for (const button of buttons) {
+      const pressed = button.dataset.variant === variant;
+      button.setAttribute("aria-pressed", String(pressed));
+      button.classList.toggle("ui-btn--solid", pressed);
+      button.classList.toggle("ui-btn--line", !pressed);
+    }
+    for (const node of texts) node.hidden = node.dataset.for !== variant;
   };
-  const setVariant = (next: "default" | "fixed"): void => {
-    if (next === variant || (next === "fixed" && !models.fixed)) return;
+  sync();
+  const initialModel = modelFor(variant);
+  const stepper = mountStepper(root, art, initialModel, options);
+
+  const setVariant = (next: FigureVariant): void => {
+    if (next === variant) return;
+    if (next === "fixed" && !models.fixed) throw new Error("[figure] setVariant(\"fixed\"): the figure has no fixed model");
     variant = next;
     sync();
-    // Each variant is its own trace: start it from its first state.
-    stepper.setModel(modelFor(variant), { step: 0, instant: true });
+    const model = modelFor(variant);
+    // Each variant is its own trace: show its outcome, as the card does at first paint.
+    stepper.setModel(model, { step: model.count - 1, instant: true });
     options.onVariant?.(variant);
   };
   const onClick = (event: MouseEvent): void => {
-    const button = (event.target as Element | null)?.closest<HTMLElement>("[data-variant]");
+    const button = (event.target as Element | null)?.closest<HTMLElement>("button[data-variant]");
     const which = button?.dataset.variant;
-    if (which === "default" || which === "fixed") setVariant(which);
+    if (isVariant(which)) setVariant(which);
   };
   root.addEventListener("click", onClick);
-  sync();
 
+  let destroyed = false;
   return {
     ...stepper,
     variant: () => variant,
     setVariant,
     destroy: () => {
+      if (destroyed) return;
+      destroyed = true;
       root.removeEventListener("click", onClick);
       stepper.destroy();
     },

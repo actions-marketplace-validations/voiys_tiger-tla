@@ -19,12 +19,8 @@ export interface FigureEntry {
 }
 
 export const FIGURES: Readonly<Record<string, FigureEntry>> = {
-  // REGISTER:lease (owner of src/figures/lease/ replaces this whole line with its entry, e.g.)
-  //   lease: { art: () => import("./lease/lease.art.ts").then((m) => m.ART), module: () => import("./lease/model.ts") },
-  // REGISTER:checker (owner of src/figures/checker/ replaces this whole line with its entry, e.g.)
-  //   checker: { art: () => import("./checker/checker.art.ts").then((m) => m.ART), module: () => import("./checker/model.ts") },
-  // REGISTER:oracle (owner of src/figures/oracle/ replaces this whole line with its entry, e.g.)
-  //   oracle: { art: () => import("./oracle/oracle.art.ts").then((m) => m.ART), module: () => import("./oracle/model.ts") },
-  // REGISTER:oversell (owner of src/figures/oversell/ replaces this whole line with its entry, e.g.)
-  //   oversell: { art: () => import("./oversell/oversell.art.ts").then((m) => m.ART), module: () => import("./oversell/model.ts") },
+  lease: { art: () => import("./lease/lease.art.ts").then((m) => m.ART), module: () => import("./lease/model.ts") },
+  checker: { art: () => import("./checker/checker.art.ts").then((m) => m.ART), module: () => import("./checker/model.ts") },
+  oracle: { art: () => import("./oracle/oracle.art.ts").then((m) => m.ART), module: () => import("./oracle/model.ts") },
+  oversell: { art: () => import("./oversell/oversell.art.ts").then((m) => m.ART), module: () => import("./oversell/model.ts") },
 };
