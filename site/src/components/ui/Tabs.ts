@@ -9,11 +9,13 @@
  *   })
  *
  * - Arrow keys, Home and End move and select (`activateOnFocus`), wrapping at the ends; Enter and
- *   Space select; the kit owns roving focus and ARIA. Tab ids come from the kit (the instance path).
+ *   Space select; the kit owns roving focus, selection, the ids and the ARIA links between tab and
+ *   panel (it adds its own id to `aria-labelledby` whatever the caller writes, so the ids stay its).
  * - Every panel is drawn, the unselected ones `hidden` (equal height keeps their box: tokens.css).
- *   The kit also makes them `inert`; that is removed here, because without scripting every panel
- *   shows, stacked under its title (`data-tabs="static"`, tokens.css section 9), and an inert panel
- *   would be hidden from assistive technology.
+ *   The kit also makes them `inert` and takes them out of the tab order; both are undone here,
+ *   because without scripting every panel shows, stacked under its title (`data-tabs="static"`,
+ *   tokens.css section 9): an inert panel would be hidden from assistive technology, and each panel
+ *   is a tab stop as it always was. With scripting a hidden panel is not rendered, so not focusable.
  * - The tab row gets `TrackOverflow` (fades, keeps the selected tab in view).
  */
 import { Tabs as KitTabs } from "effect/ui/kit";
@@ -87,7 +89,7 @@ export const Tabs = <V extends string, M>(h: Html.H<M>, opts: TabsOptions<V, M>)
           ...opts.items.map((item) =>
             parts
               .panel({ element: h.div, value: item.value })
-              ?.attrs({ class: "ui-tabpanel", inert: undefined })
+              ?.attrs({ class: "ui-tabpanel", inert: undefined, tabindex: "0" })
               .children(
                 (h as unknown as Record<string, { attrs: (a: Record<string, string>) => { children: (...c: ReadonlyArray<unknown>) => Node } }>)[titleTag]!
                   .attrs({ class: cx("ui-tabpanel-title", (opts.mono === true || item.mono === true) && "ui-tabpanel-title--mono") })
