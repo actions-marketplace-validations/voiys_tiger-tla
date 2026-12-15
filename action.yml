@@ -8,9 +8,9 @@ branding:
 
 inputs:
   version:
-    description: 'Release tag to install (e.g. v0.12.0) or "latest".'
+    description: 'Release tag to install (e.g. v0.12.1) or "latest". Defaults to the action tag when pinned to vX.Y.Z, otherwise "latest".'
     required: false
-    default: 'v0.12.0'
+    default: ''
   spec:
     description: 'Optional path to a .tla specification to model-check immediately after installation.'
     required: false
@@ -37,10 +37,19 @@ runs:
       if: runner.os != 'Windows'
       shell: bash
       env:
-        TIGER_TLA_VERSION: ${{ inputs.version }}
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
         TIGER_TLA_INSTALL_DIR: ${{ runner.temp }}/tiger-tla-bin
       run: |
         set -euo pipefail
+        if [ -n "$INPUT_VERSION" ]; then
+          TIGER_TLA_VERSION="$INPUT_VERSION"
+        elif [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.].+)?$ ]]; then
+          TIGER_TLA_VERSION="$ACTION_REF"
+        else
+          TIGER_TLA_VERSION="latest"
+        fi
+        export TIGER_TLA_VERSION
         mkdir -p "$TIGER_TLA_INSTALL_DIR"
         "${{ github.action_path }}/install.sh"
         echo "$TIGER_TLA_INSTALL_DIR" >> "$GITHUB_PATH"
@@ -51,9 +60,17 @@ runs:
       if: runner.os == 'Windows'
       shell: pwsh
       env:
-        TIGER_TLA_VERSION: ${{ inputs.version }}
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
         TIGER_TLA_INSTALL_DIR: ${{ runner.temp }}\tiger-tla-bin
       run: |
+        if ($env:INPUT_VERSION) {
+          $env:TIGER_TLA_VERSION = $env:INPUT_VERSION
+        } elseif ($env:ACTION_REF -match '^v[0-9]+\.[0-9]+\.[0-9]+([-.].+)?$') {
+          $env:TIGER_TLA_VERSION = $env:ACTION_REF
+        } else {
+          $env:TIGER_TLA_VERSION = 'latest'
+        }
         New-Item -ItemType Directory -Force -Path $env:TIGER_TLA_INSTALL_DIR | Out-Null
         & "${{ github.action_path }}\install.ps1"
         $env:TIGER_TLA_INSTALL_DIR | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append

@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tiger-tla"
+version = "0.12.1"
+description = "Fast, TLC-compatible TLA+ and PlusCal model checker written in Zig (zero JVM, zero telemetry)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+authors = [{ name = "voiys" }]
+keywords = ["tla", "tlaplus", "pluscal", "tlc", "model-checker", "formal-verification", "zig"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.urls]
+Homepage = "https://tiger-tla.dev"
+Repository = "https://github.com/voiys/tiger-tla"
+Issues = "https://github.com/voiys/tiger-tla/issues"
+
+[project.scripts]
+tiger-tla = "tiger_tla.cli:main"
+ttla = "tiger_tla.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+tiger_tla = ["checksums.json"]
