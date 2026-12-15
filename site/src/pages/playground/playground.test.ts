@@ -59,7 +59,7 @@ describe("Start here examples", () => {
   });
 
   test("each example has a COPY.md description and breaks the rule its config names", () => {
-    expect(startExampleById("oversell")?.description).toBe("One item left, two shoppers. Press Check to see how both get charged.");
+    expect(startExampleById("oversell")?.description).toBe("One item left, two shoppers, and both get charged.");
     expect(startExampleById("retry")?.description).toBe("The app didn't get a reply, so it tried again. The payment went through twice.");
     expect(startExampleById("cache")?.description).toBe("The price is now $20. The shop still shows $10, because a slow request put the old price back.");
     expect(startExampleById("crash")?.description).toBe(
@@ -100,7 +100,7 @@ describe("result states: one table", () => {
       return `${copy.tag} | ${flat(textOf(resultTree({ state, stale: false, counts: null, trace: null, gotoLine: null }).children[1] as UiNode).replace(copy.tag, ""))}`;
     };
     expect(text({ kind: "notChecked" })).toBe(
-      "NOT CHECKED | Pick an example or paste a spec, a TLA+ file that lists steps and rules, then press Check. The checker runs in this tab. Your spec leaves the tab only if you press Share.",
+      "NOT CHECKED | Press Check to run the spec in the editor, a TLA+ file that lists steps and rules. Edit it or paste your own. The checker runs in this tab.",
     );
     expect(text({ kind: "loading" })).toBe("LOADING | The checker is loading. It is downloaded once.");
     expect(text({ kind: "failedLoad", error: "worker error." })).toBe(
@@ -111,10 +111,10 @@ describe("result states: one table", () => {
       "PARSE ERROR | The spec did not parse. Line 4, column 6: expected definition. Nothing was checked.",
     );
     expect(text({ kind: "passed", distinct: 14, generated: 15, depth: 5 })).toBe(
-      "PASSED | No rule was broken. 14 states checked, 15 generated, 5 levels deep. This covers the limits in the Config tab and nothing larger.",
+      "PASSED | No rule was broken. This covers the limits in the Config tab and nothing larger.",
     );
     expect(text({ kind: "violated", rule: "NoOversell", steps: 4, distinct: 12 })).toBe(
-      "VIOLATED | NoOversell is broken after 4 steps. The trace below is the shortest one. 12 states were checked before it was found.",
+      "VIOLATED | NoOversell is broken after 4 steps. The trace below shows those steps, and it is the shortest one.",
     );
     expect(resultCopy({ kind: "passed", distinct: 14, generated: 15, depth: 5 }).announce).toBe("Passed. 14 states checked.");
     expect(resultCopy({ kind: "violated", rule: "NoOversell", steps: 4, distinct: 12 }).announce).toBe("NoOversell is broken after 4 steps.");

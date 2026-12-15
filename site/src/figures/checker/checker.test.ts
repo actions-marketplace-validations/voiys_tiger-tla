@@ -48,7 +48,7 @@ describe("checker: the windows agree with the trace", () => {
   });
 
   test("the caption names the failing shelf and the trace's length, and lists no numbers", () => {
-    expect(CARD.caption).toContain(`The first bad save is on shelf ${totals.depth}. The lit line is the shortest way there: ${TRACES.buggy.violatedAtStep} steps.`);
+    expect(CARD.caption).toContain(`The first bad save is on shelf ${totals.depth}, which is ${TRACES.buggy.violatedAtStep} steps from the start.`);
     expect(CARD.caption).not.toContain(totals.levelCounts.join(", "));
   });
 

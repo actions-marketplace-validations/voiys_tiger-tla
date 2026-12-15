@@ -123,11 +123,10 @@ export const WORDS = {
   readout: (fresh: number, filed: number): string => `${fresh} new · ${filed} on file`,
   readoutLast: (back: number): string => `an older save got through · ${back} steps back to the start`,
   caption: (failLevel: number, back: number): string =>
-    `Each card is one snapshot of the two servers in the late save. The top shelf is the start, before either server moves. ` +
-    `ttla tries one step, then two, filling a shelf each time. Repeats go in the bin. ` +
-    `The first bad save is on shelf ${failLevel}. The lit line is the shortest way there: ${back} steps.`,
+    `Each card is one snapshot of the two servers in the late save. The top shelf is the start, and each shelf below it is one more step. ` +
+    `The first bad save is on shelf ${failLevel}, which is ${back} steps from the start.`,
   keys: [
-    "number on a shelf · new snapshots found after that many steps",
+    "number on a shelf · how many new snapshots are on it",
     "bin · steps that led somewhere already on file",
     "lit line · the way from the start to the bad save",
   ],

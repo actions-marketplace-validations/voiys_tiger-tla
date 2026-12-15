@@ -10,7 +10,7 @@
  */
 export const LEARN_INDEX_COPY = {
   h1: "Learn TLA+ in eight chapters.",
-  lead: "TLA+ is a small language for writing down what your app can do at each step and what must always stay true. Each chapter is a small example with a bug in it. You fix the faulty step and check the same rule again. The checker runs in this page. Nothing is installed.",
+  lead: "TLA+ is a small language for writing down what your app can do at each step and what must always stay true. Each chapter is one example with a bug in it. You fix the faulty step and check the same rule again. The checker runs in this page, so there is nothing to install.",
   caption: "Chapters",
   head: ["No.", "Chapter", "The system that breaks", "Minutes", "Progress"] as const,
   /** LEARN.md rule 11 (supersedes COPY.md's "In progress" / "Done"). */

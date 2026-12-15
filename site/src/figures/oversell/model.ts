@@ -73,7 +73,7 @@ const POSSESSIVE: Readonly<Record<Buyer, string>> = { alice: "her", bob: "his" }
 const SUBJECT: Readonly<Record<Buyer, string>> = { alice: "she", bob: "he" };
 
 export const WORDS = {
-  title: "ONE ITEM, TWO BUYERS",
+  title: "ONE ITEM, TWO SHOPPERS",
   hint: "ARROW KEYS STEP · SPACE PLAYS",
   hintTouch: "TAP PLAY TO WATCH IT HAPPEN",
   variants: { default: "Use the earlier count", fixed: "Check and take in one step" },
@@ -99,7 +99,7 @@ export const WORDS = {
   /** Not in COPY.md: a checkout that reads 0 (the buggy spec, after the other one bought). Reachable, never on the recorded run. */
   readNone: (b: Buyer): string => `${NAME[b]}'s checkout sees nothing left.`,
   sell: (b: Buyer): string => `${NAME[b]}'s checkout marks the last item sold and charges ${POSSESSIVE[b]} card.`,
-  sellAgain: (b: Buyer): string => `${NAME[b]}'s checkout trusts the old count and sells the item again, so both buyers pay for it.`,
+  sellAgain: (b: Buyer): string => `${NAME[b]}'s checkout trusts the old count and sells the item again, so both shoppers pay for it.`,
   take: (b: Buyer): string => `${NAME[b]}'s checkout checks and takes the last item in one step, then charges ${POSSESSIVE[b]} card.`,
   refused: (b: Buyer): string => `${NAME[b]}'s checkout finds nothing left, so ${SUBJECT[b]} sees "Sold out" and pays nothing.`,
   /** Off the recorded run: SoldOut on the buggy spec (a checkout that saw 0). */

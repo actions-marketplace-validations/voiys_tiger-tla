@@ -169,7 +169,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         tag: "NOT CHECKED",
         tone: "default",
         text: [
-          "Pick an example or paste a spec, a TLA+ file that lists steps and rules, then press Check. The checker runs in this tab. Your spec leaves the tab only if you press Share.",
+          "Press Check to run the spec in the editor, a TLA+ file that lists steps and rules. Edit it or paste your own. The checker runs in this tab.",
         ],
         announce: null,
       };
@@ -214,7 +214,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         tag: "PASSED",
         tone: "pass",
         text: [
-          `No rule was broken. ${plural(state.distinct, "state", "states")} checked, ${formatCount(state.generated)} generated, ${plural(state.depth, "level", "levels")} deep. This covers the limits in the Config tab and nothing larger.`,
+          "No rule was broken. This covers the limits in the Config tab and nothing larger.",
         ],
         announce: `Passed. ${plural(state.distinct, "state", "states")} checked.`,
       };
@@ -234,7 +234,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         tone: "violated",
         text: [
           code(state.rule),
-          ` is broken after ${plural(state.steps, "step", "steps")}. The trace below is the shortest one. ${plural(state.distinct, "state was", "states were")} checked before it was found.`,
+          ` is broken after ${plural(state.steps, "step", "steps")}. The trace below shows those steps, and it is the shortest one.`,
         ],
         announce: `${state.rule} is broken after ${plural(state.steps, "step", "steps")}.`,
       };
@@ -244,7 +244,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         tag: "DEADLOCK",
         tone: "violated",
         text: [
-          `After ${plural(state.steps, "step", "steps")} no step can run any more, which the checker calls a deadlock. The trace below is the shortest one. ${plural(state.distinct, "state was", "states were")} checked before it was found.`,
+          `After ${plural(state.steps, "step", "steps")} no step can run any more, which the checker calls a deadlock. The trace below shows those steps, and it is the shortest one.`,
         ],
         announce: `Deadlock after ${plural(state.steps, "step", "steps")}.`,
       };
@@ -255,7 +255,7 @@ export const resultCopy = (state: ResultState): ResultCopy => {
         tone: "violated",
         text: [
           code(state.rule),
-          ` is broken: the trace below can go on forever without it happening. ${plural(state.distinct, "state was", "states were")} checked before it was found.`,
+          " is broken: the trace below can go on forever without it happening.",
         ],
         announce: `${state.rule} is broken.`,
       };

@@ -544,7 +544,7 @@ describe("links", () => {
     expect(inside.find((node) => node.attrs.role === "tablist")?.attrs["aria-label"]).toBe("Install method");
     expect(inside.some((node) => node.tag === "details")).toBe(false);
     expect(inside.some((node) => node.tag === "a" && node.attrs.href === "/downloads" && textOf(node) === "All downloads")).toBe(true);
-    expect(textOf(cell)).toContain("For your own file, put its name where Spec.tla is.");
+    expect(textOf(cell)).toContain("Run ttla Spec.tla, with your own file's name where Spec.tla is.");
     // The client selects the visitor's tab; the default (and the Worker's HTML) is Shell.
     const selected = (tree: UiElement): ReadonlyArray<string> =>
       elements(tree)

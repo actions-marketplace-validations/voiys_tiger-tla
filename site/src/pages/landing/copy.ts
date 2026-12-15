@@ -177,7 +177,7 @@ export const FIGURES: Readonly<Record<HomeFigureId, FigureWords>> = {
   oversell: {
     id: "oversell",
     fig: FIG.oversell,
-    title: "One item, two buyers",
+    title: "One item, two shoppers",
     caption: `Both checkouts looked at the stock before either one paid, so both sold the last item. ttla tried every order and found this one in ${OVERSELL_STEPS} steps.`,
     keys: ["number on a reader: what that checkout last saw", "red receipt: a charge for an item that was already sold"],
     lastReadout: `${lastAction(OVERSELL_TRACE)} · ${ruleOf(OVERSELL_TRACE)} broken`,
@@ -186,7 +186,7 @@ export const FIGURES: Readonly<Record<HomeFigureId, FigureWords>> = {
       "Alice's checkout sees one item left.",
       "Bob's checkout sees one left too, because Alice's order hasn't gone through yet.",
       "Alice's checkout marks the last item sold and charges her card.",
-      "Bob's checkout trusts the old count and sells the item again, so both buyers pay for it.",
+      "Bob's checkout trusts the old count and sells the item again, so both shoppers pay for it.",
     ]),
   },
   lease: {
@@ -211,9 +211,9 @@ export const FIGURES: Readonly<Record<HomeFigureId, FigureWords>> = {
     id: "checker",
     fig: FIG.checker,
     title: "The search behind the late save",
-    caption: `Each card is one snapshot of the two servers in ${FIG.lease}. The top shelf is the start, before either server moves. ttla tries one step, then two, filling a shelf each time. Repeats go in the bin. The first bad save is on shelf ${SHELVES}. The lit line is the shortest way there: ${BACK} steps.`,
+    caption: `Each card is one snapshot of the two servers in ${FIG.lease}. The top shelf is the start, and each shelf below it is one more step. The first bad save is on shelf ${SHELVES}, which is ${BACK} steps from the start.`,
     keys: [
-      "number on a shelf: new snapshots found after that many steps",
+      "number on a shelf: how many new snapshots are on it",
       "bin: steps that led somewhere already on file",
       "lit line: the way from the start to the bad save",
     ],
@@ -237,8 +237,8 @@ export const FIGURES: Readonly<Record<HomeFigureId, FigureWords>> = {
     id: "oracle",
     fig: FIG.oracle,
     title: "One payment, checked line by line",
-    caption: `The tape is the app's log, one line per frame. Each raised pin is one way things could be right now, given the rules and every line read so far. The log does not record everything, so sometimes two pins are up. Line ${DIVERGED.line} shows a second charge for the same payment. Every pin drops and ttla stops there.`,
-    keys: ["raised pins: ways things could be right now", "clamp: the first line the rules do not allow"],
+    caption: `The tape is the app's log, one line per frame. Each raised pin is one way things could be right now, after every line read so far. The log does not record everything, so sometimes two pins are up. Line ${DIVERGED.line} shows a second charge for the same payment. Every pin drops and ttla stops there.`,
+    keys: ["raised pins: ways things could be right now", "clamp: the first line that is not allowed"],
     lastReadout: `${DIFF.variable}: expected ${DIFF.expected}, observed ${DIFF.observed}`,
     steps: withPositions(
       RUN.lines.map((line) => `Line ${line.line} of ${RUN_LINES}`),
@@ -262,7 +262,7 @@ export const FIGURE_ORDER: ReadonlyArray<HomeFigureId> = ["oversell", "lease", "
 // ---------------------------------------------------------------------------------------------
 
 export const HERO = {
-  label: `TLA+ model checker · ${FACTS.version} · ${FACTS.license}`,
+  label: `Version ${FACTS.version} · ${FACTS.license} license`,
   h1: CLAIMS.headline,
   h1Second: CLAIMS.subhead,
   lead: [
@@ -365,7 +365,7 @@ export const WRITE = {
     bugLine: BUG_LINE,
     bugNote: "Both paid. That is the bug.",
   },
-  printedNote: [c("Error:"), " is good news here. It means ttla found the bug this example was built to show."] as Rich,
+  printedNote: ["The full output starts with ", c("Error:"), ". That is good news here: ttla found the bug this example was built to show."] as Rich,
   tabsLabel: "The two files and the full output",
   tabs: {
     tla: specName("oversell", "tla"),
@@ -465,12 +465,9 @@ export const RUN_CELL = {
   ],
 } as const;
 
-/** "December 2026" from the Arena's run date (the month only: the home page carries no run dates). */
-const arenaMonth = (): string => fmt.longDate(FACTS.arena.runDate).replace(/^\d+ /, "");
-
 export const BENCH = {
   h2: "ttla used the least CPU time.",
-  text: "The TLA⁺ Arena is an independent test. It runs every checker on the same examples and adds up the processor time. A shorter bar is less time.",
+  text: "The TLA⁺ Arena is an independent test. It runs every checker on the same examples and adds up the CPU time. A shorter bar is less time.",
   // Not in COPY.md (DESIGN 7: listed in the report): the bar table's caption and its two hidden column heads.
   caption: "CPU time per checker",
   nameHeader: "Checker",
@@ -481,7 +478,7 @@ export const BENCH = {
     valueText: fmt.seconds(checker.cpuSeconds),
     ours: checker.id === "ttla",
   })),
-  source: `Source: TLA⁺ Arena, ${arenaMonth()}.`,
+  source: "Source: TLA⁺ Arena.",
   arena: { label: "See the results on the TLA⁺ Arena", href: LINKS.arena },
   how: { label: "How we benchmark", href: LINKS.benchmarks },
 } as const;
@@ -532,10 +529,10 @@ export const CLOSE = {
   lines: [
     "You don't paste in your code. You describe the part you want to check.",
     "The example opens filled in. Change one line and check again.",
-    "A pass means this: inside the limits you set, ttla found no way to break the rule.",
+    "A pass means ttla found no way to break the rule inside the limits you set.",
   ],
   playground: { label: "Open the playground", href: LINKS.playground },
-  learn: { label: `Learn TLA+ in ${LEARN_CHAPTER_SLUGS.length} chapters`, href: LINKS.learn },
+  learn: { label: `Learn TLA+ in ${fmt.word(LEARN_CHAPTER_SLUGS.length)} chapters`, href: LINKS.learn },
 } as const;
 
 /** Every cell's heading, in page order (the test checks each renders once, in this order). */

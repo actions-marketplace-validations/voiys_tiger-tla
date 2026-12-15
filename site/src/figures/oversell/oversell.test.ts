@@ -122,7 +122,7 @@ describe("oversell: the canned traces say exactly the COPY.md v5 sentences", () 
     expect(spoken(MODELS.default)).toEqual([
       ...shared,
       "Alice's checkout marks the last item sold and charges her card.",
-      "Bob's checkout trusts the old count and sells the item again, so both buyers pay for it.",
+      "Bob's checkout trusts the old count and sells the item again, so both shoppers pay for it.",
     ]);
     expect(MODELS.default.infoAt(4).readout).toBe("Checkout(bob) · NoOversell broken");
     expect(MODELS.default.infoAt(2).readout).toBe("ReadStock(bob)");
@@ -141,7 +141,7 @@ describe("oversell: the canned traces say exactly the COPY.md v5 sentences", () 
       expect(Array.from({ length: model.count }, (_, step) => model.infoAt(step).position)).toEqual(["Start", "Step 1 of 4", "Step 2 of 4", "Step 3 of 4", "Step 4 of 4"]);
     }
     expect(spokenText(MODELS.default.infoAt(0), 0, MODELS.default.count)).toBe("Start: One item is left and nobody has paid yet.");
-    expect(spokenText(MODELS.default.infoAt(4), 4, MODELS.default.count)).toBe("Step 4 of 4: Bob's checkout trusts the old count and sells the item again, so both buyers pay for it.");
+    expect(spokenText(MODELS.default.infoAt(4), 4, MODELS.default.count)).toBe("Step 4 of 4: Bob's checkout trusts the old count and sells the item again, so both shoppers pay for it.");
   });
   test("card words: per-variant labels, captions and legends; the drawing label is the art's; no figure label", () => {
     expect(CARD.variants?.default.label).toBe("Use the earlier count");
@@ -199,7 +199,7 @@ describe("oversell: off-trace orders, as the playground may send them", () => {
     expect(model.infoAt(1).spoken).toBe("Bob's checkout sees one item left.");
     expect(model.infoAt(2).spoken).toBe("Alice's checkout sees one left too, because Bob's order hasn't gone through yet.");
     expect(model.infoAt(3).spoken).toBe("Bob's checkout marks the last item sold and charges his card.");
-    expect(model.infoAt(4).spoken).toBe("Alice's checkout trusts the old count and sells the item again, so both buyers pay for it.");
+    expect(model.infoAt(4).spoken).toBe("Alice's checkout trusts the old count and sells the item again, so both shoppers pay for it.");
     expect(model.stateAt(4).on).toMatchObject({ "receipt-alice": true, "receipt-bob": false, lamp: true });
   });
   test("Alice sold out on the buggy spec: she read 0 after Bob bought", () => {

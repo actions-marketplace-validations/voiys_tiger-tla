@@ -73,12 +73,12 @@ export const WORDS = {
   /** The position text, the only counter on the plate: "Line {n} of {7}" (the log's length, in both runs). */
   position: (line: number, lines: number): string => `Line ${line} of ${lines}`,
   caption:
-    "The tape is the app's log, one line per frame. Each raised pin is one way things could be right now, given the rules and every line read so far. The log does not record everything, so sometimes two pins are up.",
+    "The tape is the app's log, one line per frame. Each raised pin is one way things could be right now, after every line read so far. The log does not record everything, so sometimes two pins are up.",
   captionEnd: {
     default: (line: number): string => `Line ${line} shows a second charge for the same payment. Every pin drops and ttla stops there.`,
     fixed: (lines: number): string => `All ${lines} lines are allowed.`,
   },
-  keys: ["raised pins · ways things could be right now", "clamp · the first line the rules do not allow"],
+  keys: ["raised pins · ways things could be right now", "clamp · the first line that is not allowed"],
   drawing: "A tape reader. The tape is an app's log, one line per frame, and the raised pins show how many ways things could be right now, given the lines read so far.",
   stepper: (lines: number): string => `Log check, ${lines} lines. Arrow keys step, Home and End jump to the ends, Space plays.`,
   /** `{action} · {k} pins up`; the first line carries no action, so it is the pin count alone. */

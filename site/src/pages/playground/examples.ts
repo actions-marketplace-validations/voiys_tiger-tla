@@ -27,8 +27,8 @@ export const START_GROUP = { id: "start", label: "Start here" } as const;
 export const START_EXAMPLES: ReadonlyArray<StartExample> = [
   {
     id: "oversell",
-    title: "One item, two buyers",
-    description: "One item left, two shoppers. Press Check to see how both get charged.",
+    title: "Sold twice",
+    description: "One item left, two shoppers, and both get charged.",
     buggy: SPECS.oversell.buggy,
     fixed: SPECS.oversell.fixed,
   },

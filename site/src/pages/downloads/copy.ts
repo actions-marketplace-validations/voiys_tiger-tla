@@ -33,7 +33,9 @@ export const INSTALL_TABS = {
   note: [
     "The command is ",
     { code: FACTS.binary },
-    ". For your own file, put its name where ",
+    ". Run ",
+    { code: `${FACTS.binary} ${PLACEHOLDER}` },
+    ", with your own file's name where ",
     { code: PLACEHOLDER },
     " is.",
   ] as Rich,
@@ -61,7 +63,7 @@ export const DOWNLOADS = {
   groupOrder: ["install", "code", "tools"] as ReadonlyArray<ChannelGroup>,
   /** The release archives table under "Release archives" (columns: system, file). */
   releaseTable: { caption: "Release archives", head: ["System", "File"] },
-  missing: ["Missing a channel you use? ", { link: { href: FACTS.repo.issuesUrl, label: "Open an issue" } }, "."] as Rich,
+  missing: ["Get your tools some other way? ", { link: { href: FACTS.repo.issuesUrl, label: "Open an issue" } }, "."] as Rich,
 } as const;
 
 /** The anchor of a channel's row (`/downloads#channel-mcp`). */
