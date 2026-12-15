@@ -185,6 +185,8 @@
    continuation never reads as a line of its own at column 0 without a number. CodeMirror measures the rows
    it draws, so the caret follows. */
 .pg-editor-cm .cm-content .cm-line { padding-left: calc(6px + 2ch); text-indent: -2ch; }
+/* text-indent is inherited: an inline-block inside a line (a value hint, a badge) sets its own text at 0. */
+.pg-editor-cm .cm-content .cm-line *, .pg-static-text * { text-indent: 0; }
 .pg-editor-hint, .pg-widget-error {
   margin: 0;
   padding: var(--s2) var(--inset);
