@@ -29,27 +29,18 @@ import { leaseWasmClient } from "../../wasm/client.ts";
 
 export type LegacyPageId = Exclude<PageView["id"], "downloads">;
 
-/** The third-party state graph's stylesheet: only the playground draws that graph. */
-const VISUALIZER_CSS = "/visualizer.css";
+/** How the browser loads each legacy page's module (src/components/legacy/loaders.ts). */
+export type LegacyLoaders = { readonly [Id in LegacyPageId]: () => Promise<PageView> };
 
-const loadStylesheet = (href: string): Promise<void> => {
-  const existing = document.querySelector<HTMLLinkElement>(`link[rel="stylesheet"][href="${href}"]`);
-  if (existing !== null && existing.sheet !== null) return Promise.resolve();
-  const link = existing ?? document.head.appendChild(Object.assign(document.createElement("link"), { rel: "stylesheet", href }));
-  return new Promise((resolve, reject) => {
-    link.addEventListener("load", () => resolve(), { once: true });
-    link.addEventListener("error", () => reject(new Error(`[legacy] could not load the stylesheet ${href}`)), { once: true });
-  });
-};
+let loaders: LegacyLoaders | null = null;
 
-const LOADERS: { readonly [Id in LegacyPageId]: () => Promise<PageView> } = {
-  landing: async () => (await import("../../pages/landing/index.ts")).landingPage,
-  learn: async () => (await import("../../pages/learn/index.ts")).learnPage,
-  docs: async () => (await import("../../pages/docs/index.ts")).docsPage,
-  playground: async () => {
-    const [page] = await Promise.all([import("../../pages/playground/index.ts"), loadStylesheet(VISUALIZER_CSS)]);
-    return page.playgroundPage;
-  },
+/**
+ * entry.ts registers the page modules before hydration. They are the browser's: the Worker draws only
+ * the empty host, and a module this file imported would be bundled into the Worker (Foldkit and every
+ * page's client code, about 500 kB gzip).
+ */
+export const registerLegacyLoaders = (registered: LegacyLoaders): void => {
+  loaders = registered;
 };
 
 /** The custom element the legacy page lives in (defined in entry.ts before hydration). */
@@ -167,7 +158,10 @@ const MountLegacyPage = Mount.make(
   "MountLegacyPage",
   { args: { page: Schema.Literals(["landing", "learn", "docs", "playground"]), path: Schema.String } },
   (node: HTMLElement, { page, path }, changes) =>
-    Effect.tryPromise(() => LOADERS[page]()).pipe(
+    Effect.tryPromise(() => {
+      if (loaders === null) throw new Error("[legacy] no page loaders: entry.ts registers them before hydration");
+      return loaders[page]();
+    }).pipe(
       Effect.orDie,
       Effect.flatMap((view) => follow(node, view, path, changes)),
       Effect.as(Component.noop),

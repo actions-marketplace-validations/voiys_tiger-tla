@@ -25,6 +25,8 @@ import { Router, type Renderer } from "effect/ui";
 import { BrowserRouter, HtmlHydrate } from "effect/ui/html";
 
 import { SiteApp } from "./App.ts";
+import { registerLegacyLoaders } from "./components/legacy/LegacyPage.ts";
+import { LEGACY_LOADERS } from "./components/legacy/loaders.ts";
 import { AppRoute } from "./routes.ts";
 import { APP_CONTAINER_ID, APP_STATE_ID } from "./server/render.ts";
 import { installBehaviors } from "./ui/behaviors.ts";
@@ -40,6 +42,7 @@ if (stateScript === null) throw new Error(`[tiger-tla] the page has no #${APP_ST
 const state = JSON.parse(stateScript.textContent ?? "") as Renderer.State;
 
 installBehaviors();
+registerLegacyLoaders(LEGACY_LOADERS);
 
 Layer.launch(
   HtmlHydrate.hydrate(SiteApp, Router.props(AppRoute), container, state, { head: false }).pipe(Layer.provide(BrowserRouter.layer({ routes: AppRoute, focus: false, announce: false }))),
