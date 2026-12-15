@@ -1,44 +1,45 @@
 /**
- * Client entry. Installs the ui behaviours (copy buttons, tabs, scroll
- * regions; src/ui/behaviors.ts) by delegation on the document, fetches the
- * current page's chunk, then boots the root Foldkit application from
- * src/router.ts. The boot replaces <div id="root"> (the Worker's markup for
- * the same page) with the shell and the page.
+ * Client entry: hydrates the App (src/App.ts) over the page the Worker rendered (server/render.ts).
+ *
+ * - The custom elements that host regions the App does not draw (`tiger-*`) are defined first, so
+ *   hydration keeps the nodes the server put in them (HtmlHydrate: a defined custom element keeps
+ *   nodes the view does not declare).
+ * - `BrowserRouter` intercepts links to the app's pages and scrolls; the App moves focus to main and
+ *   announces the new title, as the site always did (`focus: false`, `announce: false`).
+ * - The App owns no head tags yet (`head: false`): the Worker writes the head (server/seo.ts), and the
+ *   App sets the title itself. STAGE 1: behaviors.ts still wires the pages that are Foldkit's.
  */
-// Every page's layout CSS, here in the entry's graph so Vite folds it into the one stylesheet that
-// index.html links. The Worker serves each route's own markup (server/seo.ts), so the first response
-// must already carry the page's layout: without it the no-JS page and the first paint have no
-// layout, and the page jumps when its chunk arrives. Pages still import their own CSS too; Vite keeps
-// one copy, in this stylesheet. The third-party editor and state-graph styles stay with the
-// playground (its chunk imports visualizer-overrides.css; router.ts loads /visualizer.css with it).
+// Every page's layout CSS, in the entry's graph so Vite folds it into the one stylesheet index.html
+// links: the served page has its layout before any script runs.
 import "./pages/landing/landing.css";
 import "./pages/docs/docs.css";
 import "./components/BilingualSpec.css";
 import "./pages/learn/toys/toys.css";
 import "./pages/learn/learn.css";
-import "./pages/learn/lesson/lesson.css";
 import "./pages/playground/playground.css";
 import "./pages/downloads/downloads.css";
 
-import * as Effect from "effect/Effect";
-import { Runtime } from "foldkit";
+import { Effect, Layer } from "effect";
+import { Router, type Renderer } from "effect/ui";
+import { BrowserRouter, HtmlHydrate } from "effect/ui/html";
 
-import { stashServedIslands } from "./islands.ts";
-import { makeSiteApplication, preloadPageFor, readBootFlags } from "./router.ts";
+import { SiteApp } from "./App.ts";
+import { AppRoute } from "./routes.ts";
+import { APP_CONTAINER_ID, APP_STATE_ID } from "./server/render.ts";
 import { installBehaviors } from "./ui/behaviors.ts";
 
-const container = document.getElementById("root");
-if (container === null) {
-  throw new Error('[tiger-tla] index.html is missing <div id="root">; the site cannot boot');
-}
+/** The hosts of regions the App leaves to their own code (MIGRATION.md section 5). */
+const HOST_ELEMENTS = ["tiger-legacy", "tiger-figure"] as const;
+for (const tag of HOST_ELEMENTS) if (customElements.get(tag) === undefined) customElements.define(tag, class extends HTMLElement {});
+
+const container = document.getElementById(APP_CONTAINER_ID);
+if (container === null) throw new Error(`[tiger-tla] the page has no #${APP_CONTAINER_ID}: it was not rendered by the Worker`);
+const stateScript = document.getElementById(APP_STATE_ID);
+if (stateScript === null) throw new Error(`[tiger-tla] the page has no #${APP_STATE_ID} script: the Worker did not ship the App's state`);
+const state = JSON.parse(stateScript.textContent ?? "") as Renderer.State;
 
 installBehaviors();
 
-// The Worker served this route's own page (server/seo.ts), so it is on screen already. Boot once the
-// page's chunk is in: the app's first render then holds the page, instead of an empty main#page-host
-// between the served markup and the page's mount.
-void preloadPageFor(window.location.pathname, window.location.search).then(() => {
-  // SPIKE: keep the Worker's Effect UI islands (their nodes) for the page's mount to hydrate.
-  stashServedIslands(document);
-  Runtime.run(makeSiteApplication(container), { flags: Effect.sync(readBootFlags) });
-});
+Layer.launch(
+  HtmlHydrate.hydrate(SiteApp, Router.props(AppRoute), container, state, { head: false }).pipe(Layer.provide(BrowserRouter.layer({ routes: AppRoute, focus: false, announce: false }))),
+).pipe(Effect.runFork);

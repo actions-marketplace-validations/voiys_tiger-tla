@@ -203,13 +203,14 @@ describe("Edge meta", () => {
     const html = injectEdgeMeta(SHELL, meta, ORIGIN);
     expect(html).not.toContain("<img src=x");
     expect(html).not.toContain("<script>alert(1)");
-    expect(html.match(/<\/script>/g)?.length).toBe(2); // JSON-LD + initial share only
+    expect(html.match(/<\/script>/g)?.length).toBe(3); // JSON-LD, the initial share, the App's state
     expect(html).toContain('id="tiger-initial-share"');
     expect(html).toContain("$&amp; $&#39;"); // String.replace patterns stayed literal
     expect(html).toContain(`<meta property="og:image" content="${ORIGIN}/og/p/abcDEF1234.png" />`);
     expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
     expect(html).not.toContain(SHELL_MARKERS.ROOT_FALLBACK);
-    expect(html).toMatch(/<div id="root"><div class="edge-fallback">.*<main class="site-main" id="page-host" tabindex="-1"><div class="pg"/s);
+    // The body is the App (server/render.ts); the shared spec is still the Foldkit playground, in its host.
+    expect(html).toMatch(/<div id="app"><!--\[\/App--><div class="site-shell">.*<main id="page-host" class="site-main" tabindex="-1"><tiger-legacy data-page="playground"><div class="pg"/s);
     const initial = /<script type="application\/json" id="tiger-initial-share">(.*?)<\/script>/s.exec(html)?.[1] ?? "";
     expect(JSON.parse(initial)).toEqual(share);
   });
@@ -258,21 +259,22 @@ describe("Edge meta", () => {
     expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}/downloads.md" />`);
     expect(meta.jsonLd["@type"]).toBe("WebPage");
     expect(meta.breadcrumbJsonLd).toBeDefined();
-    // Rendered from downloadsTree through edgeShellTree + toHtml: the shell's header, main#page-host and footer, then the page.
+    // The body is the App rendered for the request (server/render.ts): the shell's header, main#page-host
+    // and footer around the Effect UI page, then the App's state for hydration.
     const fallback = meta.semanticFallbackHtml;
-    expect(fallback.startsWith('<div class="edge-fallback">')).toBe(true);
-    expect(fallback).toContain('<main class="site-main" id="page-host" tabindex="-1">');
+    expect(fallback.startsWith('<div id="app"><!--[/App--><div class="site-shell">')).toBe(true);
+    expect(fallback).toContain('<main id="page-host" class="site-main" tabindex="-1">');
     expect(fallback).toContain('<header class="site-header">');
     expect(fallback).toContain('<footer class="site-footer">');
     expect(fallback).toContain('aria-current="page"');
     expect(fallback).toContain(">Downloads</h1>");
     for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect(fallback).toContain(command.replace(/&/g, "&amp;"));
-    // SPIKE: the page is the Effect UI island (server/islands.ts): its root, its state, the kit's tabs
-    // with the neutral tab selected (ids come from the island's instance path), and no behaviors.ts actions.
-    expect(fallback).toContain('<div class="page-island" id="island-downloads" data-island="downloads"><!--[/DownloadsPage-->');
-    expect(fallback).toMatch(/<div hidden data-island-state="downloads"><script type="application\/json">\{"\/DownloadsPage":/);
+    // The kit's tabs with the neutral tab selected (ids come from the instance path), no behaviors.ts
+    // actions, no legacy host, and the state after the container.
     expect(fallback).toMatch(/<button[^>]* role="tab" id="[^"]*-tab-shell" aria-selected="true"[^>]*>Shell<\/button>/);
     expect(fallback).not.toContain('data-action="copy"');
+    expect(fallback).not.toContain("<tiger-legacy");
+    expect(fallback).toMatch(/<\/div><script type="application\/json" id="app-state">\{"\/App":/);
     const markdown = await (await handleMarkdownRoute(edgeFor("/downloads.md", null), { _tag: "Downloads" })).text();
     expect(markdown.startsWith("---\n")).toBe(true);
     expect(markdown).toContain("# Downloads\n");

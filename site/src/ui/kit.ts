@@ -11,6 +11,7 @@
  * control wrappers in src/components/ui instead.
  */
 import { highlightLines, type Lang, type Token } from "./highlight.ts";
+import { isClientRoutablePath } from "../contracts.ts";
 import { cx, type Action, type Attrs, type Tag } from "./tree.ts";
 
 /** What a kit function accepts as children: nodes, text, nothing, or nested lists of those. */
@@ -588,7 +589,7 @@ export const makeKit = <N extends C, C = N>(r: KitRenderer<N, C>) => {
       {
         class: cx("ui-link", external && "ui-link--external", opts.class),
         href: opts.href,
-        ...(external ? { rel: "noopener" } : {}),
+        ...(external ? { rel: "noopener" } : isSiteFile(opts.href) && opts.download === undefined ? { rel: "external" } : {}),
         ...(opts.current === true ? { "aria-current": "page" } : {}),
         ...(opts.download !== undefined ? { download: opts.download } : {}),
       },
@@ -1114,6 +1115,16 @@ export const makeKit = <N extends C, C = N>(r: KitRenderer<N, C>) => {
   /** A plain element through the renderer (validated attributes), for page code shared by both renderers. */
   const element = r.el;
   return { el: element, icon, srOnly, skipLink, liveRegion, cell, inkCell, cellRow, col, flow, actions, stack, heading, lead, small, label, prose, callout, codePieces, code, kbd, tlaPlus, withTlaPlus, button, link, copyButton, commandRow, codeBlock, terminalBlock, table, barTable, points, ruledList, tag, platePlaceholder, input, select, checkbox, radio, range, details };
+};
+
+/**
+ * A same-site URL that is a file or an endpoint, not a page (`/skill.md`, `/llms.txt`, `/install.sh`,
+ * `/api/…`): its link carries `rel="external"`, so the app's router lets the browser load it.
+ */
+export const isSiteFile = (href: string): boolean => {
+  if (!href.startsWith("/") || href.startsWith("//")) return false;
+  const path = href.split(/[?#]/, 1)[0] ?? "";
+  return !isClientRoutablePath(path);
 };
 
 /** True for absolute http(s) URLs (what gets the external treatment). */

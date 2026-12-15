@@ -64,7 +64,7 @@ import { START_EXAMPLES, startExampleById, type StartExample } from "../pages/pl
 import { SHARE_DESCRIPTION, playgroundTree, staticExampleOf, type StaticExample } from "../pages/playground/tree.ts";
 import { inlineText, parseInline } from "../ui/markdown.ts";
 import { toHtml, type UiNode } from "../ui/tree.ts";
-import { downloadsIsland } from "./islands.ts";
+import { renderAppHtml } from "./render.ts";
 import { getShareRecord } from "./share.ts";
 
 // ----------------------------------------------------------------------------
@@ -237,7 +237,8 @@ const notFoundMeta = (origin: string, path: string): RouteMeta => ({
   ogType: "website",
   ogImagePath: "/og/page/home.png",
   jsonLd: { "@context": SCHEMA, "@type": "WebPage", name: SITE_TITLES.notFound, url: `${origin}${path}` },
-  semanticFallbackHtml: edgePageHtml({ _tag: "NotFound", path }, notFoundTree(path)),
+  // The page body comes from the App (resolveRouteMeta); this is the legacy markup it may host.
+  semanticFallbackHtml: toHtml(notFoundTree(path)),
 });
 
 const breadcrumbList = (origin: string, items: ReadonlyArray<readonly [name: string, path: string]>) => ({
@@ -266,12 +267,23 @@ const pageMeta = (route: SiteRoute, fields: PageFields): RouteMeta => {
     ogType: "website",
     ...meta,
     description: metaDescription(fields.description),
-    semanticFallbackHtml: edgePageHtml(route, main),
+    // The page body comes from the App (resolveRouteMeta); this is the legacy markup it may host.
+    semanticFallbackHtml: toHtml(Array.isArray(main) ? (main as ReadonlyArray<UiNode>) : [main as UiNode]),
     ...(markdownPath === null ? {} : { markdownAlternatePath: markdownPath }),
   };
 };
 
+/**
+ * The meta of a route (status, head fields) and its page body: the App rendered for this request
+ * (server/render.ts). STAGE 1: a page that is still Foldkit's is hosted in the App, filled with the
+ * markup its tree renders here.
+ */
 export const resolveRouteMeta: ResolveRouteMeta = async (edge, route) => {
+  const meta = await resolveMetaFields(edge, route);
+  return { ...meta, semanticFallbackHtml: await renderAppHtml(meta.canonicalPath, { legacyMainHtml: meta.semanticFallbackHtml }) };
+};
+
+const resolveMetaFields: ResolveRouteMeta = async (edge, route) => {
   const { origin } = edge;
   switch (route._tag) {
     case "Home":
@@ -433,8 +445,8 @@ export const resolveRouteMeta: ResolveRouteMeta = async (edge, route) => {
           ["tiger-tla", "/"],
           ["Downloads", DOWNLOADS_PATH],
         ]),
-        // SPIKE: the Effect UI island (server/islands.ts) instead of downloadsTree({ target: "edge" }).
-        main: await downloadsIsland(edge),
+        // The page is Effect UI (src/pages/downloads/page.ts): nothing legacy to host.
+        main: [],
       });
     case "NotFound":
       return notFoundMeta(origin, route.path);

@@ -24,7 +24,7 @@ import { CopyButton } from "./CopyButton.ts";
 import { TrackOverflow } from "./TrackOverflow.ts";
 
 /** What the Effect UI kit builds and takes: Effect UI view input. */
-export type Node = View.Input<any, any>;
+export type Node = View.Input<any, never>;
 
 interface Builder {
   attrs(attributes: Readonly<Record<string, string | undefined>>): Builder;

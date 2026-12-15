@@ -471,9 +471,12 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
   border-inline: 1px solid var(--rule);
   background: var(--paper);
 }
-/* Before the app mounts, #root holds the Worker's markup; flow-root keeps a child's top margin
-   inside it, so the body never starts 16px down and jumps up when the app replaces it. */
-#root { display: flow-root; }
+/* #app holds the App the Worker rendered and the browser hydrates; flow-root keeps a child's top
+   margin inside it, so the body never starts 16px down. */
+#app { display: flow-root; }
+/* A page that is not ported yet lives in a <tiger-legacy> host (src/components/legacy): it takes the
+   place a page takes in main, a column that fills it. */
+tiger-legacy { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
 /* Main always fills the first screen below the header, mounted or not, loading or empty, so the
    footer never starts on screen and then leaves (100vh, not dvh: a phone's toolbar never moves it).
    +1px: the footer's rule overlaps main by 1px, and its top edge must start below the screen too. */

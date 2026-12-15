@@ -249,15 +249,6 @@ const syncTracked = (element: HTMLElement): void => {
   if (element.matches(TABLIST_SELECTOR)) syncTablist(element);
 };
 
-/**
- * Re-syncs every scroll region and tab row inside `root`. SPIKE: hydration (Effect UI) reconciles the
- * served DOM to the view, which removes `data-overflow` and restores `tabindex` that the observers
- * below wrote before the app ran; the island calls this once it has adopted its nodes.
- */
-export const resyncWithin = (root: ParentNode): void => {
-  for (const element of root.querySelectorAll<HTMLElement>(TRACKED_SELECTOR)) syncTracked(element);
-};
-
 const onScroll = (event: Event): void => {
   const target = event.target;
   if (target instanceof HTMLElement && target.matches(TRACKED_SELECTOR)) syncEdges(target);
@@ -282,6 +273,9 @@ export const installBehaviors = (doc: Document = document): (() => void) => {
   const scan = (root: ParentNode): void => {
     const found = root instanceof Element && root.matches(TRACKED_SELECTOR) ? [root, ...root.querySelectorAll(TRACKED_SELECTOR)] : [...root.querySelectorAll(TRACKED_SELECTOR)];
     for (const region of found) {
+      // Effect UI pages own their regions (TrackOverflow); only the Foldkit pages hosted in a
+      // <tiger-legacy> element are tracked here (STAGE 1, until they are ported).
+      if (region.closest("tiger-legacy") === null) continue;
       if (observed.has(region)) continue;
       observed.add(region);
       resize.observe(region);

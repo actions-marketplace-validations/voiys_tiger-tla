@@ -7,9 +7,7 @@
  *
  * The view draws an empty `<tiger-legacy data-page="docs">` host. The Worker fills it with the page's
  * served markup (server/render.ts), hydration keeps it (a defined custom element keeps nodes the view
- * does not declare), and the mount starts the Foldkit `PageView` in it. The served markup stays on
- * screen until Foldkit's first render has replaced the page's container, then goes in the same
- * microtask, so no frame shows the page twice or not at all.
+ * does not declare), and the mount starts the Foldkit `PageView` in it and drops the served markup.
  *
  * The page's PageContext talks to the app through the window events it always used (SITE_EVENTS):
  * the App subscribes to them. Theme changes come back as `THEME_CHANGED`.
@@ -61,20 +59,11 @@ const currentRoute = () => {
   return toSiteRoute(parsed.value);
 };
 
-const startPage = (node: HTMLElement, page: PageView): (() => void) => {
-  const served = [...node.childNodes];
-  const container = document.createElement("div");
-  container.className = "page-root";
-  container.dataset.page = page.id;
-  container.style.display = "none";
-  // Foldkit replaces the container with the page's root on its first render: the served markup goes then.
-  const swap = new MutationObserver(() => {
-    if (node.contains(container)) return;
-    for (const child of served) child.parentNode?.removeChild(child);
-    swap.disconnect();
-  });
-  swap.observe(node, { childList: true });
-  node.append(container);
+/**
+ * A PageContext over the app's window events (what a legacy page and the search palette get). `release`
+ * drops its theme listeners and the WASM lease.
+ */
+export const legacyContext = (): { readonly context: PageContext; readonly release: () => void } => {
   const wasm = leaseWasmClient();
   const themeListeners = new Set<(event: Event) => void>();
   const context: PageContext = {
@@ -98,12 +87,34 @@ const startPage = (node: HTMLElement, page: PageView): (() => void) => {
       };
     },
   };
+  return {
+    context,
+    release: () => {
+      for (const listener of themeListeners) window.removeEventListener(THEME_CHANGED, listener);
+      wasm.dispose();
+    },
+  };
+};
+
+let pageSequence = 0;
+
+const startPage = (node: HTMLElement, page: PageView): (() => void) => {
+  const served = [...node.childNodes];
+  const container = document.createElement("div");
+  // Foldkit keys a runtime (and its Model preservation) by its container's id: every mount gets one.
+  pageSequence += 1;
+  container.id = `tiger-page-${pageSequence}`;
+  container.className = "page-root";
+  container.dataset.page = page.id;
+  node.append(container);
+  const { context, release } = legacyContext();
   const handle = page.mount(container, context);
+  // The served markup goes as the page starts: Foldkit renders its first frame in the same task (as
+  // the old router did), so no frame shows the page twice.
+  for (const child of served) child.parentNode?.removeChild(child);
   return () => {
-    swap.disconnect();
     handle.dispose();
-    for (const listener of themeListeners) window.removeEventListener(THEME_CHANGED, listener);
-    wasm.dispose();
+    release();
   };
 };
 

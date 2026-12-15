@@ -14,7 +14,8 @@
  */
 import type { SiteRoute, ThemeMode } from "./contracts.ts";
 import { FACTS } from "./facts.ts";
-import { button, cell, codePieces, icon, link, skipLink, withTlaPlus } from "./ui/components.ts";
+import { button, cell, codePieces, icon, link, skipLink, treeKit, withTlaPlus } from "./ui/components.ts";
+import type { Kit } from "./ui/kit.ts";
 import { cx, el, type Child, type UiElement } from "./ui/tree.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -268,53 +269,59 @@ export const shellDrawerTree = (opts: { readonly route: SiteRoute; readonly them
     ]),
   ]);
 
-/** The site footer: wordmark, three link groups, the version line in a 64px bar. */
-export const shellFooterTree = (): UiElement =>
-  el("footer", { class: "site-footer" }, [
-    el("div", { class: "site-footer-grid" }, [
-      el("div", { class: "site-footer-brand" }, [brandLink()]),
-      el(
+/** The site footer: wordmark, three link groups, the version line in a 64px bar (both renderers). */
+export const footerWith = <N extends C, C>(k: Kit<N, C>): N =>
+  k.el("footer", { class: "site-footer" }, [
+    k.el("div", { class: "site-footer-grid" }, [
+      k.el("div", { class: "site-footer-brand" }, [k.el("a", { class: "site-brand", href: "/" }, [k.el("span", { class: "ui-wordmark" }, ["tiger-tla"])])]),
+      k.el(
         "nav",
         { class: "site-footer-nav", id: SHELL_IDS.footerNav, "aria-label": "Footer navigation" },
         FOOTER_COLUMNS.map((column) =>
-          el("div", { class: `site-footer-group ${column.id.replace("footer-", "site-footer-group--")}` }, [
-            el("p", { class: "ui-label", id: column.id }, [column.heading]),
-            el(
+          k.el("div", { class: `site-footer-group ${column.id.replace("footer-", "site-footer-group--")}` }, [
+            k.el("p", { class: "ui-label", id: column.id }, [column.heading]),
+            k.el(
               "ul",
               { class: "site-footer-list", "aria-labelledby": column.id },
               column.links.map((item) =>
-                el("li", {}, [link({ href: item.href, label: withTlaPlus(item.label), ...(item.saysExternal === true ? { saysExternal: true } : {}) })]),
+                k.el("li", {}, [k.link({ href: item.href, label: k.withTlaPlus(item.label), ...(item.saysExternal === true ? { saysExternal: true } : {}) })]),
               ),
             ),
           ]),
         ),
       ),
     ]),
-    el("div", { class: "site-footer-bar" }, [el("p", { class: "site-footer-line" }, [FOOTER_LINE])]),
+    k.el("div", { class: "site-footer-bar" }, [k.el("p", { class: "site-footer-line" }, [FOOTER_LINE])]),
   ]);
 
-const NOT_FOUND_LINKS: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
+/** The site footer as a tree. */
+export const shellFooterTree = (): UiElement => footerWith(treeKit);
+
+export const NOT_FOUND_LINKS: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
   { href: "/", label: "Home" },
   { href: "/learn", label: "Learn" },
   { href: "/docs", label: "Docs" },
 ];
 
-/** The 404 page: one ink cell filling the page (COPY.md "404"). */
-export const notFoundTree = (path: string): UiElement =>
-  cell({ as: "section", labelledBy: "not-found-title", tone: "ink", class: "site-not-found" }, [
-    el("div", { class: "c-1-8 ui-flow" }, [
-      el("h1", { class: "ui-display", id: "not-found-title" }, ["404"]),
+/** The 404 page: one ink cell filling the page (COPY.md "404"), both renderers. */
+export const notFoundWith = <N extends C, C>(k: Kit<N, C>, path: string): N =>
+  k.cell({ as: "section", labelledBy: "not-found-title", tone: "ink", class: "site-not-found" }, [
+    k.el("div", { class: "c-1-8 ui-flow" }, [
+      k.el("h1", { class: "ui-display", id: "not-found-title" }, ["404"]),
       // The path breaks only after a "/", never at a hyphen (inline code is otherwise unbroken).
-      el("p", { class: "ui-lead" }, ["There is no page at ", el("code", { class: "ui-inline-code ui-inline-code--long" }, codePieces(path, "/")), "."]),
+      k.el("p", { class: "ui-lead" }, ["There is no page at ", k.el("code", { class: "ui-inline-code ui-inline-code--long" }, k.codePieces(path, "/")), "."]),
       // Three links, no buttons (DESIGN.md "404"): the way home and the two places a stale link
       // most likely pointed into. Playground is one step away in the header.
-      el(
+      k.el(
         "ul",
         { class: "site-not-found-links" },
-        NOT_FOUND_LINKS.map((item) => el("li", {}, [link({ href: item.href, label: item.label })])),
+        NOT_FOUND_LINKS.map((item) => k.el("li", {}, [k.link({ href: item.href, label: item.label })])),
       ),
     ]),
   ]);
+
+/** The 404 page as a tree. */
+export const notFoundTree = (path: string): UiElement => notFoundWith(treeKit, path);
 
 /** The route chunk loading panel: one muted line in a cell, no spinner. */
 export const loadingTree = (): UiElement =>
