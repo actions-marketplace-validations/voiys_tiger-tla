@@ -106,6 +106,12 @@
 .ls-detail samp { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ls-claims { display: grid; gap: var(--s2); }
 
+/* Phones: the button follows its words at the layer's own gap, and the panel starts close under the cell's rule. */
+@media (max-width: 1023px) {
+  .ls-root { padding-top: var(--s2); }
+  .ls-actions { margin-top: 0; }
+}
+
 /* The drawing gives way before the primary button does (it is always on the first screen of a phone).
    It folds to its row (step buttons, counter, values) and the body takes the box's height below
    everything, so nothing after the lesson moves:
