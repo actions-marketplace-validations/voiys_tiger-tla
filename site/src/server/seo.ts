@@ -56,7 +56,6 @@ import { edgeShellTree, notFoundTree } from "../layout.ts";
 import { DOCS_COPY } from "../pages/docs/copy.ts";
 import { docsArticleTree, docsIndexTree, docsTitle } from "../pages/docs/tree.ts";
 import { DOWNLOADS, DOWNLOADS_PATH } from "../pages/downloads/copy.ts";
-import { downloadsTree } from "../pages/downloads/tree.ts";
 import { landingTree } from "../pages/landing/tree.ts";
 import { LEARN_CHAPTERS } from "../pages/learn/chapters/index.ts";
 import { LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
@@ -65,6 +64,7 @@ import { START_EXAMPLES, startExampleById, type StartExample } from "../pages/pl
 import { SHARE_DESCRIPTION, playgroundTree, staticExampleOf, type StaticExample } from "../pages/playground/tree.ts";
 import { inlineText, parseInline } from "../ui/markdown.ts";
 import { toHtml, type UiNode } from "../ui/tree.ts";
+import { downloadsIsland } from "./islands.ts";
 import { getShareRecord } from "./share.ts";
 
 // ----------------------------------------------------------------------------
@@ -254,7 +254,7 @@ const breadcrumbList = (origin: string, items: ReadonlyArray<readonly [name: str
 type PageFields = Pick<RouteMeta, "title" | "description" | "ogImagePath" | "jsonLd"> &
   Partial<Pick<RouteMeta, "ogType" | "initialShare" | "canonicalPath" | "breadcrumbJsonLd">> & {
     /** The page's tree; rendered inside the static shell for this route. */
-    readonly main: UiNode;
+    readonly main: UiNode | ReadonlyArray<UiNode>;
   };
 
 const pageMeta = (route: SiteRoute, fields: PageFields): RouteMeta => {
@@ -433,7 +433,8 @@ export const resolveRouteMeta: ResolveRouteMeta = async (edge, route) => {
           ["tiger-tla", "/"],
           ["Downloads", DOWNLOADS_PATH],
         ]),
-        main: downloadsTree({ target: "edge" }),
+        // SPIKE: the Effect UI island (server/islands.ts) instead of downloadsTree({ target: "edge" }).
+        main: await downloadsIsland(edge),
       });
     case "NotFound":
       return notFoundMeta(origin, route.path);

@@ -23,6 +23,7 @@ import "./pages/downloads/downloads.css";
 import * as Effect from "effect/Effect";
 import { Runtime } from "foldkit";
 
+import { stashServedIslands } from "./islands.ts";
 import { makeSiteApplication, preloadPageFor, readBootFlags } from "./router.ts";
 import { installBehaviors } from "./ui/behaviors.ts";
 
@@ -37,5 +38,7 @@ installBehaviors();
 // page's chunk is in: the app's first render then holds the page, instead of an empty main#page-host
 // between the served markup and the page's mount.
 void preloadPageFor(window.location.pathname, window.location.search).then(() => {
+  // SPIKE: keep the Worker's Effect UI islands (their nodes) for the page's mount to hydrate.
+  stashServedIslands(document);
   Runtime.run(makeSiteApplication(container), { flags: Effect.sync(readBootFlags) });
 });

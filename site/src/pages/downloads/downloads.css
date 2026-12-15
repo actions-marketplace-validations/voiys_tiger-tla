@@ -34,3 +34,9 @@
 .dl-rows > li > :is(.ui-code, .dl-releases) { margin-top: var(--s1); }
 .dl-links { margin: 0; }
 .dl-missing { margin-top: var(--s4); }
+
+/* SPIKE: the Effect UI island root (server/islands.ts) sits where the page's content does, in
+   main#page-host on the served page and in the page slot once the shell has mounted: a flex column
+   like .page-slot, so the page's boxes are the same in both places. */
+.page-island { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
+.dl-probe { margin-top: var(--s5); }

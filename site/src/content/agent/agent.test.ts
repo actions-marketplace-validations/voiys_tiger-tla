@@ -267,8 +267,12 @@ describe("Edge meta", () => {
     expect(fallback).toContain('aria-current="page"');
     expect(fallback).toContain(">Downloads</h1>");
     for (const channel of fmt.liveChannels()) for (const command of channel.commands) expect(fallback).toContain(command.replace(/&/g, "&amp;"));
-    // The Worker's page selects the neutral tab.
-    expect(fallback).toMatch(/<button class="ui-tab" id="install-method-tab-shell"[^>]* aria-selected="true"/);
+    // SPIKE: the page is the Effect UI island (server/islands.ts): its root, its state, the kit's tabs
+    // with the neutral tab selected (ids come from the island's instance path), and no behaviors.ts actions.
+    expect(fallback).toContain('<div class="page-island" id="island-downloads" data-island="downloads"><!--[/DownloadsPage-->');
+    expect(fallback).toMatch(/<div hidden data-island-state="downloads"><script type="application\/json">\{"\/DownloadsPage":/);
+    expect(fallback).toMatch(/<button[^>]* role="tab" id="[^"]*-tab-shell" aria-selected="true"[^>]*>Shell<\/button>/);
+    expect(fallback).not.toContain('data-action="copy"');
     const markdown = await (await handleMarkdownRoute(edgeFor("/downloads.md", null), { _tag: "Downloads" })).text();
     expect(markdown.startsWith("---\n")).toBe(true);
     expect(markdown).toContain("# Downloads\n");

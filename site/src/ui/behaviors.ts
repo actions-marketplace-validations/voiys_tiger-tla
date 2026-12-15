@@ -139,6 +139,8 @@ const selectStaticTab = (tab: HTMLElement): void => {
 };
 
 const onTabKey = (event: KeyboardEvent): void => {
+  // A tab list that handles its own keys (the Effect UI kit's Tabs) cancels them: do not move twice.
+  if (event.defaultPrevented) return;
   const target = event.target;
   if (!(target instanceof HTMLElement) || target.getAttribute("role") !== "tab") return;
   const list = target.closest('[role="tablist"]');

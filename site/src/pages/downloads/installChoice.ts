@@ -28,14 +28,17 @@ const readStored = (): ChannelId | null => {
   }
 };
 
-const store = (id: ChannelId): void => {
+/** Records the reader's own choice for the visit (memory + sessionStorage). */
+export const rememberInstallTab = (id: ChannelId): void => store(id);
+
+function store(id: ChannelId): void {
   chosen = id;
   try {
     window.sessionStorage.setItem(STORAGE_KEY, id);
   } catch (error) {
     console.warn("[downloads] install tab remembered for this page view only (sessionStorage unavailable):", error);
   }
-};
+}
 
 /** The tab to select at first render: the reader's choice this visit, else the one for their system. */
 export const initialInstallTab = (): ChannelId => {
