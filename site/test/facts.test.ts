@@ -714,12 +714,12 @@ describe("served outputs carry the current facts and nothing stale", () => {
     const pending = FACTS.channels.filter((channel) => channel.status === "pending");
     expect(pending.length).toBeGreaterThan(0);
     // The client renders of the two pages that show channels, besides what the Worker serves.
-    const { downloadsTree } = await import("../src/pages/downloads/tree.ts");
+    const { renderAppHtml } = await import("../src/server/render.ts");
     const { landingTree } = await import("../src/pages/landing/tree.ts");
     const { toHtml } = await import("../src/ui/tree.ts");
     const outputs: ReadonlyArray<readonly [string, string]> = [
       ...(await served()),
-      ["/downloads (client tree)", toHtml(downloadsTree({ target: "client", installTab: "homebrew" }))],
+      ["/downloads (the App's server render)", await renderAppHtml("/downloads")],
       ["/ (client tree)", toHtml(landingTree())],
     ];
     for (const channel of pending) {

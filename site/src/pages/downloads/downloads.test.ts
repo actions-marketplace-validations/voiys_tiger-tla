@@ -1,11 +1,12 @@
 /**
- * /downloads and the install tabs: the tree both renderers share (tree.ts, installTabs.ts), the words
+ * /downloads and the install tabs: the content both renderers share (content.ts over the kit, read here
+ * over trees; installTabs.ts), the page as the Worker serves it (the Effect UI App), the words
  * (copy.ts, FACTS.channels), the operating-system detection (os.ts) and the Markdown mirror.
  * Pins COPY.md v6 "Downloads" and home cell 9 "Install":
  *  - one h1, the three groups in order, every section labelled, one row per live channel;
  *  - a pending channel (PyPI) is never rendered: not its command, not its link, not its tab;
  *  - the install tabs: "Install method", COPY.md's order, one selected, every panel the same height
- *    (`ui-tabs--equal`), the neutral tab in the Worker's HTML and the visitor's tab in the client's;
+ *    (`ui-tabs--equal`), the neutral tab in the Worker's HTML (the visitor's tab: InstallMethodTabs.test.ts);
  *  - detection from real user-agent strings (macOS, iPadOS, Windows, Linux, Android, ChromeOS);
  *  - every link points at a route the router knows, a docs page that exists or an https URL;
  *  - none of DESIGN.md 7's banned words, no exclamation mark.
@@ -16,12 +17,14 @@ import { parseSitePath } from "../../contracts.ts";
 import { DOCS_CATALOG } from "../../content/docs/index.ts";
 import { downloadsMarkdown } from "../../content/agent/pages.ts";
 import { FACTS, fmt, type ChannelId, type VisitorOs } from "../../facts.ts";
+import { renderAppHtml } from "../../server/render.ts";
+import { treeKit } from "../../ui/components.ts";
 import { textOf, toHtml, walk, type UiElement, type UiNode } from "../../ui/tree.ts";
 import { SPECS } from "../../figures/specs.gen.ts";
 import { DOWNLOADS, INSTALL_TABS, channelAnchor, exampleHref, exampleName, plain } from "./copy.ts";
 import { INSTALL_TABS_ID, NEUTRAL_INSTALL_TAB, installTabIdOf, installTabsBlock, installTabsTree, noteNodes, notePlain } from "./installTabs.ts";
 import { detectOs, type OsProbe } from "./os.ts";
-import { downloadsTree } from "./tree.ts";
+import { downloadsContent } from "./content.ts";
 
 const elements = (root: UiNode): UiElement[] => {
   const out: UiElement[] = [];
@@ -32,8 +35,10 @@ const elements = (root: UiNode): UiElement[] => {
 };
 const hasClass = (node: UiElement, name: string): boolean => (node.attrs.class ?? "").split(/\s+/).includes(name);
 
-const edge = downloadsTree({ target: "edge" });
-const client = downloadsTree({ target: "client", installTab: "homebrew" });
+/** The page's content over trees, with the tabs on `selected` (the page draws the same with the kit's Tabs). */
+const contentWith = (selected: ChannelId): UiElement => downloadsContent(treeKit, { installTabs: installTabsTree({ selected }) });
+const edge = contentWith(NEUTRAL_INSTALL_TAB);
+const client = contentWith("homebrew");
 const ALL = elements(edge);
 const HTML = toHtml(edge);
 const pending = FACTS.channels.filter((channel) => channel.status === "pending");
@@ -193,12 +198,20 @@ describe("install tabs", () => {
     expect(tree.attrs["data-tabs"]).toBe("static");
   });
 
-  test("the Worker's page selects the neutral tab (Shell); the client's selects the visitor's", () => {
+  test("the Worker's page selects the neutral tab (Shell); the visitor's comes in the browser", async () => {
     expect(NEUTRAL_INSTALL_TAB).toBe("shell");
-    expect(selectedOf(edge)).toEqual(["Shell"]);
-    expect(selectedOf(downloadsTree({ target: "edge", installTab: "powershell" }))).toEqual(["Shell"]);
+    const served = await renderAppHtml("/downloads");
+    expect([...served.matchAll(/role="tab" id="[^"]*" aria-selected="true"[^>]*>([^<]+)</g)].map((m) => m[1])).toEqual(["Shell"]);
     expect(selectedOf(client)).toEqual(["Homebrew"]);
-    expect(selectedOf(downloadsTree())).toEqual(["Shell"]);
+  });
+
+  test("the served page is the Effect UI page: kit tabs, copy buttons as components, no behaviors.ts actions", async () => {
+    const served = await renderAppHtml("/downloads");
+    expect(served).not.toContain("data-action=");
+    const copies = [...served.matchAll(/<button[^>]* class="ui-copy"[^>]* data-copy="/g)].length;
+    expect(copies).toBe([...HTML.matchAll(/class="ui-copy"/g)].length);
+    expect(served).toContain('data-tabs="static"');
+    expect(served).not.toMatch(/role="tabpanel"[^>]* inert/);
   });
 
   test("one tab stop: only the selected tab is tabbable; every panel is a focusable tabpanel", () => {
