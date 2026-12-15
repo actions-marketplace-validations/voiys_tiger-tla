@@ -9,11 +9,17 @@
  * served markup (server/render.ts), hydration keeps it (a defined custom element keeps nodes the view
  * does not declare), and the mount starts the Foldkit `PageView` in it and drops the served markup.
  *
- * The page's PageContext talks to the app through the window events it always used (SITE_EVENTS):
- * the App subscribes to them. Theme changes come back as `THEME_CHANGED`.
+ * The App keys a page by `pageOf(route)`, so a route inside the page (chapter to chapter, `/playground`
+ * to `/p/:id`, one preset to another) reaches this instance as a prop: the Model holds the route's path
+ * and search (`AppRoute.print`), and the mount hands
+ * each new one to the page's `updateRoute`, as the Foldkit router did. A page without `updateRoute`
+ * is stopped and started again in the same host.
+ *
+ * The page's PageContext talks to the app through the SITE_EVENTS it always used, now dispatched on
+ * the document, where the App's subscriptions listen. Theme changes come back as `THEME_CHANGED`.
  */
-import { Effect, Schema } from "effect";
-import { Component, Mount } from "effect/ui";
+import { Effect, Schema, Stream } from "effect";
+import { Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { SITE_EVENTS, type PageContext, type PageView, type SiteEventMap, type ThemeMode } from "../../contracts.ts";
@@ -50,17 +56,20 @@ const LOADERS: { readonly [Id in LegacyPageId]: () => Promise<PageView> } = {
 export const LegacyHost = Html.customElement({ tag: "tiger-legacy" });
 
 const dispatch = <Type extends keyof SiteEventMap>(type: Type, detail: SiteEventMap[Type]["detail"]): void => {
-  window.dispatchEvent(new CustomEvent(type, { detail }));
+  // On the document: the App's onCustomEvent subscriptions listen there (contracts.ts SITE_EVENTS).
+  document.dispatchEvent(new CustomEvent(type, { detail }));
 };
 
-const currentRoute = () => {
-  const parsed = AppRoute.parse(`${window.location.pathname}${window.location.search}`);
-  if (parsed._tag === "None") throw new Error(`[legacy] the URL ${window.location.href} does not parse`);
+const routeAt = (path: string) => {
+  const parsed = AppRoute.parse(path);
+  if (parsed._tag === "None") throw new Error(`[legacy] the path ${path} does not parse`);
   return toSiteRoute(parsed.value);
 };
 
+const currentRoute = () => routeAt(`${window.location.pathname}${window.location.search}`);
+
 /**
- * A PageContext over the app's window events (what a legacy page and the search palette get). `release`
+ * A PageContext over the app's SITE_EVENTS (what a legacy page and the search palette get). `release`
  * drops its theme listeners and the WASM lease.
  */
 export const legacyContext = (): { readonly context: PageContext; readonly release: () => void } => {
@@ -98,45 +107,85 @@ export const legacyContext = (): { readonly context: PageContext; readonly relea
 
 let pageSequence = 0;
 
-const startPage = (node: HTMLElement, page: PageView): (() => void) => {
+interface Started {
+  readonly updateRoute: ((path: string) => void) | null;
+  readonly stop: () => void;
+}
+
+const startPage = (node: HTMLElement, page: PageView): Started => {
   const served = [...node.childNodes];
+  // Foldkit replaces its container on boot and puts it back later on dispose, so the page lives in a
+  // slot of its own that stop() removes whole (as the Foldkit router did): nothing comes back into the host.
+  const slot = document.createElement("div");
+  slot.className = "page-slot";
+  slot.dataset.page = page.id;
   const container = document.createElement("div");
   // Foldkit keys a runtime (and its Model preservation) by its container's id: every mount gets one.
   pageSequence += 1;
   container.id = `tiger-page-${pageSequence}`;
   container.className = "page-root";
   container.dataset.page = page.id;
-  node.append(container);
+  slot.append(container);
+  node.append(slot);
   const { context, release } = legacyContext();
   const handle = page.mount(container, context);
   // The served markup goes as the page starts: Foldkit renders its first frame in the same task (as
   // the old router did), so no frame shows the page twice.
   for (const child of served) child.parentNode?.removeChild(child);
-  return () => {
-    handle.dispose();
-    release();
+  const update = handle.updateRoute;
+  return {
+    updateRoute: update === undefined ? null : (path) => update(routeAt(path)),
+    stop: () => {
+      handle.dispose();
+      slot.remove();
+      release();
+    },
   };
 };
 
-const MountLegacyPage = Mount.make("MountLegacyPage", { args: { page: Schema.Literals(["landing", "learn", "docs", "playground"]) } }, (node: HTMLElement, { page }) =>
-  Effect.acquireRelease(
+/** One page in its host: started once, then told about each new route of the same page. */
+const follow = (node: HTMLElement, view: PageView, first: string, changes: Stream.Stream<{ readonly path: string }>) =>
+  Effect.gen(function* () {
+    let current = startPage(node, view);
+    let path = first;
+    yield* Effect.addFinalizer(() => Effect.sync(() => current.stop()));
+    yield* Stream.runForEach(changes, (next) =>
+      Effect.sync(() => {
+        if (next.path === path) return;
+        path = next.path;
+        if (current.updateRoute !== null) {
+          current.updateRoute(path);
+          return;
+        }
+        current.stop();
+        current = startPage(node, view);
+      }),
+    );
+  });
+
+const MountLegacyPage = Mount.make(
+  "MountLegacyPage",
+  { args: { page: Schema.Literals(["landing", "learn", "docs", "playground"]), path: Schema.String } },
+  (node: HTMLElement, { page, path }, changes) =>
     Effect.tryPromise(() => LOADERS[page]()).pipe(
       Effect.orDie,
-      Effect.map((view) => startPage(node, view)),
+      Effect.flatMap((view) => follow(node, view, path, changes)),
+      Effect.as(Component.noop),
     ),
-    (stop) => Effect.sync(stop),
-  ).pipe(Effect.as(Component.noop)),
 );
+
+const LegacyMessage = UiSchema.TaggedEnum({ ChangedRoute: { path: Schema.String } });
 
 /** The Effect UI page for a Foldkit page that is not ported yet. */
 export const legacyPage = (page: LegacyPageId) =>
   Html.component({
     name: `Legacy_${page}`,
     props: Schema.Struct({ route: AppRoute }),
-    model: Schema.Null,
-    message: Schema.Never,
+    model: Schema.String,
+    message: LegacyMessage,
   }).make({
-    init: () => null,
-    update: ($) => $.model,
-    view: (h) => LegacyHost(h).attrs({ "data-page": page }).onMount(MountLegacyPage({ page })),
+    init: ($) => AppRoute.print($.props.route),
+    update: (_$, message) => message.path,
+    onPropsChange: (props) => LegacyMessage.ChangedRoute({ path: AppRoute.print(props.route) }),
+    view: (h, path) => LegacyHost(h).attrs({ "data-page": page }).onMount(MountLegacyPage({ page, path })),
   });

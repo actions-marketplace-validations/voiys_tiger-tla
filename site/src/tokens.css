@@ -477,6 +477,8 @@ h4 { font-size: 16px; line-height: 24px; font-weight: 500; }
 /* A page that is not ported yet lives in a <tiger-legacy> host (src/components/legacy): it takes the
    place a page takes in main, a column that fills it. */
 tiger-legacy { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
+/* Its page sits in a slot the host removes whole on a restart; the slot draws no box of its own. */
+tiger-legacy > .page-slot { display: contents; }
 /* Main always fills the first screen below the header, mounted or not, loading or empty, so the
    footer never starts on screen and then leaves (100vh, not dvh: a phone's toolbar never moves it).
    +1px: the footer's rule overlaps main by 1px, and its top edge must start below the screen too. */

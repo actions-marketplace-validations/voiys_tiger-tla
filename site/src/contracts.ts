@@ -629,9 +629,11 @@ export type BuildAgentText = (origin: string) => string;
 export type OpenGlobalSearch = (ctx: PageContext) => void;
 
 /**
- * window CustomEvents from mounted pages to the root router. Pages normally go
- * through PageContext (`navigate`, `setTheme`, `openSearch`), which dispatches
- * these; `setPageTitle` below is the one helper with no PageContext method.
+ * CustomEvents on the document from mounted pages to the App (src/App.ts reads
+ * them with `HtmlSubscription.onCustomEvent`, which listens on the document, so
+ * one dispatched on `window` never arrives). Pages normally go through
+ * PageContext (`navigate`, `setTheme`, `openSearch`), which dispatches these;
+ * `setPageTitle` below is the one helper with no PageContext method.
  */
 export const SITE_EVENTS = {
   NAVIGATE: "tiger:navigate",
@@ -720,7 +722,7 @@ export const fallbackTitleForRoute = (route: SiteRoute): string => {
  * Never set `document.title` directly: Foldkit re-applies the router's title.
  */
 export const setPageTitle = (title: string): void => {
-  window.dispatchEvent(
+  document.dispatchEvent(
     new CustomEvent(SITE_EVENTS.SET_TITLE, { detail: { title, path: window.location.pathname } }),
   );
 };

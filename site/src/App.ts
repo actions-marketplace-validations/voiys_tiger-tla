@@ -5,7 +5,8 @@
  * - The route is in the Model: the first one comes from the Router (`Router.props(AppRoute)`), every
  *   later one through `Router.subscription`, so a navigation is a Message.
  * - Each page is its module's `Page` export (`src/pages/<page>/page.ts`), loaded with
- *   `Component.lazy` and keyed by its path, so a new path mounts a fresh page.
+ *   `Component.lazy` and keyed by its page (`pageOf`): a route inside one page is a prop change the
+ *   page follows (`onPropsChange`), another page mounts fresh.
  * - Shell state: the drawer, the theme (the document has it before the app runs; `ReadBrowser` brings
  *   it into the Model in the browser), the search palette (src/pages/docs/search.ts, opened by a
  *   Command), the page title (pages that are not ported yet set it through `setPageTitle`).
@@ -21,7 +22,7 @@ import { Drawer, Footer, Header, NotFound, SkipLink, StatusRegion } from "./comp
 import { kitFor } from "./components/ui/kit.ts";
 import { SHELL_IDS } from "./layout.ts";
 import { SITE_EVENTS, fallbackTitleForRoute, isClientRoutablePath, type ThemeMode } from "./contracts.ts";
-import { AppRoute, toSiteRoute } from "./routes.ts";
+import { AppRoute, pageOf, toSiteRoute } from "./routes.ts";
 import { applyTheme, readTheme } from "./theme/theme.ts";
 import { Announce } from "./status/Announce.ts";
 
@@ -207,7 +208,7 @@ export const App = Html.component({
       onCloseMenu: AppMessage.ClickedCloseMenu(),
       onDrawerClosed: AppMessage.ClosedDrawer(),
     } as const;
-    const key = AppRoute.printPath(model.route);
+    const key = `page:${pageOf(model.route)}`;
     const page = AppRoute.match(model.route, {
       Home: (r) => components.Home(h, { key, props: { route: r } }),
       LearnIndex: (r) => components.Learn(h, { key, props: { route: r } }),

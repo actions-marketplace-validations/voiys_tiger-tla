@@ -62,3 +62,31 @@ export const toSiteRoute = (route: AppRoute): SiteRoute => {
       return { _tag: "NotFound", path: `/${route.params["*"]}` };
   }
 };
+
+/** The page a route belongs to: the App keys the page by it (MIGRATION.md section 1). */
+export type PageOf = "home" | "learn" | "docs" | "playground" | "downloads" | "not-found";
+
+/**
+ * The page a route is drawn by. A navigation inside one page (chapter to chapter, article to article,
+ * `/playground` to `/p/:id`) keeps the page's instance: the route is a prop change the page follows with
+ * `onPropsChange`. Only a different page mounts fresh.
+ */
+export const pageOf = (route: AppRoute): PageOf => {
+  switch (route._tag) {
+    case "Home":
+      return "home";
+    case "LearnIndex":
+    case "LearnChapter":
+      return "learn";
+    case "DocsIndex":
+    case "DocsArticle":
+      return "docs";
+    case "Playground":
+    case "SharedPlayground":
+      return "playground";
+    case "Downloads":
+      return "downloads";
+    case "NotFound":
+      return "not-found";
+  }
+};
