@@ -159,7 +159,7 @@ ${table(
     ["`-config FILE`", "Configuration file. Default: `SPEC.cfg`."],
     ["`-limit N`", "Maximum number of spec states tracked as consistent with the trace. Default: 100,000. Exceeding it exits 22."],
     ["`-strict`", "Require every spec variable in every observation. A missing variable exits 21."],
-    ["`-stutter`", "Accept an observation that repeats the previous state."],
+    ["`-stutter`", "Accept an observation that repeats the previous state when the line names no action."],
     ["`-noconstraints`", "Ignore `CONSTRAINT` and `ACTION_CONSTRAINT` entries of the configuration."],
     ["`-json`", "Print one JSON object instead of text."],
   ],

@@ -351,7 +351,7 @@ jobs:
             echo "No packaging or playground updates needed."
           fi
 
-      - name: Sync Formula to voiys/homebrew-tap (optional token)
+      - name: Sync Formula to voiys/homebrew-tap
         if: github.ref == 'refs/heads/main'
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -360,8 +360,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
-            echo "HOMEBREW_TAP_TOKEN not set; skipping voiys/homebrew-tap sync."
-            exit 0
+            echo "::error::HOMEBREW_TAP_TOKEN secret is not set; cannot sync Formula/tiger-tla.rb to voiys/homebrew-tap." >&2
+            exit 1
           fi
           TAP_DIR=$(mktemp -d)
           trap 'rm -rf "$TAP_DIR"' EXIT

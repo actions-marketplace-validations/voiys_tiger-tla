@@ -30,11 +30,11 @@ const INSTALL_PS1 = `${RAW_MAIN}/install.ps1`;
 const SITE_INSTALL_SH = "https://tiger-tla.dev/install.sh";
 const SITE_INSTALL_PS1 = "https://tiger-tla.dev/install.ps1";
 const LATEST_RELEASE_URL = `${REPO_URL}/releases/latest`;
-/** The Action at the release tag. Its action.yml says `version: default: 'v0.12.0'`, so the snippet always sets `with: version:`. */
+/** The Action at the release tag (`action.yml` auto-resolves from `github.action_ref`; snippets also pin `with: version:` explicitly). */
 const ACTION_USES = `${REPO_SLUG}@v${VERSION}`;
 const ACTION_VERSION_INPUT = `v${VERSION}`;
 
-/** GitHub Actions step with `with: version:` set (the action's default installs an older release). */
+/** GitHub Actions step with `with: version:` pinned explicitly to the release tag. */
 const actionSnippet = (spec = "specs/MyProtocol.tla", args = "-workers auto --diff-trace"): string =>
   [`- uses: ${ACTION_USES}`, `  with:`, `    version: ${ACTION_VERSION_INPUT}`, `    spec: ${spec}`, `    args: ${args}`].join("\n");
 
@@ -242,7 +242,7 @@ const CHANNELS: ReadonlyArray<Channel> = [
     ],
     os: EVERY_OS,
   },
-  /** action.yml at tag v0.12.1 answers 200; its `version` input defaults to v0.12.0, so the snippet sets it (checked 2026-12-15). */
+  /** action.yml auto-resolves `version` from `github.action_ref` (or `latest`); the snippet pins `version:` explicitly. */
   {
     id: "action",
     label: "GitHub Actions",
@@ -361,10 +361,7 @@ export const FACTS = {
     source: commandOf("source"),
     /** GitHub Action at the release tag. */
     actionUses: ACTION_USES,
-    /**
-     * action.yml at tag v0.12.1 has `version: default: 'v0.12.0'` (`gh api …/contents/action.yml?ref=v0.12.1`, checked 2026-12-15), so a snippet
-     * must always set `with: version:` or it installs 0.12.0.
-     */
+    /** action.yml auto-resolves `version` from `github.action_ref`; snippets also pin `with: version:` explicitly. */
     actionVersionInput: ACTION_VERSION_INPUT,
   },
   /**
@@ -721,7 +718,7 @@ export const fmt = {
       const command = channel.commands[0] ?? channel.snippet?.code;
       return command === undefined ? [] : [{ id: channel.id, label: channel.label, command, ...note }];
     }),
-  /** GitHub Actions step with `with: version:` set (the action's default installs an older release). */
+  /** GitHub Actions step with `with: version:` pinned explicitly to the release tag. */
   actionSnippet: (spec?: string, args?: string): string => actionSnippet(spec, args),
   /** "All 10 findings FuzzTLA filed against ttla are closed (as of v0.12.1)." */
   fuzztlaLine: (): string =>

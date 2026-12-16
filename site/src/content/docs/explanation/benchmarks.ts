@@ -122,7 +122,7 @@ ${CLAIMS.fuzztla}
 ttla has been in the harness since ${fmt.longDate(F.includedSince)}. Being in it is not an endorsement by the TLA+ Foundation.
 
 - [The findings for ttla](${F.findingsUrl}), one file each.
-- [PR #${F.pinPr}](${fmt.fuzztlaPrUrl(F.pinPr)}) pinned ${fmt.version()} in the harness.
+- [PR #${F.pinPr}](${fmt.fuzztlaPrUrl(F.pinPr)}) pinned v${F.closedAsOfVersion} in the harness.
 - [PR #${F.triagePr}](${fmt.fuzztlaPrUrl(F.triagePr)}) closed the last ${fmt.word(F.lateFixes)} after a recheck against TLC.
 - [generic/ttla.toml](${F.harnessConfigUrl}) is the harness configuration.
 

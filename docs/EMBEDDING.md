@@ -198,7 +198,7 @@ sess.close();
 model.close();
 ```
 
-Low-level ABI v1 exports (0 host imports, 13 exports total):
+Low-level ABI v1 exports (0 host imports, 14 exports total: 12 functions + `memory` + `__stack_pointer`):
 
 - `wasm_abi_version() -> u32` (`1`)
 - `wasm_alloc(len) -> ptr`, `wasm_free(ptr, len)`
