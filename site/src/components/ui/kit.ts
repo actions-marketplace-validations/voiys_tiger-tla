@@ -16,15 +16,14 @@
  *   and tab row gets the `TrackOverflow` mount. Tabs are `Tabs` (src/components/ui/Tabs.ts).
  * - Raw HTML has no place in a view: a region an imperative library draws is a custom-element host.
  */
-import { View, type Renderer } from "effect/ui";
+import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
 import { highlightLines, tokenize, type Lang, type Token } from "../../ui/highlight.ts";
 import { cx } from "../../ui/cx.ts";
-import { VOID_TAGS, attributesOf, type Attrs, type Tag } from "./attributes.ts";
+import type { Attrs, Tag } from "./attributes.ts";
 import { CopyButton } from "./CopyButton.ts";
 import {
-  INLINE_CODE_WRAP_AT,
   type BarRow,
   type ButtonOptions,
   type CalloutTone,
@@ -32,21 +31,21 @@ import {
   type Child,
   type CodeBlockOptions,
   type CommandPrompt,
-  type DetailsOptions,
   type Gap,
-  type HeadingOptions,
-  type IconName,
   type LabelOptions,
   type LineMarks,
-  type LinkOptions,
   type Node,
   type Span,
   type TableCell,
   type TableOptions,
   type TerminalBlockOptions,
 } from "./kit/options.ts";
-import { type CodeRun, codeRows, codeRuns, describedByIds, isExternalHref, isSiteFile, rowStats, splitBody, stackLabelColumns } from "./kit/rules.ts";
+import { type CodeRun, codeRows, codeRuns, describedByIds, rowStats, splitBody, stackLabelColumns } from "./kit/rules.ts";
+import { childrenOf, flatten, shellKitFor, type KitBuilder, type ShellKit } from "./shellKit.ts";
 import { TrackOverflow } from "./TrackOverflow.ts";
+
+export { childrenOf };
+export type { ShellKit };
 
 export { INLINE_CODE_WRAP_AT, STATUS_REGION_ID } from "./kit/options.ts";
 export type {
@@ -79,17 +78,7 @@ export type { Attrs, Tag } from "./attributes.ts";
  * The kit a view of a component with Messages `M` gets from `kitFor(h)`. Every function that takes
  * children takes any Effect UI children; every element it builds is a `Node<M>` a view can return as it is.
  */
-export interface SiteKit<M = any> {
-  /** A plain element (validated attributes); `key` keeps its identity, a scroll region or tab list gets `TrackOverflow`. */
-  readonly el: (tag: Tag, attrs?: Attrs, children?: ReadonlyArray<Child<M>>) => Node<M>;
-  readonly icon: (name: IconName, className?: string) => Node<M>;
-  readonly srOnly: (children: ReadonlyArray<Child<M>>, as?: "span" | "p" | "h2" | "h3", attrs?: Attrs) => Node<M>;
-  /** The skip link. Must be the first focusable element of the page. */
-  readonly skipLink: (target?: string, label?: string) => Node<M>;
-  /** A live region. The shell owns one polite `#ui-status` (copy results, route titles); add others sparingly. */
-  readonly liveRegion: (opts: { readonly id: string; readonly politeness?: "polite" | "assertive" }) => Node<M>;
-  /** A cell: a section of the page closed by a 1px ink rule on top, inset padding, a 12-column grid inside. */
-  readonly cell: (opts: CellOptions, children: ReadonlyArray<Child<M>>) => Node<M>;
+export interface SiteKit<M = any> extends ShellKit<M> {
   /** The ink block: the one inverted cell per page (closing call to action, 404). */
   readonly inkCell: (opts: Omit<CellOptions, "tone">, children: ReadonlyArray<Child<M>>) => Node<M>;
   /**
@@ -108,14 +97,8 @@ export interface SiteKit<M = any> {
    * Put text in a flow (or a col); direct children of a cell are separated by 32px.
    */
   readonly flow: (children: ReadonlyArray<Child<M>>, attrs?: Attrs) => Node<M>;
-  /** A row of buttons (wraps; 16px apart). */
-  readonly actions: (children: ReadonlyArray<Child<M>>, attrs?: Attrs) => Node<M>;
   /** A vertical stack with a gap on the 8px scale (--s1..--s8: 4 8 16 24 32 48 64 96). */
   readonly stack: (gap: Gap, children: ReadonlyArray<Child<M>>, attrs?: Attrs) => Node<M>;
-  /** A heading. `size` sets the type role (defaults to the level's own); `id` is what sections reference. */
-  readonly heading: (level: 1 | 2 | 3 | 4, children: ReadonlyArray<Child<M>>, opts?: HeadingOptions) => Node<M>;
-  /** Lead paragraph: muted, 20/32. Wrap the product name in `strong` for ink 500. */
-  readonly lead: (children: ReadonlyArray<Child<M>>, attrs?: Attrs) => Node<M>;
   /** Small print: 14/20, muted. */
   readonly small: (children: ReadonlyArray<Child<M>>, attrs?: Attrs) => Node<M>;
   /** Label (eyebrow): mono 12/16 uppercase. */
@@ -127,21 +110,6 @@ export interface SiteKit<M = any> {
    * "Warning"). `tone` is recorded as `data-kind` and changes no colour: a callout is not a warning light.
    */
   readonly callout: (opts: { readonly label: string; readonly tone?: CalloutTone; readonly class?: string }, children: ReadonlyArray<Child<M>>) => Node<M>;
-  /**
-   * Code text cut where a line may break: after a run of spaces, and after each character in
-   * `breakAfter`. Each piece is a `span.ui-code-piece` that never breaks inside (so `--diff-trace`
-   * never splits at its hyphen), joined by `<wbr>` (no text: copying gives the value back, character
-   * for character). A piece longer than INLINE_CODE_WRAP_AT is `.ui-code-piece--long`, the last resort:
-   * a box that moves to its own line first and, only if it is wider than the line, breaks where the
-   * line ends (never preferring a hyphen) rather than overflow the page.
-   */
-  readonly codePieces: (value: string, breakAfter: string) => ReadonlyArray<Child<M>>;
-  /**
-   * Inline code (mono 0.875em, ink, no background). It never breaks at a hyphen: up to
-   * INLINE_CODE_WRAP_AT characters it does not break at all; longer code may break only after a
-   * space, `/`, `=` or `,` (`ui-inline-code--long`, cut by `codePieces`).
-   */
-  readonly code: (value: string) => Node<M>;
   /** Highlighted code as nodes: plain text and the `span.syn-*` tokens (src/ui/highlight.ts), newlines kept. */
   readonly highlight: (code: string, lang: Lang) => ReadonlyArray<Child<M>>;
   /**
@@ -150,16 +118,7 @@ export interface SiteKit<M = any> {
    */
   readonly codeLine: (text: string, opts: { readonly lang: Lang; readonly mark?: boolean; readonly end?: ReadonlyArray<Child<M>> }) => Node<M>;
   readonly kbd: (value: string) => Node<M>;
-  /**
-   * "TLA" with a real superscript plus, set to sit like the ⁺ glyph (the Plex subset has no ⁺, which
-   * would otherwise fall back to a system font). Reads as "TLA+".
-   */
-  readonly tlaPlus: () => Node<M>;
-  /** Text with every "TLA⁺" turned into tlaPlus(); `plain: true` also takes "TLA+" with an ordinary plus (not inside a longer word). */
-  readonly withTlaPlus: (value: string, opts?: { readonly plain?: boolean }) => ReadonlyArray<Child<M>>;
   readonly button: (opts: ButtonOptions<M>) => Node<M>;
-  /** An ink link with a faint 1px underline (ink on hover). External: trailing ↗ (aria-hidden) + sr-only " (external)". */
-  readonly link: (opts: LinkOptions<M>) => Node<M>;
   /** A copy button (44px square on touch, 32 inside a code title bar on desktop): a `CopyButton`, keyed by its label. */
   readonly copyButton: (opts: { readonly text: string; readonly label: string; readonly class?: string }) => Node<M>;
   /**
@@ -194,67 +153,18 @@ export interface SiteKit<M = any> {
   readonly ruledList: (items: ReadonlyArray<ReadonlyArray<Child<M>>>, attrs?: Attrs) => Node<M>;
   /** Status tag: mono 12 uppercase, 1px border, 24px tall. Violated/pass also carry the word itself. */
   readonly tag: (text: string, variant?: "default" | "violated" | "pass") => Node<M>;
-  /** A disclosure: summary row 44px with a drawn +/-, content below. */
-  readonly details: (opts: DetailsOptions<M>, children: ReadonlyArray<Child<M>>) => Node<M>;
 }
 
-/** A built element's builder, for the chains only Effect UI has. */
-interface Chain<M> {
-  ref(ref: Renderer.Ref<HTMLHeadingElement>): Node<M>;
-}
-
-interface Builder {
-  attrs(attributes: Readonly<Record<string, string | undefined>>): Builder;
-  key(key: string): Builder;
-  onMount(mount: unknown): Builder;
-  children(...inputs: ReadonlyArray<unknown>): Builder;
-}
-
-const flatten = <M>(children: ReadonlyArray<Child<M>>, out: Array<Child<M>>): Array<Child<M>> => {
-  for (const child of children) {
-    if (child === null || child === undefined || child === false || child === "") continue;
-    if (Array.isArray(child)) flatten(child as ReadonlyArray<Child<M>>, out);
-    else out.push(child);
-  }
-  return out;
-};
-
-/**
- * The kit's lists (`k.withTlaPlus(…)`, a panel's children: nested, with `null` and `false` for nothing) as
- * a flat array of Effect UI children, e.g. to return from a Markdown view override or pass to `.children(...)`.
- */
-export const childrenOf = <M>(kids: ReadonlyArray<Child<M>>): Array<Child<M>> => flatten(kids, []);
-
-const ICON_PATHS: Readonly<Record<IconName, ReadonlyArray<string>>> = {
-  copy: ["M5.5 5.5h8v8h-8z", "M10.5 3.5v-1h-8v8h1"],
-  check: ["M3 8.5 6.5 12 13 4.5"],
-  external: ["M5 11 11 5", "M6 4.5h5.5V10"],
-  sun: ["M8 10.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z", "M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.06 1.06M11.54 11.54l1.06 1.06M3.4 12.6l1.06-1.06M11.54 4.46l1.06-1.06"],
-  moon: ["M13.5 9.6A5.5 5.5 0 0 1 6.4 2.5a5.5 5.5 0 1 0 7.1 7.1Z"],
-  search: ["M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Z", "m10.25 10.25 3.25 3.25"],
-  menu: ["M2 4.5h12M2 8h12M2 11.5h12"],
-  close: ["M3.5 3.5l9 9M12.5 3.5l-9 9"],
+const attachOverflow = (attrs: Attrs, builder: KitBuilder): KitBuilder => {
+  if (attrs["data-scroll-region"] !== undefined) return builder.onMount(TrackOverflow({ region: true }));
+  if (attrs.role === "tablist") return builder.onMount(TrackOverflow({ region: false }));
+  return builder;
 };
 
 /** The kit over `h`. Cheap: call it at the top of a view. */
 export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
-  // Fenced cast: the tag is chosen at runtime, so Effect UI's per-tag attribute typing cannot follow it.
-  const builders = h as unknown as Record<string, Builder | undefined>;
-
-  const el = (tag: Tag, attrs: Attrs = {}, children: ReadonlyArray<Child<M>> = []): Node<M> => {
-    const start = builders[tag];
-    if (start === undefined) throw new Error(`[ui/kit] Effect UI's h has no builder for <${tag}>`);
-    let builder = start.attrs(attributesOf(tag, attrs));
-    if (attrs.key !== undefined) builder = builder.key(attrs.key);
-    if (attrs["data-scroll-region"] !== undefined) builder = builder.onMount(TrackOverflow({ region: true }));
-    else if (attrs.role === "tablist") builder = builder.onMount(TrackOverflow({ region: false }));
-    const kids = flatten(children, []);
-    if (VOID_TAGS.has(tag)) {
-      if (kids.length > 0) throw new Error(`[ui] <${tag}> is a void element and cannot have children`);
-      return builder as unknown as Node<M>;
-    }
-    return builder.children(...kids) as unknown as Node<M>;
-  };
+  const base = shellKitFor(h, { decorate: attachOverflow });
+  const { el, srOnly, cell, withTlaPlus } = base;
 
   /** The text of some children (a table head given as markup names its stacked label). */
   const textOf = (children: ReadonlyArray<Child<M>>): string =>
@@ -287,70 +197,6 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
 
   const token = (t: Token): Child<M> => (t.kind === "plain" ? t.text : el("span", { class: `syn-${t.kind}` }, [t.text]));
 
-  const icon = (name: IconName, className?: string): Node<M> =>
-    el(
-      "svg",
-      {
-        class: cx("ui-icon", `ui-icon--${name}`, className),
-        viewBox: "0 0 16 16",
-        fill: "none",
-        stroke: "currentColor",
-        "stroke-width": "1",
-        "stroke-linecap": name === "copy" || name === "menu" ? "square" : "round",
-        "stroke-linejoin": "round",
-        "aria-hidden": "true",
-        focusable: "false",
-      },
-      ICON_PATHS[name].map((d) => el("path", { d, "vector-effect": "non-scaling-stroke" })),
-    );
-
-  // ---------------------------------------------------------------------------------------------
-  // Accessibility helpers
-  // ---------------------------------------------------------------------------------------------
-
-  const srOnly = (children: ReadonlyArray<Child<M>>, as: "span" | "p" | "h2" | "h3" = "span", attrs: Attrs = {}): Node<M> =>
-    el(as, { ...attrs, class: cx("sr-only", attrs.class) }, children);
-
-  const skipLink = (target = "#page-host", label = "Skip to content"): Node<M> => el("a", { class: "ui-skip", href: target }, [label]);
-
-  const liveRegion = (opts: { readonly id: string; readonly politeness?: "polite" | "assertive" }): Node<M> =>
-    el("div", {
-      id: opts.id,
-      class: "sr-only",
-      role: opts.politeness === "assertive" ? "alert" : "status",
-      "aria-live": opts.politeness ?? "polite",
-      "aria-atomic": "true",
-    });
-
-  // ---------------------------------------------------------------------------------------------
-  // Frame: cells, rows, columns, stacks
-  // ---------------------------------------------------------------------------------------------
-
-  const cell = (opts: CellOptions, children: ReadonlyArray<Child<M>>): Node<M> => {
-    const as = opts.as ?? "div";
-    if (as === "section" && opts.labelledBy === undefined && opts.label === undefined) {
-      throw new Error('[ui] cell({ as: "section" }) needs labelledBy (its heading\'s id) or label');
-    }
-    return el(
-      as,
-      {
-        class: cx(
-          "cell",
-          opts.tone === "panel" && "cell--panel",
-          opts.tone === "ink" && "cell--ink",
-          opts.pad === "tight" && "cell--tight",
-          opts.pad === "flush" && "cell--flush",
-          opts.span !== undefined && `span-${opts.span}`,
-          opts.class,
-        ),
-        ...(opts.id !== undefined ? { id: opts.id } : {}),
-        ...(opts.labelledBy !== undefined ? { "aria-labelledby": opts.labelledBy } : {}),
-        ...(opts.label !== undefined ? { "aria-label": opts.label } : {}),
-      },
-      children,
-    );
-  };
-
   const inkCell = (opts: Omit<CellOptions, "tone">, children: ReadonlyArray<Child<M>>): Node<M> => cell({ ...opts, tone: "ink" }, children);
 
   const cellRow = (cells: ReadonlyArray<Node<M>>, opts: { readonly quad?: boolean; readonly class?: string } = {}): Node<M> => {
@@ -369,26 +215,8 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
 
   const flow = (children: ReadonlyArray<Child<M>>, attrs: Attrs = {}): Node<M> => el("div", { ...attrs, class: cx("ui-flow", attrs.class) }, children);
 
-  const actions = (children: ReadonlyArray<Child<M>>, attrs: Attrs = {}): Node<M> => el("div", { ...attrs, class: cx("ui-actions", attrs.class) }, children);
-
   const stack = (gap: Gap, children: ReadonlyArray<Child<M>>, attrs: Attrs = {}): Node<M> =>
     el("div", { ...attrs, class: cx("ui-stack", `gap-${gap}`, attrs.class) }, children);
-
-  // ---------------------------------------------------------------------------------------------
-  // Type
-  // ---------------------------------------------------------------------------------------------
-
-  const heading = (level: 1 | 2 | 3 | 4, children: ReadonlyArray<Child<M>>, opts: HeadingOptions = {}): Node<M> => {
-    const size = opts.size ?? (level === 1 ? "h1" : level === 2 ? "h2" : "h3");
-    const node = el(`h${level}`, { class: cx(`ui-${size}`, opts.class), ...(opts.id !== undefined ? { id: opts.id } : {}), ...(opts.tabIndex !== undefined ? { tabindex: opts.tabIndex } : {}) }, [
-      ...children,
-      opts.second !== undefined ? [" ", el("span", { class: "ui-heading-second" }, [opts.second])] : null,
-    ]);
-    // Fenced cast: the kit's element is an Effect UI builder, which chains `ref` at any stage.
-    return opts.ref === undefined ? node : (node as unknown as Chain<M>).ref(opts.ref);
-  };
-
-  const lead = (children: ReadonlyArray<Child<M>>, attrs: Attrs = {}): Node<M> => el("p", { ...attrs, class: cx("ui-lead", attrs.class) }, children);
 
   const small = (children: ReadonlyArray<Child<M>>, attrs: Attrs = {}): Node<M> => el("p", { ...attrs, class: cx("ui-small", attrs.class) }, children);
 
@@ -405,27 +233,8 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
     if (run.kind === "wbr") return el("wbr");
     return el("span", { class: run.long ? "ui-code-piece ui-code-piece--long" : "ui-code-piece" }, [run.text]);
   };
-  const codePieces = (value: string, breakAfter: string): ReadonlyArray<Child<M>> => codeRuns(value, breakAfter).map(runNode);
-
-  const code = (value: string): Node<M> =>
-    value.length > INLINE_CODE_WRAP_AT
-      ? el("code", { class: "ui-inline-code ui-inline-code--long" }, codePieces(value, "/=,"))
-      : el("code", { class: "ui-inline-code" }, [value]);
 
   const kbd = (value: string): Node<M> => el("kbd", { class: "ui-kbd" }, [value]);
-
-  const tlaPlus = (): Node<M> => el("span", { class: "ui-tlaplus" }, ["TLA", el("sup", {}, ["+"])]);
-
-  const withTlaPlus = (value: string, opts: { readonly plain?: boolean } = {}): ReadonlyArray<Child<M>> =>
-    value
-      // `plain: true` also takes "TLA+" written with an ordinary plus (not inside a longer word).
-      .split(opts.plain === true ? /TLA⁺|TLA\+(?![\w+])/ : /TLA⁺/)
-      .flatMap((part, index): ReadonlyArray<Child<M>> => (index === 0 ? [part] : [tlaPlus(), part]))
-      .filter((part) => part !== "");
-
-  // ---------------------------------------------------------------------------------------------
-  // Actions: buttons and links
-  // ---------------------------------------------------------------------------------------------
 
   /** A plain label stays one text node; markup goes in one span, so the flex button keeps its spaces. */
   const buttonLabel = (value: string | ReadonlyArray<Child<M>>): ReadonlyArray<Child<M>> => {
@@ -445,22 +254,6 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
     const content = buttonLabel(opts.label);
     if (opts.disabled === true) return el("button", { ...shared, type: "button", "aria-disabled": "true" }, content);
     return opts.href !== undefined ? el("a", { ...shared, href: opts.href }, content) : el("button", { ...shared, type: "button" }, content);
-  };
-
-  const link = (opts: LinkOptions<M>): Node<M> => {
-    const external = opts.external ?? isExternalHref(opts.href);
-    const labelNodes: ReadonlyArray<Child<M>> = typeof opts.label === "string" ? [opts.label] : opts.label;
-    return el(
-      "a",
-      {
-        class: cx("ui-link", external && "ui-link--external", opts.class),
-        href: opts.href,
-        ...(external ? { rel: "noopener" } : isSiteFile(opts.href) && opts.download === undefined ? { rel: "external" } : {}),
-        ...(opts.current === true ? { "aria-current": "page" } : {}),
-        ...(opts.download !== undefined ? { download: opts.download } : {}),
-      },
-      [...labelNodes, external ? icon("external", "ui-ext") : null, external && opts.saysExternal !== true ? srOnly([" (external)"]) : null],
-    );
   };
 
   // ---------------------------------------------------------------------------------------------
@@ -740,21 +533,9 @@ export const kitFor = <M>(h: Html.H<M>): SiteKit<M> => {
   const tag = (text: string, variant: "default" | "violated" | "pass" = "default"): Node<M> =>
     el("span", { class: cx("ui-tag", variant !== "default" && `ui-tag--${variant}`) }, [text]);
 
-  const details = (opts: DetailsOptions<M>, children: ReadonlyArray<Child<M>>): Node<M> => {
-    const summary = el("summary", { class: "ui-details-summary" }, [el("span", {}, [opts.summary]), el("span", { class: "ui-details-mark", "aria-hidden": "true" })]);
-    const body = el("div", { class: "ui-details-body ui-flow" }, children);
-    const { onToggle } = opts;
-    if (onToggle === undefined) return el("details", { class: cx("ui-details", opts.class), ...(opts.open === true ? { open: true } : {}) }, [summary, body]);
-    return h.details
-      .attrs({ class: cx("ui-details", opts.class) })
-      .open(opts.open === true)
-      .on("toggle", ({ open }) => onToggle(open))
-      .children(summary, body);
-  };
-
   return {
-    el, icon, srOnly, skipLink, liveRegion, cell, inkCell, cellRow, col, flow, actions, stack, heading, lead, small, label, prose, callout,
-    codePieces, code, highlight, codeLine, kbd, tlaPlus, withTlaPlus, button, link, copyButton, commandRow, codeBlock, terminalBlock, table,
-    barTable, points, ruledList, tag, details,
+    ...base, inkCell, cellRow, col, flow, stack, small, label, prose, callout,
+    highlight, codeLine, kbd, button, copyButton, commandRow, codeBlock, terminalBlock, table,
+    barTable, points, ruledList, tag,
   };
 };

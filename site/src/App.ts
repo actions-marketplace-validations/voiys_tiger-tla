@@ -21,7 +21,7 @@ import { Html, HtmlSubscription } from "effect/ui/html";
 import { components, lateParts, loadPageModule } from "./components/shell/pages.ts";
 import { ReloadPage, failureFallback, overlayFailureFallback } from "./components/shell/failure.ts";
 import { Footer, Header, NotFound, SkipLink, StatusRegion } from "./components/shell/Shell.ts";
-import { kitFor } from "./components/ui/kit.ts";
+import { shellKitFor } from "./components/ui/shellKit.ts";
 import { SHELL_IDS } from "./components/shell/nav.ts";
 import { THEME_STORAGE_KEY, sitePathFor, type ThemeMode } from "./contracts.ts";
 import { pageHead } from "./head/pageHead.ts";
@@ -378,7 +378,7 @@ export const App = Html.component({
     HtmlSubscription.onMediaQuery("(prefers-color-scheme: dark)", (dark) => AppMessage.ChangedSystemTheme({ dark })),
   ],
   view: (h, model) => {
-    const k = kitFor(h);
+    const k = shellKitFor(h);
     const route = toSiteRoute(model.route);
     const shell = {
       route,

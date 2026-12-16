@@ -12,7 +12,7 @@ import { Command, Component, Mount } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
 import { BUG_REPORT_SUMMARY, describeFailure } from "../../ui/failure.ts";
-import { kitFor } from "../ui/kit.ts";
+import { shellKitFor } from "../ui/shellKit.ts";
 import { PartFailed } from "./Shell.ts";
 
 /** Loads the document again: the one way back for a page whose code did not arrive (a browser keeps a failed module import). */
@@ -31,7 +31,7 @@ export const ReloadPage = Command.make("ReloadPage", {}, () =>
 export const failureFallback =
   <M>(h: Html.H<M>, onReload: M, page: boolean) =>
   (result: Component.Lazy.Result) =>
-    result._tag === "Failure" ? PartFailed(h, kitFor(h), { failure: describeFailure(result.cause), onReload, page }) : h.div.attrs({ "aria-busy": "true" });
+    result._tag === "Failure" ? PartFailed(h, shellKitFor(h), { failure: describeFailure(result.cause), onReload, page }) : h.div.attrs({ "aria-busy": "true" });
 
 /** Focus on the element as it enters the page, held for as long as it stays (the overlay's Reload). */
 const FocusOnMount = Mount.make("FocusOnMount", {}, (node: HTMLElement) => Effect.sync(() => node.focus()).pipe(Effect.andThen(Effect.never)));
@@ -48,7 +48,7 @@ export const overlayFailureFallback =
     const id = o.id === undefined ? {} : { id: o.id };
     if (result._tag !== "Failure" || !o.open) return h.div.attrs({ hidden: "", ...id });
     const failure = describeFailure(result.cause);
-    const k = kitFor(h);
+    const k = shellKitFor(h);
     return h.section
       .attrs({ class: "site-part-failed-overlay", role: "alertdialog", "aria-labelledby": "part-failed-overlay-title", "aria-describedby": "part-failed-overlay-words", ...id })
       .on("keydown", (event) => (event.key === "Escape" ? o.onClose : undefined))

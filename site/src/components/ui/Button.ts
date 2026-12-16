@@ -23,7 +23,7 @@ import type { Html } from "effect/ui/html";
 import { Button as KitButton } from "effect/ui/kit";
 
 import { cx } from "../../ui/cx.ts";
-import { kitFor, type Child } from "./kit.ts";
+import { shellKitFor, type Child } from "./shellKit.ts";
 
 interface ButtonOptions<M> {
   readonly variant: "solid" | "line" | "text" | "bare";
@@ -52,7 +52,7 @@ const describedByOf = (value: string | ReadonlyArray<string> | undefined): strin
 };
 
 export const Button = <M>(h: Html.H<M>, o: ButtonOptions<M>) => {
-  const k = kitFor(h);
+  const k = shellKitFor(h);
   const parts = typeof o.label === "string" ? k.withTlaPlus(o.label, { plain: true }) : o.label;
   // A plain label stays one text node; markup goes in one span, so the flex button keeps its spaces.
   const first = parts[0];

@@ -13,7 +13,7 @@ import { Html } from "effect/ui/html";
 import type { ThemeMode } from "../../contracts.ts";
 import { AppRoute, toSiteRoute } from "../../routes.ts";
 import { Drawer as SiteDrawer } from "../ui/Drawer.ts";
-import { kitFor, type SiteKit } from "../ui/kit.ts";
+import { shellKitFor, type ShellKit } from "../ui/shellKit.ts";
 import { PRIMARY_NAV, SHELL_IDS } from "./nav.ts";
 import { brand, githubLink, navLink, type ShellState } from "./Shell.ts";
 
@@ -22,7 +22,7 @@ import { brand, githubLink, navLink, type ShellState } from "./Shell.ts";
  * (the page behind inert, focus kept inside), Escape, Close, a swipe left and the browser's close
  * request come back as `onDrawerClosed`.
  */
-const drawerView = <M>(h: Html.H<M>, k: SiteKit<M>, s: Pick<ShellState<M>, "route" | "theme" | "drawerOpen" | "onSearch" | "onTheme" | "onMenu" | "onDrawerClosed" | "onDrawerSettled">) =>
+const drawerView = <M>(h: Html.H<M>, k: ShellKit<M>, s: Pick<ShellState<M>, "route" | "theme" | "drawerOpen" | "onSearch" | "onTheme" | "onMenu" | "onDrawerClosed" | "onDrawerSettled">) =>
   SiteDrawer(
     h,
     {
@@ -85,7 +85,7 @@ export const MenuDrawer = Html.component({
     PressedTheme: ($) => $.emit(MenuDrawerEvents.PressedTheme()),
   },
   view: (h) =>
-    drawerView(h, kitFor(h), {
+    drawerView(h, shellKitFor(h), {
       route: toSiteRoute(h.props.route),
       theme: h.props.theme as ThemeMode,
       drawerOpen: h.props.open,

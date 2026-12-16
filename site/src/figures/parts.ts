@@ -10,10 +10,9 @@ import { MANIFEST, MANIFEST_IN_TERMS } from "./manifest.gen.ts";
 import { FIGURES, type FigureModule } from "./registry.ts";
 import type { FigureManifestEntry, FigureParts } from "./runtime/card.ts";
 import { DEFAULT_TERMS, type FigureTerms } from "./runtime/terms.ts";
+import { FIGURE_IDS, isFigureId, type FigureId } from "./schemas.ts";
 
-export type FigureId = "lease" | "checker" | "oracle" | "oversell" | "ticket";
-export const FIGURE_IDS: ReadonlyArray<FigureId> = ["lease", "checker", "oracle", "oversell", "ticket"];
-export const isFigureId = (value: string): value is FigureId => (FIGURE_IDS as ReadonlyArray<string>).includes(value);
+export { FIGURE_IDS, isFigureId, type FigureId };
 
 for (const id of Object.keys(MANIFEST)) if (!isFigureId(id)) throw new Error(`[figure] the generated manifest lists "${id}", which is not a FigureId: add it to FIGURE_IDS`);
 

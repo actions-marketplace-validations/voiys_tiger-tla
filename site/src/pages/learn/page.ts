@@ -9,19 +9,19 @@
  * - A lesson chapter is the frame (content.ts) around the `Lesson` component (lesson/Lesson.ts); its
  *   Viewed and Solved mark progress, its Next goes to the next chapter.
  */
-import { Effect, Layer, Option, Schema, Stream } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import { Command, Component, Router, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { ReloadPage, failureFallback } from "../../components/shell/failure.ts";
+import { lazyParts } from "../../components/shell/lazyParts.ts";
 import { kitFor } from "../../components/ui/kit.ts";
 import { pageHead } from "../../head/pageHead.ts";
 import { AppRoute, PageProps, toSiteRoute } from "../../routes.ts";
-import { ExerciseChapter, chapterOf } from "./chapter.ts";
-import { LEARN_CHAPTERS } from "./chapters/index.ts";
+import { LEARN_CHAPTERS, chapterOf } from "./chapters/index.ts";
 import { learnHead } from "./head.ts";
-import { CheckLayer } from "./check.ts";
 import { learnIndexContent, learnLessonChapterContent } from "./content.ts";
-import { Lesson, hasLesson } from "./lesson/Lesson.ts";
+import { hasLesson } from "./lesson/slugs.ts";
 import { MarkProgress, NO_PROGRESS, ProgressChanges, ProgressLayer, ProgressSnapshot, ReadProgress, progressIn, type ProgressLevel } from "./progress.ts";
 
 const Pick = Schema.Struct({ slug: Schema.String, id: Schema.String });
@@ -38,6 +38,8 @@ export const LearnPageMessage = UiSchema.TaggedEnum({
   RetriedPrediction: { slug: Schema.String },
   /** The lesson's "Next chapter". */
   RequestedNextChapter: { slug: Schema.String },
+  /** A failed chapter part's Reload. */
+  ClickedReload: {},
 });
 const M = LearnPageMessage;
 
@@ -77,6 +79,7 @@ export const LearnPage = Html.component({
       if (Option.isNone(route)) throw new Error(`[learn] the chapter after "${slug}" has no route`);
       return $.run(Router.push(AppRoute, route.value).pipe(Command.asNoop));
     },
+    ClickedReload: ($) => $.run(ReloadPage.make()),
   },
   head: ($) => {
     const route = toSiteRoute($.props.route);
@@ -94,6 +97,7 @@ export const LearnPage = Html.component({
       case "LearnChapter": {
         const slug = route.params.slug;
         const chapter = chapterOf(slug);
+        const fallback = failureFallback(h, M.ClickedReload(), false);
         if (hasLesson(slug)) {
           return learnLessonChapterContent(
             h,
@@ -101,15 +105,16 @@ export const LearnPage = Html.component({
             chapter,
             { chapters: LEARN_CHAPTERS, progress: progress(slug) },
             h.div.attrs({ class: "learn-lesson-host", "data-lesson": slug }).children(
-              Lesson(h, {
+              lazyParts.LearnLesson(h, {
                 key: slug,
                 props: { slug },
                 onEmit: { Viewed: () => M.ViewedLesson({ slug }), Solved: () => M.SolvedLesson({ slug }), Next: () => M.RequestedNextChapter({ slug }) },
+                fallback,
               }),
             ),
           );
         }
-        return ExerciseChapter(h, {
+        return lazyParts.LearnExercise(h, {
           key: slug,
           props: { slug, progress: progress(slug), pick: model.picks.find((pick) => pick.slug === slug)?.id ?? null },
           onEmit: {
@@ -117,6 +122,7 @@ export const LearnPage = Html.component({
             PickedPrediction: ({ id }) => M.PickedPrediction({ slug, id }),
             RetriedPrediction: () => M.RetriedPrediction({ slug }),
           },
+          fallback,
         });
       }
       default:
@@ -125,4 +131,4 @@ export const LearnPage = Html.component({
   },
 });
 
-export const Page = LearnPage.pipe(Component.provide(Layer.mergeAll(ProgressLayer, CheckLayer)));
+export const Page = LearnPage.pipe(Component.provide(ProgressLayer));

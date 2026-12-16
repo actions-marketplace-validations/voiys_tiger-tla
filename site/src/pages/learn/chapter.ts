@@ -26,7 +26,9 @@ import { kitFor, type Child, type SiteKit } from "../../components/ui/kit.ts";
 import type { WasmCheckResult } from "../../contracts.ts";
 import { isEmptySpec } from "../../wasm/words.ts";
 import { cx } from "../../ui/cx.ts";
-import { LEARN_CHAPTERS } from "./chapters/index.ts";
+import { LEARN_CHAPTERS, chapterOf } from "./chapters/index.ts";
+
+export { chapterOf };
 import { CheckFailure, CheckSpec, LoadChecker } from "./check.ts";
 import { inlineWith, learnExerciseChapterContent, predictionVerdict, type LearnChapterPage } from "./content.ts";
 import { LEARN_CHAPTER_COPY as C, checkLabel } from "./copy.ts";
@@ -68,12 +70,6 @@ import { specTla } from "./engine/spec.ts";
 
 /** How long a step that cannot happen stays marked in the spec. */
 const FLASH_MS = 900;
-
-export const chapterOf = (slug: string): LearnChapterPage => {
-  const chapter = LEARN_CHAPTERS.find((entry) => entry.slug === slug);
-  if (chapter === undefined) throw new Error(`[learn] no chapter "${slug}"`);
-  return chapter;
-};
 
 /** The verdict's heading: the example's Check moves focus here. */
 const VerdictHeading = Html.ref("LearnVerdictHeading", "h2");

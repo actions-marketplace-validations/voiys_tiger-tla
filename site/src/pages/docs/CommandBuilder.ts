@@ -23,7 +23,7 @@ import { Checkbox } from "../../components/ui/Checkbox.ts";
 import { Input, InputControl, Select, SelectControl } from "../../components/ui/Field.ts";
 import { kitFor, type Child, type Node, type SiteKit } from "../../components/ui/kit.ts";
 import { Tabs } from "../../components/ui/Tabs.ts";
-import { CLI_FLAGS, EXIT_CODES } from "../../content/docs/index.ts";
+import { CLI_FLAGS, EXIT_CODES } from "../../content/docs/cli.ts";
 import { FACTS } from "../../facts.ts";
 import { cx } from "../../ui/cx.ts";
 import {

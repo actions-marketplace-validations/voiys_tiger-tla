@@ -6,7 +6,6 @@
  */
 import { SITE_TITLES, sitePathFor } from "../../contracts.ts";
 import { FACTS, type Channel, type ChannelGroup } from "../../facts.ts";
-import { SPECS } from "../../figures/specs.gen.ts";
 
 /** Rich text: plain, inline code, the product name in ink 500, or a link. */
 export type Inline =
@@ -27,9 +26,9 @@ export const DOWNLOADS_PATH = sitePathFor({ _tag: "Downloads" });
 /** The file name the tab commands use as a stand-in for the reader's own spec. */
 const PLACEHOLDER = "Spec.tla";
 
-/** The example the home page explains; a tab's next step runs it (`/specs/Oversell.tla`, written by sync-assets). */
-const EXAMPLE = SPECS.oversell.buggy;
-export const exampleName = (ext: "tla" | "cfg"): string => `${EXAMPLE.module}.${ext}`;
+/** The example the home page explains; a tab's next step runs it (`/specs/Oversell.tla`, written by sync-assets, verified against `SPECS.oversell.buggy` in downloads.test.ts). */
+const EXAMPLE_MODULE = "Oversell";
+export const exampleName = (ext: "tla" | "cfg"): string => `${EXAMPLE_MODULE}.${ext}`;
 export const exampleHref = (ext: "tla" | "cfg"): string => `/specs/${exampleName(ext)}`;
 
 /**

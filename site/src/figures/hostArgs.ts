@@ -17,8 +17,9 @@ import { Schema } from "effect";
 
 import { FIGURE_IDS, isFigureId, manifestOf, type FigureId } from "./parts.ts";
 import { FIGURE_TERMS, type FigureTerms } from "./runtime/terms.ts";
+import { FigureIdSchema, FigureTraceSchema } from "./schemas.ts";
 
-export const FigureIdSchema = Schema.Literals(FIGURE_IDS as readonly [FigureId, ...FigureId[]]);
+export { FigureIdSchema, FigureTraceSchema };
 
 /**
  * `eager`: the drawing is in the first frame (the Worker poses it; after a client navigation the page must
@@ -31,25 +32,6 @@ const FigureLoadSchema = Schema.Literals(["eager", "near", "none"]);
 type FigureLoad = typeof FigureLoadSchema.Type;
 
 const FigureVariantSchema = Schema.Literals(["default", "fixed"]);
-
-/** runtime/types.ts `Trace` as data: a run the page shows (`traceFromLive`, a lesson's `traceOfRun`). */
-export const FigureTraceSchema = Schema.Struct({
-  id: Schema.String,
-  spec: Schema.String,
-  verdict: Schema.Literals(["ok", "invariant", "deadlock", "property", "diverged"]),
-  violated: Schema.NullOr(Schema.String),
-  violatedAtStep: Schema.NullOr(Schema.Number),
-  states: Schema.Array(
-    Schema.Struct({
-      step: Schema.Number,
-      action: Schema.NullOr(Schema.String),
-      changed: Schema.Array(Schema.String),
-      vars: Schema.Record(Schema.String, Schema.String),
-    }),
-  ),
-  totals: Schema.Struct({ generated: Schema.Number, distinct: Schema.Number, depth: Schema.Number, levelCounts: Schema.Array(Schema.Number) }),
-  purpose: Schema.Literals(["counterexample", "witness", "pass"]),
-});
 
 export const FigureHostArgs = Schema.Struct({
   id: FigureIdSchema,

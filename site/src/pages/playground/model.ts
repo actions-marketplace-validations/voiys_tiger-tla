@@ -8,7 +8,7 @@
 import { Schema } from "effect";
 import * as Result from "effect/Result";
 
-import { FigureIdSchema, FigureTraceSchema } from "../../figures/hostArgs.ts";
+import { FigureIdSchema, FigureTraceSchema } from "../../figures/schemas.ts";
 
 import { SHARE_LIMITS, SITE_TITLES } from "../../contracts.ts";
 import type { AppRoute } from "../../routes.ts";

@@ -15,7 +15,7 @@ import { Command, Component, Mount, Renderer, UiSchema } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 
 import { ReloadPage, failureFallback } from "../../components/shell/failure.ts";
-import { components } from "../../components/shell/pages.ts";
+import { lazyParts } from "../../components/shell/lazyParts.ts";
 import { NotFound } from "../../components/shell/Shell.ts";
 import { kitFor, type Node } from "../../components/ui/kit.ts";
 import { pageHead } from "../../head/pageHead.ts";
@@ -27,17 +27,15 @@ import { docsHead } from "./head.ts";
 import { DOCS_IDS, articleAt, isCliReference, tocIds, tocOf } from "./outline.ts";
 import { docTwin } from "./twin.ts";
 import { docsArticleView, docsIndexView, type ArticleState } from "./view.ts";
-import type { DocFigure } from "./articleFigures.ts";
-import { FigureHost, type FigureEvent } from "../../components/ui/FigureHost.ts";
-import { manifestOf } from "../../figures/parts.ts";
-import { FigureSteps } from "../../figures/steps.ts";
 
 /**
  * The command builder, drawn only on the CLI reference, from its own chunk (src/components/shell/pages.ts): the
  * App loads it with the page before a navigation to the article renders (`lateParts`), the server waits for it,
  * and hydration keeps its nodes while the module loads.
  */
-const CommandBuilder = components.CommandBuilder;
+const CommandBuilder = lazyParts.CommandBuilder;
+const DocsFigure = lazyParts.DocsFigure;
+const DocsFigureSteps = lazyParts.DocsFigureSteps;
 
 /** How long "Copied." stays beside the page actions. */
 export const COPY_STATUS_MS = 2000;
@@ -174,29 +172,6 @@ export const WatchSections = Mount.makeStream(
 
 const initialFigure = (): DocsModel["figure"] => ({ step: null, variant: "default", ready: false, stepsOpen: false });
 
-/** A figure's events as the page's messages: where it stands. A landing or a failure (the figure says it in its stage) sends nothing. */
-const onFigure = (event: FigureEvent): DocsMessage | Component.Noop => {
-  switch (event._tag) {
-    case "Ready":
-      return DocsMessage.MovedFigure({ step: event.step, variant: event.variant, ready: true });
-    case "Stepped":
-      return DocsMessage.MovedFigure({ step: event.step, variant: null, ready: true });
-    case "ChangedVariant":
-      return DocsMessage.MovedFigure({ step: event.step, variant: event.variant, ready: true });
-    case "Landed":
-    case "Failed":
-      return Component.noop;
-  }
-};
-
-/** The step the figure shows, or its run's last before it has said (where it starts). */
-const figureStepOf = (figure: DocFigure, state: DocsModel["figure"]): number => {
-  if (state.step !== null) return state.step;
-  const steps = state.variant === "fixed" ? manifestOf(figure.figure).steps.fixed : manifestOf(figure.figure).steps.default;
-  if (steps === undefined || steps.length === 0) throw new Error(`[docs] ${figure.figure} has no ${state.variant} steps`);
-  return steps.length - 1;
-};
-
 const initialModel = (): DocsModel => ({ live: false, activeSection: null, copyStatus: "", copySeq: 0, drawerOpen: false, figure: initialFigure() });
 
 export const DocsPage = Html.component({
@@ -269,22 +244,22 @@ export const DocsPage = Html.component({
             : null,
           // Served posed, the drawing in the page (readers without scripting see it too).
           figure: (figure) =>
-            FigureHost(
-              h,
-              { id: figure.figure, fig: figure.fig, load: "eager", terms: "state", variant: model.figure.variant, ...(model.figure.step === null ? {} : { step: model.figure.step }) },
-              onFigure,
-            ).key(`figure-${figure.figure}`) as unknown as Node<DocsMessage>,
+            DocsFigure(h, {
+              key: `docs-figure-${figure.figure}`,
+              props: { id: figure.figure, fig: figure.fig, variant: model.figure.variant, step: model.figure.step },
+              onEmit: { Moved: (payload) => DocsMessage.MovedFigure(payload) },
+              fallback: failureFallback(h, DocsMessage.ClickedReload(), false),
+            }) as unknown as Node<DocsMessage>,
           figureSteps: (figure) =>
-            FigureSteps(h, {
-              id: figure.figure,
-              step: figureStepOf(figure, model.figure),
-              variant: model.figure.variant,
-              open: model.figure.stepsOpen,
-              ready: model.figure.ready,
-              onPick: (step) => DocsMessage.PickedFigureStep({ step }),
-              onToggle: DocsMessage.ToggledFigureSteps(),
-              terms: "state",
-            }),
+            DocsFigureSteps(h, {
+              key: `docs-figure-steps-${figure.figure}`,
+              props: { id: figure.figure, step: model.figure.step, variant: model.figure.variant, open: model.figure.stepsOpen, ready: model.figure.ready },
+              onEmit: {
+                PickedStep: ({ step }) => DocsMessage.PickedFigureStep({ step }),
+                ToggledSteps: () => DocsMessage.ToggledFigureSteps(),
+              },
+              fallback: failureFallback(h, DocsMessage.ClickedReload(), false),
+            }) as unknown as Node<DocsMessage>,
           article: (children) =>
             // The mount needs the runtime's own services (FrameworkService), which no component lists as a
             // requirement (Component.make excludes them): the kit erases them the same way for its mounts.

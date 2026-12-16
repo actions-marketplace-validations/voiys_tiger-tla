@@ -66,7 +66,11 @@ test("the entry chunk carries the shell alone: no page, no docs content, no Mark
       file === "components/shell/Search.ts" ||
       file === "components/shell/MenuDrawer.ts" ||
       file === "components/ui/Drawer.ts" ||
-      file === "components/ui/Palette.ts",
+      file === "components/ui/Palette.ts" ||
+      file === "components/ui/kit.ts" ||
+      file === "ui/highlight.ts" ||
+      file === "data/shareLive.ts" ||
+      file === "data/presetLive.ts",
   );
   expect(heavy).toEqual([]);
 });

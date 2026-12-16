@@ -19,7 +19,6 @@ import type { CheckResult as FigureCheckResult } from "../../figures/runtime/tra
 import { WasmClient, type WasmClientError } from "../../wasm/WasmClient.ts";
 import { ClearResult, GoStep, GotoLine, MarkFix, PeekChecker, RunCheck, SetPlaying, WatchChecker } from "./commands.ts";
 import { PlaygroundMessage as Msg, type PlaygroundMessage } from "./messages.ts";
-import { figureOf } from "./liveFigure.ts";
 import type { Summary } from "./model.ts";
 import { Studio, type StudioEvent, type StudioLsp } from "./studio.ts";
 
@@ -240,7 +239,13 @@ export const studioLayer = Layer.mergeAll(
             .pipe(Effect.mapError((error) => error.message));
           // Whatever the status, the run ends as a Message: a throw here would end the page's runtime.
           const summary: Summary = yield* Effect.try({ try: () => studio.showResult(result, { presetId, title, tla, cfg }), catch: messageOf });
-          const live = yield* Effect.try({ try: () => figureOf(figure, result as unknown as FigureCheckResult), catch: messageOf });
+          const live =
+            figure === null
+              ? null
+              : yield* Effect.tryPromise({
+                  try: () => import("./liveFigure.ts").then(({ figureOf }) => figureOf(figure, result as unknown as FigureCheckResult)),
+                  catch: messageOf,
+                });
           return Msg.CompletedCheck({ seq, summary, figure: live });
         }).pipe(
           Effect.catch((message) =>

@@ -17,6 +17,7 @@ import { Command, Router } from "effect/ui";
 import { Html, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
 
 import { NotFound } from "../../components/shell/Shell.ts";
+import { lazyParts } from "../../components/shell/lazyParts.ts";
 import { kitFor } from "../../components/ui/kit.ts";
 import { pageHead } from "../../head/pageHead.ts";
 import { AppRoute, PageProps } from "../../routes.ts";
@@ -55,7 +56,7 @@ import { measureShare, shareOverLimit } from "./source.ts";
 import { resultCopy } from "./states.ts";
 import { stepAnnouncement } from "./trace.ts";
 import { STEPPER_KEYS, TABLE_KEYS, allExamplesView, editorPaneView, graphView, namesOf, notesView, resultView, startNames, toolbarView } from "./views.ts";
-import { EditorHost, GraphHost, figureHost } from "./hosts.ts";
+import { EditorHost, GraphHost } from "./hosts.ts";
 import { optionsView, pickerView, shareView } from "./dialogs.ts";
 
 // ============================================================================
@@ -488,7 +489,16 @@ export const PlaygroundPageNoDeps = Html.component({
           gotoLine: errorLine,
           story: story === null ? null : { sentence: story.passed ? story.example.passedSentence : story.example.violatedSentence, next: story.passed ? "buggy" : "fixed", detailsOpen: model.detailsOpen },
           keys: stepperKeys,
-        }, model.figure !== null && model.figure.status === "shown" && trace !== null ? figureHost(h, model.figure, trace.step) : null, { pane: ResultPane, heading: ResultHeading }),
+        }, model.figure !== null && model.figure.status === "shown" && trace !== null
+          ? lazyParts.PlaygroundFigure(h, {
+              key: `pg-figure-${model.figure.id}`,
+              props: { id: model.figure.id, live: model.figure.live, step: trace.step },
+              onEmit: {
+                Stepped: ({ index }) => Msg.ClickedStep({ index }),
+                FailedRun: ({ message }) => Msg.FailedFigureRun({ message }),
+              },
+            })
+          : null, { pane: ResultPane, heading: ResultHeading }),
         graphView(h, k, {
           state,
           distinct: done ? result.distinct : null,

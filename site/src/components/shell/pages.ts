@@ -8,6 +8,7 @@
 import { Component } from "effect/ui";
 
 import type { AppRoute } from "../../routes.ts";
+import { lazyParts } from "./lazyParts.ts";
 
 /** Each page's module, by the App's name for the page. */
 const pageModules = {
@@ -32,14 +33,27 @@ export const components = {
   Downloads: Component.lazy("DownloadsPage", () => pageModules.downloads().then((module) => module.Page)),
   Search: Component.lazy("Search", () => import("./Search.ts").then((module) => module.Search)),
   MenuDrawer: Component.lazy("MenuDrawer", () => import("./MenuDrawer.ts").then((module) => module.MenuDrawer)),
-  /** The CLI reference's command builder: its code (and its Field and Checkbox) loads with that article alone. */
-  CommandBuilder: Component.lazy("CommandBuilder", () => import("../../pages/docs/CommandBuilder.ts").then((module) => module.CommandBuilder)),
+  ...lazyParts,
 };
 
 /**
  * The lazy parts a route draws above content a `#hash` can target (the command builder sits after the CLI
- * reference's first section). The App loads them with the page's code, before the page renders (App.ts
- * `LoadPage`): a part that arrived after the scroll would push the target down the page.
+ * reference's first section, docs figures sit in two articles, learn chapters load their lesson or exercise).
+ * The App loads them with the page's code, before the page renders (App.ts `LoadPage`): a part that arrived
+ * after the scroll would push the target down the page.
  */
-export const lateParts = (route: AppRoute): ReadonlyArray<{ readonly preload: () => Promise<void> }> =>
-  route._tag === "DocsArticle" && route.params.quadrant === "reference" && route.params.slug === "cli" ? [components.CommandBuilder] : [];
+export const lateParts = (route: AppRoute): ReadonlyArray<{ readonly preload: () => Promise<void> }> => {
+  if (route._tag === "DocsArticle") {
+    if (route.params.quadrant === "reference" && route.params.slug === "cli") return [components.CommandBuilder];
+    if (
+      (route.params.quadrant === "guides" && route.params.slug === "trace-conformance") ||
+      (route.params.quadrant === "explanation" && route.params.slug === "architecture")
+    ) {
+      return [components.DocsFigure, components.DocsFigureSteps];
+    }
+  }
+  if (route._tag === "LearnChapter") {
+    return [route.params.slug === "02-nondeterminism" ? components.LearnLesson : components.LearnExercise];
+  }
+  return [];
+};
