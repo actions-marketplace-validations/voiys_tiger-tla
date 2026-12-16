@@ -365,8 +365,9 @@ describe("facts match the product's own sources", () => {
 
   test("every live channel command is in ../README.md, except the short list the README does not carry", () => {
     const readme = repoFile("README.md");
-    // `npx -y tiger-tla mcp` is not in the README (it names `ttla mcp`); drop an id here once it is.
-    const notInReadme: ReadonlySet<string> = new Set(["mcp"]);
+    // `npx -y tiger-tla mcp` is not in the README (it names `ttla mcp`); shell/powershell on the site
+    // use the short `https://tiger-tla.dev/install.{sh,ps1}` redirects while README keeps raw GitHub.
+    const notInReadme: ReadonlySet<string> = new Set(["mcp", "shell", "powershell"]);
     for (const channel of fmt.liveChannels()) {
       for (const command of channel.commands) {
         // The README writes `a && b` chains as one command per line.
@@ -374,6 +375,8 @@ describe("facts match the product's own sources", () => {
         expect({ id: channel.id, command, inReadme }).toEqual({ id: channel.id, command, inReadme: !notInReadme.has(channel.id) });
       }
     }
+    expect(readme).toContain(`curl -fsSL ${FACTS.installScripts.sh} | sh`);
+    expect(readme).toContain(`irm ${FACTS.installScripts.ps1} | iex`);
     expect(readme).toContain(`- uses: ${FACTS.install.actionUses}`);
     // The old names are the channels' own commands.
     const install = FACTS.install;
@@ -381,8 +384,9 @@ describe("facts match the product's own sources", () => {
       (["shell", "powershell", "npm", "js-sdk", "homebrew", "nix", "skill", "source"] as const).map((id) => fmt.channel(id).commands[0] ?? ""),
     );
     expect(FACTS.installScripts.sh).toBe(`https://raw.githubusercontent.com/${FACTS.repo.slug}/main/install.sh`);
-    expect(install.unix).toBe(`curl -fsSL ${FACTS.installScripts.sh} | sh`);
-    expect(install.windows).toBe(`irm ${FACTS.installScripts.ps1} | iex`);
+    expect(FACTS.installScripts.ps1).toBe(`https://raw.githubusercontent.com/${FACTS.repo.slug}/main/install.ps1`);
+    expect(install.unix).toBe("curl -fsSL https://tiger-tla.dev/install.sh | sh");
+    expect(install.windows).toBe("irm https://tiger-tla.dev/install.ps1 | iex");
   });
 
   test("the Action snippet pins the same version as FACTS.version", () => {

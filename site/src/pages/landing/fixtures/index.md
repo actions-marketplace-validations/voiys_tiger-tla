@@ -320,7 +320,7 @@ Get [`Oversell.tla`](https://tiger-tla.dev/specs/Oversell.tla) and [`Oversell.cf
 **Shell**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/voiys/tiger-tla/main/install.sh | sh
+curl -fsSL https://tiger-tla.dev/install.sh | sh
 ```
 
 macOS and Linux. Puts `ttla` in `~/.local/bin`.
@@ -336,7 +336,7 @@ Get [`Oversell.tla`](https://tiger-tla.dev/specs/Oversell.tla) and [`Oversell.cf
 **PowerShell**
 
 ```sh
-irm https://raw.githubusercontent.com/voiys/tiger-tla/main/install.ps1 | iex
+irm https://tiger-tla.dev/install.ps1 | iex
 ```
 
 Windows.

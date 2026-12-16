@@ -125,7 +125,7 @@ Embed `libtiger_tla` directly inside Zig, C, C++ (`tiger_tla.hpp`), Rust/Go via 
 ```sh
 zig build sdk sdk-shared   # libtiger_tla.{a,so,dylib}, tiger_tla.{h,hpp}, tiger_tla.pc
 zig build wasm-core        # minimal zero-import tiger-tla-core.wasm + tiger-tla-core.{mjs,d.ts}
-zig build dst-demo         # live 2,000-seed online TraceSession simulator + fault-injection demo
+zig build dst-demo         # live 1,000-seed online TraceSession simulator + fault-injection demo
 zig build test-embed       # Zig, C11 static/shared, C++17, POSIX host-safety, and DST smoke tests
 ```
 

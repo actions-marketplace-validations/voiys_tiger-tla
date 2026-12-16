@@ -84,9 +84,9 @@ const redirect = (status: 301 | 308, location: string): Response =>
   new Response(null, { status, headers: { location, "cache-control": "public, max-age=3600" } });
 
 /**
- * `curl -fsSL https://tiger-tla.dev/install.sh | sh` works: the two installer paths answer 302 with
- * no body to the scripts on main (a temporary redirect, cached 5 minutes, so a move of the scripts
- * is picked up quickly). The site's own commands keep the raw GitHub URLs the README has.
+ * Short installer redirects (`/install.sh`, `/install.ps1`): answer 302 with no body to the scripts
+ * on main (a temporary redirect, cached 5 minutes, so a move of the scripts is picked up quickly).
+ * The site's own commands use these short URLs while the README keeps raw GitHub.
  */
 const INSTALLER_REDIRECTS: Readonly<Record<string, string>> = {
   "/install.sh": FACTS.installScripts.sh,

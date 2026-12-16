@@ -26,6 +26,9 @@ const SDK_NPM = "@tiger-tla/core";
 /** The installer scripts on main: both answer 200 (checked 2026-12-15). The Worker redirects /install.sh and /install.ps1 here. */
 const INSTALL_SH = `${RAW_MAIN}/install.sh`;
 const INSTALL_PS1 = `${RAW_MAIN}/install.ps1`;
+/** Short installer URLs served by this site's Worker (302 to INSTALL_SH / INSTALL_PS1). */
+const SITE_INSTALL_SH = "https://tiger-tla.dev/install.sh";
+const SITE_INSTALL_PS1 = "https://tiger-tla.dev/install.ps1";
 const LATEST_RELEASE_URL = `${REPO_URL}/releases/latest`;
 /** The Action at the release tag. Its action.yml says `version: default: 'v0.12.0'`, so the snippet always sets `with: version:`. */
 const ACTION_USES = `${REPO_SLUG}@v${VERSION}`;
@@ -135,7 +138,7 @@ const CHANNELS: ReadonlyArray<Channel> = [
     label: "Shell installer",
     group: "install",
     status: "live",
-    commands: [`curl -fsSL ${INSTALL_SH} | sh`],
+    commands: [`curl -fsSL ${SITE_INSTALL_SH} | sh`],
     note: "macOS and Linux. Checks the download and puts `ttla` in `~/.local/bin`.",
     links: [{ label: "install.sh", url: `${REPO_URL}/blob/main/install.sh` }],
     os: ["macos", "linux"],
@@ -147,7 +150,7 @@ const CHANNELS: ReadonlyArray<Channel> = [
     label: "PowerShell installer",
     group: "install",
     status: "live",
-    commands: [`irm ${INSTALL_PS1} | iex`],
+    commands: [`irm ${SITE_INSTALL_PS1} | iex`],
     note: "Windows.",
     links: [{ label: "install.ps1", url: `${REPO_URL}/blob/main/install.ps1` }],
     os: ["windows"],
