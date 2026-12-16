@@ -1,14 +1,19 @@
-import { FACTS } from "../facts.ts";
+import { FACTS } from "../../../facts.ts";
 import { defineDoc, md } from "../support.ts";
 
+/**
+ * Every output block was reproduced with the release in FACTS.version
+ * (one worker, the default). The spec is 29 lines; the trace's
+ * line numbers point into it, so do not reflow it.
+ */
 export const firstSpec = defineDoc({
   quadrant: "tutorials",
   slug: "first-spec",
-  title: "Your first spec: find a bug, fix it, verify it",
+  title: "Your first spec: find a bug, fix it, check it again",
   description:
-    "A five-minute walkthrough: install tiger-tla, write a two-worker counter, watch the checker find a lost update, fix one line and verify.",
+    "Install ttla, write a two-worker counter in TLA+, read the trace that shows a lost update, change one line and check that the rule now holds.",
   directAnswer:
-    "In this tutorial you install tiger-tla, write a 29-line TLA+ spec of two workers incrementing a shared counter, and run the checker. It finds a lost update in 5 steps and exits with code 12. You change one line, run it again, and get exit code 0 with 13 distinct states checked.",
+    "Install ttla, write a 29-line TLA+ spec of two workers that each add one to a shared counter, and run `ttla --diff-trace LostUpdate.tla`. It prints a five-state trace in which one update is lost and exits with code 12. Change one line, run it again, and it exits 0 after checking 13 states.",
   keywords: ["tutorial", "getting started", "install", "first spec", "invariant", "counterexample", "diff-trace", "lost update"],
   order: 1,
   relatedPaths: ["/learn/01-states", "/docs/tutorials/ci-verification", "/docs/reference/cli", "/docs/reference/tla-syntax"],
@@ -16,9 +21,11 @@ export const firstSpec = defineDoc({
     {
       heading: "What you will do",
       body: md`
-You will model two workers that each read a shared counter, add one, and write it back. You will state the rule "when both are done, the counter is 2", let the checker break it, and then fix the design.
+You will write a spec: a short file that lists the steps a system can take and the rules it must keep. The language is TLA+, a small language for saying what each part of a system may do in one step. ttla is a model checker: a program that runs a spec through every state it can reach. A state is one snapshot of every variable in the spec.
 
-You need a terminal and a text editor. Nothing else: no Java, no account, no prior TLA+.
+The system here is two workers. Each reads a shared counter, adds one, and writes the result back. The rule is "when both are done, the counter is 2". ttla finds an order of steps that breaks the rule. Then you change the design and check again.
+
+You need a terminal and a text editor. You do not need Java.
 `,
     },
     {
@@ -46,13 +53,13 @@ ttla -version
 ttla ${FACTS.version} (tiger-tla)
 \`\`\`
 
-If the command is not found, the installer printed the directory to add to your \`PATH\`. Add it and try again.
+The macOS and Linux installer puts \`ttla\` in \`~/.local/bin\`. If that directory is not on your \`PATH\`, the installer prints the line to add. Add it and run the check again.
 `,
     },
     {
       heading: "2. Write the spec",
       body: md`
-Make an empty folder and create \`LostUpdate.tla\` in it with exactly this text:
+Make an empty folder. In it, create \`LostUpdate.tla\` with exactly this text:
 
 \`\`\`tla
 ---- MODULE LostUpdate ----
@@ -86,24 +93,24 @@ NoLostUpdate ==
 ====
 \`\`\`
 
-Read it top to bottom once:
+What each part says:
 
-- \`Init\` is the starting state: counter at 0, both workers about to read.
-- \`Read(w)\` copies the counter into the worker's private \`local\`.
+- \`Init\` is the start: the counter is 0 and both workers are about to read.
+- \`Read(w)\` copies the counter into the worker's own \`local\`.
 - \`Write(w)\` stores \`local + 1\` back into the counter.
-- \`Next\` says any worker may take either step, in any order.
-- \`NoLostUpdate\` is the rule you want to hold in every reachable state.
+- \`Next\` lets either worker take its next step. It does not say who goes first.
+- \`NoLostUpdate\` is the rule. It must hold in every state ttla reaches. TLA+ calls such a rule an invariant.
 
-Now create \`LostUpdate.cfg\` next to it. This file tells the checker what to run:
+Next to it, create \`LostUpdate.cfg\`. This file tells ttla what to check:
 
-\`\`\`cfg
+\`\`\`cfg title="LostUpdate.cfg"
 INIT Init
 NEXT Next
 INVARIANT NoLostUpdate
 CHECK_DEADLOCK FALSE
 \`\`\`
 
-\`CHECK_DEADLOCK FALSE\` is there because this model is meant to stop once both workers are done.
+\`CHECK_DEADLOCK FALSE\` is there because this system stops on purpose once both workers are done. Without it, ttla reports a state with no next step as a deadlock.
 `,
     },
     {
@@ -113,7 +120,7 @@ CHECK_DEADLOCK FALSE
 ttla --diff-trace LostUpdate.tla
 \`\`\`
 
-After three header lines you see:
+After three header lines it prints:
 
 \`\`\`text
 Error: Invariant NoLostUpdate is violated.
@@ -139,7 +146,9 @@ pc = [w1 |-> "done", w2 |-> "done"]
 The depth of the complete state graph search is 5.
 \`\`\`
 
-Now ask the shell for the exit code:
+\`Error:\` is the expected result here. The spec has a bug and ttla found it. The five states are the trace: the list of steps from the start to the state that breaks the rule.
+
+Ask the shell for the exit code:
 
 \`\`\`sh
 echo $?
@@ -149,19 +158,21 @@ echo $?
 12
 \`\`\`
 
-12 means an invariant was violated. The checker did not guess: it tried every ordering of the four steps and printed the shortest one that breaks your rule.
+Exit code 12 means an invariant was violated. In PowerShell, read \`$LASTEXITCODE\` instead.
+
+ttla checks the states nearest the start first, so no shorter trace breaks this rule. It stopped at the first violation. \`3 states left on queue\` counts the states it had found and not yet expanded.
 `,
     },
     {
       heading: "4. Read the counterexample",
       body: md`
-\`--diff-trace\` prints the full first state, then only what changed at each step. Follow it:
+TLC and ttla call a trace that breaks a rule a counterexample. \`--diff-trace\` prints State 1 in full. From State 2 on it prints only the variables that changed. Follow the trace:
 
-1. **State 2 and 3.** Both workers read. Both now hold \`local = 0\`.
+1. **States 2 and 3.** Both workers read. Each now holds \`local = 0\`.
 2. **State 4.** \`w1\` writes \`0 + 1\`. The counter is 1.
 3. **State 5.** \`w2\` writes \`0 + 1\`. The counter is still 1, and both workers are done.
 
-Two increments ran and the counter says 1. That is the lost update. The line to blame is the one \`w2\` ran in state 5: \`counter' = local[w] + 1\` uses a value read before \`w1\` wrote.
+Two increments ran and the counter is 1. One update was lost. The faulty line is the one \`w2\` ran to reach State 5: \`counter' = local[w] + 1\` uses a value read before \`w1\` wrote.
 `,
     },
     {
@@ -183,7 +194,7 @@ Save the file.
 `,
     },
     {
-      heading: "6. Verify",
+      heading: "6. Check it again",
       body: md`
 Run the same command again:
 
@@ -208,20 +219,25 @@ echo $?
 0
 \`\`\`
 
-All 13 reachable states satisfy \`NoLostUpdate\`. "0 states left on queue" tells you the search finished, so this is every state, not a sample.
+All 13 reachable states satisfy \`NoLostUpdate\`. \`0 states left on queue\` means the search finished, so 13 is every state and not a sample.
+
+The \`calculated (optimistic)\` line is a side effect of how ttla remembers states. It stores a 128-bit hash of each state, called its fingerprint, and not the state. The number is the estimated chance that two different states got the same fingerprint.
 `,
     },
     {
       heading: "What you did",
       body: md`
-You wrote a model, stated a rule, got a concrete five-step failure, changed the design, and proved the rule holds for every interleaving of two workers.
+You wrote a spec, stated a rule, read a five-state trace that breaks it, changed one line, and checked all 13 reachable states.
+
+The result covers two workers, because \`Workers\` has two members. It says nothing about three. ttla ran on one worker thread, its default. Pass \`-workers auto\` to use every core on a larger spec.
 
 Where to go next:
 
-- Run the same check on every push: [Verify specs in CI](/docs/tutorials/ci-verification).
-- Learn the language properly, in the browser, one concept at a time: [Learn TLA+](/learn/01-states).
-- Look up any symbol you saw above: [TLA+ and .cfg quick reference](/docs/reference/tla-syntax).
+- Run the same check on every push: [Check specs in CI](/docs/tutorials/ci-verification).
+- Learn TLA+ one concept at a time, in the browser: [Learn TLA+](/learn/01-states).
+- Look up a symbol used in the spec: [TLA+ and .cfg quick reference](/docs/reference/tla-syntax).
 - See every flag and exit code: [CLI reference](/docs/reference/cli).
+- Read what a passing check does not cover: [What ttla does not do](/docs/explanation/limits).
 `,
     },
   ],

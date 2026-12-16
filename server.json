@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.voiys/tiger-tla",
+  "title": "tiger-tla (ttla)",
+  "description": "JVM-free TLA+ and PlusCal model checker MCP server (model check, trace conformance, vacuity, mutation, PlusCal).",
+  "websiteUrl": "https://tiger-tla.dev",
+  "repository": {
+    "url": "https://github.com/voiys/tiger-tla",
+    "source": "github"
+  },
+  "version": "0.12.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "ttla",
+      "version": "0.12.1",
+      "runtimeHint": "npx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

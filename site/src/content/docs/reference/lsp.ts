@@ -1,14 +1,12 @@
-import { FACTS } from "../facts.ts";
+import { FACTS } from "../../../facts.ts";
 import { defineDoc, md, table } from "../support.ts";
 
 export const lspReference = defineDoc({
   quadrant: "reference",
   slug: "lsp",
   title: "Language server reference",
-  description:
-    "LSP 3.17 capabilities of ttla lsp: supported requests and notifications, the initialize result, diagnostic codes, quick-fixes and the token legend.",
-  directAnswer:
-    "`ttla lsp` is a Language Server Protocol 3.17 server on stdio for `.tla` and `.cfg` files. It answers eight requests: completion, hover, definition, references, document symbols, signature help, code actions and full semantic tokens. It publishes diagnostics with twelve codes and uses UTF-16 positions with incremental text sync.",
+  description: `What \`ttla lsp\` supports (LSP ${FACTS.lspVersion}): requests and notifications, the \`initialize\` result, diagnostic codes, quick-fixes and the semantic token legend.`,
+  directAnswer: `\`ttla lsp\` is a Language Server Protocol ${FACTS.lspVersion} server on stdio for \`.tla\` and \`.cfg\` files. It answers eight document requests: completion, hover, definition, references, document symbols, signature help, code actions and full semantic tokens. It publishes diagnostics with twelve codes and uses UTF-16 positions with incremental text sync.`,
   keywords: ["lsp", "language server protocol", "capabilities", "semantic tokens", "diagnostics", "code actions", "completion", "hover", "json-rpc"],
   order: 3,
   relatedPaths: ["/docs/guides/editor-lsp", "/docs/reference/cli", "/docs/reference/wasm-api", "/docs/reference/tla-syntax"],
@@ -22,15 +20,15 @@ ${table(
     ["Command", "`ttla lsp`"],
     ["Options", "none"],
     ["Transport", "stdin / stdout, JSON-RPC 2.0 with `Content-Length` headers"],
-    ["Protocol version", "LSP 3.17"],
+    ["Protocol version", `LSP ${FACTS.lspVersion}`],
     ["Documents", "TLA+ modules (`.tla`, including PlusCal algorithms) and TLC configuration files (`.cfg`)"],
     ["Position encoding", "`utf-16`"],
     ["Server info", `\`{"name": "tiger-tla", "version": "${FACTS.version}"}\``],
-    ["File access", "None. Only documents sent with `textDocument/didOpen` are analysed."],
+    ["File access", "None. Only documents sent with `textDocument/didOpen` are analyzed."],
   ],
 )}
 
-A \`.cfg\` document is linked to an open \`.tla\` document with the same base name. Cross-file diagnostics, definition and references apply while both are open.
+A \`.cfg\` document is linked to an open \`.tla\` document with the same base name. Cross-file diagnostics, definition and references work while both are open. The server does not read either file from disk.
 `,
     },
     {
@@ -225,13 +223,13 @@ ${table(
   ["right"],
 )}
 
-A malformed message never ends the server; it answers with one of these and continues.
+A malformed message does not end the server. It answers with one of these errors and continues.
 `,
     },
     {
       heading: "In the browser",
       body: md`
-The WebAssembly build exposes the same server core through \`wasm_lsp_handle\`: it takes one JSON-RPC message, with or without the \`Content-Length\` header, and returns a JSON array of the messages the server would have written. Capabilities, diagnostics and results are identical to the stdio server. See the [WASM API reference](/docs/reference/wasm-api).
+The playground module \`tiger-tla.wasm\` exports the same server as \`wasm_lsp_handle\`. It takes one JSON-RPC message, with or without the \`Content-Length\` header, and returns a JSON array of the messages the server would have written. Capabilities, diagnostics and results are the same as on stdio. See the [WASM API reference](/docs/reference/wasm-api#wasm_lsp_handle).
 `,
     },
   ],

@@ -1,10 +1,9 @@
 /**
- * Learn chapters 5–8 (owned by P-03b).
+ * Learn chapters 5–8.
  *
  * The Edge Worker reaches this module through LEARN_CHAPTERS (llms.txt,
- * /learn/*.md, sitemap, OG cards), so module scope stays DOM-free and
- * side-effect free: every toy builds its DOM, springs and timers only inside
- * `mountToy` at browser runtime, and no CSS is imported anywhere below.
+ * /learn/*.md, sitemap, OG cards), so it is plain data: no toy module is
+ * imported (the studio takes toys from toys/registry.ts) and no CSS.
  */
 import type { LearnChapterDef } from "../../../contracts.ts";
 import { CHAPTER_05 } from "./ch05.ts";

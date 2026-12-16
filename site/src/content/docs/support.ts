@@ -1,5 +1,5 @@
 /**
- * Authoring helpers for the Diátaxis docs (P-04a).
+ * Authoring helpers for the Diátaxis docs.
  *
  * Everything here is plain string/array code: this directory is imported by
  * the Edge Worker (seo, markdown, og, agent index) and by the client docs UI,
@@ -8,8 +8,8 @@
  */
 import type { DocEntry, DocQuadrant, DocSection } from "../../contracts.ts";
 
-/** Date the docs were last verified against the CLI (`src/main.zig`, v0.12.1). */
-export const DOCS_UPDATED_AT = "2026-12-13";
+/** Date the docs were last verified against the CLI (`src/main.zig`, the release in `FACTS.version`). */
+export const DOCS_UPDATED_AT = "2026-12-15"; // facts-allow: the day the docs were last checked against the CLI, not a product fact
 
 export interface DocHeading {
   readonly id: string;
@@ -35,12 +35,12 @@ export interface DocArticle extends DocEntry {
   readonly updatedAt: string;
 }
 
-export interface DocSectionSource {
+interface DocSectionSource {
   readonly heading: string;
   readonly body: string;
 }
 
-export interface DocSource {
+interface DocSource {
   readonly quadrant: DocQuadrant;
   readonly slug: string;
   readonly title: string;
@@ -52,7 +52,19 @@ export interface DocSource {
   readonly relatedPaths?: ReadonlyArray<string>;
 }
 
-const unescapeChunk = (raw: string): string => raw.replace(/\\`/g, "`").replace(/\\\$\{/g, "${");
+/**
+ * A transpiler that writes ASCII only (Bun's, 1.4) also rewrites a template's raw text: "×" arrives as the six
+ * characters `×`, which a raw tag would print. TLA+ never writes such an escape (its backslash operators are
+ * letters: `\in`, `\union`), so an escape that names a non-ASCII character is turned back into it.
+ */
+const nonAsciiEscapes = (raw: string): string =>
+  raw.replace(/\\u\{([0-9A-Fa-f]{1,6})\}|\\u([0-9A-Fa-f]{4})/g, (escape, braced: string | undefined, unit: string | undefined) => {
+    const code = Number.parseInt(braced ?? unit ?? "", 16);
+    if (code < 0x80) return escape;
+    return braced === undefined ? String.fromCharCode(code) : String.fromCodePoint(code);
+  });
+
+const unescapeChunk = (raw: string): string => nonAsciiEscapes(raw).replace(/\\`/g, "`").replace(/\\\$\{/g, "${");
 
 /**
  * Markdown template tag. The text is taken raw, so TLA+ keeps its backslashes

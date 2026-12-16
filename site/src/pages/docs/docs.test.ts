@@ -1,15 +1,22 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import { LEARN_CHAPTER_SLUGS, type DocEntry } from "../../contracts.ts";
-import { DOCS_CATALOG } from "../../content/docs/index.ts";
+import { EXIT_STATUS } from "../../content/agent/facts.ts";
+import { DOCS_CATALOG, EXIT_CODES } from "../../content/docs/index.ts";
+import { WORKED_EXAMPLE_LOG } from "../../content/docs/guides/trace-conformance.ts";
+import { RUNS } from "../../figures/oracle/session.gen.ts";
+import { inlineOf, inlineText } from "../../markdown/parse.ts";
 import { LEARN_CHAPTERS } from "../learn/chapters/index.ts";
-import { neighboursOf, orderDocs, pageMarkdown, readingMinutes } from "./catalog.ts";
+import { figuresOf } from "./articleFigures.ts";
+import { neighboursOf, orderDocs } from "./catalog.ts";
 import {
   BUILDER_OPTIONS,
+  CHECK_MODES,
   INITIAL_BUILDER,
+  SUBCOMMANDS,
   buildCommand,
   exitCodesFor,
-  filterExitCodes,
   shellQuote,
   toggleOption,
   setOptionValue,
@@ -18,97 +25,7 @@ import {
   validateWorkers,
   type BuilderState,
 } from "./cliBuilder.ts";
-import { SlugRegistry, collectHeadings, inlineText, parseInline, parseMarkdown, safeHref, stripFrontmatter, type Block } from "./markdown.ts";
-import { buildDocItems, buildLearnItems, buildPresetItems, parsePresetModule, searchItems } from "./searchIndex.ts";
-
-// ---------------------------------------------------------------------------
-// Markdown
-// ---------------------------------------------------------------------------
-
-describe("markdown", () => {
-  test("strips YAML frontmatter", () => {
-    expect(stripFrontmatter("---\ntitle: x\n---\n# Hi\n")).toBe("# Hi\n");
-    expect(stripFrontmatter("# no frontmatter")).toBe("# no frontmatter");
-  });
-
-  test("raw HTML stays literal text (never markup)", () => {
-    const blocks = parseMarkdown('<script>alert("x")</script>\n\nHello <b>there</b>');
-    expect(blocks).toHaveLength(2);
-    const first = blocks[0];
-    expect(first?.t).toBe("paragraph");
-    if (first?.t === "paragraph") expect(inlineText(first.c)).toBe('<script>alert("x")</script>');
-  });
-
-  test("rejects javascript: and data: links", () => {
-    expect(safeHref("javascript:alert(1)")).toBeNull();
-    expect(safeHref("JaVaScRiPt:alert(1)")).toBeNull();
-    expect(safeHref("data:text/html,x")).toBeNull();
-    expect(safeHref("//evil.example")).toBeNull();
-    // the URL parser strips tab/LF/CR and treats `\` as `/`
-    expect(safeHref("java\tscript:alert(1)")).toBeNull();
-    expect(safeHref("java\nscript:alert(1)")).toBeNull();
-    expect(safeHref("\u0001javascript:alert(1)")).toBeNull();
-    expect(safeHref("/\\evil.example")).toBeNull();
-    expect(safeHref("/docs path")).toBeNull();
-    expect(safeHref("/docs/reference/cli.md")).toBe("/docs/reference/cli.md");
-    expect(safeHref("https://github.com/voiys/tiger-tla")).toBe("https://github.com/voiys/tiger-tla");
-    const inline = parseInline("[click](javascript:alert(1))");
-    expect(inline.some((node) => node.t === "link")).toBe(false);
-    expect(inlineText(inline)).toBe("click");
-  });
-
-  test("inline: code, strong, em, links, escapes", () => {
-    const nodes = parseInline("Run `ttla -json` **now**, *please* see [docs](/docs) \\*not em\\* snake_case_name");
-    expect(nodes.map((node) => node.t)).toEqual(["text", "code", "text", "strong", "text", "em", "text", "link", "text"]);
-    expect(inlineText(nodes)).toBe("Run ttla -json now, please see docs *not em* snake_case_name");
-  });
-
-  test("fenced code keeps content verbatim", () => {
-    const blocks = parseMarkdown("```tla\nInit == x = 0\n  Next == x' = x + 1\n```\n");
-    expect(blocks).toEqual([{ t: "code", lang: "tla", text: "Init == x = 0\n  Next == x' = x + 1" }]);
-  });
-
-  test("GFM table with alignment, escaped pipes and code spans", () => {
-    const blocks = parseMarkdown("| Code | Meaning |\n|---:|:---|\n| `0` | ok \\| fine |\n| `12` | `a|b` safety |\n");
-    const table = blocks[0];
-    expect(table?.t).toBe("table");
-    if (table?.t !== "table") return;
-    expect(table.align).toEqual(["right", "left"]);
-    expect(table.rows).toHaveLength(2);
-    expect(inlineText(table.rows[0]?.[1] ?? [])).toBe("ok | fine");
-    expect(inlineText(table.rows[1]?.[1] ?? [])).toBe("a|b safety");
-  });
-
-  test("callouts from GFM alerts and bold leads", () => {
-    const blocks = parseMarkdown("> [!TIP]\n> Use `-workers auto`.\n\n> **Pitfall:** forgetting UNCHANGED.\n\n> plain quote");
-    expect(blocks.map((block) => block.t)).toEqual(["callout", "callout", "quote"]);
-    const [tip, pitfall] = blocks;
-    if (tip?.t === "callout") expect(tip.kind).toBe("tip");
-    if (pitfall?.t === "callout") {
-      expect(pitfall.kind).toBe("pitfall");
-      const para = pitfall.c[0];
-      if (para?.t === "paragraph") expect(inlineText(para.c)).toBe("forgetting UNCHANGED.");
-    }
-  });
-
-  test("nested lists and ordered start", () => {
-    const blocks = parseMarkdown("3. three\n4. four\n   - nested a\n   - nested b\n");
-    const list = blocks[0];
-    expect(list?.t).toBe("list");
-    if (list?.t !== "list") return;
-    expect(list.ordered).toBe(true);
-    expect(list.start).toBe(3);
-    expect(list.items).toHaveLength(2);
-    const nested = list.items[1]?.find((block): block is Extract<Block, { t: "list" }> => block.t === "list");
-    expect(nested?.items).toHaveLength(2);
-  });
-
-  test("heading ids are unique and avoid reserved ids", () => {
-    const slugs = new SlugRegistry(["usage"]);
-    const blocks = parseMarkdown("## Usage\n\n### Exit codes\n\n### Exit codes\n", { slugs });
-    expect(collectHeadings(blocks).map((heading) => heading.id)).toEqual(["usage-1", "exit-codes", "exit-codes-1"]);
-  });
-});
+import { CATEGORY_LABEL, buildDocItems, buildLearnItems, buildPresetItems, highlightRanges, parsePresetModule, searchItems } from "./searchIndex.ts";
 
 // ---------------------------------------------------------------------------
 // CLI builder
@@ -217,20 +134,26 @@ describe("cli builder", () => {
   });
 
   test("exit codes per command", () => {
+    expect(exitCodesFor(INITIAL_BUILDER)).toEqual([0, 1, 10, 11, 12, 13, 14, 75, 76, 77, 150, 151, 255]);
     expect(exitCodesFor(INITIAL_BUILDER)).toContain(11);
     expect(exitCodesFor(withOn(INITIAL_BUILDER, "deadlock"))).not.toContain(11);
     expect(exitCodesFor({ ...INITIAL_BUILDER, sub: "conform" })).toEqual([0, 1, 10, 12, 13, 20, 21, 22, 255]);
     expect(exitCodesFor({ ...INITIAL_BUILDER, mode: "prove" })).toEqual([0, 1, 12, 255]);
     expect(exitCodesFor({ ...INITIAL_BUILDER, mode: "trace" })).toEqual([0, 1, 12, 20, 21, 150, 151, 255]);
     expect(exitCodesFor(withOn({ ...INITIAL_BUILDER, mode: "trace" }, "requireActions"))).toEqual([0, 1, 12, 20, 21, 23, 150, 151, 255]);
-    const codes = [
-      { code: 0, name: "ok", meaning: "Success" },
-      { code: 11, name: "deadlock", meaning: "Deadlock reached" },
-      { code: 12, name: "safety", meaning: "Safety violation" },
-      { code: 150, name: "parse", meaning: "parse error" },
+  });
+  test("every code a command line can return is a real exit status with a row in the docs table", () => {
+    const states: BuilderState[] = [
+      ...SUBCOMMANDS.map((entry) => ({ ...INITIAL_BUILDER, sub: entry.id })),
+      ...CHECK_MODES.map((entry) => ({ ...INITIAL_BUILDER, mode: entry.id })),
+      withOn({ ...INITIAL_BUILDER, mode: "trace" }, "requireActions"),
     ];
-    expect(filterExitCodes(codes, "1").map((entry) => entry.code)).toEqual([11, 12, 150]);
-    expect(filterExitCodes(codes, "deadlock").map((entry) => entry.code)).toEqual([11]);
+    for (const state of states) {
+      for (const code of exitCodesFor(state)) {
+        expect({ state: `${state.sub}/${state.mode}`, code, status: EXIT_STATUS.some((entry) => entry.code === code) }).toEqual({ state: `${state.sub}/${state.mode}`, code, status: true });
+        expect({ state: `${state.sub}/${state.mode}`, code, row: EXIT_CODES.some((entry) => entry.code === code) }).toEqual({ state: `${state.sub}/${state.mode}`, code, row: true });
+      }
+    }
   });
 });
 
@@ -251,6 +174,22 @@ describe("search index", () => {
     expect(presets).toHaveLength(54);
     expect(new Set(presets.map((item) => item.href)).size).toBe(54);
     expect(presets[0]?.href).toMatch(/^\/playground\?preset=/);
+  });
+
+  test("doc subtitles: plain text to match, the description's code kept as runs to draw in mono", () => {
+    for (const item of buildDocItems(DOCS_CATALOG)) {
+      const doc = DOCS_CATALOG.find((entry) => `doc:${entry.quadrant}/${entry.slug}` === item.key);
+      expect(item.subtitle).toBe(inlineText(inlineOf(doc?.description ?? "")));
+      expect(item.subtitle).not.toContain("`");
+      expect(item.fields.subtitle).toBe(item.subtitle.toLowerCase());
+      if (item.subtitleRuns !== undefined) {
+        expect(item.subtitleRuns.map((run) => run.text).join("")).toBe(item.subtitle);
+        expect(item.subtitleRuns.some((run) => run.code)).toBe(true);
+      } else expect(doc?.description).not.toContain("`");
+    }
+    const cli = buildDocItems(DOCS_CATALOG).find((item) => item.key === "doc:reference/cli");
+    expect(cli?.subtitleRuns?.filter((run) => run.code).map((run) => run.text)).toContain("-json");
+    expect(CATEGORY_LABEL.presets).toBe("Examples");
   });
 
   test("parsePresetModule fails loud on bad shapes", () => {
@@ -283,14 +222,6 @@ describe("catalog", () => {
     markdown: "word ".repeat(500),
   });
 
-  test("copy-as-Markdown adds title + direct answer to a body-only page, once", () => {
-    const doc = { title: "T", directAnswer: "Answer with `code`.", markdown: "## Section\n\nBody." };
-    expect(pageMarkdown(doc)).toBe("# T\n\nAnswer with `code`.\n\n## Section\n\nBody.");
-    expect(pageMarkdown({ ...doc, markdown: "# T\n\nBody." })).toBe("# T\n\nBody.");
-    expect(pageMarkdown({ ...doc, markdown: "---\ntitle: T\n---\n# T" })).toBe("---\ntitle: T\n---\n# T");
-    for (const entry of DOCS_CATALOG) expect(pageMarkdown(entry).match(/^# /gm)?.length ?? 0).toBeGreaterThanOrEqual(1);
-  });
-
   test("orders by quadrant then order, neighbours cross quadrants", () => {
     const catalog = [doc("reference", "cli", 1), doc("tutorials", "first", 1), doc("guides", "b", 2), doc("guides", "a", 1)];
     expect(orderDocs(catalog).map((entry) => entry.slug)).toEqual(["first", "a", "b", "cli"]);
@@ -299,6 +230,30 @@ describe("catalog", () => {
     const { prev, next } = neighboursOf(catalog, middle);
     expect(prev?.slug).toBe("a");
     expect(next?.slug).toBe("cli");
-    expect(readingMinutes(middle)).toBe(2);
+  });
+});
+
+describe("search highlighting", () => {
+  test("every match of every token is marked, overlaps merged", () => {
+    expect(highlightRanges("Trace conformance: check a trace", "trace")).toEqual([[0, 5], [27, 32]]);
+    expect(highlightRanges("abcdef", "abc cde")).toEqual([[0, 5]]);
+    expect(highlightRanges("nothing", "zzz")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Page trees: the markup the browser and the Worker both render
+// ---------------------------------------------------------------------------
+
+describe("figures and leads in the articles (data the page draws)", () => {
+  test("only the trace guide (oracle) and the architecture page (checker) place a figure", () => {
+    const placed = DOCS_CATALOG.flatMap((doc) => figuresOf(doc).map((figure) => `${doc.path} ${figure.figure} ${figure.fig}`));
+    expect(placed).toEqual(["/docs/guides/trace-conformance oracle Fig 1", "/docs/explanation/architecture checker Fig 1"]);
+  });
+
+  test("the worked log is the oracle figure's own log, byte for byte", () => {
+    const file = readFileSync(new URL("../../figures/oracle/spec/diverging.ndjson", import.meta.url), "utf8");
+    expect(WORKED_EXAMPLE_LOG).toBe(file);
+    expect(WORKED_EXAMPLE_LOG.split("\n").length - 1).toBe(RUNS.diverging.log.length);
   });
 });

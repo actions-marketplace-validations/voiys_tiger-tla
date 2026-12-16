@@ -1,5 +1,5 @@
 /**
- * Diátaxis docs catalog (P-04a).
+ * Diátaxis docs catalog.
  *
  * This directory is imported by the Edge Worker (`seo.ts`, `markdown.ts`,
  * `og.ts`, the agent index) and by the client docs UI, so every file in it is
@@ -13,6 +13,7 @@ import type { CliFlagDef, DocEntry, DocQuadrant, ExitCodeEntry } from "../../con
 import { CLI_FLAGS as FLAGS, EXIT_CODES as CODES } from "./cli.ts";
 import { architecture } from "./explanation/architecture.ts";
 import { benchmarks } from "./explanation/benchmarks.ts";
+import { limits } from "./explanation/limits.ts";
 import { porAndSymbolic } from "./explanation/por-and-symbolic.ts";
 import { editorLsp } from "./guides/editor-lsp.ts";
 import { embedSdk } from "./guides/embed-sdk.ts";
@@ -58,21 +59,14 @@ export const DOCS_CATALOG: ReadonlyArray<DocArticle> = [
   architecture,
   benchmarks,
   porAndSymbolic,
+  limits,
 ];
 
 /** Every flag in the usage text of `src/main.zig`, grouped by category. */
 export const CLI_FLAGS: ReadonlyArray<CliFlagDef> = FLAGS;
 
-/** The 13 exit codes of the usage text, ascending. */
+/** Every exit code the binary returns, ascending (src/types.zig and the usage text of src/main.zig). */
 export const EXIT_CODES: ReadonlyArray<ExitCodeEntry> = CODES;
-
-/** The article at `/docs/<quadrant>/<slug>`, or `undefined` when there is none. */
-export const findDoc = (quadrant: string, slug: string): DocArticle | undefined =>
-  DOCS_CATALOG.find((entry) => entry.quadrant === quadrant && entry.slug === slug);
-
-/** The articles of one quadrant, in `order`. */
-export const docsInQuadrant = (quadrant: DocQuadrant): ReadonlyArray<DocArticle> =>
-  DOCS_CATALOG.filter((entry) => entry.quadrant === quadrant);
 
 /** Compile-time proof that the catalog is assignable to the frozen contract type. */
 const _contract: ReadonlyArray<DocEntry> = DOCS_CATALOG;

@@ -1,0 +1,366 @@
+/*
+ * Figures: the drawing's tones, the anatomy kit's styles and the plate (figure card) chrome. Global
+ * stylesheet, loaded after src/tokens.css (the Worker's no-JS HTML needs it too).
+ *
+ * Three parts, in this order:
+ *   1. TOKENS   the drawing's tones, derived from the site tokens (DESIGN.md 2). No colour is typed here:
+ *               every value is a site token or a color-mix of two (figures.test.ts checks contrast).
+ *   2. KIT      generated from the vendored kit's ISO_CSS by scripts/build-figures.ts (do not edit).
+ *   3. CHROME   the plate: corner labels, stage, controls, caption, states, focus, 480 px, touch, reduced motion.
+ *
+ * Site tokens read: --fig-paper --fig-ink --fig-rule --fig-muted --fig-violation --fig-pass --fig-focus
+ * --fig-mono (tokens.css maps them), plus --paper --ink --muted --rule-soft --signal --panel-2 for the ramp
+ * and the controls. Red is ONLY for a violated rule, green ONLY for a passing check.
+ */
+
+/* ==== 1. TOKENS ============================================================================================ */
+/* Light is the primary design. The ramp: fills step from the plate toward ink (shades) or paper (tops);
+   lines are ink mixed into the plate. Keep every value `var(--x)` or `color-mix(in srgb, var(--a) N%, var(--b))`. */
+.iso {
+  /* the plate and its words */
+  --anatomy-card: var(--fig-paper);
+  --anatomy-paper: var(--fig-paper);
+  --anatomy-page: var(--paper);
+  --anatomy-text: var(--fig-ink);
+  --anatomy-strong: var(--fig-ink);
+  --anatomy-muted: var(--fig-muted);
+  --anatomy-mono: var(--fig-mono);
+  --fig-card-rule: var(--fig-rule);
+  --fig-focus-ring: var(--fig-focus);
+  /* meaning: red fills and lamps (the ink outline stays), red machine digits (text), green for a pass */
+  --anatomy-red: var(--fig-violation);
+  --fig-red-text: var(--signal);
+  --anatomy-green: var(--fig-pass);
+  /* no hue but red and green: the kit's blue tone draws as a strong line */
+  --anatomy-blue: var(--anatomy-hi);
+  /* the darker direction, for shading lamp faces */
+  --fig-depth: var(--ink);
+  /* solids */
+  --anatomy-face: color-mix(in srgb, var(--paper) 50%, var(--fig-paper));
+  --anatomy-top: color-mix(in srgb, var(--paper) 50%, var(--fig-paper));
+  --anatomy-shade-0: color-mix(in srgb, var(--fig-ink) 15%, var(--fig-paper));
+  --anatomy-shade-1: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+  --anatomy-shade-2: color-mix(in srgb, var(--fig-ink) 7.5%, var(--fig-paper));
+  --anatomy-shade-3: color-mix(in srgb, var(--fig-ink) 4%, var(--fig-paper));
+  --anatomy-lit-top: var(--paper);
+  --anatomy-lit-shade: color-mix(in srgb, var(--fig-ink) 3%, var(--paper));
+  /* lines */
+  --anatomy-hi: color-mix(in srgb, var(--fig-ink) 86%, var(--fig-paper));
+  --anatomy-mid: color-mix(in srgb, var(--fig-ink) 52%, var(--fig-paper));
+  --anatomy-lo: color-mix(in srgb, var(--fig-ink) 32%, var(--fig-paper));
+  --anatomy-faint: color-mix(in srgb, var(--fig-ink) 17%, var(--fig-paper));
+  --anatomy-lit: var(--fig-ink);
+  --anatomy-dot: color-mix(in srgb, var(--fig-ink) 86%, var(--fig-paper));
+  --anatomy-halo: var(--fig-ink);
+  --anatomy-halo-opacity: 0.16;
+  /* line weight, motion */
+  --anatomy-weight: 0.6px;
+  --anatomy-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --anatomy-lift: none;
+}
+/* Dark: every face of a solid is lighter than its plate (the machine stands out, never reads as a hole), the
+   top lightest, the four side shades below it; edges keep the line tones. A red digit can sit on a lit top
+   (11% ink), where the UI's dark red (--signal) is only 4.29:1, so the machines' digits take that red
+   mixed 15% toward ink, which holds 4.5:1 on every face. Two selectors, one ramp:
+   the explicit theme, and no data-theme with a dark system (as tokens.css); figures.test.ts keeps them equal. */
+:root[data-theme="dark"] .iso {
+  --fig-depth: var(--paper);
+  --anatomy-face: color-mix(in srgb, var(--fig-ink) 7.5%, var(--fig-paper));
+  --anatomy-top: color-mix(in srgb, var(--fig-ink) 8%, var(--fig-paper));
+  --anatomy-shade-0: color-mix(in srgb, var(--fig-ink) 2%, var(--fig-paper));
+  --anatomy-shade-1: color-mix(in srgb, var(--fig-ink) 3.5%, var(--fig-paper));
+  --anatomy-shade-2: color-mix(in srgb, var(--fig-ink) 5%, var(--fig-paper));
+  --anatomy-shade-3: color-mix(in srgb, var(--fig-ink) 6.5%, var(--fig-paper));
+  --anatomy-lit-top: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+  --anatomy-lit-shade: color-mix(in srgb, var(--fig-ink) 9%, var(--fig-paper));
+  --anatomy-hi: color-mix(in srgb, var(--fig-ink) 84%, var(--fig-paper));
+  --anatomy-mid: color-mix(in srgb, var(--fig-ink) 40%, var(--fig-paper));
+  --anatomy-lo: color-mix(in srgb, var(--fig-ink) 22%, var(--fig-paper));
+  --anatomy-faint: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+  --anatomy-dot: var(--fig-ink);
+  --anatomy-halo: var(--paper);
+  --anatomy-halo-opacity: 1;
+  --fig-red-text: color-mix(in srgb, var(--signal) 85%, var(--fig-ink));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .iso {
+    --fig-depth: var(--paper);
+    --anatomy-face: color-mix(in srgb, var(--fig-ink) 7.5%, var(--fig-paper));
+    --anatomy-top: color-mix(in srgb, var(--fig-ink) 8%, var(--fig-paper));
+    --anatomy-shade-0: color-mix(in srgb, var(--fig-ink) 2%, var(--fig-paper));
+    --anatomy-shade-1: color-mix(in srgb, var(--fig-ink) 3.5%, var(--fig-paper));
+    --anatomy-shade-2: color-mix(in srgb, var(--fig-ink) 5%, var(--fig-paper));
+    --anatomy-shade-3: color-mix(in srgb, var(--fig-ink) 6.5%, var(--fig-paper));
+    --anatomy-lit-top: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+    --anatomy-lit-shade: color-mix(in srgb, var(--fig-ink) 9%, var(--fig-paper));
+    --anatomy-hi: color-mix(in srgb, var(--fig-ink) 84%, var(--fig-paper));
+    --anatomy-mid: color-mix(in srgb, var(--fig-ink) 40%, var(--fig-paper));
+    --anatomy-lo: color-mix(in srgb, var(--fig-ink) 22%, var(--fig-paper));
+    --anatomy-faint: color-mix(in srgb, var(--fig-ink) 11%, var(--fig-paper));
+    --anatomy-dot: var(--fig-ink);
+    --anatomy-halo: var(--paper);
+    --anatomy-halo-opacity: 1;
+    --fig-red-text: color-mix(in srgb, var(--signal) 85%, var(--fig-ink));
+  }
+}
+
+/* ==== 2. KIT (generated from ISO_CSS, anatomy@1482e84; do not edit) ==== BEGIN */
+.iso-svg{display:block;width:100%;height:auto;overflow:visible}
+.iso-svg path,.iso-svg circle{vector-effect:non-scaling-stroke}
+.iso-fill{fill:var(--anatomy-paper);stroke:none}
+.iso-solid[data-lit]>.iso-fill{fill:var(--anatomy-face)}
+.iso-shade,.iso-top{stroke:none}
+.iso-shade[data-shade="0"]{fill:var(--anatomy-shade-0)}
+.iso-shade[data-shade="1"]{fill:var(--anatomy-shade-1)}
+.iso-shade[data-shade="2"]{fill:var(--anatomy-shade-2)}
+.iso-shade[data-shade="3"]{fill:var(--anatomy-shade-3)}
+.iso-top{fill:var(--anatomy-top)}
+.iso-solid[data-lit]>.iso-top{fill:var(--anatomy-lit-top)}
+.iso-solid[data-lit]>.iso-shade{fill:var(--anatomy-lit-shade)}
+.iso-solid[data-seamless]>.iso-shade,.iso-solid[data-seamless]>.iso-top{stroke-width:.4;stroke-linejoin:round}
+.iso-solid[data-seamless]>.iso-shade[data-shade="0"]{stroke:var(--anatomy-shade-0)}
+.iso-solid[data-seamless]>.iso-shade[data-shade="1"]{stroke:var(--anatomy-shade-1)}
+.iso-solid[data-seamless]>.iso-shade[data-shade="2"]{stroke:var(--anatomy-shade-2)}
+.iso-solid[data-seamless]>.iso-shade[data-shade="3"]{stroke:var(--anatomy-shade-3)}
+.iso-solid[data-seamless]>.iso-top{stroke:var(--anatomy-top)}
+.iso-solid[data-seamless][data-lit]>.iso-top{stroke:var(--anatomy-lit-top)}
+.iso-solid[data-seamless][data-lit]>.iso-shade{stroke:var(--anatomy-lit-shade)}
+.iso-solid[data-lit]>.iso-edge{stroke:var(--anatomy-lit)}
+.iso-halo{fill:var(--anatomy-halo);stroke:none;filter:blur(9px);opacity:var(--anatomy-halo-opacity);transform:translateY(3px)}
+.iso-line{fill:none;stroke:var(--anatomy-lo);stroke-width:var(--anatomy-weight);stroke-linecap:round;stroke-linejoin:round}
+.iso-line[data-tone="hi"]{stroke:var(--anatomy-hi)}
+.iso-line[data-tone="mid"]{stroke:var(--anatomy-mid)}
+.iso-line[data-tone="lo"]{stroke:var(--anatomy-lo)}
+.iso-line[data-tone="faint"]{stroke:var(--anatomy-faint)}
+.iso-line[data-tone="lit"]{stroke:var(--anatomy-lit)}
+.iso-line[data-tone="red"]{stroke:var(--anatomy-red)}
+.iso-line[data-tone="green"]{stroke:var(--anatomy-green)}
+.iso-line[data-tone="blue"]{stroke:var(--anatomy-blue)}
+.iso-line[data-dotted]{stroke-dasharray:.01 3.5;stroke-width:1}
+.iso-line[data-dashed]{stroke-dasharray:3 3}
+.iso-line[data-flow]{stroke-dasharray:2 6}
+.iso-wire-end{fill:var(--anatomy-paper);stroke:var(--anatomy-lo);stroke-width:var(--anatomy-weight)}
+.iso-wire[data-tone="hi"] .iso-wire-end{stroke:var(--anatomy-hi)}
+.iso-wire[data-tone="mid"] .iso-wire-end{stroke:var(--anatomy-mid)}
+.iso-wire[data-tone="faint"] .iso-wire-end{stroke:var(--anatomy-faint)}
+.iso-wire[data-tone="lit"] .iso-wire-end{stroke:var(--anatomy-lit)}
+.iso-dots circle{fill:var(--anatomy-dot);stroke:none;opacity:.32}
+.iso-dots[data-tone="hi"] circle{opacity:.85}
+.iso-dots[data-tone="mid"] circle{opacity:.45}
+.iso-dots[data-tone="lo"] circle{opacity:.22}
+.iso-dots[data-tone="faint"] circle{opacity:.12}
+.iso-face-text{fill:var(--anatomy-mid);font-family:var(--anatomy-mono);letter-spacing:.04em}
+.iso-face-text[data-tone="hi"]{fill:var(--anatomy-hi)}
+.iso-face-text[data-tone="lo"]{fill:var(--anatomy-lo)}
+.iso-face-text[data-tone="faint"]{fill:var(--anatomy-faint)}
+.tb-body{fill:var(--anatomy-shade-2);stroke:none}
+.tb-shine{fill:var(--anatomy-top);stroke:none}
+.tb-shade{fill:var(--anatomy-shade-0);stroke:none}
+.tb-ring{fill:none;stroke:var(--anatomy-lo);stroke-width:.45;stroke-linecap:butt;stroke-linejoin:round}
+.tb-ring[data-tone="mid"]{stroke:var(--anatomy-mid)}
+.tb-ring[data-tone="faint"]{stroke:var(--anatomy-faint)}
+.tb-ring[data-tone="hi"]{stroke:var(--anatomy-hi)}
+@keyframes iso-flow{to{stroke-dashoffset:-32}}
+@keyframes iso-pulse{0%,100%{opacity:.18}12%{opacity:1}40%{opacity:.18}}
+.iso-line[data-flow]{animation:iso-flow 1600ms linear infinite}
+.iso-dots circle[data-pulse]{animation:iso-pulse 1600ms steps(1,end) infinite;animation-delay:var(--pulse-at,0ms)}
+.iso-figure{margin:32px 0 36px}
+.iso-plate{position:relative;padding:52px 24px;border-radius:0;background:var(--anatomy-card);box-shadow:0 0 0 1px var(--anatomy-mid);--anatomy-paper:var(--anatomy-card)}
+.iso-plate-corners{position:absolute;inset:18px 20px;pointer-events:none}
+.iso-plate-corner{position:absolute;color:var(--anatomy-muted);font-family:var(--anatomy-mono);font-size:10.5px;line-height:1;letter-spacing:.04em;white-space:nowrap}
+.iso-plate-corner[data-corner="fig"]{top:0;left:0;color:var(--anatomy-text)}
+.iso-plate-corner[data-corner="title"]{top:0;right:0;text-transform:uppercase;letter-spacing:.1em}
+.iso-plate-corner[data-corner="hint"]{bottom:0;left:0;text-transform:uppercase;letter-spacing:.1em}
+.iso-plate-corner[data-corner="readout"]{right:0;bottom:0;color:var(--anatomy-text);font-variant-numeric:tabular-nums}
+.iso-plate .iso-svg{margin:0 auto}
+.iso-legend{display:grid;gap:8px;margin-top:12px;color:var(--anatomy-muted);font-size:13px;line-height:1.55}
+.iso-keys{display:flex;flex-wrap:wrap;gap:6px 18px}
+.iso-key{display:inline-flex;align-items:center;gap:7px}
+.iso-swatch{width:16px;height:10px;flex:none;overflow:visible}
+.iso-swatch path{fill:none;stroke:var(--anatomy-hi);stroke-width:1;vector-effect:non-scaling-stroke;stroke-linejoin:round;stroke-linecap:round}
+.iso-swatch[data-mark="raised"] path,.iso-swatch[data-mark="flat"] path{stroke:var(--anatomy-mid)}
+.iso-swatch[data-mark="lit"] path{stroke:var(--anatomy-lit)}
+.iso-swatch[data-mark="dim"] path{stroke:var(--anatomy-lo)}
+.iso-swatch[data-mark="dotted"] path{stroke-dasharray:.01 3;stroke-width:1.4}
+.iso-swatch[data-mark="dashed"] path{stroke-dasharray:3 2.5}
+.iso-swatch[data-mark="red"] path{stroke:var(--anatomy-red)}
+.iso-swatch[data-mark="green"] path{stroke:var(--anatomy-green)}
+.iso-swatch[data-mark="blue"] path{stroke:var(--anatomy-blue)}
+.iso-swatch-crease{stroke:var(--anatomy-lo)!important}
+@media (max-width:560px){.iso-plate{padding:48px 12px 70px}.iso-plate-corner[data-corner="hint"]{bottom:18px}}
+@media (prefers-reduced-motion:reduce){.iso-line[data-flow],.iso-dots circle[data-pulse]{animation:none}}
+/* ==== 2. KIT ==== END */
+
+/* ==== 3. CHROME: the plate (DESIGN 3 "Plate", 3a "Figures") ================================================ */
+.fig-root { margin: 0; min-width: 0; color: var(--fig-ink); font-family: var(--sans); }
+.fig-root [hidden], .fig-steps [hidden] { display: none !important; }
+.fig-plate.iso-plate { padding: var(--s3); border: 1px solid var(--fig-card-rule); border-radius: 0; box-shadow: none; background: var(--anatomy-card); }
+
+/* Four corner labels, one dialect (Label role: mono 12/16, 500, uppercase, 0.06em, muted): Fig n and the title on
+   top, the hint and the readout below. The readout is a value, so it is ink. */
+.fig-head, .fig-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s1) var(--s3);
+  font-family: var(--fig-mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fig-muted);
+}
+.fig-label { white-space: nowrap; }
+.fig-title { margin-left: auto; text-align: right; }
+.fig-hint-touch { display: none; }
+/* The readout is code (a step's name, a rule's name): its own case and no tracking, unlike the plate's labels. */
+.fig-readout { min-width: 0; margin-left: auto; color: var(--fig-ink); text-align: right; text-transform: none; letter-spacing: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-wrap: balance; }
+
+.fig-stage { position: relative; margin-block: var(--s3); overflow: hidden; touch-action: pan-y; }
+
+/* What happened at this step, in words (Body role, ink). Every sentence of the figure shares the one grid cell,
+   invisible but the current one, so the box is as tall as the longest at this width: stepping moves nothing. */
+.fig-says { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; margin-top: var(--s3); color: var(--fig-ink); font-size: 16px; line-height: 24px; }
+.fig-says > p { grid-area: 1 / 1; margin: 0; max-width: none; text-wrap: pretty; }
+.fig-say-size { visibility: hidden; }
+/* The readout corner and the position: the current value over every value it can take, in one grid cell, so the
+   widest (and a two-line one) holds the box on every step. */
+.fig-stack { display: inline-grid; }
+.fig-stack > * { grid-area: 1 / 1; }
+.fig-readout.fig-stack { justify-items: end; }
+.fig-size { visibility: hidden; }
+.fig-stage:focus { outline: none; }
+.fig-stage:focus-visible { outline: 2px solid var(--fig-focus-ring); outline-offset: 2px; }
+
+/* Controls row: the transport, the one counter, the variant pair. Always 44px tall, with or without script. */
+.fig-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  min-height: 44px;
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--rule-soft);
+}
+.fig-buttons { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.fig-btn--icon { width: 44px; padding: 0; }
+/* One width for Play, Pause and Replay: the label changes, the button does not. */
+.fig-play { width: 104px; padding-inline: var(--s3); }
+.fig-plate .ui-btn--line:hover { background: var(--panel-2); }
+/* A step button that is off (at an end, or before the stepper mounts): a solid soft rule and a faint label, so it
+   reads as a control that is off, not as a missing one. */
+.fig-plate .ui-btn:is([aria-disabled="true"], :disabled) { border-style: solid; border-color: var(--rule-soft); background: transparent; color: var(--faint); }
+
+/* The variant switch: one segmented control in a 1px ink frame, two halves of the same weight; the pressed half
+   carries a panel-2 fill and a 2px ink bar (the tab vocabulary). Always its own full-width row, halves equal; a
+   long label wraps inside its half. A toggle, not a call to action: no solid fill. */
+.fig-variants { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); flex: 1 1 100%; border: 1px solid var(--fig-rule); }
+.fig-seg { position: relative; min-height: 44px; padding: 9px var(--s3); border: 0; border-radius: 0; background: transparent; color: var(--fig-ink); font-family: var(--sans); font-size: 16px; line-height: 24px; text-align: center; cursor: pointer; }
+.fig-seg + .fig-seg { border-left: 1px solid var(--fig-rule); }
+.fig-seg:hover, .fig-seg[aria-pressed="true"] { background: var(--panel-2); }
+.fig-seg[aria-pressed="true"]::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; height: 2px; background: var(--fig-ink); }
+.fig-seg:focus-visible { outline-offset: -2px; }
+.fig-seg:disabled { cursor: default; }
+.fig-stepcount { margin-right: auto; color: var(--fig-ink); font-family: var(--fig-mono); font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
+/* Until the stepper mounts the controls are `disabled` (chrome.ts) and the hint keeps its box but stays hidden:
+   mounting moves nothing. That holds in the Worker's page too, which is the app's first frame; the controls
+   collapse only where scripting is off (tokens.css section 9). */
+.fig-root:not([data-mounted]) .fig-hint { visibility: hidden; }
+@media (scripting: none) {
+  .fig-root:not([data-mounted]) .fig-js { display: none; }
+  /* A card served with a reserved box and no drawing (the drawing arrives by script): without scripting the
+     empty box goes, and the card is its title, its sentence, its legend and its caption. */
+  .fig-stage:has(> svg[data-reserve]) { display: none; }
+}
+
+/* A drawing that did not load: a real line and a Reload button over the reserved box (nothing moves). */
+.fig-error { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s3); padding: var(--s4); background: var(--fig-paper); color: var(--fig-ink); text-align: center; }
+.fig-error p { margin: 0; max-width: 44ch; }
+
+/* Legend and caption under the plate, as real text (Small role). */
+.fig-caption { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); margin-top: var(--s3); color: var(--fig-muted); font-size: 14px; line-height: 20px; }
+.fig-caption p { margin: 0; max-width: var(--measure); }
+/* Both variants' legend and caption share one cell: the box holds the longer, so switching moves nothing.
+   The other variant stays laid out but invisible (out of the accessibility tree), like the kit's equal tabs. */
+.fig-caption-variant { display: grid; gap: var(--s2); grid-area: 1 / 1; }
+.fig-caption > .fig-caption-variant[hidden] { display: grid !important; visibility: hidden; }
+.fig-keys { display: grid; gap: var(--s1); margin: 0; padding: 0; list-style: none; }
+.fig-key-term { color: var(--fig-ink); font-family: var(--fig-mono); font-size: 12px; }
+.fig-sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Machine-displayed digits (textSlot) and the shared part states (part(id, svg, { className })). */
+.fig-digits { font-family: var(--anatomy-mono); font-variant-numeric: tabular-nums; }
+.fig-lamp[data-on] .iso-top, .fig-lamp[data-on] .iso-fill { fill: var(--anatomy-red); }
+.fig-lamp[data-on] .iso-shade[data-shade="0"] { fill: color-mix(in srgb, var(--anatomy-red) 62%, var(--fig-depth)); }
+.fig-lamp[data-on] .iso-shade[data-shade="1"] { fill: color-mix(in srgb, var(--anatomy-red) 72%, var(--fig-depth)); }
+.fig-lamp[data-on] .iso-shade[data-shade="2"] { fill: color-mix(in srgb, var(--anatomy-red) 82%, var(--fig-depth)); }
+.fig-lamp[data-on] .iso-shade[data-shade="3"] { fill: color-mix(in srgb, var(--anatomy-red) 92%, var(--fig-depth)); }
+.fig-lamp[data-on] .fig-digits { fill: var(--fig-red-text); }
+.fig-pass[data-on] .iso-top, .fig-pass[data-on] .iso-fill { fill: var(--anatomy-green); }
+.fig-pass[data-on] .iso-shade[data-shade="0"] { fill: color-mix(in srgb, var(--anatomy-green) 62%, var(--fig-depth)); }
+.fig-pass[data-on] .iso-shade[data-shade="1"] { fill: color-mix(in srgb, var(--anatomy-green) 72%, var(--fig-depth)); }
+.fig-pass[data-on] .iso-shade[data-shade="2"] { fill: color-mix(in srgb, var(--anatomy-green) 82%, var(--fig-depth)); }
+.fig-pass[data-on] .iso-shade[data-shade="3"] { fill: color-mix(in srgb, var(--anatomy-green) 92%, var(--fig-depth)); }
+.fig-lit[data-on] .iso-top { fill: var(--anatomy-lit-top); }
+.fig-lit[data-on] .iso-shade { fill: var(--anatomy-lit-shade); }
+.fig-lit[data-on] .iso-edge { stroke: var(--anatomy-lit); }
+.fig-hide { opacity: 0; transition: opacity 0.3s var(--anatomy-ease); }
+.fig-hide[data-on] { opacity: 1; }
+
+/* Touch screens: the touch hint ("Use the buttons to step") replaces the keyboard hint. Keyed on the primary pointer, not the width: the
+   hint is about the input you have (a narrow desktop window still has arrow keys; a tablet has none). */
+@media (pointer: coarse) {
+  .fig-hint-keys { display: none; }
+  .fig-hint-touch { display: inline; }
+}
+/* Phones: the drawing scaled up a little inside the plate's stage (keep fitProjection pad >= 30). A bare stage
+   (plate: false, the lesson) keeps the framing its page gives it. */
+@media (max-width: 560px) {
+  .fig-plate .fig-stage .iso-svg { width: 112%; margin: -2% -6% -1%; }
+}
+/* Below 480 the corner labels stack in pairs and the readout wraps inside the plate. */
+@media (max-width: 479px) {
+  .fig-plate.iso-plate { padding: 12px; }
+  .fig-head, .fig-foot { flex-direction: column; align-items: flex-start; }
+  .fig-title, .fig-readout { margin-left: 0; text-align: left; }
+  .fig-readout.fig-stack { justify-items: start; }
+  .fig-buttons { gap: var(--s1); }
+}
+/* The step list beside a figure (steps.ts FigureSteps): every step, the current one marked with a 2px ink bar. Phones:
+   collapsed under its toggle; wider: open, no toggle; without script: open. CSS decides, so the served page and
+   the mounted one agree; the toggle (data-open) only flips it after mount. */
+.fig-steps { border-top: 1px solid var(--rule-soft); border-bottom: 1px solid var(--rule-soft); }
+.fig-steps-toggle { display: none; align-items: center; justify-content: space-between; gap: var(--s3); width: 100%; min-height: 44px; padding: 10px 0; border: 0; background: transparent; color: var(--fig-ink); font-family: var(--sans); font-size: 16px; line-height: 24px; text-align: left; cursor: pointer; }
+.fig-steps-toggle:disabled { cursor: default; }
+/* The kit's Button wraps the label in one span: let the summary and the mark be the row's two ends again. */
+.fig-steps-toggle > .ui-btn-label { display: contents; }
+.fig-steps-toggle:focus-visible { outline-offset: 2px; }
+.fig-steps-mark { position: relative; width: 12px; height: 12px; flex: none; }
+.fig-steps-mark::before, .fig-steps-mark::after { content: ""; position: absolute; top: 5.5px; left: 0; width: 12px; height: 1px; background: currentColor; }
+.fig-steps-mark::after { transform: rotate(90deg); }
+.fig-steps[data-open] .fig-steps-mark::after { display: none; }
+@media (max-width: 767px) {
+  .fig-steps-toggle { display: flex; }
+  .fig-steps:not([data-open]) .fig-steps-body { display: none; }
+}
+@media (scripting: none) {
+  .fig-steps-toggle { display: none; }
+  .fig-steps:not([data-open]) .fig-steps-body { display: block; }
+}
+.fig-steps-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.fig-steps-list > li + li { border-top: 1px solid var(--rule-soft); }
+.fig-step { display: block; width: 100%; padding: 12px 12px 12px var(--s3); border: 0; background: transparent; color: var(--fig-muted); font-family: var(--sans); font-size: 14px; line-height: 20px; text-align: left; text-wrap: pretty; box-shadow: inset 2px 0 0 transparent; }
+button.fig-step { cursor: pointer; }
+button.fig-step:disabled { cursor: default; }
+button.fig-step:hover { background: var(--panel); }
+button.fig-step:focus-visible { outline-offset: -2px; }
+.fig-step[aria-current="step"] { color: var(--fig-ink); box-shadow: inset 2px 0 0 var(--fig-ink); }
+.fig-step-at { color: var(--fig-ink); font-family: var(--fig-mono); font-size: 12px; letter-spacing: 0.06em; }
+.fig-step[aria-current="step"] .fig-step-at { font-weight: 500; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fig-root *, .fig-root *::before, .fig-root *::after { transition: none !important; animation: none !important; }
+}

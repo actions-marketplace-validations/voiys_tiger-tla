@@ -1105,6 +1105,11 @@ fn table_alloc(len: u64) Error![]u64 {
         -1,
         0,
     ) catch return error.OutOfMemory;
+    if (comptime builtin.os.tag == .linux) {
+        if (len * 8 >= 2 * 1024 * 1024) {
+            _ = std.os.linux.madvise(mem.ptr, len * 8, std.os.linux.MADV.HUGEPAGE);
+        }
+    }
     const words: [*]u64 = @ptrCast(@alignCast(mem.ptr));
     return words[0..len];
 }

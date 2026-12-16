@@ -1,0 +1,24 @@
+/**
+ * Which chapters have a lesson, and each lesson's script. Static data, DOM-free.
+ *
+ *   hasLesson(slug)   -> the chapter shows its lesson in place of toy + studio + challenge
+ *   scriptFor(slug)   -> the lesson's script (throws for a slug without one)
+ */
+import { SCRIPT as CH02 } from "./ch02.ts";
+import type { LessonScript } from "./script.ts";
+import { LESSON_SLUGS, LessonSlug, hasLesson } from "./slugs.ts";
+
+export { LESSON_SLUGS, LessonSlug, hasLesson };
+
+/** "viewed": watched the worked example (Show the fix). "solved": the reader's own line passed. */
+export type LessonProgress = "viewed" | "solved";
+
+/** Every lesson script, by chapter slug. */
+const SCRIPTS: ReadonlyMap<string, LessonScript> = new Map([[CH02.slug, CH02]]);
+
+/** The script of a lesson. Throws for a slug without one. */
+export const scriptFor = (slug: string): LessonScript => {
+  const script = SCRIPTS.get(slug);
+  if (script === undefined) throw new Error(`[lesson] no lesson for "${slug}" (call hasLesson first)`);
+  return script;
+};

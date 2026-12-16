@@ -1,36 +1,26 @@
 /**
- * Chapter 8 toy — PlusCal atomic steps + NDJSON trace conformance stepper. Owned by P-03b.
+ * Chapter 8 toy: two ATMs on one account, then a recorded log checked line by
+ * line.
  *
- * Panel 1 shows the PlusCal labels of the spec on screen (yield points) and
- * lets you interleave two ATMs against a shared vault meter, using the
- * translated actions (`check(i)`/`deduct(i)` for the starter, `withdraw(i)`
- * for the fix). Panel 2 replays NDJSON logs line by line against the fixed
- * BankATM model with a JavaScript port of conform's matching rule: keep every
- * model state consistent with the log so far; no matching successor means
- * divergence (exit 20). The WASM build exports wasm_check and
- * wasm_pcal_translate only, so this replay is simulated and the UI says so.
- * Every preset's exit code was checked against the native tiger-tla 0.9.0 CLI.
+ * Panel 1 shows the PlusCal labels of the spec on screen (each label is one
+ * atomic step) and lets you interleave two ATMs against a shared balance
+ * meter, using the translated actions (`check(i)`/`deduct(i)` for the
+ * starter, `withdraw(i)` for the fix). When the balance goes below 0 the
+ * meter's needle and number turn red and the sentence says NoOverdraft broke.
+ * Panel 2 replays NDJSON logs line by line against the fixed BankATM model
+ * with a JavaScript port of conform's matching rule: keep every model state
+ * consistent with the log so far; no matching successor means divergence
+ * (exit 20). The WASM build exports wasm_check and wasm_pcal_translate only,
+ * so this replay is simulated and the panel says so. Every preset's exit code
+ * was checked against the native CLI.
  *
- * DOM is only touched inside mountTraceConformanceToy (never at import time).
+ * Primary: "Both ATMs check first". DOM only inside the mount.
  */
-import { SITE_VERSION, type BilingualSpec, type ToyController, type ToyMountContext } from "../../../contracts.ts";
-import {
-  actionButton,
-  applyStamp,
-  baseAction,
-  createSpringDriver,
-  createStudioSync,
-  createToyShell,
-  el,
-  mergeCtx,
-  parseTuple,
-  plainButton,
-  r2,
-  svgEl,
-  syncActionHighlights,
-  unquote,
-  type ActionButton,
-} from "./ch05to08-kit.ts";
+import { type BilingualSpec, type ToyController, type ToyMountContext } from "../../../contracts.ts";
+import { FACTS } from "../../../facts.ts";
+import { createSpringSet, html, r2, STEP_PACE_MS, svg } from "../engine/motion.ts";
+import { createToyChrome } from "./chrome.ts";
+import { baseAction, createReadyGate, createStudioSync, markTagged, mergeCtx, parseTuple, unquote, type TaggedButton } from "./ch05to08-kit.ts";
 
 // ============================================================================
 // Pure model + conformance engine (no DOM)
@@ -46,7 +36,7 @@ interface AtmState {
 }
 
 /** True when the spec uses the single atomic withdraw: label (the fixed spec). */
-export const usesAtomicWithdraw = (spec: BilingualSpec): boolean =>
+const usesAtomicWithdraw = (spec: BilingualSpec): boolean =>
   spec.lines.some((line) => line.tla.trim() === "withdraw:");
 
 const initialAtm = (atomic: boolean): AtmState => ({
@@ -120,12 +110,12 @@ const matches = (st: AtmState, obs: Observation): boolean => {
   return true;
 };
 
-export type LineVerdict =
+type LineVerdict =
   | { readonly kind: "match"; readonly via: string }
   | { readonly kind: "diverged"; readonly expected: string }
   | { readonly kind: "parse_error"; readonly message: string };
 
-export interface ConformRun {
+interface ConformRun {
   readonly verdicts: ReadonlyArray<LineVerdict>;
   /** Final verdict once every line is consumed (or the run stopped early). */
   readonly exitCode: number | null;
@@ -194,13 +184,13 @@ export const replayTrace = (lines: ReadonlyArray<string>, upTo: number, requireA
       };
     }
   }
-  return { verdicts, exitCode: 0, summary: `all ${lines.length} lines are a behaviour of BankATM → exit 0` };
+  return { verdicts, exitCode: 0, summary: `all ${lines.length} lines are a behavior of BankATM → exit 0` };
 };
 
 const L1 = '{"balance": 10, "pc": {"1": "withdraw", "2": "withdraw"}}';
 const L2 = '{"balance": 3, "pc": {"1": "Done", "2": "withdraw"}}';
 
-export interface TracePreset {
+interface TracePreset {
   readonly id: string;
   readonly label: string;
   readonly command: string;
@@ -254,152 +244,179 @@ export const TRACE_PRESETS: ReadonlyArray<TracePreset> = [
 ];
 
 const CI_SNIPPET = [
-  `- uses: voiys/tiger-tla@v${SITE_VERSION}`,
+  `- uses: ${FACTS.install.actionUses}`,
+  "  with:",
+  `    version: ${FACTS.install.actionVersionInput}`,
   "- run: ttla pcal BankATM.tla",
   "- run: ttla BankATM.tla",
   "- run: ttla conform BankATM.tla trace.ndjson",
-  "- run: ttla --prove --por BankATM.tla",
 ].join("\n");
 
-// ============================================================================
-// Runtime toy
-// ============================================================================
+/** One plain sentence for a state of the BankATM spec (studio values). */
+export const describeAtm = (values: Readonly<Record<string, string>>): string => {
+  const raw = values.balance;
+  const pc = parseTuple(values.pc)?.map(unquote) ?? [];
+  const where = (step: string | undefined, n: number): string =>
+    step === "Done" ? `ATM ${n} is done` : step === "deduct" ? `ATM ${n} checked and is about to take the money` : `ATM ${n} is at ${step ?? "?"}`;
+  return `The balance is ${raw ?? "?"}. ${where(pc[0], 1)}, and ${where(pc[1], 2)}.`;
+};
 
-const METER_ZERO = 150;
-const METER_UNIT = 12;
+export const labelAtm = (values: Readonly<Record<string, string>>): string => {
+  const pc = parseTuple(values.pc)?.map(unquote) ?? [];
+  const short = (step: string | undefined): string => ({ check: "chk", deduct: "ded", withdraw: "wd", Done: "done" })[step ?? ""] ?? "?";
+  return `${values.balance ?? "?"} · ${short(pc[0])} ${short(pc[1])}`;
+};
+
+const EXIT_NAME: Readonly<Record<number, string>> = { 0: "matches", 20: "diverged", 21: "unreadable line", 23: "a field never logged" };
+
+const METER = { x: 40, y: 40, w: 300 } as const;
+const METER_UNIT = 10;
+const meterX = (balance: number): number => METER.x + METER.w / 2 + balance * METER_UNIT;
 
 export const mountTraceConformanceToy = (host: HTMLElement, initialCtx: ToyMountContext): ToyController => {
   let ctx = initialCtx;
   let atomic = usesAtomicWithdraw(ctx.spec);
   let atm = initialAtm(atomic);
-  /** tiger-tla BFS depth: the initial state is depth 1. */
-  let depth = 1;
   const studio = createStudioSync();
-  let timers: Array<ReturnType<typeof setTimeout>> = [];
+  const gate = createReadyGate();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
   let preset: TracePreset = TRACE_PRESETS[0] as TracePreset;
   let cursor = 0;
 
-  const shell = createToyShell(host, "BankATM · PlusCal + trace conformance", "PlusCal and NDJSON trace conformance toy");
-  const split = el("div", { class: "t58-split" });
+  const chrome = createToyChrome(host, { onHover: (action) => ctx.onHoverAction(action === null ? null : baseAction(action)) });
+  chrome.stage.classList.add("toy-stage--panels");
 
-  // ---- Panel 1a: PlusCal source with yield points -------------------------
-  const plusPanel = el("div", { class: "t58-group" });
-  plusPanel.append(el("span", { class: "t58-group-label" }, "PlusCal labels mark atomic steps (highlighted lines = yield points)"));
-  const code = el("div", { class: "t58-code", role: "list", "aria-label": "PlusCal algorithm" });
-  const actionsNote = el("p", { class: "t58-note" });
-  plusPanel.append(code, actionsNote);
+  // ---- Panel 1a: the PlusCal labels -----------------------------------------
+  const code = html("ol", { class: "toy-code", "aria-label": "The PlusCal algorithm. A marked line is a label: one atomic step." });
+  const actionsNote = html("p", { class: "toy-note" });
+  const plusPanel = html("div", { class: "toy-sub" }, html("p", { class: "toy-sub-title" }, "Atomic steps"), code, actionsNote);
 
-  // ---- Panel 1b: two ATMs + vault meter -----------------------------------
-  const atmPanel = el("div", { class: "t58-group" });
-  atmPanel.append(el("span", { class: "t58-group-label" }, "Shared vault · two ATMs, amt = 7 each"));
-  const svg = svgEl("svg", { viewBox: "0 0 300 92", role: "img", "aria-label": "Vault balance meter and two ATM program counters" });
-  svg.append(
-    svgEl("rect", { x: 20, y: 18, width: 260, height: 20, rx: 3, fill: "var(--bg)", stroke: "var(--rule)" }),
-    svgEl("line", { x1: METER_ZERO, y1: 12, x2: METER_ZERO, y2: 44, stroke: "var(--ink)", "stroke-width": 1.5 }),
-  );
-  const meterFill = svgEl("rect", { x: 0, y: 20, width: METER_UNIT, height: 16, fill: "var(--proof-green)" });
-  const meterText = svgEl("text", { x: 150, y: 10, "text-anchor": "middle", "font-family": "var(--font-mono)", "font-size": 10, "font-weight": 700, fill: "var(--ink)" });
-  svg.append(meterFill, meterText);
-  // One line per ATM: `ATM 1 · pc = "withdraw"` is ~140 units wide at 10px mono, so side by side they would collide.
-  const pcTexts = PROCS.map((_p, i) => {
-    const t = svgEl("text", { x: 20, y: 64 + i * 18, "font-family": "var(--font-mono)", "font-size": 10, fill: "var(--ink)" });
-    svg.append(t);
+  // ---- Panel 1b: the shared balance -----------------------------------------
+  const meter = svg("svg", {
+    viewBox: "39 7 302 124",
+    role: "img",
+    "aria-label": "A balance meter from -10 to 10 with a needle at the account's balance, and the step each ATM is at.",
+    preserveAspectRatio: "xMinYMid meet",
+  });
+  meter.append(svg("line", { class: "k-line", x1: METER.x, y1: METER.y + 20, x2: METER.x + METER.w, y2: METER.y + 20 }));
+  for (let b = -10; b <= 10; b += 5) {
+    meter.append(
+      svg("line", { class: "k-line", x1: meterX(b), y1: METER.y + 14, x2: meterX(b), y2: METER.y + 26 }),
+      svg("text", { class: "k-text k-text--muted", x: meterX(b), y: METER.y + 44, "text-anchor": "middle" }, String(b)),
+    );
+  }
+  const needle = svg("path", { class: "k-solid", d: "M -6 0 L 6 0 L 0 12 Z" });
+  const balanceText = svg("text", { class: "k-text", x: 190, y: 22, "text-anchor": "middle" });
+  const pcTexts = PROCS.map((p, i) => {
+    const t = svg("text", { class: "k-text", x: METER.x, y: 104 + i * 22 });
+    meter.append(t);
     return t;
   });
-  const invNote = el("p", { class: "t58-note" });
-  const atmControls = el("div", { class: "t58-controls" });
-  const atmScenario = el("div", { class: "t58-controls" });
-  atmPanel.append(svg, invNote, atmControls, atmScenario);
-  split.append(plusPanel, atmPanel);
+  meter.append(needle, balanceText);
+  const atmPanel = html("div", { class: "toy-sub" }, html("p", { class: "toy-sub-title" }, "One account, two ATMs, 7 each"), meter);
+  chrome.stage.append(plusPanel, atmPanel);
 
-  // ---- Panel 2: NDJSON conformance stepper --------------------------------
-  const conformPanel = el("div", { class: "t58-group" });
-  conformPanel.append(el("span", { class: "t58-group-label" }, "Trace conformance · replay a production NDJSON log against the fixed BankATM model"));
-  const presetRow = el("div", { class: "t58-controls", role: "group", "aria-label": "Trace presets" });
+  // ---- Panel 2: the log replay ---------------------------------------------
+  const presetGroup = html("div", { class: "toy-buttons", role: "group", "aria-label": "Logs to replay" });
   const presetButtons = TRACE_PRESETS.map((p) => {
-    const b = plainButton(p.label, () => {
+    const b = html("button", { type: "button", class: "ui-btn ui-btn--line toy-btn", "aria-pressed": "false" }, p.label);
+    presetGroup.append(b);
+    return { p, b };
+  });
+  const commandLine = html("p", { class: "toy-note" });
+  const log = html("ol", { class: "toy-log", "aria-label": "Log lines and what the check found" });
+  const stepBtn = html("button", { type: "button", class: "ui-btn ui-btn--line toy-btn" }, "Check the next line");
+  const runBtn = html("button", { type: "button", class: "ui-btn ui-btn--line toy-btn" }, "Check every line");
+  const rewindBtn = html("button", { type: "button", class: "ui-btn ui-btn--line toy-btn" }, "Start over");
+  const verdictLine = html("p", { class: "toy-say", role: "status", "aria-live": "polite" });
+  const ci = html("pre", { class: "toy-code", tabindex: "0", "aria-label": "GitHub Actions steps" });
+  ci.textContent = CI_SNIPPET;
+  const conformPanel = html(
+    "div",
+    { class: "toy-sub" },
+    html("p", { class: "toy-sub-title" }, "Check a recorded log"),
+    presetGroup,
+    commandLine,
+    log,
+    html("div", { class: "toy-buttons" }, stepBtn, runBtn, rewindBtn),
+    verdictLine,
+    html("p", { class: "toy-note" }, "These logs come from the fixed program, so each machine's label is withdraw and they are checked against the fixed spec. This replay runs in JavaScript with the same matching rule and exit codes as ttla conform. Run the command on your machine for real logs."),
+    ci,
+  );
+  chrome.root.append(conformPanel);
+
+  const listeners: Array<() => void> = [];
+  const on = (node: HTMLElement, handler: () => void): void => {
+    node.addEventListener("click", handler);
+    listeners.push(() => node.removeEventListener("click", handler));
+  };
+  for (const { p, b } of presetButtons) {
+    on(b, () => {
       preset = p;
       cursor = 0;
       renderConform();
     });
-    presetRow.append(b);
-    return { p, b };
-  });
-  const commandLine = el("pre", { class: "t58-code" });
-  const log = el("ol", { class: "t58-log", "aria-label": "NDJSON trace lines" });
-  const conformControls = el("div", { class: "t58-controls" });
-  const stepBtn = plainButton("Step line", () => {
+  }
+  on(stepBtn, () => {
     cursor = Math.min(preset.lines.length, cursor + 1);
     renderConform();
-  }, "primary");
-  const runBtn = plainButton("Run all", () => {
+  });
+  on(runBtn, () => {
     cursor = preset.lines.length;
     renderConform();
   });
-  const rewindBtn = plainButton("Rewind", () => {
+  on(rewindBtn, () => {
     cursor = 0;
     renderConform();
   });
-  conformControls.append(stepBtn, runBtn, rewindBtn);
-  const verdictChip = el("span", { class: "t58-chip" });
-  const verdictNote = el("p", { class: "t58-note" });
-  const simNote = el(
-    "p",
-    { class: "t58-note" },
-    "Simulated replay matching ttla conform exit codes; run the CLI locally for real logs.",
-  );
-  const ci = el("pre", { class: "t58-code", "aria-label": "GitHub Actions CI steps" });
-  ci.textContent = CI_SNIPPET;
-  conformPanel.append(presetRow, commandLine, log, conformControls, verdictChip, verdictNote, simNote, ci);
 
-  shell.stage.append(split);
-  shell.controls.append(conformPanel);
+  // ---- ATM controls --------------------------------------------------------
+  let atmButtons: Array<TaggedButton & { readonly step: Step; readonly p: Proc }> = [];
+  chrome.primary("Both ATMs check first", () => gate.run(ctx, runInterleave));
+  const atmGroups = PROCS.map((p) => chrome.group(`ATM ${p}`));
+  chrome.button("Reset the ATMs", () => {
+    gate.cancel();
+    resetAtm(true);
+  });
 
-  // ---- Springs & render ----------------------------------------------------
-  const drive = createSpringDriver(() => paint());
-  const paint = (): void => {
-    const bal = drive.value("bal");
-    meterFill.setAttribute("transform", `translate(${METER_ZERO} 0) scale(${r2(bal)} 1)`);
-    meterFill.setAttribute("fill", bal < 0 ? "var(--violation-red)" : "var(--proof-green)");
-    applyStamp(shell.stamp, drive.value("stamp"), "OVERDRAFT", "bad");
-    const gate = drive.value("gate");
-    verdictChip.style.transform = `translate3d(0, 0, 0) scale(${r2(1 + 0.08 * gate)})`;
-  };
-
-  const getCtx = (): ToyMountContext => ctx;
-  let atmButtons: Array<ActionButton & { step: Step; p: Proc }> = [];
+  const springs = createSpringSet((get) => {
+    needle.setAttribute("transform", `translate(${r2(meterX(get("bal")))} ${METER.y + 2})`);
+  });
 
   const renderPlusCal = (): void => {
     code.replaceChildren();
     const lines = ctx.spec.lines.filter((l) => l.line >= 4 && l.line <= 14);
     for (const line of lines) {
-      const row = el("div", { role: "listitem" }, line.tla === "" ? " " : line.tla);
-      const isLabel = /^\s*\w+:/.test(line.tla);
-      row.dataset.yield = String(isLabel);
+      const row = html("li", {}, line.tla === "" ? " " : line.tla);
+      row.dataset.yield = String(/^\s*\w+:/.test(line.tla));
       if (line.actionTag !== undefined) row.dataset.action = line.actionTag;
       code.append(row);
     }
     actionsNote.textContent = atomic
-      ? "pcal translates this into one action per process: withdraw(self). No other ATM can run between the check and the deduct."
-      : "pcal translates this into two actions per process: check(self) and deduct(self). The other ATM can run in between.";
+      ? "ttla pcal turns this into one step per ATM, withdraw: no other ATM can run between the check and the subtraction."
+      : "ttla pcal turns this into two steps per ATM, check and deduct: the other ATM can run in between.";
   };
 
+  const STEP_WORD: Readonly<Record<Step, string>> = { check: "Check balance", deduct: "Take money", withdraw: "Withdraw" };
+
   const buildAtmButtons = (): void => {
-    atmControls.replaceChildren();
+    for (const b of atmButtons) b.node.remove();
     atmButtons = [];
     const steps: ReadonlyArray<Step> = atomic ? ["withdraw"] : ["check", "deduct"];
-    for (const p of PROCS) {
+    PROCS.forEach((p, i) => {
+      // One button group per ATM, built with the actors: a missing one is a build bug.
+      const group = atmGroups[i];
+      if (group === undefined) throw new Error(`[toy ch08] no button group for ATM ${p}`);
       for (const step of steps) {
         const tag = `${step}(${p})`;
-        const b = actionButton(tag, `ATM ${p}: ${step}`, getCtx, () => {
+        const node = chrome.button(STEP_WORD[step], () => {
+          gate.cancel();
           clearTimers();
           fireAtm(step, p);
-        });
-        b.node.setAttribute("aria-label", tag);
-        atmButtons.push({ ...b, step, p });
-        atmControls.append(b.node);
+        }, { group, action: tag, ariaLabel: `${STEP_WORD[step]} (${tag})` });
+        atmButtons.push({ node, tag, step, p });
       }
-    }
+    });
   };
 
   const syncCodeHighlight = (): void => {
@@ -411,45 +428,59 @@ export const mountTraceConformanceToy = (host: HTMLElement, initialCtx: ToyMount
   };
 
   const syncAtm = (): void => {
-    drive.to("bal", atm.balance);
-    drive.to("stamp", atm.balance < 0 ? 1 : 0);
-    meterText.textContent = `balance = ${atm.balance}`;
+    springs.set("bal", Math.max(-12, Math.min(12, atm.balance)));
+    const broken = atm.balance < 0;
+    balanceText.textContent = `balance ${atm.balance}`;
+    balanceText.setAttribute("class", broken ? "k-text k-text--bad" : "k-text");
+    needle.setAttribute("class", broken ? "k-bad" : "k-solid");
     PROCS.forEach((p, i) => {
       const t = pcTexts[i];
-      if (t !== undefined) t.textContent = `ATM ${p} · pc = "${atm.pc[p]}"`;
+      if (t !== undefined) t.textContent = `ATM ${p}: ${atm.pc[p]}`;
     });
-    invNote.textContent = atm.balance >= 0
-      ? `depth ${depth} · NoOverdraft holds (balance >= 0)`
-      : `depth ${depth} · NoOverdraft violated: balance = ${atm.balance} (checker: exit 12)`;
-    invNote.style.color = atm.balance >= 0 ? "" : "var(--violation-red)";
     for (const b of atmButtons) b.node.disabled = !atmEnabled(atm, b.step, b.p);
-    syncActionHighlights(atmButtons, ctx);
+    const plain = describeAtm({ balance: String(atm.balance), pc: `<<"${atm.pc[1]}", "${atm.pc[2]}">>` });
+    chrome.say(broken ? `${plain} Both ATMs paid out, so the account is overdrawn and the rule NoOverdraft breaks.` : plain, broken ? "violated" : null);
+    chrome.readout([
+      ["balance", String(atm.balance)],
+      ["pc", `<<"${atm.pc[1]}", "${atm.pc[2]}">>`],
+    ]);
+    markTagged(atmButtons, ctx);
     syncCodeHighlight();
   };
 
   function fireAtm(step: Step, p: Proc): boolean {
     if (!atmEnabled(atm, step, p)) return false;
     atm = atmApply(atm, step, p);
-    depth += 1;
     syncAtm();
-    const tag = `${step}(${p})`;
-    shell.announce(`${tag} fired. balance ${atm.balance}.`);
-    ctx.onFireAction(tag);
+    ctx.onFireAction(`${step}(${p})`);
     return true;
   }
 
   const clearTimers = (): void => {
-    for (const t of timers) clearTimeout(t);
-    timers = [];
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
   };
 
   /** Back to Init; `toStudio` also moves the studio there (Reset and replays, not spec swaps). */
   const resetAtm = (toStudio: boolean): void => {
     clearTimers();
     atm = initialAtm(atomic);
-    depth = 1;
     syncAtm();
     if (toStudio) ctx.onFireAction("Init");
+  };
+
+  const runInterleave = (): void => {
+    resetAtm(true);
+    const script: ReadonlyArray<readonly [Step, Proc]> = atomic
+      ? [["withdraw", 1], ["withdraw", 2]]
+      : [["check", 1], ["check", 2], ["deduct", 1], ["deduct", 2]];
+    script.forEach(([step, p], i) => {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (!fireAtm(step, p)) clearTimers();
+      }, (i + 1) * STEP_PACE_MS);
+      timers.add(timer);
+    });
   };
 
   /** Mirror the studio's current graph state (trace stepping, graph clicks, new check results). */
@@ -462,67 +493,48 @@ export const mountTraceConformanceToy = (host: HTMLElement, initialCtx: ToyMount
       clearTimers();
       atm = next;
     }
-    depth = shown.depth;
     syncAtm();
   };
 
-  const interleave = plainButton("Interleave: both ATMs check first", () => {
-    resetAtm(true);
-    const script: ReadonlyArray<readonly [Step, Proc]> = atomic
-      ? [["withdraw", 1], ["withdraw", 2]]
-      : [["check", 1], ["check", 2], ["deduct", 1], ["deduct", 2]];
-    script.forEach(([step, p], i) => {
-      timers.push(setTimeout(() => {
-        if (!fireAtm(step, p)) clearTimers();
-      }, 160 + i * 480));
-    });
-  }, "primary");
-  const atmReset = plainButton("Reset ATMs", () => resetAtm(true));
-  atmScenario.append(interleave, atmReset);
-
   const renderConform = (): void => {
     for (const { p, b } of presetButtons) b.setAttribute("aria-pressed", String(p === preset));
-    for (const { p, b } of presetButtons) b.dataset.active = String(p === preset);
     commandLine.textContent = `$ ${preset.command}`;
     const run = replayTrace(preset.lines, cursor, preset.requireAllFields);
-    log.replaceChildren();
-    preset.lines.forEach((line, i) => {
-      const verdict = run.verdicts[i];
-      const tag = verdict === undefined
-        ? i === cursor ? "  NEXT    " : "          "
-        : verdict.kind === "match"
-          ? "  MATCH   "
-          : verdict.kind === "diverged"
-            ? "  DIVERGED"
-            : "  PARSE   ";
-      const item = el("li", {}, `${String(i + 1).padStart(2, "0")}${tag}  ${line}`);
-      item.dataset.tone = verdict === undefined ? (i === cursor && run.exitCode === null ? "cur" : "") : verdict.kind === "match" ? "ok" : "bad";
-      if (verdict?.kind === "match") item.title = `matched by ${verdict.via}`;
-      log.append(item);
-    });
+    log.replaceChildren(
+      ...preset.lines.map((line, i) => {
+        const verdict = run.verdicts[i];
+        const word = verdict === undefined ? (i === cursor && run.exitCode === null ? "next" : "") : verdict.kind === "match" ? "matches" : verdict.kind === "diverged" ? "diverged" : "unreadable";
+        const item = html(
+          "li",
+          {},
+          html("span", { class: "toy-log-n" }, String(i + 1)),
+          html("span", { class: "toy-log-v" }, word),
+          html("span", { class: "toy-log-line" }, line),
+        );
+        item.dataset.tone = verdict === undefined ? (i === cursor && run.exitCode === null ? "cur" : "") : verdict.kind === "match" ? "ok" : "bad";
+        return item;
+      }),
+    );
     const done = run.exitCode !== null;
     stepBtn.disabled = done;
     runBtn.disabled = done;
-    if (done) {
-      const code = run.exitCode ?? 0;
-      const name = code === 0 ? "OK" : code === 20 ? "DIVERGED" : code === 21 ? "PARSE_ERROR" : code === 23 ? "COVERAGE_FAILED" : "ERROR";
-      verdictChip.textContent = `exit ${code} · ${name}`;
-      verdictChip.dataset.tone = code === 0 ? "ok" : "bad";
-      drive.impulse("gate", 6);
-    } else {
-      verdictChip.textContent = `replaying · line ${cursor + 1} of ${preset.lines.length}`;
-      verdictChip.dataset.tone = "ink";
-    }
-    verdictNote.textContent = run.summary;
+    const code = run.exitCode;
+    verdictLine.replaceChildren(
+      ...(code === null
+        ? [html("span", {}, `Line ${cursor + 1} of ${preset.lines.length} is next. ${run.summary}`)]
+        : [
+            html("span", { class: `ui-tag ${code === 0 ? "ui-tag--pass" : "ui-tag--violated"}` }, code === 0 ? "Passed" : "Violated"),
+            html("span", {}, `Exit ${code}, ${EXIT_NAME[code] ?? "error"}. ${run.summary}`),
+          ]),
+    );
   };
 
   renderPlusCal();
   buildAtmButtons();
-  drive.snap("bal", atm.balance);
+  springs.set("bal", atm.balance, true);
   syncAtm();
   renderConform();
   followStudio();
-  paint();
 
   return {
     update: (next) => {
@@ -535,13 +547,16 @@ export const mountTraceConformanceToy = (host: HTMLElement, initialCtx: ToyMount
         resetAtm(false);
       }
       followStudio();
-      syncActionHighlights(atmButtons, ctx);
+      gate.poll(ctx);
+      markTagged(atmButtons, ctx);
       syncCodeHighlight();
     },
     destroy: () => {
+      gate.cancel();
       clearTimers();
-      drive.destroy();
-      shell.destroy();
+      for (const off of listeners.splice(0)) off();
+      springs.destroy();
+      chrome.destroy();
     },
   };
 };

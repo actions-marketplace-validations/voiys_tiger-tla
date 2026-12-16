@@ -1547,7 +1547,6 @@ const Run = struct {
                     return .{ .result = try run.general() };
                 }
                 if (run.opts.por) return .{ .result = try run.search_auto_por() };
-                if (try BitpackTier.run(run)) |r| return .{ .result = r };
                 if (comptime allow_jit) {
                     if (run.stage2_out == null and !run.opts.record_graph and
                         run.env.live_props.items.len == 0)
@@ -1558,6 +1557,7 @@ const Run = struct {
                         }
                     }
                 }
+                if (try BitpackTier.run(run)) |r| return .{ .result = r };
                 return .{ .result = try run.general() };
             },
             .force_bitpack => {
@@ -9586,4 +9586,204 @@ test "corpus105: ttla-006, ttla-008, ttla-010 and deep recursion overflow regres
         \\====
     ;
     try expect_fuzztla_status(gpa, io, t_rec, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .ok);
+}
+
+// TLC 1.8.0 ("Clarke") value-semantics shifts, tlaplus/tlaplus ec64e692 + b6b70662 + ed8c8f1c
+// (test-model/ValueSemanticsCases.tla) and Github issue #1532 (350f5ea6 + 691068b0).
+
+fn expect_assume_status(tla: []const u8, want: types.CheckStatus) !void {
+    assert(tla.len > 0);
+    assert(want == .ok or want == .assumption);
+    var r = check_text(tla, "\n", .{});
+    defer r.deinit(testing.allocator);
+    if (r.status != want) std.debug.print("unexpected: {?s}\n", .{r.message});
+    try testing.expectEqual(want, r.status);
+    try expect_counts(&r, 0, 0, 0);
+}
+
+test "pipeline: TLC 1.8.0 skips other-length tuples in an enumerated tuple filter" {
+    const head = "---- MODULE M ----\nEXTENDS Integers, FiniteSets\n";
+    const holds = [_][]const u8{
+        "ASSUME {<<a, b>> \\in {<<1, 2, 3>>} : a + b = 3} = {}\n",
+        "ASSUME {<<a, b>> \\in {<<1, 2>>, <<1, 2, 3>>} : a + b = 3} = {<<1, 2>>}\n",
+        "ASSUME {<<a, b>> \\in {<<>>, <<1>>, <<1, 2>>, <<1, 2, 3>>} : TRUE} = {<<1, 2>>}\n",
+        "ASSUME {<<a, b, c>> \\in {<<1, 2>>} : TRUE} = {}\n",
+        "ASSUME Cardinality({<<a, b>> \\in {<<1>>, <<1, 2>>} : TRUE}) = 1\n",
+        // The predicate never runs on a skipped tuple (no division by zero).
+        "ASSUME {<<a, b>> \\in {<<2, 1>>, <<1, 1, 3>>} : 1 \\div (a - b) = 1} = {<<2, 1>>}\n",
+        // A tuple represented by a function on 1..n is a tuple (b6b70662).
+        "ASSUME {<<a, b>> \\in {[i \\in 1..2 |-> i]} : a + b = 3} = {<<1, 2>>}\n",
+        // Lazy membership in a filter over an enumerated set agrees with the eager filter.
+        "ASSUME <<1, 2, 3>> \\notin {<<a, b>> \\in {<<1, 2, 3>>} : a + b = 3}\n",
+        "ASSUME <<1>> \\notin {<<a, b>> \\in {<<1>>, <<1, 2>>} : TRUE}\n",
+    };
+    inline for (holds) |a| try expect_assume_status(head ++ a ++ "====\n", .ok);
+    // Still refused, as by TLC 1.8.0: a non-tuple element, and a lazily represented domain
+    // (TLC keeps `\X` as a SetPredValue, whose enumeration refuses a triple).
+    const refused = [_][]const u8{
+        "ASSUME {<<a, b>> \\in {1} : TRUE} = {}\n",
+        "ASSUME {<<a, b>> \\in ({1} \\X {2} \\X {3}) : TRUE} = {}\n",
+        "ASSUME {<<a, b>> \\in {[x |-> 1, y |-> 2]} : TRUE} = {}\n",
+    };
+    inline for (refused) |a| try expect_assume_status(head ++ a ++ "====\n", .assumption);
+}
+
+test "pipeline: TLC 1.8.0 binds a tuple-bound function parameter to a function on 1..n" {
+    const head = "---- MODULE M ----\nEXTENDS Integers\n";
+    const holds = [_][]const u8{
+        "ASSUME [<<a, b>> \\in {[i \\in 1..2 |-> i]} |-> a + b] = [t \\in {<<1, 2>>} |-> 3]\n",
+        "ASSUME [<<a, b>> \\in {[i \\in 1..2 |-> 10 * i]} |-> a + b][<<10, 20>>] = 30\n",
+        "ASSUME LET f == [<<a, b>> \\in {[i \\in {1, 2} |-> i], <<3, 4>>} |-> a * b]\n" ++
+            "       IN f[<<3, 4>>] = 12 /\\ f[<<1, 2>>] = 2\n",
+    };
+    inline for (holds) |a| try expect_assume_status(head ++ a ++ "====\n", .ok);
+    // ed8c8f1c: a domain tuple of another length (or a non-tuple) is refused.
+    const refused = [_][]const u8{
+        "ASSUME DOMAIN [<<a, b>> \\in {<<1, 2, 3>>} |-> 42] = {<<1, 2, 3>>}\n",
+        "ASSUME [<<a, b>> \\in {[x |-> 1, y |-> 2]} |-> 42] = [t \\in {<<1, 2>>} |-> 42]\n",
+    };
+    inline for (refused) |a| try expect_assume_status(head ++ a ++ "====\n", .assumption);
+}
+
+fn expect_inv_trace(tla: []const u8, cfg: []const u8, counts: [3]u32, last: []const u8) !void {
+    assert(tla.len > 0 and cfg.len > 0);
+    assert(counts[0] >= counts[1]);
+    var r = check_text(tla, cfg, .{});
+    defer r.deinit(testing.allocator);
+    if (r.status != .invariant) std.debug.print("unexpected: {?s}\n", .{r.message});
+    try testing.expectEqual(types.CheckStatus.invariant, r.status);
+    try expect_counts(&r, counts[0], counts[1], counts[2]);
+    try testing.expect(std.mem.indexOf(u8, r.trace_text.?, last) != null);
+}
+
+test "pipeline: TLC 1.8.0 applies a state-level function body in its own state (#1532)" {
+    // tlaplus test-model Github1532{,En}.tla: 4 generated / 3 distinct / depth 3 in TLC 1.8.0
+    // (each successor counted once, though Next reaches it through two disjuncts).
+    const head =
+        \\---- MODULE G ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, f, y
+        \\Init == x = 0 /\ y = 0 /\ f = [i \in UNION {1..2} |-> x = 0]
+        \\Inv == y = 0
+        \\View == <<x, y>>
+        \\
+    ;
+    const step2 = "\\/ x = 0 /\\ x' = 1 /\\ UNCHANGED <<f, y>>\n";
+    const stutter = "\\/ UNCHANGED <<x, f, y>>\n====\n";
+    const cfg = "INIT Init\nNEXT Next\nVIEW View\nINVARIANT Inv\n";
+    const last = "/\\ f = <<TRUE, TRUE>>\n/\\ x = 1\n/\\ y = 1";
+    const plain = "Next ==\n" ++ step2 ++ "\\/ x = 1 /\\ f[1] /\\ y' = 1 /\\ UNCHANGED <<x, f>>\n";
+    try expect_inv_trace(head ++ plain ++ stutter, cfg, .{ 4, 3, 3 }, last);
+    const en = "Next ==\n" ++ step2 ++
+        "\\/ x = 1 /\\ ENABLED (f[1] /\\ y' = 1) /\\ y' = 1 /\\ UNCHANGED <<x, f>>\n";
+    try expect_inv_trace(head ++ en ++ stutter, cfg, .{ 4, 3, 3 }, last);
+    const init_only =
+        \\---- MODULE GI ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, f, y
+        \\Init == x = 1 /\ f = [i \in UNION {1..2} |-> i = x] /\ f[1] /\ y = 1
+        \\Next == UNCHANGED <<x, f, y>>
+        \\Inv == y = 0
+        \\====
+    ;
+    const icfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    const ilast = "/\\ f = <<TRUE, FALSE>>\n/\\ x = 1\n/\\ y = 1";
+    try expect_inv_trace(init_only, icfg, .{ 1, 1, 1 }, ilast);
+}
+
+test "pipeline: TLC 1.8.0 evaluates F'[1] and an action-level argument in the successor" {
+    // tlaplus test-model PrimedFcnApply{,En}.tla and Github1532ActionArg{,En}.cfg.
+    const primed =
+        \\---- MODULE P ----
+        \\VARIABLE x, y
+        \\Init == x = 0 /\ y = 0
+        \\F == [i \in {1} |-> i = x]
+        \\NextFN == (x' = 1 /\ F'[1] /\ y' = 1) \/ UNCHANGED <<x, y>>
+        \\Inv == y = 0
+        \\====
+    ;
+    const pcfg = "INIT Init\nNEXT NextFN\nINVARIANT Inv\n";
+    try expect_inv_trace(primed, pcfg, .{ 2, 2, 2 }, "/\\ x = 1\n/\\ y = 1");
+    const primed_en =
+        \\---- MODULE PE ----
+        \\VARIABLE x
+        \\Init == x = 0
+        \\F == [i \in {1} |-> i = x]
+        \\Next == (ENABLED (x' = 1 /\ F'[1]) /\ x' = 1) \/ UNCHANGED x
+        \\Inv == x = 0
+        \\====
+    ;
+    const ecfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    try expect_inv_trace(primed_en, ecfg, .{ 2, 2, 2 }, "x = 1");
+    const action_arg =
+        \\---- MODULE A ----
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Fcn(P) == [i \in {1} |-> P]
+        \\Next == Fcn(x' = 1)[1]
+        \\CanApply(P) == ENABLED Fcn(P)[1]
+        \\NextEnabled == CanApply(x' = 1) /\ x' = 1
+        \\Inv == x = 0
+        \\====
+    ;
+    try expect_inv_trace(action_arg, ecfg, .{ 2, 2, 2 }, "x = 1");
+    const acfg = "INIT Init\nNEXT NextEnabled\nINVARIANT Inv\n";
+    try expect_inv_trace(action_arg, acfg, .{ 2, 2, 2 }, "x = 1");
+    // Infinite-domain (truly lazy) primed F'[1] in Next and inside ENABLED (350f5ea6 + 691068b0).
+    const lazy_primed =
+        \\---- MODULE LP ----
+        \\EXTENDS Naturals
+        \\VARIABLE x, y
+        \\Init == x = 0 /\ y = 0
+        \\F == [i \in Nat |-> i = x]
+        \\NextFN == (x' = 1 /\ F'[1] /\ y' = 1) \/ UNCHANGED <<x, y>>
+        \\NextEn == (ENABLED (x' = 1 /\ F'[1]) /\ x' = 1 /\ y' = 1) \/ UNCHANGED <<x, y>>
+        \\Inv == y = 0
+        \\====
+    ;
+    try expect_inv_trace(lazy_primed, pcfg, .{ 2, 2, 2 }, "/\\ x = 1\n/\\ y = 1");
+    const lecfg = "INIT Init\nNEXT NextEn\nINVARIANT Inv\n";
+    try expect_inv_trace(lazy_primed, lecfg, .{ 2, 2, 2 }, "/\\ x = 1\n/\\ y = 1");
+    // State-level lazy function body with disjunction produces 1 successor, not 2 (350f5ea6).
+    const lazy_disj =
+        \\---- MODULE LD ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\F == [i \in Nat |-> x = 0 \/ x = 0]
+        \\Next == (F[1] /\ x' = 1) \/ UNCHANGED x
+        \\====
+    ;
+    var rd = check_text(lazy_disj, "INIT Init\nNEXT Next\n", .{});
+    defer rd.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, rd.status);
+    try expect_counts(&rd, 4, 2, 2);
+}
+
+test "tlc 1.8.0: infinite lazy function state variable closure" {
+    const lazy_state_var =
+        \\---- MODULE LSV ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, f, y
+        \\Init == x = 0 /\ y = 0 /\ f = [i \in Nat |-> x = 0]
+        \\Next ==
+        \\    \/ (x = 0 /\ x' = 1 /\ UNCHANGED <<f, y>>)
+        \\    \/ (x = 1 /\ f[1] /\ y' = 1 /\ UNCHANGED <<x, f>>)
+        \\    \/ UNCHANGED <<x, f, y>>
+        \\NextEn ==
+        \\    \/ (x = 0 /\ x' = 1 /\ UNCHANGED <<f, y>>)
+        \\    \/ (x = 1 /\ ENABLED (f[1] /\ y' = 1) /\ y' = 1 /\ UNCHANGED <<x, f>>)
+        \\    \/ UNCHANGED <<x, f, y>>
+        \\Inv == y = 0
+        \\View == <<x, y>>
+        \\====
+    ;
+    const lsv_cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nVIEW View\n";
+    var r_lsv = check_text(lazy_state_var, lsv_cfg, .{});
+    defer r_lsv.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.invariant, r_lsv.status);
+    const lsv_en_cfg = "INIT Init\nNEXT NextEn\nINVARIANT Inv\nVIEW View\n";
+    var r_lsve = check_text(lazy_state_var, lsv_en_cfg, .{});
+    defer r_lsve.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.invariant, r_lsve.status);
 }

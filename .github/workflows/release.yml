@@ -338,9 +338,10 @@ jobs:
           TAG_NAME: ${{ inputs.tag }}
         shell: bash
         run: |
+          python3 packaging/check_version_sync.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add flake.nix Formula/tiger-tla.rb packaging/npm/checksums.json packaging/npm/package.json sdk/js/package.json docs/stats.json
+          git add flake.nix Formula/tiger-tla.rb server.json skills/tiger-tla/SKILL.md site/src/facts/identity.ts packaging/npm/checksums.json packaging/npm/package.json packaging/npm-ttla/checksums.json packaging/npm-ttla/package.json packaging/pypi/pyproject.toml packaging/pypi/src/tiger_tla/__init__.py packaging/pypi/src/tiger_tla/checksums.json sdk/js/package.json docs/stats.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): sync packaging & playground metadata for ${TAG_NAME}"
             git fetch origin main
@@ -348,6 +349,32 @@ jobs:
             git push origin HEAD:main
           else
             echo "No packaging or playground updates needed."
+          fi
+
+      - name: Sync Formula to voiys/homebrew-tap (optional token)
+        if: github.ref == 'refs/heads/main'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG_NAME: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping voiys/homebrew-tap sync."
+            exit 0
+          fi
+          TAP_DIR=$(mktemp -d)
+          trap 'rm -rf "$TAP_DIR"' EXIT
+          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/voiys/homebrew-tap.git" "$TAP_DIR"
+          mkdir -p "$TAP_DIR/Formula"
+          cp Formula/tiger-tla.rb "$TAP_DIR/Formula/tiger-tla.rb"
+          cd "$TAP_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/tiger-tla.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "tiger-tla ${TAG_NAME}"
+            git push origin HEAD:main
           fi
 
   publish-npm:
@@ -394,4 +421,8 @@ jobs:
 
       - name: Publish tiger-tla CLI
         working-directory: packaging/npm
+        run: npm publish --provenance
+
+      - name: Publish ttla CLI
+        working-directory: packaging/npm-ttla
         run: npm publish --provenance

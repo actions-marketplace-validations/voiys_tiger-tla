@@ -1,5 +1,5 @@
 /**
- * Share API + KV persistence (P-05). Pure Workers TypeScript: no DOM, no Node.
+ * Share API + KV persistence. Pure Workers TypeScript: no DOM, no Node.
  *
  *   POST /api/share      -> handleSharePost  (201 | 400 | 413 | 409 | 503)
  *   GET  /api/share/:id  -> handleShareGet   (200 | 400 | 404 | 500 | 503)
@@ -30,7 +30,7 @@ import {
   type ShareRecord,
 } from "../contracts.ts";
 
-export type ShareErrorCode =
+type ShareErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "INVALID_JSON"
   | "INVALID_BODY"
@@ -41,7 +41,7 @@ export type ShareErrorCode =
   | "CORRUPT_RECORD"
   | "KV_UNAVAILABLE";
 
-export interface ShareErrorPayload {
+interface ShareErrorPayload {
   readonly error: string;
   readonly code: ShareErrorCode;
   readonly field?: string;
@@ -56,7 +56,7 @@ const PUBLIC_LIMITS = {
   titleChars: SHARE_LIMITS.MAX_TITLE_CHARS,
 } as const;
 
-export const SHARE_ID_LENGTH = 10;
+const SHARE_ID_LENGTH = 10;
 const PRESET_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const DEFAULT_FLAGS: ShareFlags = { deadlock: true, symbolic: false, symmetry: false };
 
@@ -90,7 +90,7 @@ const decodeShareInput = Schema.decodeUnknownResult(ShareCreateInputSchema);
 
 export const shareKey = (id: string): string => `share:${id}`;
 
-export const isShareId = (id: string): boolean => SHARE_LIMITS.ID_PATTERN.test(id);
+const isShareId = (id: string): boolean => SHARE_LIMITS.ID_PATTERN.test(id);
 
 // ---------------------------------------------------------------------------
 // Body reading
@@ -105,7 +105,7 @@ type BodyRead =
  * Reads at most `limit` bytes. Stops and cancels the stream the moment the
  * running total passes `limit`, whatever `Content-Length` claimed.
  */
-export const readBodyCapped = async (request: Request, limit: number): Promise<BodyRead> => {
+const readBodyCapped = async (request: Request, limit: number): Promise<BodyRead> => {
   const declared = request.headers.get("content-length");
   if (declared !== null) {
     const length = Number(declared);
@@ -164,7 +164,7 @@ const canonicalContent = (content: Omit<ShareRecord, "id" | "createdAt">): strin
     content.presetId ?? null,
   ]);
 
-export const shareIdFor = async (content: Omit<ShareRecord, "id" | "createdAt">): Promise<string> => {
+const shareIdFor = async (content: Omit<ShareRecord, "id" | "createdAt">): Promise<string> => {
   const digest = await crypto.subtle.digest("SHA-256", utf8.encode(canonicalContent(content)));
   return toBase64Url(new Uint8Array(digest).slice(0, 9)).slice(0, SHARE_ID_LENGTH);
 };
@@ -189,8 +189,12 @@ export const fallbackTitle = (spec: string): string => {
 // KV access
 // ---------------------------------------------------------------------------
 
+/** The two ways a read fails; their messages name the store and the key for the log, never for a client. */
 class KvError extends Error {}
 class CorruptRecordError extends Error {}
+
+/** What a client is told when a stored record is damaged (the detail is the error's message, in the log). */
+const CORRUPT_RECORD_MESSAGE = "The saved spec is damaged and could not be read";
 
 const readRecord = async (env: Parameters<GetShareRecord>[0], id: string): Promise<ShareRecord | null> => {
   let raw: unknown;
@@ -262,7 +266,7 @@ export const handleSharePost: HandleSharePost = async (edge) => {
 
   const decoded = decodeShareInput(parsed);
   if (Result.isFailure(decoded)) {
-    return fail(400, { error: `Request body does not match ShareCreateInput: ${decoded.failure.message}`, code: "INVALID_BODY" });
+    return fail(400, { error: `Request body is not a valid share: ${decoded.failure.message}`, code: "INVALID_BODY" });
   }
   const input = decoded.success;
   if (input.spec.trim() === "") return fail(400, { error: "spec must not be empty", code: "EMPTY_SPEC", field: "spec" });
@@ -295,9 +299,7 @@ export const handleSharePost: HandleSharePost = async (edge) => {
   } catch (error) {
     // Full detail goes to the log; the client only gets a fixed message.
     console.error("[tiger-tla] share create failed:", error);
-    if (error instanceof CorruptRecordError) {
-      return fail(500, { error: error.message, code: "CORRUPT_RECORD" });
-    }
+    if (error instanceof CorruptRecordError) return fail(500, { error: CORRUPT_RECORD_MESSAGE, code: "CORRUPT_RECORD" });
     return fail(503, { error: "Share storage is unavailable", code: "KV_UNAVAILABLE" });
   }
 
@@ -318,7 +320,7 @@ export const handleShareGet: HandleShareGet = async (edge, id) => {
     record = await readRecord(edge.env, id);
   } catch (error) {
     console.error("[tiger-tla] share read failed:", error);
-    if (error instanceof CorruptRecordError) return fail(500, { error: error.message, code: "CORRUPT_RECORD" });
+    if (error instanceof CorruptRecordError) return fail(500, { error: CORRUPT_RECORD_MESSAGE, code: "CORRUPT_RECORD" });
     return fail(503, { error: "Share storage is unavailable", code: "KV_UNAVAILABLE" });
   }
   if (record === null) return fail(404, { error: "Share not found", code: "NOT_FOUND" });

@@ -1,2 +1,7 @@
 .zig-cache/
 zig-out/
+
+__pycache__/
+*.pyc
+.mcpregistry_github_token
+*.egg-info/

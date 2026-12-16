@@ -1,5 +1,5 @@
 /**
- * Markdown mirrors + `Accept: text/markdown` negotiation. Owned by P-06.
+ * Markdown mirrors + `Accept: text/markdown` negotiation.
  * Exports (contracts.ts §10): wantsMarkdown, handleMarkdownRoute.
  *
  * src/worker.ts sends explicit `*.md` mirrors here directly and negotiable
@@ -28,10 +28,7 @@
  *   no Accept, `* /*`, `text/*`                        -> HTML
  */
 import {
-  LEARN_CHAPTER_SLUGS,
   SITE_TITLES,
-  fallbackTitleForRoute,
-  markdownPathFor,
   sitePathFor,
   type DocQuadrant,
   type HandleMarkdownRoute,
@@ -40,19 +37,23 @@ import {
 } from "../contracts.ts";
 import { SITE_DESCRIPTION } from "../content/agent/facts.ts";
 import {
-  AGENT_CALLOUT,
-  QUADRANT_TITLES,
   chapterMarkdown,
   chapterTitle,
-  docMarkdown,
-  docsIndexMarkdown,
+  docsIndexPage,
+  downloadsMarkdown,
   findChapter,
-  homeMarkdown,
+  homePage,
   learnIndexMarkdown,
   playgroundMarkdown,
 } from "../content/agent/pages.ts";
 import { loadPresetCatalog } from "../content/agent/presets.ts";
+import { DOCS_COPY } from "../pages/docs/copy.ts";
+import { DOWNLOADS } from "../pages/downloads/copy.ts";
+import { LEARN_INDEX_COPY } from "../pages/learn/copy.ts";
+import { LEARN_META_DESCRIPTION } from "../pages/learn/head.ts";
 import { DOCS_CATALOG } from "../content/docs/index.ts";
+import { markdownDocument, yaml } from "../markdown/document.ts";
+import { docTwin } from "../pages/docs/twin.ts";
 
 // ----------------------------------------------------------------------------
 // Accept negotiation
@@ -72,7 +73,7 @@ const parseQ = (raw: string): number => {
   return Number.parseFloat(raw);
 };
 
-export const parseAccept = (header: string): ReadonlyArray<MediaRange> => {
+const parseAccept = (header: string): ReadonlyArray<MediaRange> => {
   const ranges: Array<MediaRange> = [];
   for (const part of header.split(",")) {
     const [rawRange = "", ...params] = part.split(";").map((piece) => piece.trim());
@@ -173,33 +174,6 @@ const markdownResponse = (status: 200 | 404, body: string, origin: string): Resp
     },
   });
 
-/** YAML double-quoted scalar (JSON strings are valid YAML). */
-const yaml = (value: string): string => JSON.stringify(value);
-
-const markdownDocument = (
-  origin: string,
-  route: SiteRoute,
-  fields: { readonly title: string; readonly heading: string; readonly description: string; readonly body: string },
-): string => {
-  const canonical = `${origin}${sitePathFor(route)}`;
-  const mirror = markdownPathFor(route);
-  return [
-    "---",
-    `title: ${yaml(fields.title)}`,
-    `description: ${yaml(fields.description.replace(/\s+/g, " ").trim())}`,
-    `canonical: ${yaml(canonical)}`,
-    ...(mirror === null ? [] : [`markdown: ${yaml(`${origin}${mirror}`)}`]),
-    `llms: ${yaml(`${origin}/llms.txt`)}`,
-    "---",
-    "",
-    `# ${fields.heading}`,
-    "",
-    AGENT_CALLOUT,
-    "",
-    fields.body.trim(),
-    "",
-  ].join("\n");
-};
 
 const notFound = (origin: string, path: string): Response =>
   markdownResponse(
@@ -223,58 +197,55 @@ const findDoc = (quadrant: DocQuadrant, slug: string) => DOCS_CATALOG.find((doc)
 export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
   const { origin } = edge;
   switch (route._tag) {
-    case "Home":
+    case "Home": {
+      const page = homePage(origin);
       return markdownResponse(
         200,
-        markdownDocument(origin, route, { title: SITE_TITLES.home, heading: "tiger-tla", description: SITE_DESCRIPTION, body: homeMarkdown(origin) }),
+        markdownDocument(origin, route, { title: SITE_TITLES.home, heading: page.title, description: SITE_DESCRIPTION, body: page.body }),
         origin,
       );
+    }
     case "LearnIndex":
       return markdownResponse(
         200,
         markdownDocument(origin, route, {
           title: SITE_TITLES.learnIndex,
-          heading: "Learn TLA+ interactively",
-          description: `Learn TLA+ in ${LEARN_CHAPTER_SLUGS.length} interactive chapters, checked live in your browser by the tiger-tla model checker.`,
+          heading: LEARN_INDEX_COPY.h1,
+          description: LEARN_META_DESCRIPTION,
           body: learnIndexMarkdown(origin),
         }),
         origin,
       );
     case "LearnChapter": {
       const chapter = findChapter(route.slug);
+      // The route grammar only accepts the eight slugs; a slug without chapter data is a build bug.
+      if (chapter === undefined) throw new Error(`[markdown] no chapter data for ${route.slug}`);
       return markdownResponse(
         200,
         markdownDocument(origin, route, {
-          title: chapter === undefined ? fallbackTitleForRoute(route) : SITE_TITLES.chapter(chapter.title),
+          title: SITE_TITLES.chapter(chapter.title),
           heading: chapterTitle(route.slug),
-          description: chapter === undefined ? `${chapterTitle(route.slug)} of the Learn TLA+ course.` : `${chapter.subtitle} ${chapter.directAnswerLead}`,
+          description: chapter.description,
           body: chapterMarkdown(origin, route.slug),
         }),
         origin,
       );
     }
-    case "DocsIndex":
+    case "DocsIndex": {
+      const page = docsIndexPage(origin);
       return markdownResponse(
         200,
-        markdownDocument(origin, route, {
-          title: SITE_TITLES.docsIndex,
-          heading: "tiger-tla documentation",
-          description: "Tutorials, how-to guides, reference and explanation for tiger-tla.",
-          body: docsIndexMarkdown(origin),
-        }),
+        markdownDocument(origin, route, { title: SITE_TITLES.docsIndex, heading: page.title, description: DOCS_COPY.index.lead, body: page.body }),
         origin,
       );
+    }
     case "DocsArticle": {
       const doc = findDoc(route.quadrant, route.slug);
-      if (doc === undefined) return notFound(origin, markdownPathFor(route) ?? sitePathFor(route));
+      if (doc === undefined) return notFound(origin, edge.url.pathname);
       return markdownResponse(
         200,
-        markdownDocument(origin, route, {
-          title: SITE_TITLES.doc(doc.title),
-          heading: doc.title,
-          description: `${QUADRANT_TITLES[doc.quadrant]}: ${doc.description}`,
-          body: docMarkdown(origin, doc),
-        }),
+        // The same string "Copy page as Markdown" copies (src/pages/docs/twin.ts).
+        docTwin(origin, doc),
         origin,
       );
     }
@@ -286,13 +257,24 @@ export const handleMarkdownRoute: HandleMarkdownRoute = async (edge, route) => {
         200,
         markdownDocument(origin, page, {
           title: SITE_TITLES.playground,
-          heading: "TLA+ playground",
-          description: `Model-check TLA+ in your browser with the real tiger-tla checker as WebAssembly. ${catalog.presets.length} presets.`,
+          heading: "Playground",
+          description: "Edit a TLA+ spec and check it in the browser tab. ttla runs as WebAssembly and prints the shortest trace that breaks a rule.",
           body: playgroundMarkdown(origin, catalog),
         }),
         origin,
       );
     }
+    case "Downloads":
+      return markdownResponse(
+        200,
+        markdownDocument(origin, route, {
+          title: DOWNLOADS.title,
+          heading: DOWNLOADS.h1.replace(/\.$/, ""),
+          description: DOWNLOADS.metaDescription,
+          body: downloadsMarkdown(origin),
+        }),
+        origin,
+      );
     case "SharedPlayground":
       return notFound(origin, sitePathFor(route));
     case "NotFound":

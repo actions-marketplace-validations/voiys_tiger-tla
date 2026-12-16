@@ -8,6 +8,7 @@
  * which the Edge Worker evaluates, so nothing here touches window/document.
  */
 import type { WasmCheckResult } from "../../../contracts.ts";
+import { checkerWords } from "../../../wasm/words.ts";
 import { outgoingEdges, parseStateText } from "./spec.ts";
 
 /**
@@ -57,7 +58,7 @@ export const stripTlaComments = (source: string): string => {
   return out;
 };
 
-/** Normalised, comment-free .cfg text (one directive per whitespace-collapsed line). */
+/** Normalized, comment-free .cfg text (one directive per whitespace-collapsed line). */
 const cfgCode = (cfg: string): string => stripTlaComments(cfg).replace(/[ \t]+/g, " ");
 
 /** True when the comment-free .cfg checks `INVARIANT name` (also `INVARIANTS a name b`). */
@@ -135,9 +136,8 @@ export const hasCompleteGraph = (res: WasmCheckResult): boolean =>
 /** Integer value of a TLA+ value text (`-1`, `40`), NaN otherwise. */
 export const intOf = (value: string | undefined): number => (value !== undefined && /^-?\d+$/.test(value.trim()) ? Number(value) : Number.NaN);
 
-/** Human summary of a checker result that did not finish `ok`. */
-export const checkerSummary = (res: WasmCheckResult): string =>
-  `The checker returned ${res.status.replace(/_/g, " ")}${res.violated_name === undefined ? "" : ` (${res.violated_name})`}${res.message === undefined ? "" : `: ${res.message}`}.`;
+/** A checker result that did not finish `ok`, in the reader's words (`src/wasm/words.ts`, the one wording for every page). */
+export const checkerSummary = (res: WasmCheckResult): string => checkerWords(res).sentence;
 
 /** Collects failure reasons; `passed` only when none were added. */
 export const verdict = (

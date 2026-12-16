@@ -1,7 +1,5 @@
 /**
  * Pure spring physics stepper for interactive physical toys (Hero + Chapters 1–8).
- * Seeded by P-01 so P-02, P-03a, and P-03b compile in parallel; P-03a owns
- * src/pages/learn/engine/** and may extend this module without breaking these exports.
  */
 
 export interface SpringValue {
@@ -10,7 +8,7 @@ export interface SpringValue {
   readonly target: number;
 }
 
-export const TIGER_SPRING = {
+const TIGER_SPRING = {
   stiffness: 220, // Crisp mechanical detent (no sluggish floatiness)
   damping: 24, // Slight authoritative settle, zero cartoon bounce
   restEps: 0.002,

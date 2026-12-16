@@ -10,7 +10,7 @@
  */
 import type { WorkerEnv } from "../../contracts.ts";
 
-export interface PresetSummary {
+interface PresetSummary {
   readonly id: string;
   readonly group: string;
   readonly name: string;
@@ -18,9 +18,12 @@ export interface PresetSummary {
   readonly deadlock: boolean;
   readonly symbolic: boolean;
   readonly symmetry: boolean;
+  /** The spec and its config (the playground's static page shows a synced preset with them). */
+  readonly tla: string;
+  readonly cfg: string;
 }
 
-export interface PresetGroup {
+interface PresetGroup {
   readonly id: string;
   readonly label: string;
 }
@@ -70,6 +73,8 @@ export const parsePresetCatalog = (source: string): PresetCatalog => {
       deadlock: entry["deadlock"] === true,
       symbolic: entry["symbolic"] === true,
       symmetry: entry["symmetry"] === true,
+      tla: str(entry, "tla", where),
+      cfg: str(entry, "cfg", where),
     };
   });
   return { groups, presets };
@@ -91,4 +96,12 @@ export const loadPresetCatalog = async (env: WorkerEnv, requestUrl: string): Pro
   const catalog = parsePresetCatalog(await response.text());
   cached = catalog;
   return catalog;
+};
+
+/**
+ * Tests only: drops the cached catalog, so a test that serves its own `/presets.js` reads it. `bun test`
+ * runs every file in one isolate, so without it the first file to load a catalog decides for the rest.
+ */
+export const forgetPresetCatalog = (): void => {
+  cached = null;
 };

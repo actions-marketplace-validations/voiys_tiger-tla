@@ -50,13 +50,25 @@ jobs:
               fh.write(f"regressed={'true' if med < floor else 'false'}\n")
           PY
 
-      - name: Verify zero network symbols in ttla binary
+      - name: Verify zero network symbols/imports in libtiger_tla SDK and WASM
         run: |
-          if nm -u zig-out/bin/ttla 2>/dev/null | grep -E '\b(socket|connect|getaddrinfo|send|recv)\b'; then
-            echo "Unexpected network symbol found in ttla binary!"
+          set -euo pipefail
+          zig build sdk -Doptimize=safe
+          zig build wasm-core
+          if nm -u zig-out/lib/libtiger_tla.a | grep -E '\b(socket|connect|getaddrinfo|send|recv|sendto|recvfrom|sendmsg|recvmsg)\b'; then
+            echo "Unexpected network symbol found in libtiger_tla.a!"
             exit 1
           fi
-          echo "Verified: 0 network symbols in ttla binary."
+          node -e '
+            const fs = require("fs");
+            const mod = new WebAssembly.Module(fs.readFileSync("zig-out/bin/tiger-tla-core.wasm"));
+            const imports = WebAssembly.Module.imports(mod);
+            if (imports.length !== 0) {
+              console.error("Unexpected WASM host imports:", imports);
+              process.exit(1);
+            }
+          '
+          echo "Verified: 0 network symbols in libtiger_tla.a and 0 host imports in tiger-tla-core.wasm."
 
       - name: Open perf regression issue if below floor
         if: steps.bench.outputs.regressed == 'true'

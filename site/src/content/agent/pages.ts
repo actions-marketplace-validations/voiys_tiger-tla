@@ -2,27 +2,35 @@
  * Markdown bodies for every negotiable route (DESIGN_SPEC §1.4), shared by the
  * `.md` mirrors / `Accept: text/markdown` responses (src/server/markdown.ts)
  * and /llms-full.txt. Composed from LEARN_CHAPTERS, DOCS_CATALOG, the preset
- * catalog and the verified fact ledger, so nothing here can drift from the
+ * catalog and src/facts.ts, so nothing here can drift from the
  * site. Plain data in, strings out: Worker-safe, no DOM.
  */
-import { DOC_QUADRANTS, LEARN_CHAPTER_SLUGS, markdownPathFor, parseSitePath, type DocEntry, type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
-import { DOCS_CATALOG } from "../docs/index.ts";
+import { type DocQuadrant, type LearnChapterDef } from "../../contracts.ts";
+import { DOCS_CATALOG, type DocArticle } from "../docs/index.ts";
 import { LEARN_CHAPTERS } from "../../pages/learn/chapters/index.ts";
-import { BENCHMARK, CLI_SUBCOMMANDS, EXIT_STATUS, INSTALLERS, RELEASE, TAGLINE } from "./facts.ts";
+import { LEARN_CHAPTER_COPY } from "../../pages/learn/copy.ts";
+import { hasLesson } from "../../pages/learn/lesson/lessons.ts";
+import { lessonTwin } from "../../pages/learn/lesson/markdown.ts";
+import { chapterPagerMarkdown, exerciseChapterMarkdown, learnIndexMarkdown as learnIndexPageMarkdown, readThroughMarkdown } from "../../pages/learn/markdown.ts";
+import { FACTS, fmt, type Channel } from "../../facts.ts";
+import { docsIndexMarkdown as docsIndexPageMarkdown } from "../../pages/docs/indexMarkdown.ts";
+import { DOWNLOADS, plain, type Rich } from "../../pages/downloads/copy.ts";
+import { homeMarkdown as homePageMarkdown } from "../../pages/landing/markdown.ts";
+import { START_EXAMPLES } from "../../pages/playground/examples.ts";
+import { playgroundIntroMarkdown } from "../../pages/playground/markdown.ts";
 import type { PresetCatalog } from "./presets.ts";
+import { AGENT_CALLOUT, markdownUrlFor } from "../../markdown/document.ts";
+import { docMarkdown } from "../../pages/docs/twin.ts";
+
+// Moved: the twin's front matter and links (src/markdown/document.ts) and a doc's body (src/pages/docs/twin.ts),
+// so the docs page's "Copy page as Markdown" builds the same string the Worker serves.
+export { AGENT_CALLOUT, docMarkdown, markdownUrlFor };
 
 export const QUADRANT_TITLES: Readonly<Record<DocQuadrant, string>> = {
   tutorials: "Tutorials",
   guides: "How-to guides",
   reference: "Reference",
   explanation: "Explanation",
-};
-
-const QUADRANT_BLURBS: Readonly<Record<DocQuadrant, string>> = {
-  tutorials: "Learning by doing: one guided path from install to your first counterexample.",
-  guides: "Task recipes for people who know what they want: CI, traces, big state spaces, editors.",
-  reference: "Exact facts: every CLI flag, exit code, .cfg directive and JSON field.",
-  explanation: "Why it works: state spaces, stuttering, fairness, symmetry and the JIT.",
 };
 
 const humanizeSlug = (slug: string): string => {
@@ -47,210 +55,70 @@ export const chapterTitle = (slug: string): string => {
   return chapter === undefined ? `Chapter ${Number.parseInt(slug, 10)}: ${humanizeSlug(slug)}` : `Chapter ${chapter.index}: ${chapter.title}`;
 };
 
-export const docsInOrder = (quadrant: DocQuadrant): ReadonlyArray<DocEntry> =>
+export const docsInOrder = (quadrant: DocQuadrant): ReadonlyArray<DocArticle> =>
   DOCS_CATALOG.filter((doc) => doc.quadrant === quadrant).slice().sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
 
-export const AGENT_CALLOUT =
-  "> For agents: every page is Markdown at its URL + `.md` (or send `Accept: text/markdown`). Index: /llms.txt · everything in one file: /llms-full.txt · cold-start skill: /skill.md";
 
 // ----------------------------------------------------------------------------
 // Page bodies (no H1 and no frontmatter: markdown.ts adds both)
 // ----------------------------------------------------------------------------
 
-const chapterList = (origin: string): string =>
-  LEARN_CHAPTER_SLUGS.map((slug, index) => {
-    const chapter = findChapter(slug);
-    const detail = chapter === undefined ? "" : ` — ${chapter.subtitle} (~${chapter.estimatedMinutes} min)`;
-    return `${index + 1}. [${chapterTitle(slug)}](${origin}/learn/${slug}.md)${detail}`;
-  }).join("\n");
+/** A site link in a mirror: its `.md` twin (fragment kept); in-page anchors point into the same mirror. */
+const linkFor = (origin: string, page: string) => (href: string): string =>
+  href.startsWith("#") ? markdownUrlFor(origin, `${page}${href}`) : href.startsWith("/") ? markdownUrlFor(origin, href) : href;
 
-const docsByQuadrant = (origin: string, headingLevel: "##" | "###"): string =>
-  DOC_QUADRANTS.map((quadrant) => {
-    const docs = docsInOrder(quadrant);
-    if (docs.length === 0) return "";
-    return [
-      `${headingLevel} ${QUADRANT_TITLES[quadrant]}`,
-      "",
-      QUADRANT_BLURBS[quadrant],
-      "",
-      ...docs.map((doc) => `- [${doc.title}](${origin}${doc.path}.md): ${doc.description}`),
-      "",
-    ].join("\n");
-  })
-    .filter((block) => block !== "")
-    .join("\n");
+/** The home page's own words (src/pages/landing/markdown.ts): its H1 as `title`, the rest as `body`. */
+export const homePage = (origin: string): { readonly title: string; readonly body: string } => homePageMarkdown(linkFor(origin, "/"));
 
-export const homeMarkdown = (origin: string): string =>
-  [
-    `${TAGLINE} It checks the same \`.tla\` and \`.cfg\` files as Java TLC, needs no JVM, and also runs in the browser as WebAssembly.`,
-    "",
-    "## Install",
-    "",
-    ...INSTALLERS.map((installer) => `- ${installer.label}: \`${installer.command}\``),
-    "",
-    "## Commands",
-    "",
-    "| Command | What it does |",
-    "|---|---|",
-    ...CLI_SUBCOMMANDS.map((command) => `| \`${cell(command.usage)}\` | ${cell(command.summary)} |`),
-    "",
-    "## Exit codes",
-    "",
-    "| Exit | `-json` status | Meaning |",
-    "|---:|---|---|",
-    ...EXIT_STATUS.map((entry) => `| ${entry.code} | ${cell(entry.status)} | ${cell(entry.meaning)} |`),
-    "",
-    "## Benchmarks",
-    "",
-    `Geomean speedup vs Java TLC: **${BENCHMARK.geomeanVsTlc}**. Quick suite: ${BENCHMARK.quickSuite}. Host: ${BENCHMARK.host}.`,
-    "",
-    "| Checker | tlaplus/Examples, 12 models | Peak RAM |",
-    "|---|---|---|",
-    ...BENCHMARK.suite2Rows.map((row) => `| ${row.tool} | ${row.time} | ${row.ram} |`),
-    "",
-    "## Learn TLA+",
-    "",
-    chapterList(origin),
-    "",
-    "## Documentation",
-    "",
-    docsByQuadrant(origin, "###") || `See ${origin}/docs.md`,
-    "",
-    "## Playground",
-    "",
-    `Write TLA+ and model-check it in the browser: ${origin}/playground (guide and preset list: ${origin}/playground.md).`,
-    "",
-    "## Project",
-    "",
-    `- Release ${RELEASE.version}, ${RELEASE.license} license, built with Zig ${RELEASE.zig}`,
-    `- Source: ${RELEASE.repo}`,
-  ].join("\n");
-
-export const learnIndexMarkdown = (origin: string): string =>
-  [
-    "Eight short chapters take you from states and transitions to liveness and real protocols. Each chapter has an interactive toy, a prediction checkpoint and a spec you break and then fix, checked live in the browser by the real tiger-tla model checker. The chapters below are the same lessons as Markdown.",
-    "",
-    "## Chapters",
-    "",
-    chapterList(origin),
-  ].join("\n");
-
-export const chapterMarkdown = (origin: string, slug: string): string => {
-  const chapter = findChapter(slug);
-  const position = LEARN_CHAPTER_SLUGS.indexOf(slug as (typeof LEARN_CHAPTER_SLUGS)[number]);
-  const previous = position > 0 ? LEARN_CHAPTER_SLUGS[position - 1] : undefined;
-  const next = position >= 0 && position < LEARN_CHAPTER_SLUGS.length - 1 ? LEARN_CHAPTER_SLUGS[position + 1] : undefined;
-  const pager = [
-    ...(previous === undefined ? [] : [`- Previous: [${chapterTitle(previous)}](${origin}/learn/${previous}.md)`]),
-    ...(next === undefined ? [] : [`- Next: [${chapterTitle(next)}](${origin}/learn/${next}.md)`]),
-    `- All chapters: ${origin}/learn.md`,
-  ].join("\n");
-  if (chapter === undefined) {
-    return [`Chapter ${position + 1} of ${LEARN_CHAPTER_SLUGS.length}. The interactive version lives at ${origin}/learn/${slug}.`, "", pager].join("\n");
-  }
-  const tla = chapter.starterSpec.lines.map((line) => line.tla).join("\n");
-  const fixed = chapter.fixedSpec.lines.map((line) => line.tla).join("\n");
-  const english = chapter.starterSpec.lines.filter((line) => line.en.trim() !== "").map((line) => `| ${line.line} | \`${cell(line.tla.trim() || " ")}\` | ${cell(line.en)} |`);
-  return [
-    `*Chapter ${chapter.index} of ${LEARN_CHAPTER_SLUGS.length} · ~${chapter.estimatedMinutes} min · ${chapter.subtitle}*`,
-    "",
-    chapter.directAnswerLead,
-    "",
-    ...(chapter.conceptsIntroduced.length === 0 ? [] : [`Concepts: ${chapter.conceptsIntroduced.join(", ")}.`, ""]),
-    ...(chapter.prerequisites.length === 0 ? [] : [`Before this: ${chapter.prerequisites.map((prerequisite) => `[${chapterTitle(prerequisite)}](${origin}/learn/${prerequisite}.md)`).join(", ")}.`, ""]),
-    ...chapter.narrativeSections.flatMap((part) => [
-      `## ${part.heading}`,
-      "",
-      ...part.paragraphs.flatMap((paragraph) => [paragraph, ""]),
-      ...(part.callout === undefined ? [] : [`> **${part.callout.kind}:** ${part.callout.text}`, ""]),
-    ]),
-    "## Predict",
-    "",
-    chapter.prediction.prompt,
-    "",
-    ...chapter.prediction.options.map((option) => `- ${option.label}${option.correct ? " (correct)" : ""}: ${option.explanation}`),
-    "",
-    `## The spec: ${chapter.starterSpec.title}`,
-    "",
-    chapter.starterSpec.summary,
-    "",
-    fence(tla, "tla"),
-    "",
-    fence(chapter.starterSpec.cfg, "text"),
-    "",
-    ...(english.length === 0 ? [] : ["### Line by line in plain English", "", "| Line | TLA+ | Plain English |", "|---:|---|---|", ...english, ""]),
-    "## Your challenge",
-    "",
-    chapter.challenge.goal,
-    "",
-    `Hint: ${chapter.challenge.hint}`,
-    "",
-    `### The fix: ${chapter.fixedSpec.title}`,
-    "",
-    fence(fixed, "tla"),
-    "",
-    "## Run it locally",
-    "",
-    fence(chapter.cliBridgeCommand, "sh"),
-    "",
-    ...(chapter.relatedPresetIds.length === 0
-      ? []
-      : ["## Try next in the playground", "", ...chapter.relatedPresetIds.map((id) => `- ${origin}/playground?preset=${encodeURIComponent(id)}`), ""]),
-    pager,
-  ].join("\n");
-};
-
-export const docsIndexMarkdown = (origin: string): string =>
-  [
-    "Four kinds of docs (Diátaxis): tutorials to learn, how-to guides for tasks, reference for exact facts, explanation for the why. Every link below is the Markdown version.",
-    "",
-    docsByQuadrant(origin, "##") || "No docs published yet.",
-  ].join("\n");
-
-/** Optional leading YAML frontmatter (markdown.ts writes its own). */
-const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+/** /learn as its page shows it (src/pages/learn/markdown.ts): the lead and the chapter table. */
+export const learnIndexMarkdown = (origin: string): string => learnIndexPageMarkdown(linkFor(origin, "/learn"));
 
 /**
- * The Markdown mirror URL for a site-relative link (`/docs`, `/playground?preset=x`,
- * `/learn/01-states#toy`), keeping the fragment; links without a mirror stay as they are.
+ * A chapter as its page shows it: an exercise chapter from src/pages/learn/markdown.ts, a lesson chapter
+ * from the lesson's own walk (src/pages/learn/lesson/markdown.ts) in the same frame (subtitle, read-through,
+ * pager).
  */
-export const markdownUrlFor = (origin: string, path: string): string => {
-  const hashAt = path.indexOf("#");
-  const fragment = hashAt === -1 ? "" : path.slice(hashAt);
-  const beforeHash = hashAt === -1 ? path : path.slice(0, hashAt);
-  const queryAt = beforeHash.indexOf("?");
-  const pathname = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt);
-  const search = queryAt === -1 ? "" : beforeHash.slice(queryAt);
-  const mirror = markdownPathFor(parseSitePath(pathname, search));
-  return mirror === null ? `${origin}${path}` : `${origin}${mirror}${fragment}`;
+export const chapterMarkdown = (origin: string, slug: string): string => {
+  const chapter = findChapter(slug);
+  // The route grammar only accepts the eight slugs; a slug without chapter data is a build bug.
+  if (chapter === undefined) throw new Error(`[markdown] no chapter data for ${slug}`);
+  const link = linkFor(origin, `/learn/${slug}`);
+  if (hasLesson(slug)) {
+    // A lesson chapter as its page shows it: the lesson (from the lesson's own walk), the read-through under it,
+    // and the answer last, under "Solution" (src/pages/learn/lesson/markdown.ts).
+    const twin = lessonTwin(slug, origin);
+    return [
+      chapter.subtitle,
+      "",
+      twin.lesson,
+      "",
+      `## ${LEARN_CHAPTER_COPY.readThrough}`,
+      "",
+      ...readThroughMarkdown(chapter, 3),
+      twin.solution,
+      "",
+      twin.full,
+      "",
+      chapterPagerMarkdown(slug, link),
+    ].join("\n");
+  }
+  return exerciseChapterMarkdown(chapter, link);
 };
 
-/** A doc's own Markdown, minus frontmatter and a leading H1 that repeats the title (markdown.ts adds both). */
-export const docMarkdown = (origin: string, doc: DocEntry): string => {
-  const body = doc.markdown.replace(FRONTMATTER, "").replace(/^\s*#\s+[^\n]*\n+/, "");
-  const related = (doc.relatedPaths ?? []).filter((path) => path.startsWith("/") && !path.startsWith("//"));
-  return [
-    `**${doc.directAnswer}**`,
-    "",
-    body.trimEnd(),
-    ...(related.length === 0 ? [] : ["", "## Related", "", ...related.map((path) => `- ${markdownUrlFor(origin, path)}`)]),
-  ].join("\n");
-};
+/** /docs as its page shows it (src/pages/docs/indexMarkdown.ts): the lead and the catalog table, links to the mirrors. */
+export const docsIndexPage = (origin: string): { readonly title: string; readonly body: string } => docsIndexPageMarkdown(linkFor(origin, "/docs"));
 
+/** The playground as its page opens (the first Start here example and its files), then every example it can open. */
 export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): string =>
   [
-    `The playground runs the real tiger-tla checker, compiled to WebAssembly, in your browser: write a spec and its \`.cfg\`, run the check, and step through the counterexample on the state graph. Nothing leaves the browser until you share a link (\`${origin}/p/<id>\`).`,
+    playgroundIntroMarkdown(),
     "",
-    "## How to use it",
+    "## Start here",
     "",
-    "1. Open a preset (`?preset=<id>`, table below) or paste your own spec and `.cfg`.",
-    "2. Run the check: you get the verdict, state counts and any violated invariant or property.",
-    "3. Step through the counterexample on the state graph and the timeline.",
-    "4. Share: the link stores the spec, the config and the flags.",
+    ...START_EXAMPLES.map((example) => `- [${cell(example.title)}](${origin}/playground?preset=${example.id}): ${example.description}`),
     "",
-    "The same spec runs locally with `ttla -workers auto Spec.tla` (see /skill.md).",
-    "",
-    `## All ${catalog.presets.length} presets`,
+    // The Start here examples are listed above: this heading counts the list under it, not every example.
+    `## ${catalog.presets.length} more examples`,
     "",
     ...catalog.groups.flatMap((group) => {
       const presets = catalog.presets.filter((preset) => preset.group === group.id);
@@ -258,7 +126,7 @@ export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): stri
       return [
         `### ${group.label}`,
         "",
-        "| Preset | Flags | What it shows |",
+        "| Example | Flags | What it shows |",
         "|---|---|---|",
         ...presets.map((preset) => {
           const flags = [preset.deadlock ? "deadlock check" : "", preset.symbolic ? "symbolic" : "", preset.symmetry ? "symmetry" : ""].filter((flag) => flag !== "").join(", ");
@@ -268,3 +136,56 @@ export const playgroundMarkdown = (origin: string, catalog: PresetCatalog): stri
       ];
     }),
   ].join("\n");
+
+// ----------------------------------------------------------------------------
+// /downloads.md: from FACTS.channels, the same list the page renders (live channels only)
+// ----------------------------------------------------------------------------
+
+/** Rich copy (pages/downloads/copy.ts) as Markdown. */
+const richMarkdown = (origin: string, parts: Rich): string =>
+  parts
+    .map((part) => {
+      if (typeof part === "string") return part;
+      if ("code" in part) return `\`${part.code}\``;
+      if ("strong" in part) return `**${part.strong}**`;
+      return `[${part.link.label}](${part.link.href.startsWith("/") ? markdownUrlFor(origin, part.link.href) : part.link.href})`;
+    })
+    .join("");
+
+/** A channel note with its site-relative links made absolute (their Markdown mirrors). */
+const noteMarkdown = (origin: string, note: string): string =>
+  note.replace(/\[([^\]]+)\]\((\/[^)\s]*)\)/g, (_match, label: string, href: string) => `[${label}](${markdownUrlFor(origin, href)})`);
+
+const channelMarkdown = (origin: string, channel: Channel): ReadonlyArray<string> => [
+  `### ${channel.label}`,
+  "",
+  ...channel.commands.flatMap((command) => [fence(command, "sh"), ""]),
+  ...(channel.note === undefined ? [] : [noteMarkdown(origin, channel.note), ""]),
+  ...(channel.snippet === undefined ? [] : [fence(channel.snippet.code, channel.snippet.lang), ""]),
+  ...(channel.links.length === 0
+    ? []
+    : [channel.links.map((link) => `[${link.label}](${link.url.startsWith("/") ? markdownUrlFor(origin, link.url) : link.url})`).join(" · "), ""]),
+  ...(channel.id !== "release"
+    ? []
+    : [
+        `| ${DOWNLOADS.releaseTable.head.join(" | ")} |`,
+        "|---|---|",
+        ...FACTS.platforms.releases.map((release) => `| ${cell(release.label)} | [\`${release.asset}\`](${fmt.releaseAssetUrl(release.asset)}) |`),
+        "",
+      ]),
+];
+
+export const downloadsMarkdown = (origin: string): string =>
+  [
+    richMarkdown(origin, DOWNLOADS.lead),
+    "",
+    ...DOWNLOADS.groupOrder.flatMap((group) => {
+      const channels = fmt.liveChannels(group);
+      if (channels.length === 0) return [];
+      return [`## ${DOWNLOADS.groups[group].h2}`, "", ...channels.flatMap((channel) => channelMarkdown(origin, channel))];
+    }),
+    richMarkdown(origin, DOWNLOADS.missing),
+  ].join("\n");
+
+/** One line for /llms.txt. */
+export const downloadsSummary = (): string => plain(DOWNLOADS.lead);

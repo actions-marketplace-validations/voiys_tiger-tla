@@ -17,7 +17,7 @@ export interface WalkStep {
   readonly action: string | null;
 }
 
-export interface ParsedTraceState {
+interface ParsedTraceState {
   readonly action: string | null;
   readonly text: string;
 }
@@ -46,7 +46,7 @@ export const parseTraceText = (traceText: string | undefined): ReadonlyArray<Par
 };
 
 /** Canonical key for comparing a state text from `trace_text` with one from `states_text`. */
-export const stateKey = (text: string): string => {
+const stateKey = (text: string): string => {
   const values = parseStateText(text);
   return Object.keys(values)
     .sort()
@@ -54,7 +54,7 @@ export const stateKey = (text: string): string => {
     .join("|");
 };
 
-export interface CounterexampleWalk {
+interface CounterexampleWalk {
   readonly steps: ReadonlyArray<WalkStep>;
   /** Trace states that could not be located in the graph (should be 0; reported, never hidden). */
   readonly unmatched: number;

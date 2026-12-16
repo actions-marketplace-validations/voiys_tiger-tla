@@ -8,7 +8,6 @@ import { allStates, cfgChecksInvariant, cfgDisablesDeadlock, checkerSummary, has
 
 const CLIENT_IDS = ["c1", "c2", "c3"] as const;
 const CLIENT_STATUS = new Set(["idle", "waiting", "holding"]);
-import { mountLockServiceToy } from "../toys/ch04-lock-service.ts";
 
 const r = String.raw;
 const CFG = 'CONSTANT Clients = {"c1", "c2", "c3"}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT MutualExclusion\n';
@@ -23,100 +22,121 @@ const head = (id: string, title: string, summary: string): SpecHead => ({
 });
 
 const rows = (fixed: boolean): ReadonlyArray<SpecRow> => [
-  ["header", r`---- MODULE LockService ----`, r`Model: LockService`],
-  ["constant", r`CONSTANT Clients`, r`Setting: Clients (fixed set of client IDs)`, { vars: ["Clients"] }],
-  ["variables", r`VARIABLES status, holder`, r`State tracked: status, holder`, { vars: ["status", "holder"] }],
+  ["header", r`---- MODULE LockService ----`, r`This file is called LockService.`],
+  ["constant", r`CONSTANT Clients`, r`Clients is a set of names. The config file fills it in.`, { vars: ["Clients"] }],
+  ["variables", r`VARIABLES status, holder`, r`Two things can change: status and holder.`, { vars: ["status", "holder"] }],
   ["blank", "", ""],
-  ["init", r`Init ==`, r`Start state:`, { action: "Init" }],
-  ["init", r`  /\ status = [c \in Clients |-> "idle"]`, r`  • status starts as "idle" for every c in Clients`, { action: "Init", vars: ["status"] }],
-  ["init", r`  /\ holder = "none"`, r`  • holder starts as "none"`, { action: "Init", vars: ["holder"] }],
+  ["init", r`Init ==`, r`At the start:`, { action: "Init" }],
+  ["init", r`  /\ status = [c \in Clients |-> "idle"]`, r`  status is idle for every client in Clients.`, { action: "Init", vars: ["status"] }],
+  ["init", r`  /\ holder = "none"`, r`  holder is "none": nobody has the lock.`, { action: "Init", vars: ["holder"] }],
   ["blank", "", ""],
-  ["action_header", r`Request(c) ==`, r`Step "Request(c)":`, { action: "Request" }],
-  ["guard", r`  /\ status[c] = "idle"`, r`  • only if status[c] is "idle"`, { action: "Request", vars: ["status"] }],
-  ["update", r`  /\ status' = [status EXCEPT ![c] = "waiting"]`, r`  • next status[c] = "waiting" (others stay same)`, { action: "Request", vars: ["status"] }],
-  ["frame", r`  /\ UNCHANGED holder`, r`  • keep holder unchanged`, { action: "Request", vars: ["holder"] }],
+  ["action_header", r`Request(c) ==`, r`The step Request, for a client c:`, { action: "Request" }],
+  ["guard", r`  /\ status[c] = "idle"`, r`  c has to be idle.`, { action: "Request", vars: ["status"] }],
+  ["update", r`  /\ status' = [status EXCEPT ![c] = "waiting"]`, r`  Afterwards c is waiting. Every other client's status is as it was.`, { action: "Request", vars: ["status"] }],
+  ["frame", r`  /\ UNCHANGED holder`, r`  holder stays unchanged.`, { action: "Request", vars: ["holder"] }],
   ["blank", "", ""],
-  ["action_header", r`Grant(c) ==`, r`Step "Grant(c)":`, { action: "Grant" }],
-  ["guard", r`  /\ status[c] = "waiting"`, r`  • only if status[c] is "waiting"`, { action: "Grant", vars: ["status"] }],
-  ...(fixed ? ([["guard", r`  /\ holder = "none"`, r`  • only if holder is "none"`, { action: "Grant", vars: ["holder"] }]] as const) : []),
-  ["update", r`  /\ holder' = c`, r`  • next holder = c`, { action: "Grant", vars: ["holder"] }],
-  ["update", r`  /\ status' = [status EXCEPT ![c] = "holding"]`, r`  • next status[c] = "holding" (others stay same)`, { action: "Grant", vars: ["status"] }],
+  ["action_header", r`Grant(c) ==`, r`The step Grant, for a client c:`, { action: "Grant" }],
+  ["guard", r`  /\ status[c] = "waiting"`, r`  c has to be waiting.`, { action: "Grant", vars: ["status"] }],
+  ...(fixed ? ([["guard", r`  /\ holder = "none"`, r`  holder has to be "none".`, { action: "Grant", vars: ["holder"] }]] as const) : []),
+  ["update", r`  /\ holder' = c`, r`  Afterwards holder is c.`, { action: "Grant", vars: ["holder"] }],
+  ["update", r`  /\ status' = [status EXCEPT ![c] = "holding"]`, r`  Afterwards c is holding. Every other client's status is as it was.`, { action: "Grant", vars: ["status"] }],
   ["blank", "", ""],
-  ["action_header", r`Release(c) ==`, r`Step "Release(c)":`, { action: "Release" }],
-  ["guard", r`  /\ status[c] = "holding"`, r`  • only if status[c] is "holding"`, { action: "Release", vars: ["status"] }],
-  ["guard", r`  /\ holder = c`, r`  • only if holder is c`, { action: "Release", vars: ["holder"] }],
-  ["update", r`  /\ holder' = "none"`, r`  • next holder = "none"`, { action: "Release", vars: ["holder"] }],
-  ["update", r`  /\ status' = [status EXCEPT ![c] = "idle"]`, r`  • next status[c] = "idle" (others stay same)`, { action: "Release", vars: ["status"] }],
+  ["action_header", r`Release(c) ==`, r`The step Release, for a client c:`, { action: "Release" }],
+  ["guard", r`  /\ status[c] = "holding"`, r`  c has to be holding.`, { action: "Release", vars: ["status"] }],
+  ["guard", r`  /\ holder = c`, r`  holder has to be c.`, { action: "Release", vars: ["holder"] }],
+  ["update", r`  /\ holder' = "none"`, r`  Afterwards holder is "none".`, { action: "Release", vars: ["holder"] }],
+  ["update", r`  /\ status' = [status EXCEPT ![c] = "idle"]`, r`  Afterwards c is idle. Every other client's status is as it was.`, { action: "Release", vars: ["status"] }],
   ["blank", "", ""],
-  ["next", r`Next == \E c \in Clients : Request(c) \/ Grant(c) \/ Release(c)`, r`Allowed steps: pick any c in Clients, run Request, Grant, or Release`],
+  ["next", r`Next == \E c \in Clients : Request(c) \/ Grant(c) \/ Release(c)`, r`Every step is Request, Grant or Release for some client c in Clients.`],
   ["blank", "", ""],
-  ["invariant", r`TypeOK ==`, r`Safety rule "TypeOK":`, { rule: "TypeOK" }],
-  ["invariant", r`  /\ status \in [Clients -> {"idle", "waiting", "holding"}]`, r`  • status maps every client in Clients to idle, waiting, or holding`, { rule: "TypeOK", vars: ["status"] }],
-  ["invariant", r`  /\ holder \in Clients \cup {"none"}`, r`  • holder is either a client in Clients or "none"`, { rule: "TypeOK", vars: ["holder"] }],
+  ["invariant", r`TypeOK ==`, r`The rule TypeOK says:`, { rule: "TypeOK" }],
+  ["invariant", r`  /\ status \in [Clients -> {"idle", "waiting", "holding"}]`, r`  every client's status is idle, waiting or holding.`, { rule: "TypeOK", vars: ["status"] }],
+  ["invariant", r`  /\ holder \in Clients \cup {"none"}`, r`  holder is one of the clients, or "none".`, { rule: "TypeOK", vars: ["holder"] }],
   ["blank", "", ""],
-  ["invariant", r`MutualExclusion ==`, r`Safety rule "MutualExclusion":`, { rule: "MutualExclusion" }],
-  ["invariant", r`  \A a, b \in Clients : (status[a] = "holding" /\ status[b] = "holding") => a = b`, r`  for every pair a, b in Clients: if both hold the lock, a must equal b`, { rule: "MutualExclusion", vars: ["status"] }],
-  ["footer", r`====`, r`End of model`],
+  ["invariant", r`MutualExclusion ==`, r`The rule MutualExclusion says:`, { rule: "MutualExclusion" }],
+  ["invariant", r`  \A a, b \in Clients : (status[a] = "holding" /\ status[b] = "holding") => a = b`, r`  for every two clients a and b: if both are holding, they are the same client.`, { rule: "MutualExclusion", vars: ["status"] }],
+  ["footer", r`====`, r`End of the file.`],
 ];
 
 const starterSpec = defineSpec(
-  head("ch04-lock-service-starter", "LockService.tla", "A lock server that grants without checking whether someone already holds the lock."),
+  head("ch04-lock-service-starter", "LockService.tla", "A server hands out a lock without looking at whether a client already holds it."),
   rows(false),
 );
 
 const fixedSpec = defineSpec(
-  head("ch04-lock-service-fixed", "LockService.tla (fixed)", "Grant(c) requires holder = \"none\", so at most one client holds the lock."),
+  head("ch04-lock-service-fixed", "LockService.tla (fixed)", "The server hands out the lock only while nobody holds it."),
   rows(true),
 );
 
 export const CHAPTER_04: LearnChapterDef = {
   index: 4,
   slug: "04-sets-functions",
-  title: "Sets, Functions & Quantifiers",
-  subtitle: "Model N clients at once with functions, then state rules over all of them.",
+  title: "Many of the same thing",
+  subtitle: "Write a step once for any client, and a rule once for every pair of clients.",
+  description: "Write one step for any client and one rule for every pair, then let the checker find two clients holding the same lock.",
   estimatedMinutes: 18,
-  toyName: "Distributed Lock Service",
+  toyName: "A lock handed to two clients at once",
   prerequisites: ["01-states", "02-nondeterminism", "03-invariants"],
-  conceptsIntroduced: ["CONSTANT", "[x \\in S |-> e]", "[S -> T]", "EXCEPT", "\\cup", "\\E (exists)", "\\A (for all)", "=> (implies)", "parameterized actions"],
+  conceptsIntroduced: [
+    "CONSTANT is a value the config file fills in",
+    "[c \\in Clients |-> \"idle\"] gives every client a value of its own",
+    "EXCEPT changes one of those values",
+    "\\E means for some",
+    "\\A means for every",
+  ],
   directAnswerLead:
-    "TLA+ models many identical processes with a CONSTANT set and functions over it: status = [c \\in Clients |-> \"idle\"] gives every client its own entry. Parameterized actions like Grant(c), combined with \\E c \\in Clients in Next, let any client move, and \\A states rules about every pair of clients at once.",
+    "Three clients share one lock, and only one of them should hold it at a time. The server in this example hands the lock out without looking at whether somebody already has it.",
   narrativeSections: [
     {
-      heading: "Functions map clients to states",
+      heading: "One value for each client",
       paragraphs: [
-        "CONSTANT Clients is a set the .cfg file fills in: {\"c1\", \"c2\", \"c3\"}. The function constructor [c \\in Clients |-> \"idle\"] builds one entry per client, and [Clients -> {...}] is the set of all such functions, which TypeOK uses to bound status.",
-        "To change one entry you build a new function: [status EXCEPT ![c] = \"waiting\"] is status with only c's entry replaced.",
+        "In chapter 2, Alice and Bob each had their own steps, written out twice. Here the clients are a set, so everything is written once.",
+        "Line 2, `CONSTANT Clients`, is a name the spec leaves open. The config file fills it in: `Clients = {\"c1\", \"c2\", \"c3\"}`. Those are the limits you set: the checker considers three clients and no more.",
+        "`status` holds one value for each client. Line 6 builds it: `[c \\in Clients |-> \"idle\"]` reads \"for each c in Clients, idle\". TLA+ calls this a function. Think of a dict in Python or an object in JavaScript with one key per client. `status[c]` looks up the value for one client.",
+        "To change one entry you describe the whole thing after the step. `[status EXCEPT ![c] = \"waiting\"]` is `status` with the entry for `c` replaced and every other entry as it was.",
       ],
-      callout: { kind: "pitfall", text: "status[c]' = \"waiting\" is not how you update one entry. Write status' = [status EXCEPT ![c] = \"waiting\"] so every other client's entry is pinned too." },
+      callout: {
+        kind: "pitfall",
+        text: "You cannot write `status[c]' = \"waiting\"`. The prime goes on the whole variable: `status' = [status EXCEPT ![c] = \"waiting\"]`. Written that way, the line also says what the other clients' entries are after the step: the same as before.",
+      },
     },
     {
-      heading: "\\E picks a client, \\A checks them all",
+      heading: "A step with a blank in it",
       paragraphs: [
-        "Next == \\E c \\in Clients : Request(c) \\/ Grant(c) \\/ Release(c) says some client takes some step. The checker tries every client for every action, so three clients give up to nine candidate steps per state.",
-        "MutualExclusion uses \\A a, b \\in Clients to look at every pair. The pair (c1, c1) is included, which is why the rule ends with => a = b instead of claiming two holders never exist.",
+        "`Request(c)`, `Grant(c)` and `Release(c)` are each written once, with `c` standing for any client.",
+        "`Next` fills in the blank. `\\E c \\in Clients` reads \"for some c in Clients\". The checker tries every client for every step.",
       ],
     },
     {
-      heading: "The bug: two keys",
+      heading: "A rule about every pair",
       paragraphs: [
-        "Grant(c) sets holder' = c without checking that the lock is free. If c1 holds the lock and c2 is waiting, Grant(\"c2\") is still enabled, and afterwards both status[\"c1\"] and status[\"c2\"] are \"holding\".",
-        "Add the missing guard so a grant only happens while holder = \"none\".",
+        "`MutualExclusion`, on lines 31 and 32, starts with `\\A a, b \\in Clients`: \"for every a and b in Clients\". The rest says that if `a` is holding and `b` is holding, then `a` and `b` are the same client. `=>` reads \"if ... then\".",
+        "The pair can be the same client twice, c1 and c1. That is why the rule ends in `a = b` and does not say that two holders never exist.",
+        "`TypeOK` uses two more pieces. `[Clients -> {\"idle\", \"waiting\", \"holding\"}]` is every way of giving each client one of those three words. `\\cup` joins two sets into one.",
       ],
-      callout: { kind: "tip", text: "Hover Grant(c) in the spec: every Grant edge in the state graph lights up, whichever client it was for." },
+    },
+    {
+      heading: "The bug: nobody looks at holder",
+      paragraphs: [
+        "Press Check. `MutualExclusion` breaks, and the trace ends with two clients holding the lock.",
+        "Read `Grant(c)` on lines 14 to 17. It needs `c` to be waiting and nothing else. It never looks at `holder`. So while one client holds the lock, `Grant` can still happen for another.",
+        "After your fix the check passes for three clients, because the config file says three. It tells you nothing about four.",
+      ],
+      callout: { kind: "tip", text: "Follow the trace one step at a time and watch `holder`. It changes hands while c1 still has the status holding." },
     },
   ],
   prediction: {
-    prompt: "In Grant(c), the server sets holder' = c without checking holder = \"none\". If c1 is already holding the lock and c2 is waiting, what happens when Grant(\"c2\") fires?",
+    prompt: "c1 is holding the lock and c2 is waiting. `Grant` happens for c2. What does the state look like afterwards?",
     options: [
-      { id: "a", label: "c1 is automatically kicked back to \"idle\".", correct: false, explanation: "EXCEPT ![c] = \"holding\" leaves status[\"c1\"] untouched." },
-      { id: "b", label: "Both status[\"c1\"] and status[\"c2\"] equal \"holding\", which breaks MutualExclusion.", correct: true, explanation: "Correct. Nothing in Grant(c) looks at who already holds the lock." },
+      { id: "a", label: "c1 goes back to idle and c2 holds the lock.", correct: false, explanation: "`Grant` changes one entry of `status`, the one for the client it is given. `EXCEPT` leaves the entry for c1 as it was, so c1 is still holding." },
+      { id: "b", label: "c1 and c2 are both holding.", correct: true, explanation: "`Grant` needs c2 to be waiting and looks at nothing else, so it goes ahead. It changes the entry for c2 and leaves c1 alone. Two clients are holding, and `MutualExclusion` breaks." },
     ],
   },
   starterSpec,
   fixedSpec,
   challenge: {
-    goal: "Add /\\ holder = \"none\" inside Grant(c) so at most one client can hold the lock at any moment.",
-    hint: "Grant needs a second guard line next to status[c] = \"waiting\".",
+    goal: "Make it impossible for two clients to hold the lock at the same time. Every client must still be able to get it.",
+    hint: "`Grant(c)`, on lines 14 to 17, has one condition. One of the two values in this spec already tells you whether the lock is taken.",
     solutionTla: specTla(fixedSpec),
     solutionCfg: CFG,
     verify: (res, _tla, cfg) => {
@@ -139,24 +159,23 @@ export const CHAPTER_04: LearnChapterDef = {
       const neverHolds = CLIENT_IDS.filter((client) => !reach.some((index) => states[index]?.status[client] === "holding"));
       return verdict(
         [
-          !cfgChecksInvariant(cfg, "TypeOK") && "The .cfg has to check INVARIANT TypeOK.",
-          !cfgChecksInvariant(cfg, "MutualExclusion") && "The .cfg has to check INVARIANT MutualExclusion.",
-          cfgDisablesDeadlock(cfg) && "Keep deadlock checking on: remove CHECK_DEADLOCK FALSE from the .cfg.",
+          !cfgChecksInvariant(cfg, "TypeOK") && "The config file has to keep the line INVARIANT TypeOK. Without it the checker is not testing that rule.",
+          !cfgChecksInvariant(cfg, "MutualExclusion") && "The config file has to keep the line INVARIANT MutualExclusion. Without it the checker is not testing that rule.",
+          cfgDisablesDeadlock(cfg) && "Take CHECK_DEADLOCK FALSE out of the config file. It switches off a test this chapter needs.",
           res.status === "invariant" &&
-            `${res.violated_name ?? "An invariant"} breaks at depth ${res.depth ?? "?"}. Require holder = "none" before granting.`,
-          !hasCompleteGraph(res) && `${checkerSummary(res)} Fix the spec, then press Check again.`,
-          wrongClients !== -1 && "Clients must stay exactly c1, c2 and c3.",
+            `${res.violated_name ?? "A rule"} still breaks. Read the last step of the trace and ask what it should have looked at first.`,
+          !hasCompleteGraph(res) && checkerSummary(res),
+          wrongClients !== -1 && "Keep the three clients c1, c2 and c3.",
           (init.length !== 1 || start === undefined || start.holder !== "none" || CLIENT_IDS.some((client) => start.status[client] !== "idle")) &&
-            'Every client must start "idle", with holder = "none".',
-          badType !== -1 && `State ${badType + 1} breaks TypeOK.`,
-          twoHolders !== -1 && `In state ${twoHolders + 1}, ${states[twoHolders]?.holding.join(" and ") ?? "two clients"} hold the lock at once.`,
-          neverHolds.length > 0 && `${neverHolds.join(", ")} can never get the lock. Every client must still be able to hold it.`,
+            'Keep the start as it was: every client idle and holder "none".',
+          badType !== -1 && `State ${badType + 1} has a value TypeOK does not allow.`,
+          twoHolders !== -1 && `In state ${twoHolders + 1}, ${states[twoHolders]?.holding.join(" and ") ?? "two clients"} hold the lock at the same time.`,
+          neverHolds.length > 0 && `${neverHolds.join(", ")} can no longer get the lock at all. Every client must still be able to hold it.`,
         ],
-        `Mutual exclusion holds in all ${reach.length} reachable states, and each of the 3 clients can get the lock.`,
+        `No two clients hold the lock at the same time in any of the ${reach.length} states the checker reached, and each of the 3 clients can still get it.`,
       );
     },
   },
   relatedPresetIds: ["lease-lock", "ticket-lock", "auto-symmetry-locks"],
   cliBridgeCommand: "ttla -workers auto --auto-symmetry LockService.tla",
-  mountToy: mountLockServiceToy,
 };

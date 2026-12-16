@@ -1,21 +1,59 @@
+import type { DocWithFigures } from "../../../pages/docs/articleFigures.ts";
+import { EXIT_STATUS } from "../../agent/facts.ts";
+import { RUNS } from "../../../figures/oracle/session.gen.ts";
 import { defineDoc, md, table } from "../support.ts";
 
-export const traceConformance = defineDoc({
+/**
+ * The worked example under "Read a divergence" is the home page's log check (Fig 4 there): the log is
+ * built from the session the figure reads (src/figures/oracle/session.gen.ts, the real TraceSession's
+ * answer for spec/diverging.ndjson), so its lines, the line that diverges and the variable that differs
+ * are never typed here. docs.test.ts checks the log byte for byte against the .ndjson file.
+ */
+const RUN = RUNS.diverging;
+const DIVERGED = RUN.lines.find((line) => line.status === "diverged");
+if (DIVERGED === undefined) throw new Error("[docs] trace-conformance: RUNS.diverging never diverges");
+const DIFF = DIVERGED.diffs[0];
+if (DIFF === undefined) throw new Error("[docs] trace-conformance: the diverged line has no variable diff");
+
+/** The trace-divergence exit status (src/content/agent/facts.ts), checked against what the session returned. */
+const DIVERGENCE = EXIT_STATUS.filter((entry) => /trace diverges/.test(entry.meaning));
+if (DIVERGENCE.length !== 1 || DIVERGENCE[0]?.code !== DIVERGED.exitCode) {
+  throw new Error(`[docs] trace-conformance: EXIT_STATUS has no single "trace diverges" code equal to the session's exit ${DIVERGED.exitCode}`);
+}
+const DIVERGENCE_CODE = DIVERGENCE[0].code;
+
+/** One log line as the service writes it: `{"action": ..., "state": {...}}`, the first line without an action. */
+const ndjsonLine = (entry: (typeof RUN.log)[number]): string => {
+  const state = `{${Object.entries(entry.fields).map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(", ")}}`;
+  return entry.action === null ? `{"state": ${state}}` : `{"action": ${JSON.stringify(entry.action)}, "state": ${state}}`;
+};
+
+/** The log the oracle figure reads, one JSON object per line, ending with a newline. */
+export const WORKED_EXAMPLE_LOG = `${RUN.log.map(ndjsonLine).join("\n")}\n`;
+
+/**
+ * Every output block was reproduced with the release in FACTS.version
+ * against the `Counter` spec on this page. Blocks that leave out
+ * lines of the real output say so in the sentence above them.
+ */
+const article = defineDoc({
   quadrant: "guides",
   slug: "trace-conformance",
   title: "Check a real execution against a spec",
   description:
-    "Log a running system's state as JSON Lines and validate it against a spec with ttla --trace or conform: divergences, unlogged steps and coverage gates.",
+    "Log a running system's state as JSON Lines and check it against a spec with `ttla --trace` or `ttla conform`: divergences, unlogged steps and coverage gates.",
   directAnswer:
-    "Log one JSON object per step from the running system, naming the spec variables you can observe, then run `ttla --trace run.ndjson Spec.tla`. Exit code 0 means the recorded execution is a behaviour of the spec. Exit code 20 means it diverged, and the report names the line, the variable and the expected value.",
+    "Log one JSON object per step from the running system, naming the spec variables you can observe, then run `ttla --trace run.ndjson Spec.tla`. ttla names the first line the spec does not allow, with the variable and the value the spec expected. Exit code 0 means the spec allows the recorded run, and exit code 20 means it diverged.",
   keywords: ["trace validation", "conformance", "conform", "ndjson", "json lines", "hidden steps", "coverage", "implementation", "divergence", "exit 20"],
   order: 3,
-  relatedPaths: ["/docs/reference/cli", "/docs/tutorials/ci-verification", "/docs/reference/tla-syntax"],
+  relatedPaths: ["/docs/reference/cli", "/docs/tutorials/ci-verification", "/docs/guides/embed-sdk", "/docs/reference/tla-syntax"],
   sections: [
     {
       heading: "Record the trace",
       body: md`
-Write one JSON object per line. Each line is the state after one step; the first line is the initial state. Wrap the variables in \`"state"\` and, when you know it, name the spec action that ran in \`"action"\`:
+A check that passes says the spec holds up. A spec is a short file that lists the steps and the rules, so the check says nothing about your code. To connect the two, log what the running system does and let ttla compare the log with the spec.
+
+Write one JSON object per line. The first line is the starting values. Every line after it is the state after one more step, where a state is one snapshot of every variable in the spec. Put the variables in \`"state"\`. When you know which spec step ran, name it in \`"action"\`. Save these lines as \`run.ndjson\`:
 
 \`\`\`ndjson
 {"state": {"x": 0, "y": 0}}
@@ -24,7 +62,7 @@ Write one JSON object per line. Each line is the state after one step; the first
 {"action": "IncX", "state": {"x": 2, "y": 1}}
 \`\`\`
 
-The examples on this page use this spec:
+Save this spec as \`Counter.tla\`. The commands on this page run against it:
 
 \`\`\`tla
 ---- MODULE Counter ----
@@ -43,28 +81,13 @@ Next == IncX \/ IncY \/ Reset
 Bounded == x <= 3 /\ y <= 2
 ====
 \`\`\`
-
-Map your values to JSON like this:
-
-${table(
-  ["TLA+ value", "JSON"],
-  [
-    ["Boolean, integer, string", "`true`, `3`, `\"idle\"`"],
-    ["Model value `n1`", "`\"n1\"`, or `{\"$model\": \"n1\"}` with `--trace`"],
-    ["Sequence `<<1, 2>>`", "`[1, 2]`"],
-    ["Set `{1, 2}`", "`[1, 2]` (order ignored), or `{\"$set\": [1, 2]}` with `--trace`"],
-    ["Record `[a |-> 1]`", "`{\"a\": 1}`"],
-    ["Function with string or model-value keys", "`{\"n1\": \"idle\", \"n2\": \"busy\"}`"],
-    ["Function with integer keys", "`{\"1\": 10, \"2\": 20}`, or `{\"$fcn\": [[1, 10], [2, 20]]}` with `--trace`"],
-  ],
-)}
-
-Leave out any variable the implementation cannot observe; it is unconstrained on that line. Inside a record, add the key \`"..."\` to leave the remaining fields unconstrained: \`{"a": 1, "...": true}\`.
 `,
     },
     {
       heading: "Validate it",
       body: md`
+With both files in one folder, run:
+
 \`\`\`sh
 ttla --trace run.ndjson Counter.tla
 \`\`\`
@@ -87,17 +110,44 @@ State 4: <IncX> [line 4]
   /\ x = 2
 \`\`\`
 
-The spec's \`.cfg\` is read as for a normal check, so constants and \`INVARIANT\` entries apply to the matched states. Pass \`-\` instead of a file name to read the trace from stdin:
+Exit code 0 means the spec allows this run. The spec's \`.cfg\` is read as for a normal check, so its constants apply and each \`INVARIANT\` entry (a rule that must hold in every state) is checked on the matched states.
+
+Pass \`-\` in place of the file name to read the trace from stdin:
 
 \`\`\`sh
 ./my-service --emit-trace | ttla --trace - Counter.tla
 \`\`\`
+
+To check each step inside a test process, with no log file, see [Embed ttla in a test or simulator](/docs/guides/embed-sdk).
+`,
+    },
+    {
+      heading: "How values are written",
+      body: md`
+The log on this page holds whole numbers only. Other TLA+ values are written like this:
+
+${table(
+  ["TLA+ value", "JSON"],
+  [
+    ["Boolean, integer, string", "`true`, `3`, `\"idle\"`"],
+    ["Model value `n1` (a name the `.cfg` declares)", "`\"n1\"`, or `{\"$model\": \"n1\"}` with `--trace`"],
+    ["Sequence `<<1, 2>>`", "`[1, 2]`"],
+    ["Set `{1, 2}`", "`[1, 2]` (order ignored), or `{\"$set\": [1, 2]}` with `--trace`"],
+    ["Record `[a |-> 1]`", "`{\"a\": 1}`"],
+    ["Function with string or model-value keys", "`{\"n1\": \"idle\", \"n2\": \"busy\"}`"],
+    ["Function with integer keys", "`{\"1\": 10, \"2\": 20}`, or `{\"$fcn\": [[1, 10], [2, 20]]}` with `--trace`"],
+  ],
+)}
+
+Leave out any variable the system cannot observe. A variable that a line leaves out may have any value on that line. Inside a record, add the key \`"..."\` to say the same about the fields you did not list: \`{"a": 1, "...": true}\`.
+
+\`--trace\` also reads ITF, the JSON trace format Apalache writes. \`--trace-format\` is \`auto\` by default; pass \`itf\` or \`ndjson\` to force one.
 `,
     },
     {
       heading: "Read a divergence",
       body: md`
-A trace whose third line jumps \`x\` from 1 to 3 fails with exit code 20:
+A trace whose third line jumps \`x\` from 1 to 3 fails with exit code 20. The report starts:
 
 \`\`\`text
 Trace validation: diverged (exit 20)
@@ -109,13 +159,13 @@ Variable diffs:
 Candidate actions: IncX, IncY
 \`\`\`
 
-Work from the bottom up: \`Candidate actions\` are the steps the spec allowed from the last matched state, and \`Variable diffs\` is the closest one compared with what you logged. Either the implementation did something the spec forbids, or the log is missing steps.
+Read it from the bottom up. \`Candidate actions\` are the steps the spec allowed from the last matched state. \`Variable diffs\` compares the closest of them with what you logged. Either the system did something the spec forbids, or the log is missing steps.
 `,
     },
     {
       heading: "Allow steps the log does not show",
       body: md`
-When the system takes spec steps that it does not log, tell the validator how many may sit between two lines:
+When the system takes spec steps that it does not log, say how many may sit between two lines:
 
 \`\`\`ndjson
 {"x": 0, "y": 0}
@@ -125,6 +175,8 @@ When the system takes spec steps that it does not log, tell the validator how ma
 \`\`\`sh
 ttla --trace gap.ndjson --max-hidden-steps 3 Counter.tla
 \`\`\`
+
+The output, with its coverage lines left out:
 
 \`\`\`text
 Trace validation: ok (exit 0)
@@ -141,13 +193,13 @@ State 4: <IncX> [line 2]
   /\ x = 3
 \`\`\`
 
-Keep the number as small as the logging allows. A large budget lets the validator explain almost any jump. The maximum is 1024.
+Keep the number as small as your logging allows. With a large budget the validator can explain almost any jump. The maximum is 1024.
 `,
     },
     {
       heading: "Gate on coverage",
       body: md`
-A trace that matches but only exercises one action proves little. Three flags turn weak traces into exit code 23:
+A trace can match and still exercise one action only. Three flags turn a weak trace into exit code 23:
 
 ${table(
   ["Flag", "Fails when"],
@@ -162,6 +214,8 @@ ${table(
 ttla --trace run.ndjson --require-all-actions Counter.tla
 \`\`\`
 
+The report starts:
+
 \`\`\`text
 Trace validation: coverage_failed (exit 23)
 Lines: 4, matched: 4, hidden steps: 0, stutters: 0
@@ -172,13 +226,13 @@ Message: Action coverage gate failed: 1 spec action(s) not exercised (e.g. 'Rese
     {
       heading: "Use conform when the log is ambiguous",
       body: md`
-\`ttla conform\` answers the same question a different way: it keeps every spec state consistent with the trace so far instead of one path. Reach for it when observations are partial enough that several states fit.
+\`ttla conform\` answers the same question under different rules. It tracks every spec state that is consistent with the lines read so far. When some of those states break an invariant and others do not, the trace conforms, with a note. Use it when the log observes so little that several states fit each line.
 
 \`\`\`sh
 ttla conform Counter.tla run.ndjson
 \`\`\`
 
-It prints nothing and exits 0 when the trace conforms. On a mismatch it exits 20 and shows what the spec allowed:
+It prints nothing and exits 0 when the trace conforms. On a mismatch it exits 20. The report starts with what the spec allowed:
 
 \`\`\`text
 No step from the 1 spec state(s) consistent with the trace up to line 2 matches the observation at line 3: {"action": "IncX", "state": {"x": 3, "y": 0}}
@@ -189,10 +243,10 @@ The spec allows 2 step(s) from there; the first ones:
 How the two differ:
 
 ${table(
-  ["", "`--trace`", "`conform`"],
+  ["What differs", "`--trace`", "`conform`"],
   [
     ["Argument order", "`--trace TRACE SPEC`", "`conform SPEC TRACE`"],
-    ["Input", "JSON Lines, or `-` for stdin", "JSON Lines, or one JSON array"],
+    ["Input", "JSON Lines or ITF, or `-` for stdin", "JSON Lines, or one JSON array"],
     ["Unlogged steps", "`--max-hidden-steps N`", "not supported"],
     ["Repeated state", "allowed, counted as a stutter", "exit 20 unless `-stutter`"],
     ["Every variable required", "`--require-all-fields` (whole trace)", "`-strict` (every line)"],
@@ -203,7 +257,7 @@ ${table(
 )}
 
 > [!NOTE]
-> With \`conform\`, use one line shape for the whole file. As soon as any line has \`"action"\` or \`"state"\`, a line with neither key is skipped, so a bare first line such as \`{"x": 0, "y": 0}\` would not be checked.
+> With \`conform\`, use one line shape for the whole file. As soon as any line has \`"action"\` or \`"state"\`, a line with neither key is skipped. A bare first line such as \`{"x": 0, "y": 0}\` would then not be checked.
 `,
     },
     {
@@ -218,9 +272,9 @@ ttla --trace run.ndjson --require-all-actions -json Counter.tla > trace.json
 ${table(
   ["Exit code", "Meaning", "Usual action"],
   [
-    ["0", "the trace is a behaviour of the spec", "pass"],
-    ["12", "an `INVARIANT` fails on the matched states", "fail: real bug"],
-    ["20", "the trace diverged from the spec", "fail: bug, or the spec is out of date"],
+    ["0", "the spec allows the recorded run", "pass"],
+    ["12", "an `INVARIANT` fails on the matched states", "fail: the system broke a rule"],
+    ["20", "the trace diverged from the spec", "fail: a bug, or the spec is out of date"],
     ["21", "the trace file is missing or malformed", "fail: fix the logger"],
     ["22", "`conform` only: too many candidate states", "log more variables, or raise `-limit`"],
     ["23", "`--trace` only: a coverage gate failed", "fail: the test did not exercise enough"],
@@ -233,3 +287,42 @@ The JSON fields of both commands are listed in the [CLI reference](/docs/referen
     },
   ],
 });
+
+export const traceConformance: DocWithFigures = {
+  ...article,
+  figures: [
+    {
+      section: "Read a divergence",
+      heading: "A worked example: one payment, charged twice",
+      before: [
+        {
+          kind: "text",
+          markdown:
+            "Here is a log from a different spec. An app asks a payment service to charge a card, gets no reply in time and asks again. The service is supposed to charge once.",
+        },
+        {
+          kind: "code",
+          title: "run.ndjson",
+          code: WORKED_EXAMPLE_LOG,
+          lang: "json",
+          numbered: true,
+          violated: [{ line: DIVERGED.line, note: `${DIFF.variable}: expected ${DIFF.expected}, observed ${DIFF.observed}` }],
+        },
+        {
+          kind: "text",
+          markdown:
+            "The machine reads that log one line at a time.",
+        },
+      ],
+      figure: "oracle",
+      fig: "Fig 1",
+      steps: true,
+      after: [
+        {
+          kind: "text",
+          markdown: `On the command line that is exit code ${DIVERGENCE_CODE}, with line ${DIVERGED.line} named in the message.`,
+        },
+      ],
+    },
+  ],
+};

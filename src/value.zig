@@ -1011,6 +1011,10 @@ pub const ValuePool = struct {
     shared_curr: ?*const Arena = null,
     /// Number of entries in `shared_curr` (0 when no shared frontier arena is bound).
     curr_entries: u32 = 0,
+    /// Entry count at which a scratch allocation fails with EvalFailed ("value arena is
+    /// full"). `arena_entries_max` except while a caller bounds an attempt it can redo
+    /// another way (`eval.ModelEnv.assumption_holds_vm`).
+    scratch_entries_max: u32 = arena_entries_max,
     /// Read-only view of master's `small_ints` for worker pools.
     small_ints_ro: []const ValueId = &.{},
     /// Worker-local caches avoiding any writes into read-only `shared_perm` / `shared_curr`.
@@ -1646,6 +1650,12 @@ pub const ValuePool = struct {
         return false;
     }
 
+    fn entries_cap(self: *const ValuePool, where: Where) u32 {
+        assert(self.scratch_entries_max <= arena_entries_max);
+        assert(self.scratch_entries_max > 0);
+        return if (where == .scratch) self.scratch_entries_max else arena_entries_max;
+    }
+
     fn alloc(self: *ValuePool, where: Where, e: Entry, kids: []const u32) Error!ValueId {
         assert(self.shared_perm == null or where == .scratch);
         const ar = &self.arenas[@backingInt(where)];
@@ -1655,7 +1665,7 @@ pub const ValuePool = struct {
         assert(ar.entries.items.len == ar.fps.items.len);
         const base: usize = if (where == .scratch) self.curr_entries else 0;
         const total_entries = base + ar.entries.items.len;
-        if (total_entries >= arena_entries_max) {
+        if (total_entries >= self.entries_cap(where)) {
             return self.fail("The value arena is full ({d} values).", .{total_entries});
         }
         var entry = e;
@@ -1958,7 +1968,7 @@ pub const ValuePool = struct {
         const total = @as(usize, n) + 1;
         const ar = &self.arenas[1];
         const total_entries = @as(usize, self.curr_entries) + ar.entries.items.len;
-        if (total_entries >= arena_entries_max) {
+        if (total_entries >= self.scratch_entries_max) {
             return self.fail("The value arena is full ({d} values).", .{total_entries});
         }
         try ar.reserve_one(self.gpa, total);
@@ -1993,7 +2003,7 @@ pub const ValuePool = struct {
         const rem: usize = es.n - 1;
         const ar = &self.arenas[1];
         const total_entries = @as(usize, self.curr_entries) + ar.entries.items.len;
-        if (total_entries >= arena_entries_max) {
+        if (total_entries >= self.scratch_entries_max) {
             return self.fail("The value arena is full ({d} values).", .{total_entries});
         }
         try ar.reserve_one(self.gpa, rem);
@@ -2001,6 +2011,40 @@ pub const ValuePool = struct {
         const dst_start: u32 = @intCast(ar.ids.items.len);
         const dst = ar.ids.allocatedSlice()[dst_start..][0..rem];
         @memcpy(dst, self.kids_slice(s)[1..]);
+        ar.ids.items.len = dst_start + rem;
+        const deep = if (es.deep) true else self.all_deep(dst);
+        const slot_idx: u32 = @intCast(total_entries);
+        const hl: i64 = @intFromBool(es.i != 0 and self.any_has_lazy(dst));
+        ar.entries.appendAssumeCapacity(.{
+            .tag = .tuple,
+            .n = @intCast(rem),
+            .a = dst_start,
+            .i = hl,
+            .deep = deep,
+            .prep = true,
+        });
+        ar.fps.appendAssumeCapacity(.zero);
+        ar.enums.appendAssumeCapacity(none);
+        return slot_idx | scratch_bit;
+    }
+
+    /// Returns `s[lo..hi]` for tuple `s` directly into scratch, inheriting `deep`/`has_lazy`.
+    pub fn mk_sub_tuple(self: *ValuePool, s: ValueId, lo: usize, hi: usize) Error!ValueId {
+        const es = self.get(s);
+        assert(es.tag == .tuple and lo <= hi and hi <= es.n);
+        if (lo == hi) return self.empty_tuple;
+        if (lo == 0 and hi == es.n) return s;
+        const rem: usize = hi - lo;
+        const ar = &self.arenas[1];
+        const total_entries = @as(usize, self.curr_entries) + ar.entries.items.len;
+        if (total_entries >= self.scratch_entries_max) {
+            return self.fail("The value arena is full ({d} values).", .{total_entries});
+        }
+        try ar.reserve_one(self.gpa, rem);
+        assert(ar.ids.items.len + rem < std.math.maxInt(u32));
+        const dst_start: u32 = @intCast(ar.ids.items.len);
+        const dst = ar.ids.allocatedSlice()[dst_start..][0..rem];
+        @memcpy(dst, self.kids_slice(s)[lo..hi]);
         ar.ids.items.len = dst_start + rem;
         const deep = if (es.deep) true else self.all_deep(dst);
         const slot_idx: u32 = @intCast(total_entries);
@@ -2030,7 +2074,7 @@ pub const ValuePool = struct {
         const ar = &self.arenas[1];
         assert(ar.entries.items.len == ar.fps.items.len);
         const total = self.curr_entries + ar.entries.items.len;
-        if (total >= arena_entries_max) {
+        if (total >= self.scratch_entries_max) {
             return self.fail("The value arena is full ({d} values).", .{total});
         }
         try ar.reserve_one(self.gpa, 2);
@@ -2100,7 +2144,7 @@ pub const ValuePool = struct {
         }
         const base: usize = if (where == .scratch) self.curr_entries else 0;
         const total_entries = base + ar.entries.items.len;
-        if (total_entries >= arena_entries_max) {
+        if (total_entries >= self.entries_cap(where)) {
             return self.fail("The value arena is full ({d} values).", .{total_entries});
         }
         try ar.reserve_one(self.gpa, total);
@@ -3317,7 +3361,7 @@ pub const ValuePool = struct {
         const at: u32 = if (e.tag == .tuple) k else e.n + k;
         const ar = &self.arenas[1];
         const total_entries = @as(usize, self.curr_entries) + ar.entries.items.len;
-        if (total_entries >= arena_entries_max) {
+        if (total_entries >= self.scratch_entries_max) {
             return self.fail("The value arena is full ({d} values).", .{total_entries});
         }
         try ar.reserve_one(self.gpa, total);
@@ -6241,8 +6285,9 @@ pub const ValuePool = struct {
     /// Step result for resumable membership checking (`mem_begin` / `mem_step`).
     pub const MemStep = union(enum) {
         done: bool,
-        /// `val` passed the base set of a lazy `filter_set`; caller evaluates predicate `handle`.
-        filter: struct { handle: u32, val: ValueId },
+        /// `val` passed the base set `dom` of a lazy `filter_set`; caller evaluates predicate
+        /// `handle`.
+        filter: struct { handle: u32, val: ValueId, dom: ValueId },
     };
 
     /// Fast membership path avoiding `mem_stack` for common sets; returns null on fallback.
@@ -6444,8 +6489,11 @@ pub const ValuePool = struct {
             const kind: Mem = @fromBackingInt(@intCast(self.mem_stack.items[len - 4]));
             const s = self.mem_stack.items[len - 3];
             const v = self.mem_stack.items[len - 2];
+            const extra = self.mem_stack.items[len - 1];
             truncate_list(&self.mem_stack, len - 4);
-            if (kind == .filter_pred) return .{ .filter = .{ .handle = s, .val = v } };
+            if (kind == .filter_pred) {
+                return .{ .filter = .{ .handle = s, .val = v, .dom = extra } };
+            }
             const ok = switch (kind) {
                 .goal => try self.mem_goal(s, v),
                 .or_alt, .union_alt => true,
@@ -6545,7 +6593,7 @@ pub const ValuePool = struct {
             .diff => self.mem_diff(s, v),
             .union_set => self.mem_union(s, v),
             .filter_set => blk: {
-                try self.mem_push(.filter_pred, e.b, v, 0);
+                try self.mem_push(.filter_pred, e.b, v, e.a);
                 try self.mem_push(.goal, e.a, v, 0);
                 break :blk true;
             },
