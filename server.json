@@ -8,13 +8,13 @@
     "url": "https://github.com/voiys/tiger-tla",
     "source": "github"
   },
-  "version": "0.12.1",
+  "version": "0.12.2",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "ttla",
-      "version": "0.12.1",
+      "version": "0.12.2",
       "runtimeHint": "npx",
       "packageArguments": [
         {
