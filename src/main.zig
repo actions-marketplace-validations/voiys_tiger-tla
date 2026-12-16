@@ -12,7 +12,7 @@ const tiger_tla = @import("tiger_tla_internal");
 const localtime = @import("localtime.zig");
 const types = tiger_tla.types;
 
-pub const version = "0.12.1";
+pub const version = "0.12.2";
 
 /// Exit code for command-line usage errors (TLC and fasttlc use 1).
 pub const exit_usage: u8 = 1;
