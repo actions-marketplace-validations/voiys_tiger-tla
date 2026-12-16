@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const SdkProfile = enum { portable, native };
-const pkg_version = "0.12.1";
+const pkg_version = "0.12.2";
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});

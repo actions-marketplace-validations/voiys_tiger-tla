@@ -111,15 +111,25 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
     });
 }
 
+pub fn program_decline_reason(prog: *const GpuProgram) ?[]const u8 {
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
+    assert(prog.init_states.len <= gpu_ir.max_init_states);
+    if (prog.actions.len == 0 and prog.bit_rules.len == 0 and prog.delta_rules.len == 0) {
+        return "x86_64 JIT: no lowered actions";
+    }
+    if (prog.view != null) return "x86_64 JIT: VIEW not supported";
+    if (prog.symmetry != null) return "x86_64 JIT: SYMMETRY not supported";
+    if (prog.except_invs.len > 0) return "x86_64 JIT: except-invariants not supported";
+    for (prog.actions) |act| {
+        if (act.pop_grid != null) return "x86_64 JIT: pop_grid actions not supported";
+    }
+    return null;
+}
+
 fn program_supported(prog: *const GpuProgram) bool {
     assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
-    if (prog.actions.len == 0 and prog.bit_rules.len == 0 and prog.delta_rules.len == 0) {
-        return false;
-    }
-    if (prog.view != null or prog.symmetry != null) return false;
-    if (prog.except_invs.len > 0) return false;
     assert(prog.init_states.len <= gpu_ir.max_init_states);
-    return true;
+    return program_decline_reason(prog) == null;
 }
 
 const FinalOffs = struct {

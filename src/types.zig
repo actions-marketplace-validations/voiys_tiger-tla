@@ -181,7 +181,10 @@ pub const CheckResult = struct {
     init_distinct: u64 = 0,
     loop_to: ?i64 = null,
     outdegree: OutdegreeStats = .{},
+    used_jit: bool = false,
     used_bitpack: bool = false,
+    /// Static reason the native x86_64 JIT auto-tier declined, or null if used / not attempted.
+    jit_decline_reason: ?[]const u8 = null,
     simulated: bool = false,
     sim_traces: u64 = 0,
     sim_avg_depth: u32 = 0,

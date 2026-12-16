@@ -44,6 +44,7 @@ def main() -> int:
     errors: list[str] = []
 
     check_regex("build.zig.zon", r'\.version\s*=\s*"([^"]+)"', ver, errors)
+    check_regex("build.zig", r'const pkg_version\s*=\s*"([^"]+)"', ver, errors)
     check_regex("src/skill.zig", r'pub const skill_version\s*=\s*"([^"]+)";', ver, errors)
     check_regex("src/skill.zig", r'\\\\version:\s*([0-9]+\.[0-9]+\.[0-9]+[^\s]*)', ver, errors)
     check_regex("skills/tiger-tla/SKILL.md", r'^version:\s*([^\s]+)\s*$', ver, errors)

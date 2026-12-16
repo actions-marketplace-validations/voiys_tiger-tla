@@ -2034,15 +2034,17 @@ const Engine = struct {
         unreachable;
     }
 
-    fn find_visited_key(self: *Engine, t: []const ValueId) value.Error!u64 {
+    fn find_visited_key(self: *Engine, t: []const ValueId, clean: bool) value.Error!u64 {
         assert(t.len == self.n);
         assert(self.visited.count() <= self.nodes.items.len);
         var key = try self.row_fp(t);
+        if (!clean) key = ValuePool.mix_finish(key ^ 0x9E37_79B9_7F4A_7C15);
         const cap = self.visited.count() + 1;
         var probe: usize = 0;
         while (probe < cap) : (probe += 1) {
             const nid = self.visited.get(key) orelse return key;
-            if (try self.same_row(self.row(nid), t)) return key;
+            const nid_clean = self.nodes.items[nid].violated_inv == none_u32;
+            if (nid_clean == clean and try self.same_row(self.row(nid), t)) return key;
             key = ValuePool.mix_finish(key +% 1);
         }
         unreachable;
@@ -2142,8 +2144,8 @@ const Engine = struct {
     fn collect_action_params(self: *Engine, a: eval.Action) value.Error!void {
         assert(a.env < self.env.cells.items.len);
         self.params_buf.clearRetainingCapacity();
-        if (try self.env.resolve_def_in_env(self.env.root_env(), invalid, a.name)) |resolved| {
-            const ps = self.env.def_params(resolved.def);
+        if (self.root_def_id(a.name)) |def_id| {
+            const ps = self.env.def_params(def_id);
             if (ps.len > 0) {
                 for (ps) |prm| {
                     if (try self.eval_cell_binding(a.env, prm.name)) |v| {
@@ -2167,6 +2169,17 @@ const Engine = struct {
             c = cell.next;
         }
         std.mem.reverse(ParamBinding, self.params_buf.items);
+    }
+
+    /// Looks up a root-module operator definition without calling `begin_persistent`
+    /// (which would reset scratch and invalidate live `succ_rows` during expansion).
+    fn root_def_id(self: *const Engine, name: StrId) ?ast.DefId {
+        assert(self.env.frozen);
+        if (name == invalid) return null;
+        const sym = self.env.lookup_sym_with_parent(self.env.root_module, name) orelse return null;
+        if (sym.kind != .def) return null;
+        if (self.env.def_of(sym.id).inst_id != invalid) return null;
+        return sym.id;
     }
 
     fn eval_cell_binding(self: *Engine, env_id: u32, name: StrId) value.Error!?ValueId {
@@ -2520,7 +2533,8 @@ const Engine = struct {
         self.layer_b.clearRetainingCapacity();
         self.visited.clearRetainingCapacity();
         for (self.frontier.items) |fid| {
-            const k = self.find_visited_key(self.row(fid)) catch |err| {
+            const clean = self.nodes.items[fid].violated_inv == none_u32;
+            const k = self.find_visited_key(self.row(fid), clean) catch |err| {
                 return try self.eval_error(err, o.line, "Hidden BFS fingerprint error: ");
             };
             if (!self.visited.contains(k)) {
@@ -2595,7 +2609,23 @@ const Engine = struct {
             return try self.eval_error(err, line, "Hidden constraint check failed: ");
         };
         if (!allowed) return null;
-        const vkey = self.find_visited_key(t) catch |err| {
+        const pnode = self.nodes.items[uid];
+        var inv = pnode.violated_inv;
+        var inv_line = pnode.violated_line;
+        if (inv == none_u32) {
+            inv = self.first_violated_inv(t) catch |err| {
+                return try self.eval_error(err, line, "Hidden invariant check failed: ");
+            };
+            if (inv != none_u32) inv_line = line;
+        }
+        const clean = inv == none_u32;
+        if (!clean) {
+            const ckey = self.find_visited_key(t, true) catch |err| {
+                return try self.eval_error(err, line, "Hidden visited fingerprint failed: ");
+            };
+            if (self.visited.contains(ckey)) return null;
+        }
+        const vkey = self.find_visited_key(t, clean) catch |err| {
             return try self.eval_error(err, line, "Hidden visited fingerprint failed: ");
         };
         if (self.visited.contains(vkey)) return null;
@@ -2608,15 +2638,6 @@ const Engine = struct {
                 "Hidden-step BFS exceeded hidden_state_limit ({d}) at line {d}.",
                 .{ self.opts.hidden_state_limit, line },
             );
-        }
-        const pnode = self.nodes.items[uid];
-        var inv = pnode.violated_inv;
-        var inv_line = pnode.violated_line;
-        if (inv == none_u32) {
-            inv = self.first_violated_inv(t) catch |err| {
-                return try self.eval_error(err, line, "Hidden invariant check failed: ");
-            };
-            if (inv != none_u32) inv_line = line;
         }
         const is_stut = self.same_row(s, t) catch |err| {
             return try self.eval_error(err, line, "Hidden stutter comparison failed: ");
@@ -3661,4 +3682,58 @@ test "trace: hidden-step matching is monotone under observation field deletion (
     , .{ .max_hidden_steps = 1 });
     defer gap.deinit(gpa);
     try testing.expectEqual(TraceStatus.diverged, gap.status);
+}
+
+test "trace: v0123 args hints (#38) and hidden-step clean-path dedup" {
+    const gpa = testing.allocator;
+    const arg_tla =
+        \\---- MODULE ArgHint ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Bump(d) == x < 4 /\ x' = x + d
+        \\Next == \E d \in {1, 2} : Bump(d)
+        \\====
+    ;
+    const arg_cfg = "INIT Init\nNEXT Next\n";
+    var r1 = validate_ndjson(gpa, .failing, arg_tla, arg_cfg,
+        \\{"state":{"x":0}}
+        \\{"action":"Bump","args":[2],"state":{"x":2}}
+        \\{"action":"Bump","args":{"d":1},"state":{"x":3}}
+    , .{});
+    defer r1.deinit(gpa);
+    try testing.expectEqual(TraceStatus.ok, r1.status);
+    try testing.expectEqual(@as(u8, 0), r1.exit_code);
+
+    const hid_cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    const hid_trace =
+        \\{"state":{"x":0}}
+        \\{"state":{"x":4}}
+    ;
+    const hid_a =
+        \\---- MODULE HidA ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0 /\ x' = 1) \/ (x = 0 /\ x' = 2)
+        \\  \/ ((x = 1 \/ x = 2) /\ x' = 3) \/ (x = 3 /\ x' = 4)
+        \\Inv == x # 1
+        \\====
+    ;
+    const hid_b =
+        \\---- MODULE HidB ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0 /\ x' = 2) \/ (x = 0 /\ x' = 1)
+        \\  \/ ((x = 1 \/ x = 2) /\ x' = 3) \/ (x = 3 /\ x' = 4)
+        \\Inv == x # 1
+        \\====
+    ;
+    var ra = validate_ndjson(gpa, .failing, hid_a, hid_cfg, hid_trace, .{ .max_hidden_steps = 2 });
+    defer ra.deinit(gpa);
+    try testing.expectEqual(TraceStatus.ok, ra.status);
+    var rb = validate_ndjson(gpa, .failing, hid_b, hid_cfg, hid_trace, .{ .max_hidden_steps = 2 });
+    defer rb.deinit(gpa);
+    try testing.expectEqual(TraceStatus.ok, rb.status);
 }

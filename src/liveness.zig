@@ -2744,9 +2744,10 @@ const Search = struct {
     fn visit(self: *Search, root: u32) Error!?Counterexample {
         assert(self.call_n.items.len == 0);
         try self.open(root);
-        var steps: u32 = 0;
+        const max_steps: u64 = @as(u64, self.prod.node_count()) * 2 + 1;
+        var steps: u64 = 0;
         while (self.call_n.items.len > 0) : (steps += 1) {
-            if (steps >= steps_max) return error.StepLimitExceeded;
+            if (steps >= max_steps) return error.StepLimitExceeded;
             const n = self.call_n.items[self.call_n.items.len - 1];
             if (try self.advance(n)) |w| {
                 try self.open(w);
@@ -3034,9 +3035,10 @@ const Search = struct {
         assert(sub.call_n.items.len == 0);
         assert(sub.member_gen[root] == gen);
         try self.sub_open(root);
-        var steps: u32 = 0;
+        const max_steps: u64 = @as(u64, self.prod.node_count()) * 2 + 1;
+        var steps: u64 = 0;
         while (sub.call_n.items.len > 0) : (steps += 1) {
-            if (steps >= steps_max) return error.StepLimitExceeded;
+            if (steps >= max_steps) return error.StepLimitExceeded;
             const n = sub.call_n.items[sub.call_n.items.len - 1];
             if (try self.sub_advance(n, gen)) |w| {
                 try self.sub_open(w);

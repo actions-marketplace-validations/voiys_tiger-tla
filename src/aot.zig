@@ -100,38 +100,57 @@ pub fn check_file(
 }
 
 /// Default-mode sub-10ms native x86_64 JIT auto-tier over `gpu_ir.GpuProgram`.
-/// Returns `null` on decline, violation, or bail so the caller falls back cleanly to `general_bfs`.
+/// Returns `.declined` with a static reason on decline, violation, or bail so the caller falls
+/// back cleanly to `bitpack` / `general_bfs` while preserving loud diagnostics for `--perf-report`.
 pub fn try_run_jit(
     gpa: Allocator,
     env: *eval.ModelEnv,
     opts: types.CheckOptions,
-) Error!?types.CheckResult {
-    if (comptime !gpu_jit_x64.supported) return null;
+) Error!Outcome {
+    if (comptime !gpu_jit_x64.supported) {
+        return .{ .declined = "x86_64 JIT is not supported on this target" };
+    }
     assert(env.frozen);
     assert(opts.workers >= 1);
-    if (opts.record_graph or opts.force_zero_fp or opts.fp_spill_threshold > 0 or
-        opts.exact_keys or env.any_shadowed_ops != 0) return null;
-    if (options_decline(opts) != null or env_decline(env) != null) return null;
+    if (jit_pre_decline(env, opts)) |why| return .{ .declined = why };
     var diag: gpu_ir.LowerDiag = .{};
     const prev_echo = env.ctx.echo;
     env.ctx.echo = false;
     defer env.ctx.echo = prev_echo;
     var prog = gpu_ir.lower_env(gpa, env, opts, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.GpuUnsupported => return null,
+        error.GpuUnsupported => return .{ .declined = if (diag.reason.len > 0)
+            diag.reason
+        else
+            "the spec does not lower to the bit-packed transition IR" },
     };
     defer prog.deinit(gpa);
-    if (prog.has_liveness or !prog.exact_generated) return null;
+    if (prog.has_liveness) return .{ .declined = "temporal properties need the default engine" };
+    if (!prog.exact_generated) {
+        return .{ .declined = "bit-packed lowering has non-exact generated state count" };
+    }
+    if (gpu_jit_x64.program_decline_reason(&prog)) |why| return .{ .declined = why };
     var jp = gpu_jit_x64.compile(gpa, &prog) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.Unsupported => return null,
+        error.Unsupported => return .{
+            .declined = "x86_64 JIT: unsupported IR op or codegen limit",
+        },
     };
     defer jp.deinit(gpa);
     const lib = jp.make_library();
-    return switch (try run_program_inner(gpa, env, &lib, &prog, opts, &jp)) {
-        .checked => |r| r,
-        .declined => null,
-    };
+    return try run_program_inner(gpa, env, &lib, &prog, opts, &jp);
+}
+
+fn jit_pre_decline(env: *const eval.ModelEnv, opts: types.CheckOptions) ?[]const u8 {
+    assert(env.frozen);
+    assert(opts.workers >= 1);
+    if (opts.record_graph) return "state-graph recording needs the default engine";
+    if (opts.force_zero_fp or opts.fp_spill_threshold > 0 or opts.exact_keys) {
+        return "exact-key, spill, or zero-fp mode needs the default engine";
+    }
+    if (env.any_shadowed_ops != 0) return "shadowed standard-library operators need default engine";
+    if (options_decline(opts)) |why| return why;
+    return env_decline(env);
 }
 
 fn check_env(
@@ -211,8 +230,8 @@ fn env_decline(env: *const eval.ModelEnv) ?[]const u8 {
         return "ACTION_CONSTRAINT/POSTCONDITION need the default engine";
     }
     if (env.symmetry != null or env.view != null) return "SYMMETRY/VIEW need the default engine";
-    if (env.possible.items.len != 0 or env.rl_reward != null or env.alias != null) {
-        return "POSSIBLE/RL_REWARD/ALIAS need the default engine";
+    if (env.possible.items.len != 0 or env.rl_reward != null) {
+        return "POSSIBLE/RL_REWARD need the default engine";
     }
     return null;
 }

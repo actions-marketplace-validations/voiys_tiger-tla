@@ -11772,26 +11772,26 @@ const Driver = struct {
         const sn = try self.ind.alloc_state(self.var_schemas);
         try self.ind_states.append(self.gpa, sn);
         const np = try self.encode_next_pair(&self.ind, sk, sn, k, false);
-        try self.ind.solver.assert_lit(np.lit);
-
         var used_sk = false;
         const bad_inv = try self.encode_any_inv_viol(&self.ind, sn, &used_sk);
         const c_sn = try self.encode_constraints_pair(&self.ind, sn);
         const ac_sn = try self.encode_action_constraints_pair(&self.ind, sk, sn);
-        const step_def = try conj_def_pair(
-            &self.ind,
-            try conj_def_pair(&self.ind, pre_def, np.def),
-            try conj_def_pair(&self.ind, c_sn.def, ac_sn.def),
-        );
-        const bad_next = if (self.check_deadlock) blk: {
+        const pre_step_def = try conj_def_pair(&self.ind, pre_def, np.def);
+        const post_def = try conj_def_pair(&self.ind, c_sn.def, ac_sn.def);
+        const bad_after = if (self.check_deadlock) blk: {
             const en = try self.ind.encode_next_enabled(sn);
             const bad_dl = try self.ind.solver.mk_and(&.{ c_sn.lit, ac_sn.lit, smt.neg(en) });
-            break :blk try self.ind.solver.mk_or(&.{ bad_inv, bad_dl, smt.neg(step_def) });
-        } else try self.ind.solver.mk_or(&.{ bad_inv, smt.neg(step_def) });
+            break :blk try self.ind.solver.mk_or(&.{ bad_inv, bad_dl, smt.neg(post_def) });
+        } else try self.ind.solver.mk_or(&.{ bad_inv, smt.neg(post_def) });
+        const step_bad = try self.ind.solver.mk_and(&.{ np.lit, bad_after });
+        const bad_next = try self.ind.solver.mk_or(&.{ smt.neg(pre_step_def), step_bad });
 
         switch (try self.ind.solver.solve(&.{bad_next})) {
             .unsat => return try self.proved_result(k),
-            .sat => return null,
+            .sat => {
+                try self.ind.solver.assert_lit(np.lit);
+                return null;
+            },
             .unknown => return try self.unknown_result("k-induction step", k),
         }
     }

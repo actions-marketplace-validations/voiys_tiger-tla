@@ -765,13 +765,22 @@ pub const Ctx = struct {
 
 const ord_names = [_][]const u8{ "first", "second", "third", "fourth", "fifth" };
 
+fn indefinite_article(what: []const u8) []const u8 {
+    assert(what.len > 0);
+    assert(what[0] != 0);
+    return switch (what[0]) {
+        'a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U' => "an",
+        else => "a",
+    };
+}
+
 pub fn arg_err(p: *ValuePool, i: u32, op: []const u8, what: []const u8, v: ValueId) Error {
     assert(i < ord_names.len);
     assert(v != none);
     p.msg_reset();
     try p.msg_print(
-        "The {s} argument of {s} should be a {s}, but instead it is:\n",
-        .{ ord_names[i], op, what },
+        "The {s} argument of {s} should be {s} {s}, but instead it is:\n",
+        .{ ord_names[i], op, indefinite_article(what), what },
     );
     try p.msg_val(v);
     return error.EvalFailed;
@@ -781,7 +790,10 @@ pub fn one_arg_err(p: *ValuePool, op: []const u8, what: []const u8, v: ValueId) 
     assert(op.len > 0);
     assert(v != none);
     p.msg_reset();
-    try p.msg_print("The argument of {s} should be a {s}, but instead it is:\n", .{ op, what });
+    try p.msg_print(
+        "The argument of {s} should be {s} {s}, but instead it is:\n",
+        .{ op, indefinite_article(what), what },
+    );
     try p.msg_val(v);
     return error.EvalFailed;
 }

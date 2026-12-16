@@ -1084,10 +1084,9 @@ fn mix128(acc: value.Fp128) value.Fp128 {
     }
     const a = mix64(acc.lo ^ seed_a);
     const b = mix64_b(acc.hi ^ seed_b);
-    return .{
-        .lo = mix64(a ^ std.math.rotl(u64, b, 29)),
-        .hi = mix64_b(b ^ std.math.rotl(u64, a, 37)),
-    };
+    const u = a ^ std.math.rotl(u64, b, 29);
+    const v = b ^ std.math.rotl(u64, u, 37);
+    return .{ .lo = mix64(u), .hi = mix64_b(v) };
 }
 
 // ==================================================================== the checker
@@ -8340,16 +8339,14 @@ const GeneralWorker = struct {
         if (self.seen_disabled or self.seen_fp_cache.len == 0 or fp.is_zero()) return false;
         self.seen_probes += 1;
         const idx = @as(usize, @truncate(fp.lo)) & (seen_cache_len - 1);
-        if (self.seen_fp_cache[idx].eql(fp)) {
-            self.seen_hits += 1;
-            return true;
-        }
-        if (self.seen_probes == 2048) {
+        const hit = self.seen_fp_cache[idx].eql(fp);
+        if (hit) self.seen_hits += 1;
+        if (self.seen_probes >= 2048) {
             if (self.seen_hits * 7 < self.seen_probes) self.seen_disabled = true;
             self.seen_probes = 0;
             self.seen_hits = 0;
         }
-        return false;
+        return hit;
     }
 
     inline fn seen_cache_put(self: *GeneralWorker, fp: value.Fp128) void {
@@ -23100,4 +23097,22 @@ test "checkpoint signature enforces continue_on_error, options, and valid header
 
 test {
     _ = packed_row;
+}
+
+test "general_bfs: mix128 Feistel step has no 2-bit alternating kernel" {
+    const pats = [_]u64{
+        0x0000_0000_0000_0000,
+        0x5555_5555_5555_5555,
+        0xAAAA_AAAA_AAAA_AAAA,
+        0xFFFF_FFFF_FFFF_FFFF,
+    };
+    var outs: [4]value.Fp128 = undefined;
+    for (pats, 0..) |pat, i| {
+        outs[i] = mix128(.{ .lo = pat, .hi = pat });
+    }
+    for (0..4) |i| {
+        for (i + 1..4) |j| {
+            try testing.expect(!outs[i].eql(outs[j]));
+        }
+    }
 }

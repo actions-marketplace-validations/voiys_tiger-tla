@@ -9316,7 +9316,7 @@ pub const ModelEnv = struct {
         }
         try self.enter_primed();
         self.top().step = 1;
-        try self.push_eval(arg, f.env, false);
+        try self.push_eval(arg, f.env, f.lazy);
     }
 
     /// UNCHANGED e (or, with `negate`, its negation) as a child frame.
@@ -9532,7 +9532,7 @@ pub const ModelEnv = struct {
         assert(f.abase <= self.aux.items.len);
         if (f.step == 0) {
             self.top().step = 1;
-            return self.push_eval(rec, f.env, false);
+            return self.push_eval(rec, f.env, true);
         }
         const r = self.take();
         const p = &self.pool;

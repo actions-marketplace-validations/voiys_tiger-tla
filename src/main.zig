@@ -2975,8 +2975,14 @@ fn write_perf_report(
 ) std.Io.Writer.Error!void {
     assert(env.cpu_count >= 1);
     assert(res.distinct <= res.generated or res.generated == 0);
-    const tier: []const u8 = if (res.used_bitpack) "bitpack" else "general";
+    const tier: []const u8 = if (res.used_jit)
+        "jit"
+    else if (res.used_bitpack)
+        "bitpack"
+    else
+        "general";
     const sps: u64 = if (elapsed_ms > 0) (res.generated * 1000) / elapsed_ms else res.generated;
+    const jit_fb = res.jit_decline_reason orelse "none";
     const por_fb = res.por_fallback_reason orelse "none";
     const sym_fb = res.auto_sym_fallback_reason orelse "none";
     const arch = @tagName(builtin.target.cpu.arch);
@@ -2990,14 +2996,14 @@ fn write_perf_report(
             "throughput: generated={d} distinct={d} depth={d} " ++
             "elapsed_ms={d} states_per_sec={d}\n" ++
             "outdegree: min={d} avg={d} p95={d} max={d}\n" ++
-            "fallbacks: por={s} auto_sym={s}\n" ++
+            "fallbacks: jit={s} por={s} auto_sym={s}\n" ++
             "\n(0 telemetry; paste minimal reproducer below if shareable)\n",
         .{
             version,           arch,              os,                opt,
             tier,              opts.workers,      env.cpu_count,     res.status.label(),
             res.generated,     res.distinct,      res.depth,         elapsed_ms,
             sps,               res.outdegree.min, res.outdegree.avg, res.outdegree.p95,
-            res.outdegree.max, por_fb,            sym_fb,
+            res.outdegree.max, jit_fb,            por_fb,            sym_fb,
         },
     ) catch {};
     const body = bw.buffered();

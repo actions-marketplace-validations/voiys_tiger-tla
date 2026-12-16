@@ -12328,7 +12328,7 @@ const Compiler = struct {
             .choose => |c| try self.compile_choose(ti, c.bound, c.body),
             .set_filter => |sf| try self.compile_set_filter(ti, sf.bound, sf.pred),
             .set_map => |sm| try self.compile_build_comp(ti, sm.bounds, sm.elem, false),
-            .fcn_def => |fd| if (fcn_is_self_recursive(self.env, fd)) {
+            .fcn_def => |fd| if ((t.lazy and t.primed) or fcn_is_self_recursive(self.env, fd)) {
                 self.aborted = true;
             } else try self.compile_build_comp(ti, fd.bounds, fd.body, true),
             .let_in => |l| try self.compile_let(ti, l.defs, l.insts, l.body, false),
@@ -15487,7 +15487,8 @@ const Compiler = struct {
             false,
             bnames[0..nb],
         );
-        if (!ami.closed or !ami.pure_total or !vmi.closed or !vmi.pure_total) return false;
+        if (!ami.closed or !ami.pure_total or ami.has_partial or
+            !vmi.closed or !vmi.pure_total or vmi.has_partial) return false;
         var ctx: BoxSubActCtx = .{
             .act_node = act_node,
             .act_env = t.env,
@@ -15579,9 +15580,9 @@ const Compiler = struct {
         }
         switch (t.step) {
             0 => {
-                if (is_box and try self.try_compile_box_stutter_first(ti, act_node, var_node)) {
-                    return;
-                }
+                // TLC defines [A]_v as A \/ v' = v and evaluates A first on every step.
+                // Evaluating v' = v first would mask runtime errors in A on stuttering steps
+                // (or unconditionally when v is constant, e.g. [][A]_FALSE).
                 self.tasks.items[ti].step = 1;
                 try self.push_task(.{
                     .kind = .expr,
@@ -17090,6 +17091,7 @@ const Compiler = struct {
             while (k > 0) {
                 k -= 1;
                 const arg_lazy = (vm_op == .domain and k == 0) or
+                    (vm_op == .mk_tuple and t.lazy) or
                     ((vm_op == .in_set or vm_op == .not_in_set) and k == 1) or
                     (vm_op == .subseteq and k == 1 and
                         self.is_lazy_subseteq_rhs(args[k], t.env, t.bind_limit));
@@ -18407,6 +18409,7 @@ const Compiler = struct {
                     .node = fields[k].node,
                     .env = t.env,
                     .primed = t.primed,
+                    .lazy = op == .mk_record and t.lazy,
                     .bind_limit = t.bind_limit,
                 });
             }
@@ -19488,7 +19491,7 @@ const Compiler = struct {
             if (self.is_error_free_hoist_guard(w.node, w.env, forbid[0..nf], w.bl)) {
                 out[ng] = .{ .node = w.node, .env = w.env, .bind_limit = w.bl };
                 ng += 1;
-            }
+            } else break;
         }
         return ng;
     }
@@ -23427,7 +23430,7 @@ pub const VmExec = struct {
             const fp = pool.value_fp(v) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.EvalFailed => {
-                    pool.err_msg.shrinkRetainingCapacity(err_len);
+                    pool.restore_err_len(err_len);
                     return false;
                 },
             };
@@ -23455,7 +23458,7 @@ pub const VmExec = struct {
             const fp = rc.pool.value_fp(a) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.EvalFailed => {
-                    rc.pool.err_msg.shrinkRetainingCapacity(err_len);
+                    rc.pool.restore_err_len(err_len);
                     return null;
                 },
             };
@@ -23521,7 +23524,7 @@ pub const VmExec = struct {
         const local_res = pool.clone_to_scratch_from(mp, slot.result) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EvalFailed => {
-                pool.err_msg.shrinkRetainingCapacity(err_len);
+                pool.restore_err_len(err_len);
                 return null;
             },
         };
@@ -23646,7 +23649,7 @@ pub const VmExec = struct {
                     switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
                         error.EvalFailed => {
-                            rc.pool.err_msg.shrinkRetainingCapacity(err_len);
+                            rc.pool.restore_err_len(err_len);
                             return null;
                         },
                     };
@@ -24343,7 +24346,7 @@ pub const VmExec = struct {
         const pv = pool.promote(res) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EvalFailed => {
-                pool.err_msg.shrinkRetainingCapacity(err_len);
+                pool.restore_err_len(err_len);
                 return false;
             },
         };
@@ -24375,7 +24378,7 @@ pub const VmExec = struct {
         const cached = mp.clone_to_scratch_from(rc.pool, res) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EvalFailed => blk: {
-                mp.err_msg.shrinkRetainingCapacity(err_len);
+                mp.restore_err_len(err_len);
                 break :blk none;
             },
         };
@@ -24408,7 +24411,7 @@ pub const VmExec = struct {
         return pool.elems(res) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EvalFailed => blk: {
-                pool.err_msg.shrinkRetainingCapacity(err_len);
+                pool.restore_err_len(err_len);
                 break :blk res;
             },
         };

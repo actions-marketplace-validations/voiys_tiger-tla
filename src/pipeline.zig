@@ -1547,18 +1547,34 @@ const Run = struct {
                     return .{ .result = try run.general() };
                 }
                 if (run.opts.por) return .{ .result = try run.search_auto_por() };
+                var jit_decline: ?[]const u8 = null;
                 if (comptime allow_jit) {
-                    if (run.stage2_out == null and !run.opts.record_graph and
-                        run.env.live_props.items.len == 0)
-                    {
+                    if (run.stage2_out != null) {
+                        jit_decline = "stage2 cache needs the default engine";
+                    } else if (run.env.live_props.items.len > 0) {
+                        jit_decline = "temporal properties need the default engine";
+                    } else if (run.opts.record_graph) {
+                        jit_decline = "state-graph recording needs the default engine";
+                    } else {
                         if (try assumption_failure(run.gpa, run.env)) |af| return .{ .result = af };
-                        if (try aot.try_run_jit(run.gpa, run.env, run.opts)) |r| {
-                            return .{ .result = r };
+                        switch (try aot.try_run_jit(run.gpa, run.env, run.opts)) {
+                            .checked => |r| {
+                                var res = r;
+                                res.used_jit = true;
+                                return .{ .result = res };
+                            },
+                            .declined => |why| jit_decline = why,
                         }
                     }
                 }
-                if (try BitpackTier.run(run)) |r| return .{ .result = r };
-                return .{ .result = try run.general() };
+                if (try BitpackTier.run(run)) |r| {
+                    var res = r;
+                    res.jit_decline_reason = jit_decline;
+                    return .{ .result = res };
+                }
+                var res = try run.general();
+                res.jit_decline_reason = jit_decline;
+                return .{ .result = res };
             },
             .force_bitpack => {
                 if (try BitpackTier.run(run)) |r| {
@@ -1640,10 +1656,20 @@ const Run = struct {
             null;
         if (run.opts.dump_path) |path| try run.write_dump(path, &graph, rows.items, &r);
         if (r.hit_state_limit or r.cancelled) return r;
-        if (r.status == .ok and hooks_ctx.pending_hit != null) {
+        const init_inv_err = r.status == .runtime_error and r.depth <= 1 and
+            r.eval_code == types.eval_code_invariant;
+        if ((r.status == .ok or (r.status == .runtime_error and !init_inv_err)) and
+            hooks_ctx.pending_hit != null)
+        {
             const hit = hooks_ctx.pending_hit.?;
             hooks_ctx.pending_hit = null;
+            if (r.status == .runtime_error) reset_err_for_safety_hit(run.gpa, &r);
             try report_safety_hit(run, rows.items, pg_opt, run.env.var_count(), hit, &r);
+        }
+        if (r.status == .runtime_error and has_low and
+            low.safety_mon != null and !use_online_safety_mon(run, &low))
+        {
+            try check_deferred_safety_on_err(run, &low, &graph, rows.items, pg_opt, &r);
         }
         if (r.status == .ok and has_low and
             ((low.safety_mon != null and !use_online_safety_mon(run, &low)) or
@@ -1652,6 +1678,53 @@ const Run = struct {
             try check_temporal_graph(run, &low, &graph, rows.items, pg_opt, &r);
         }
         return run.finish_general_post(&graph, rows.items, r);
+    }
+
+    fn check_deferred_safety_on_err(
+        run: Run,
+        low: *Lowered,
+        graph: *const types.CsrGraph,
+        rows: []const ValueId,
+        pg_opt: ?*const general_bfs.PackedGraph,
+        r: *types.CheckResult,
+    ) OomError!void {
+        assert(r.status == .runtime_error);
+        assert(low.safety_mon != null);
+        if (graph.state_count == 0) return;
+        if (r.depth <= 1 and r.eval_code == types.eval_code_invariant) return;
+        var probe: types.CheckResult = .{};
+        try check_safety_graph_ext(run, low, graph, rows, pg_opt, &.{}, &probe);
+        if (probe.status == .ok) {
+            probe.deinit(run.gpa);
+            return;
+        }
+        reset_err_for_safety_hit(run.gpa, r);
+        r.status = probe.status;
+        r.violated_name = probe.violated_name;
+        r.message = probe.message;
+        r.trace_text = probe.trace_text;
+        r.loop_to = probe.loop_to;
+        r.initial_violation = probe.initial_violation;
+        r.safety_temporal = probe.safety_temporal;
+        r.eval_code = probe.eval_code;
+        r.eval_nested = probe.eval_nested;
+    }
+
+    fn reset_err_for_safety_hit(gpa: Allocator, r: *types.CheckResult) void {
+        assert(r.status == .runtime_error);
+        const saved = r.*;
+        r.deinit(gpa);
+        r.* = .{
+            .status = .ok,
+            .generated = saved.generated,
+            .distinct = saved.distinct,
+            .queue = saved.queue,
+            .depth = saved.depth,
+            .init_generated = saved.init_generated,
+            .init_distinct = saved.init_distinct,
+            .outdegree = saved.outdegree,
+        };
+        assert(r.status == .ok);
     }
 
     fn finish_general_post(
@@ -3335,6 +3408,7 @@ const LiveCtx = struct {
             .action_atom_fn = action_atom,
             .enabled_angle_fn = state_atom,
             .state_bits = self.atom_bits,
+            .enabled_bits = self.atom_bits,
         };
     }
 
@@ -3908,62 +3982,97 @@ const Lowered = struct {
         return true;
     }
 
+    const LiveScanItem = struct { n: NodeId, neg: bool };
+
     fn prop_has_liveness(env: *const eval.ModelEnv, root: NodeId) bool {
         assert(root != invalid);
         assert(env.frozen);
-        var stack: [128]NodeId = undefined;
-        var sp: usize = 0;
-        stack[sp] = root;
-        sp += 1;
+        var stack: [128]LiveScanItem = undefined;
+        var sp: usize = 1;
+        stack[0] = .{ .n = root, .neg = false };
         var steps: u32 = 0;
         while (sp > 0 and steps < 2048) : (steps += 1) {
             sp -= 1;
-            const nid = stack[sp];
-            if (nid == invalid or nid >= env.store.nodes.items.len) continue;
-            switch (env.store.nodes.items[nid]) {
+            const cur = stack[sp];
+            if (cur.n == invalid or cur.n >= env.store.nodes.items.len) continue;
+            switch (env.store.nodes.items[cur.n]) {
                 .op => |o| {
-                    if (o.kind == .eventually or o.kind == .leads_to or
-                        o.kind == .wf or o.kind == .sf) return true;
-                    for (ast.AstStore.get_slice(NodeId, &env.store.node_ids, o.args)) |a| {
-                        if (sp < stack.len) {
-                            stack[sp] = a;
-                            sp += 1;
-                        }
-                    }
+                    if (op_is_live_pol(o.kind, cur.neg)) return true;
+                    push_live_op_kids(env, o, cur.neg, &stack, &sp);
                 },
-                .ident => |i| {
-                    if (i.module_alias == invalid) {
-                        if (env.mod_syms.items[env.root_module].get(i.name)) |s| {
-                            if (s.kind == .def and sp < stack.len) {
-                                const b = env.store.defs.items[s.id].body;
-                                if (b != invalid) {
-                                    stack[sp] = b;
-                                    sp += 1;
-                                }
-                            }
-                        }
-                    }
-                },
-                .quant => |q| if (sp < stack.len) {
-                    stack[sp] = q.body;
-                    sp += 1;
-                },
+                .ident => |i| push_live_ident(env, i, cur.neg, &stack, &sp),
+                .quant => |q| push_live_item(&stack, &sp, q.body, cur.neg),
                 .if_expr => |ie| {
-                    for ([_]NodeId{ ie.then_br, ie.else_br }) |br| {
-                        if (sp < stack.len) {
-                            stack[sp] = br;
-                            sp += 1;
-                        }
-                    }
+                    push_live_item(&stack, &sp, ie.then_br, cur.neg);
+                    push_live_item(&stack, &sp, ie.else_br, cur.neg);
                 },
-                .let_in => |l| if (sp < stack.len) {
-                    stack[sp] = l.body;
-                    sp += 1;
-                },
+                .let_in => |l| push_live_item(&stack, &sp, l.body, cur.neg),
+                .label => |lb| push_live_item(&stack, &sp, lb.body, cur.neg),
                 else => {},
             }
         }
         return false;
+    }
+
+    fn op_is_live_pol(kind: ast.OpKind, neg: bool) bool {
+        assert(@backingInt(kind) <= 255);
+        assert(@sizeOf(ast.OpKind) == 1);
+        return switch (kind) {
+            .eventually => !neg,
+            .always => neg,
+            .leads_to, .wf, .sf => true,
+            else => false,
+        };
+    }
+
+    fn push_live_item(stk: *[128]LiveScanItem, sp: *usize, n: NodeId, neg: bool) void {
+        assert(sp.* <= stk.len);
+        assert(n != invalid or true);
+        if (sp.* < stk.len) {
+            stk[sp.*] = .{ .n = n, .neg = neg };
+            sp.* += 1;
+        }
+    }
+
+    fn push_live_op_kids(
+        env: *const eval.ModelEnv,
+        o: @FieldType(ast.Expr, "op"),
+        neg: bool,
+        stk: *[128]LiveScanItem,
+        sp: *usize,
+    ) void {
+        assert(sp.* <= stk.len);
+        const args = ast.AstStore.get_slice(NodeId, &env.store.node_ids, o.args);
+        assert(args.len <= std.math.maxInt(u32));
+        if (o.kind == .not_op and args.len == 1) {
+            push_live_item(stk, sp, args[0], !neg);
+        } else if (o.kind == .imp and args.len == 2) {
+            push_live_item(stk, sp, args[0], !neg);
+            push_live_item(stk, sp, args[1], neg);
+        } else if (o.kind == .eqv and args.len == 2) {
+            push_live_item(stk, sp, args[0], false);
+            push_live_item(stk, sp, args[0], true);
+            push_live_item(stk, sp, args[1], false);
+            push_live_item(stk, sp, args[1], true);
+        } else {
+            for (args) |a| push_live_item(stk, sp, a, neg);
+        }
+    }
+
+    fn push_live_ident(
+        env: *const eval.ModelEnv,
+        i: @FieldType(ast.Expr, "ident"),
+        neg: bool,
+        stk: *[128]LiveScanItem,
+        sp: *usize,
+    ) void {
+        assert(sp.* <= stk.len);
+        assert(env.frozen);
+        if (i.module_alias != invalid) return;
+        const s = env.mod_syms.items[env.root_module].get(i.name) orelse return;
+        if (s.kind != .def) return;
+        const b = env.store.defs.items[s.id].body;
+        if (b != invalid) push_live_item(stk, sp, b, neg);
     }
 
     fn build_live_ir(self: *Lowered, gpa: Allocator, env: *eval.ModelEnv) OomError!void {
@@ -4020,6 +4129,58 @@ const Lowered = struct {
         return if (sp == 0) res else .u;
     }
 
+    fn prop_const_tri(env: *eval.ModelEnv, n: NodeId, e: u32) Tri {
+        assert(n != invalid and env.frozen);
+        const lvl = env.node_level_in_env(n, e) catch return .u;
+        if (lvl != liveness.level_constant) return .u;
+        const saved = env.pool.err_msg.items.len;
+        const v = env.eval(n, e) catch {
+            env.abort();
+            env.pool.restore_err_len(saved);
+            env.reset_scratch();
+            return .u;
+        };
+        const out: Tri = if (v == value.true_id) .t else if (v == value.false_id) .f else .u;
+        env.reset_scratch();
+        return out;
+    }
+
+    fn prop_quant_empty_tri(
+        env: *eval.ModelEnv,
+        q: @FieldType(ast.Expr, "quant"),
+        e: u32,
+    ) Tri {
+        assert(q.body != invalid and env.frozen);
+        for (ast.AstStore.get_slice(ast.Bound, &env.store.bounds, q.bounds)) |b| {
+            if (b.set_node == invalid) return .u;
+            const lvl = env.node_level_in_env(b.set_node, e) catch return .u;
+            if (lvl != liveness.level_constant) return .u;
+            const saved = env.pool.err_msg.items.len;
+            const sv = env.eval(b.set_node, e) catch {
+                env.abort();
+                env.pool.restore_err_len(saved);
+                env.reset_scratch();
+                return .u;
+            };
+            if (!env.pool.is_set(sv)) {
+                env.reset_scratch();
+                return .u;
+            }
+            const ks = env.pool.known_size(sv);
+            const elem_empty = if (ks >= 0) ks == 0 else blk: {
+                const es = env.pool.elems(sv) catch {
+                    env.pool.restore_err_len(saved);
+                    env.reset_scratch();
+                    return .u;
+                };
+                break :blk env.pool.get(es).n == 0;
+            };
+            env.reset_scratch();
+            if (elem_empty) return if (q.is_forall) .t else .f;
+        }
+        return .u;
+    }
+
     fn prop_bool_enter(env: *eval.ModelEnv, stk: *[64]PropFrame, sp: *usize, res: *Tri) void {
         assert(sp.* > 0);
         const top = &stk[sp.* - 1];
@@ -4029,31 +4190,39 @@ const Lowered = struct {
                 res.* = if (b) .t else .f;
                 sp.* -= 1;
             },
+            .label => |lb| {
+                top.n = lb.body;
+            },
             .ident => {
                 if (env.expand_goal(top.n, top.e) catch null) |exp| {
                     top.n = exp.node;
                     top.e = exp.env;
                 } else {
-                    res.* = .u;
+                    res.* = prop_const_tri(env, top.n, top.e);
                     sp.* -= 1;
                 }
             },
+            .quant => |q| {
+                res.* = prop_quant_empty_tri(env, q, top.e);
+                sp.* -= 1;
+            },
             .op => |o| {
                 const args = ast.AstStore.get_slice(NodeId, &env.store.node_ids, o.args);
-                if ((o.kind == .not_op or o.kind == .imp or o.kind == .and_op or
-                    o.kind == .or_op) and args.len > 0 and sp.* < stk.len)
-                {
+                const is_prop = o.kind == .not_op or o.kind == .always or
+                    o.kind == .eventually or o.kind == .imp or o.kind == .and_op or
+                    o.kind == .or_op or o.kind == .conj_list or o.kind == .disj_list;
+                if (is_prop and args.len > 0 and sp.* < stk.len) {
                     top.st = 1;
-                    top.acc = if (o.kind == .and_op) .t else .f;
+                    top.acc = if (o.kind == .and_op or o.kind == .conj_list) .t else .f;
                     stk[sp.*] = .{ .n = args[0], .e = top.e, .st = 0, .acc = .u };
                     sp.* += 1;
                 } else {
-                    res.* = .u;
+                    res.* = prop_const_tri(env, top.n, top.e);
                     sp.* -= 1;
                 }
             },
             else => {
-                res.* = .u;
+                res.* = prop_const_tri(env, top.n, top.e);
                 sp.* -= 1;
             },
         }
@@ -4071,6 +4240,8 @@ const Lowered = struct {
                 .f => .t,
                 .u => .u,
             };
+            sp.* -= 1;
+        } else if (o.kind == .always or o.kind == .eventually) {
             sp.* -= 1;
         } else if (o.kind == .imp) {
             if (top.st == 1) {
@@ -4091,7 +4262,7 @@ const Lowered = struct {
                 sp.* -= 1;
             }
         } else {
-            const is_and = o.kind == .and_op;
+            const is_and = o.kind == .and_op or o.kind == .conj_list;
             if ((is_and and res.* == .f) or (!is_and and res.* == .t)) {
                 sp.* -= 1;
             } else {
@@ -4526,7 +4697,7 @@ fn use_online_safety_mon(run: Run, low: *const Lowered) bool {
     assert(run.env.frozen);
     assert(run.opts.workers >= 1);
     if (low.safety_mon == null) return false;
-    return !run.opts.record_graph or !run.env.compiled.parallel_safe;
+    return run.opts.workers == 1 or !run.opts.record_graph or !run.env.compiled.parallel_safe;
 }
 
 fn check_temporal_graph(
@@ -9998,4 +10169,170 @@ test "v0122: temporal init atom evaluation and tableau pruning parity" {
     defer r.deinit(gpa);
     try testing.expectEqual(types.CheckStatus.property, r.status);
     try expect_counts(&r, 12, 6, 6);
+}
+
+test "v0123: corpus109 ttla-013..016, QuantHoist, SymFault, grammar, and E0 telemetry" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    // ttla-013: [][A]_FALSE must evaluate A even on constant/stuttering subscript.
+    const t013_cfg = "SPECIFICATION Spec\nPROPERTY Prop\n";
+    const t013_a =
+        \\---- MODULE T013A ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [][<<>>[1] = 1]_FALSE
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t013_a, t013_cfg, .runtime_error);
+    const t013_b =
+        \\---- MODULE T013B ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [][(1 + "a") = 0]_FALSE
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t013_b, t013_cfg, .runtime_error);
+
+    // ttla-014: [][]P and []~<>~P report violation before later Next runtime error (1w and 4w).
+    const t014 =
+        \\---- MODULE T014 ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = <<1, 2>>[x + 1]
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [][](x < 1)
+        \\====
+    ;
+    for ([_]u32{ 1, 4 }) |w| {
+        var r = check_text(t014, t013_cfg, .{ .workers = w, .check_deadlock = false });
+        defer r.deinit(gpa);
+        try testing.expectEqual(@as(u8, 12), r.exit_code());
+    }
+
+    // ttla-015: lazy fcn_def inside primed record/tuple under ENABLED and Next.
+    const t015_cfg = "SPECIFICATION Spec\nINVARIANT Inv\n";
+    const t015_rec =
+        \\---- MODULE T015Rec ----
+        \\EXTENDS Integers
+        \\VARIABLE x, y
+        \\Init == x = 0 /\ y = 0
+        \\Next == x < 2 /\ [a |-> [t \in {1} |-> x], b |-> 1]'["b"] = 1 /\ x' = x + 1 /\ y' = y
+        \\Spec == Init /\ [][Next]_<<x, y>>
+        \\Inv == ENABLED ([a |-> [t \in {1} |-> x], b |-> 1]'["b"] = 1)
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t015_rec, t015_cfg, .ok);
+    const t015_bad =
+        \\---- MODULE T015Bad ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Inv == ENABLED ([a |-> x, b |-> 1]'["b"] = 1)
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t015_bad, t015_cfg, .runtime_error);
+
+    // ttla-016: labeled empty quant and constant TRUE disjunct exit 77 (tautology).
+    const t016_a =
+        \\---- MODULE T016A ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == lbl :: (\A q \in {} : <>(x > 5))
+        \\====
+    ;
+    var r16a = check_text(t016_a, t013_cfg, .{ .workers = 1, .check_deadlock = false });
+    defer r16a.deinit(gpa);
+    try testing.expectEqual(@as(u8, 77), r16a.exit_code());
+    const t016_b =
+        \\---- MODULE T016B ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == <>[]FALSE \/ <<TRUE>>[1]
+        \\====
+    ;
+    var r16b = check_text(t016_b, t013_cfg, .{ .workers = 1, .check_deadlock = false });
+    defer r16b.deinit(gpa);
+    try testing.expectEqual(@as(u8, 77), r16b.exit_code());
+
+    // QuantHoist soundness: do not hoist x = 1 across partial i \div x = 1.
+    const qh =
+        \\---- MODULE QuantHoist ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == UNCHANGED x
+        \\Inv == ~(\E i \in {1, 2} : (i \div x = 1) /\ x = 1)
+        \\====
+    ;
+    var rqh = check_text(qh, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .{
+        .workers = 1,
+        .check_deadlock = false,
+    });
+    defer rqh.deinit(gpa);
+    try testing.expectEqual(@as(u8, 75), rqh.exit_code());
+
+    // SymFault soundness: --symbolic must not falsely prove safety when Next faults at x = 1.
+    const sf =
+        \\---- MODULE SymFault ----
+        \\EXTENDS Naturals, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0 /\ x' = 1) \/ (x = 1 /\ <<1>>[x + 1] = 0 /\ FALSE /\ x' = x)
+        \\Inv == x >= 0
+        \\====
+    ;
+    var rsf = check_text(sf, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .{
+        .workers = 1,
+        .check_deadlock = false,
+        .symbolic = true,
+    });
+    defer rsf.deinit(gpa);
+    try testing.expect(!rsf.symbolic_proved);
+    try testing.expect(rsf.status != .ok);
+
+    // stdlib grammar (#38): "an integer" (not "a integer") + E0 jit_decline_reason.
+    const gr =
+        \\---- MODULE Gram ----
+        \\EXTENDS Sequences
+        \\VARIABLE x
+        \\Init == x = SubSeq(<<1, 2>>, "a", 2)
+        \\Next == x' = x
+        \\====
+    ;
+    var rgr = check_text(gr, "INIT Init\nNEXT Next\n", .{ .workers = 1 });
+    defer rgr.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.runtime_error, rgr.status);
+    try testing.expect(std.mem.indexOf(u8, rgr.message.?, "an integer") != null);
+
+    // E0 telemetry: temporal spec records explicit jit_decline_reason.
+    const e0_tla =
+        \\---- MODULE E0Decline ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = 1 - x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == <>[](x \in {0, 1})
+        \\====
+    ;
+    var re0 = check_text(e0_tla, t013_cfg, .{ .workers = 1, .check_deadlock = false });
+    defer re0.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.ok, re0.status);
+    try testing.expect(!re0.used_jit);
+    try testing.expect(re0.jit_decline_reason != null);
 }
