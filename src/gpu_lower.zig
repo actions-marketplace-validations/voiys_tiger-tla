@@ -380,6 +380,7 @@ pub const ExtCtx = struct {
     pub fn bind_bound(self: ExtCtx, t: Term, b: ast.Bound, val: Id) Err!Term {
         const names = ast.AstStore.get_slice(ast.StrId, &self.store.str_ids, b.names);
         assert(names.len > 0);
+        if (!b.is_tuple and names.len != 1) return error.Bail;
         const p = &self.env.pool;
         if (b.is_tuple and (p.tag(val) != .tuple or p.get(val).n != names.len)) {
             return error.Bail;
@@ -747,6 +748,16 @@ fn root_var_of_expr(ctx: ExtCtx, term0: Term) Err!?u32 {
     return null;
 }
 
+fn bind_probe_bound(ctx: ExtCtx, t: Term, b: ast.Bound, val: Id) Err!Term {
+    const names = ast.AstStore.get_slice(ast.StrId, &ctx.store.str_ids, b.names);
+    assert(names.len > 0);
+    assert(val != none);
+    if (b.is_tuple) return ctx.bind_bound(t, b, val);
+    var res = t;
+    for (names) |nm| res.env = try ctx.emit_cell(res.env, nm, .val, val, 0);
+    return res;
+}
+
 fn scan_term_for_domains(
     ctx: ExtCtx,
     pool: *DomPool,
@@ -774,7 +785,7 @@ fn scan_term_for_domains(
                 if (try ctx.eval_const(t.with(bounds[0].set_node))) |set_v| {
                     const elems = ctx.enumerate_set(set_v, 32) catch continue;
                     if (elems.len > 0) {
-                        const bterm = try ctx.bind_bound(t, bounds[0], elems[0]);
+                        const bterm = bind_probe_bound(ctx, t, bounds[0], elems[0]) catch continue;
                         try work.append(ctx.gpa, bterm.with(n.quant.body));
                     }
                 }
@@ -1009,6 +1020,11 @@ fn pack_fcn_children(
     if (p.tag(val) == .tuple) {
         const te = p.get(val);
         if (te.n != keys.len) return error.Bail;
+        for (keys, 0..) |k_id, ki| {
+            if (p.tag(k_id) != .int_v or p.int_of(k_id) != @as(i64, @intCast(ki + 1))) {
+                return error.Bail;
+            }
+        }
         for (0..te.n) |ki| {
             const eoff: u16 = base_off + @as(u16, @intCast(ki)) * elem_bits;
             try work.append(ctx.gpa, .{
@@ -3075,7 +3091,7 @@ const ExtCompiler = struct {
         const bn = self.ctx.expr(body_t);
         if (bn != .quant or !bn.quant.is_forall) return null;
         const qbs = ast.AstStore.get_slice(ast.Bound, &self.ctx.store.bounds, bn.quant.bounds);
-        if (qbs.len != 1 or qbs[0].is_tuple) return null;
+        if (qbs.len != 1 or qbs[0].is_tuple or qbs[0].names.len != 1) return null;
         const qbn = self.ctx.expr(body_t.with(bn.quant.body));
         if (qbn != .op or (qbn.op.kind != .le and qbn.op.kind != .ge)) return null;
         const cxs = self.ctx.args(qbn.op.args);
@@ -3128,6 +3144,38 @@ const ExtCompiler = struct {
         assert(cs.items.len == items.len);
     }
 
+    fn flatten_bounds(
+        self: *ExtCompiler,
+        raw: []const ast.Bound,
+        max_bounds: usize,
+    ) Err![]const ast.Bound {
+        assert(raw.len > 0 and max_bounds > 0);
+        var total: usize = 0;
+        for (raw) |b| total += if (b.is_tuple) 1 else b.names.len;
+        if (total > max_bounds) return error.Bail;
+        if (total == raw.len) return raw;
+        const out = try self.ctx.gpa.alloc(ast.Bound, total);
+        var idx: usize = 0;
+        for (raw) |b| {
+            if (b.is_tuple or b.names.len == 1) {
+                out[idx] = b;
+                idx += 1;
+            } else {
+                var k: u32 = 0;
+                while (k < b.names.len) : (k += 1) {
+                    out[idx] = .{
+                        .names = .{ .start = b.names.start + k, .len = 1 },
+                        .is_tuple = false,
+                        .set_node = b.set_node,
+                    };
+                    idx += 1;
+                }
+            }
+        }
+        assert(idx == total);
+        return out;
+    }
+
     fn compile_quant_node(
         self: *ExtCompiler,
         work: *std.ArrayList(ExprTask),
@@ -3135,7 +3183,8 @@ const ExtCompiler = struct {
         q: @FieldType(ast.Expr, "quant"),
         last_kind: *ValKind,
     ) Err!void {
-        const bounds = ast.AstStore.get_slice(ast.Bound, &self.ctx.store.bounds, q.bounds);
+        const raw_bounds = ast.AstStore.get_slice(ast.Bound, &self.ctx.store.bounds, q.bounds);
+        const bounds = try self.flatten_bounds(raw_bounds, 8);
         assert(bounds.len > 0);
         if (bounds.len > 1) {
             return self.compile_multi_quant(work, t, q.is_forall, bounds, q.body, last_kind);
@@ -4523,7 +4572,8 @@ const ExtCompiler = struct {
         q: @FieldType(ast.Expr, "quant"),
         work: *std.ArrayList(ActionBranch),
     ) Err!bool {
-        const bounds = ast.AstStore.get_slice(ast.Bound, &self.ctx.store.bounds, q.bounds);
+        const raw_bounds = ast.AstStore.get_slice(ast.Bound, &self.ctx.store.bounds, q.bounds);
+        const bounds = try self.flatten_bounds(raw_bounds, 4);
         assert(bounds.len > 0);
         assert(idx < flat.len);
         if (!try self.has_prime_in_term(tm.with(q.body))) return false;
@@ -4532,9 +4582,11 @@ const ExtCompiler = struct {
         defer self.binds.shrinkRetainingCapacity(saved_len);
         try self.binds.appendSlice(self.ctx.gpa, br.sym_binds);
 
-        if (try self.resolve_bit_set(tm.with(b0.set_node))) |bitems| {
-            try self.split_exists_bitset(br, flat, idx, tm, b0, q.body, bitems, work);
-            return true;
+        if (bounds.len == 1) {
+            if (try self.resolve_bit_set(tm.with(b0.set_node))) |bitems| {
+                try self.split_exists_bitset(br, flat, idx, tm, b0, q.body, bitems, work);
+                return true;
+            }
         }
         if (try self.ctx.eval_const(tm.with(b0.set_node))) |sv| {
             const elems = try self.ctx.enumerate_set(sv, max_items);
@@ -5474,9 +5526,14 @@ const ExtCompiler = struct {
             return self.assign_except_one(work, pl, rhs, n.except, dnode.bits, patch);
         }
         if (n == .fcn_def) {
+            if (n.fcn_def.rec_name != none) return error.Bail;
             const bs = ast.AstStore.get_slice(ast.Bound, &self.ctx.store.bounds, n.fcn_def.bounds);
-            if (bs.len != 1) return error.Bail;
+            if (bs.len != 1 or bs[0].set_node == none) return error.Bail;
+            if (!bs[0].is_tuple and bs[0].names.len != 1) return error.Bail;
+            const dom_set = (try self.ctx.eval_const(rhs.with(bs[0].set_node))) orelse
+                return error.Bail;
             const f = dnode.kind.function;
+            if (!try self.fcn_keys_match(f.keys, dom_set)) return error.Bail;
             var ki = f.keys.len;
             while (ki > 0) {
                 ki -= 1;
@@ -5496,6 +5553,7 @@ const ExtCompiler = struct {
             return;
         }
         const fns = ast.AstStore.get_slice(ast.FieldNode, &self.ctx.store.field_nodes, n.record);
+        if (fns.len != dnode.kind.record.len) return error.Bail;
         for (dnode.kind.record) |rf| {
             var found: ?ast.NodeId = null;
             for (fns) |fn_n| if (fn_n.name == rf.name) {
@@ -5583,6 +5641,15 @@ const ExtCompiler = struct {
         return pl;
     }
 
+    fn seq_elems_match(self: *ExtCompiler, src_pl: Place, dst_pl: Place) Err!bool {
+        assert(src_pl.dom < self.pool.nodes.items.len);
+        assert(dst_pl.dom < self.pool.nodes.items.len);
+        const sn = self.pool.nodes.items[src_pl.dom];
+        const dn = self.pool.nodes.items[dst_pl.dom];
+        if (sn.kind != .sequence or dn.kind != .sequence) return false;
+        return self.dom_exact_equal(sn.kind.sequence.elem, dn.kind.sequence.elem);
+    }
+
     fn assign_sequence(self: *ExtCompiler, pl: Place, rhs: Term, patch: bool) Err!void {
         const dst_id = self.tables.find_seq(pl.off) orelse return error.Bail;
         const n = self.ctx.expr(rhs);
@@ -5592,6 +5659,7 @@ const ExtCompiler = struct {
             const xs = self.ctx.args(n.apply.args);
             if (std.mem.eql(u8, nm, "Tail") and xs.len == 1) {
                 const src_pl = (try self.resolve_place(rhs.with(xs[0]))) orelse return error.Bail;
+                if (!try self.seq_elems_match(src_pl, pl)) return error.Bail;
                 const src_id = self.tables.find_seq(src_pl.off) orelse return error.Bail;
                 try self.emit(.{ .seq_tail = .{
                     .from = .{ .layout = src_id, .source = src_pl.source },
@@ -5602,6 +5670,7 @@ const ExtCompiler = struct {
             }
             if (std.mem.eql(u8, nm, "Append") and xs.len == 2) {
                 const src_pl = (try self.resolve_place(rhs.with(xs[0]))) orelse return error.Bail;
+                if (!try self.seq_elems_match(src_pl, pl)) return error.Bail;
                 const src_id = self.tables.find_seq(src_pl.off) orelse return error.Bail;
                 const sdom = self.pool.nodes.items[pl.dom].kind.sequence;
                 const ek = try self.val_kind_of_dom(sdom.elem);
@@ -5615,6 +5684,7 @@ const ExtCompiler = struct {
             }
         }
         if (try self.resolve_place(rhs)) |src_pl| {
+            if (!try self.seq_elems_match(src_pl, pl)) return error.Bail;
             const src_id = self.tables.find_seq(src_pl.off) orelse return error.Bail;
             if (patch and src_id == dst_id and src_pl.source == .current) return;
             try self.emit(.{ .seq_copy = .{
@@ -5750,13 +5820,12 @@ const ExtCompiler = struct {
         assert(dom_set != none);
         const keys = (try self.enumerate_or_bail(dom_set, max_items)) orelse return false;
         if (keys.len != expected.len) return false;
-        const p = &self.ctx.env.pool;
-        for (keys, expected) |ka, kb| {
-            const eq = p.value_eq(ka, kb) catch |err| switch (map_eval_err(err)) {
+        for (expected) |kb| {
+            const found = self.ctx.find_val(keys, kb) catch |err| switch (err) {
                 error.Bail => return false,
                 error.OutOfMemory => return error.OutOfMemory,
             };
-            if (!eq) return false;
+            if (found == null) return false;
         }
         return true;
     }

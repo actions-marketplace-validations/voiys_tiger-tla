@@ -5044,62 +5044,13 @@ pub const ModelEnv = struct {
         }
         const mod = self.scopes.items[self.scope_of(env)].module;
         const info = try self.eval_level_opts(arg, env, mod, &.{}, true);
-        if (info.level < 2 and !try self.expr_has_enabled(arg, env)) {
+        if (info.level < 2) {
             const nm = if (ae == .ident) ae.ident.name else name;
             try self.invariants.append(self.gpa, .{ .name = nm, .node = arg, .env = env });
             return true;
         }
         try self.live_props.append(self.gpa, .{ .name = name, .node = n, .env = env });
         return true;
-    }
-
-    /// Iterative check whether `root` references `ENABLED` (TLC leaves `[]P` with `ENABLED`
-    /// in liveness rather than `impliedInvariants`).
-    fn expr_has_enabled(self: *ModelEnv, root: NodeId, env0: u32) SetupError!bool {
-        assert(root != invalid);
-        assert(env0 < self.cells.items.len);
-        const Item = struct { node: NodeId, env: u32 };
-        var stack: std.ArrayList(Item) = .empty;
-        defer stack.deinit(self.gpa);
-        try stack.append(self.gpa, .{ .node = root, .env = env0 });
-        var steps: u32 = 0;
-        while (stack.pop()) |it| : (steps += 1) {
-            if (steps >= 4096) return false;
-            switch (self.node(it.node)) {
-                .op => |o| {
-                    if (o.kind == .enabled) return true;
-                    for (self.node_ids(o.args)) |a| try stack.append(
-                        self.gpa,
-                        .{ .node = a, .env = it.env },
-                    );
-                },
-                .let_in => |l| {
-                    const lenv = try self.bind_let(l.defs, l.insts, it.env);
-                    try stack.append(self.gpa, .{ .node = l.body, .env = lenv });
-                },
-                .label => |lb| try stack.append(self.gpa, .{ .node = lb.body, .env = it.env }),
-                .if_expr => |ie| try stack.appendSlice(self.gpa, &.{
-                    .{ .node = ie.cond, .env = it.env },
-                    .{ .node = ie.then_br, .env = it.env },
-                    .{ .node = ie.else_br, .env = it.env },
-                }),
-                .case_expr => |ce| {
-                    for (AstStore.get_slice(ast.CaseArm, &self.store.case_arms, ce.arms)) |arm| {
-                        try stack.append(self.gpa, .{ .node = arm.guard, .env = it.env });
-                        try stack.append(self.gpa, .{ .node = arm.body, .env = it.env });
-                    }
-                    if (ce.other != invalid) try stack.append(
-                        self.gpa,
-                        .{ .node = ce.other, .env = it.env },
-                    );
-                },
-                .ident, .apply => if (try self.expand_goal(it.node, it.env)) |exp| {
-                    try stack.append(self.gpa, .{ .node = exp.node, .env = exp.env });
-                },
-                else => {},
-            }
-        }
-        return false;
     }
 
     /// Unrolls bounded `\A` over properties whose bound set evaluates in the empty state

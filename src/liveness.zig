@@ -222,15 +222,17 @@ pub const TempExprPool = struct {
     pub fn always(self: *TempExprPool, gpa: std.mem.Allocator, x: TempId) Error!TempId {
         const n = self.node(x);
         assert(n.level <= level_temporal);
-        if (n.kind == .bool_const) return x;
-        return self.unary(gpa, .always, level_temporal, x);
+        const id = try self.unary(gpa, .always, level_temporal, x);
+        assert(self.node(id).kind == .always);
+        return id;
     }
 
     pub fn eventually(self: *TempExprPool, gpa: std.mem.Allocator, x: TempId) Error!TempId {
         const n = self.node(x);
         assert(n.level <= level_temporal);
-        if (n.kind == .bool_const) return x;
-        return self.unary(gpa, .eventually, level_temporal, x);
+        const id = try self.unary(gpa, .eventually, level_temporal, x);
+        assert(self.node(id).kind == .eventually);
+        return id;
     }
 
     /// Conjunction (`is_and`) or disjunction with constant folding and flattening.
@@ -660,61 +662,24 @@ const Rewriter = struct {
         }
     }
 
-    /// `simp([]a)`: `[][]p = []p`, `[](p /\ q) = []p /\ []q`, `[]<>[]p = <>[]p`,
-    /// `[]<>(p \/ q) = []<>p \/ []<>q` (temporal-level junctions only).
+    /// `simp([]a)`: collapses `[][]p = []p` (matching TLC `LNAll.simplify`).
     fn step_always(self: *Rewriter, a: TempId) Error!Step {
         const pool = self.pool;
         const n = pool.node(a);
         assert(n.kind != .not_op or n.level <= level_action);
+        assert(a < pool.nodes.items.len);
         if (n.kind == .always) return .{ .done = a };
-        if (n.kind == .and_op and n.level == level_temporal) {
-            if (try self.map_kids(a, .alw, null)) |sub| return .{ .need = sub };
-            return .{ .done = try pool.junction(self.gpa, true, self.items.items) };
-        }
-        if (n.kind == .eventually) {
-            const b = pool.node(n.a);
-            if (b.kind == .always) return .{ .done = a };
-            if (b.kind == .or_op and b.level == level_temporal) {
-                if (try self.map_kids(n.a, .evt, .alw)) |sub| return .{ .need = sub };
-                return .{ .done = try pool.junction(self.gpa, false, self.items.items) };
-            }
-        }
         return .{ .done = try pool.always(self.gpa, a) };
     }
 
-    /// `simp(<>a)`: the dual of `step_always`, plus `<>([]p /\ []q) = <>[]p /\ <>[]q`.
+    /// `simp(<>a)`: collapses `<><>p = <>p` (matching TLC `LNEven.simplify`).
     fn step_eventually(self: *Rewriter, a: TempId) Error!Step {
         const pool = self.pool;
         const n = pool.node(a);
         assert(n.kind != .not_op or n.level <= level_action);
+        assert(a < pool.nodes.items.len);
         if (n.kind == .eventually) return .{ .done = a };
-        if (n.kind == .or_op and n.level == level_temporal) {
-            if (try self.map_kids(a, .evt, null)) |sub| return .{ .need = sub };
-            return .{ .done = try pool.junction(self.gpa, false, self.items.items) };
-        }
-        if (n.kind == .and_op and n.level == level_temporal and all_always(pool, a)) {
-            if (try self.map_kids(a, .evt, null)) |sub| return .{ .need = sub };
-            return .{ .done = try pool.junction(self.gpa, true, self.items.items) };
-        }
-        if (n.kind == .always) {
-            const b = pool.node(n.a);
-            if (b.kind == .eventually) return .{ .done = a };
-            if (b.kind == .and_op and b.level == level_temporal) {
-                if (try self.map_kids(n.a, .alw, .evt)) |sub| return .{ .need = sub };
-                return .{ .done = try pool.junction(self.gpa, true, self.items.items) };
-            }
-        }
         return .{ .done = try pool.eventually(self.gpa, a) };
-    }
-
-    fn all_always(pool: *const TempExprPool, id: TempId) bool {
-        const ks = pool.kids_of(id);
-        assert(ks.len > 0);
-        for (ks) |k| {
-            if (pool.node(k).kind != .always) return false;
-        }
-        assert(pool.node(ks[0]).kind == .always);
-        return true;
     }
 };
 
@@ -1198,7 +1163,7 @@ fn build_tableau(gpa: std.mem.Allocator, pool: *const TempExprPool, root: TempId
     var tab: Tableau = .{};
     errdefer tab.deinit(gpa);
     try collect_forms(gpa, pool, &tab, root);
-    var builder: TableauBuilder = .{ .gpa = gpa, .tab = &tab };
+    var builder: TableauBuilder = .{ .gpa = gpa, .pool = pool, .tab = &tab };
     defer builder.deinit();
     try builder.cover(&[_]u32{0});
     try tab.init.appendSlice(gpa, builder.out.items);
@@ -1279,6 +1244,7 @@ const CoverItem = struct {
 /// Builds particles: closed sets of forms plus the forms required of the next particle.
 const TableauBuilder = struct {
     gpa: std.mem.Allocator,
+    pool: *const TempExprPool,
     tab: *Tableau,
     work: std.ArrayList(u32) = .empty,
     items: std.ArrayList(CoverItem) = .empty,
@@ -1319,9 +1285,11 @@ const TableauBuilder = struct {
             if (steps >= steps_max) return error.StepLimitExceeded;
             if (self.work.items.len >= arena_max) return error.TableauTooLarge;
             if (item.todo.len == 0) {
-                const id = try self.add_particle(item);
-                if (std.mem.indexOfScalar(u32, self.out.items, id) == null) {
-                    try self.out.append(self.gpa, id);
+                if (self.is_locally_consistent(item)) {
+                    const id = try self.add_particle(item);
+                    if (std.mem.indexOfScalar(u32, self.out.items, id) == null) {
+                        try self.out.append(self.gpa, id);
+                    }
                 }
             } else {
                 try self.expand(item);
@@ -1330,54 +1298,124 @@ const TableauBuilder = struct {
         assert(self.items.items.len == 0);
     }
 
+    fn pick_todo(self: *const TableauBuilder, todo: []const u32) usize {
+        assert(todo.len > 0);
+        assert(self.tab.form_kinds.items.len == self.tab.form_ids.items.len);
+        for (todo, 0..) |f, idx| {
+            const k = self.tab.form_kinds.items[f];
+            if (k == .pred or k == .and_op or k == .always) return idx;
+        }
+        return 0;
+    }
+
+    fn is_locally_consistent(self: *const TableauBuilder, item: CoverItem) bool {
+        assert(item.todo.len == 0);
+        const set = self.slice(item.set);
+        assert(set.len <= self.tab.form_ids.items.len);
+        for (set) |f| {
+            if (self.tab.form_kinds.items[f] != .pred) continue;
+            const n = self.pool.node(self.tab.form_ids.items[f]);
+            if (n.kind != .not_op) continue;
+            for (set) |g| {
+                if (self.tab.form_ids.items[g] == n.a) return false;
+            }
+        }
+        return true;
+    }
+
     fn expand(self: *TableauBuilder, item: CoverItem) Error!void {
         assert(item.todo.len > 0);
-        const f = self.work.items[item.todo.start + item.todo.len - 1];
-        const rest: Range = .{ .start = item.todo.start, .len = item.todo.len - 1 };
-        if (std.mem.indexOfScalar(u32, self.slice(item.set), f) != null) {
-            try self.items.append(self.gpa, .{ .todo = rest, .set = item.set, .next = item.next });
-            return;
+        const todo = self.slice(item.todo);
+        const pick = self.pick_todo(todo);
+        const f = todo[pick];
+        const set = self.slice(item.set);
+        assert(f < self.tab.form_ids.items.len);
+        if (std.mem.indexOfScalar(u32, set, f) != null) {
+            return self.push(item, pick, &.{}, null, null);
         }
         const kids = self.tab.kids_of_form(f);
         switch (self.tab.form_kinds.items[f]) {
-            .pred => try self.push(rest, &.{}, item, f, null),
-            .and_op => try self.push(rest, kids, item, f, null),
-            .or_op => {
-                var k: usize = kids.len;
-                while (k > 0) {
-                    k -= 1;
-                    try self.push(rest, kids[k..][0..1], item, f, null);
-                }
-            },
-            .always => try self.push(rest, kids, item, f, f),
-            .eventually => {
-                try self.push(rest, &.{}, item, f, f);
-                try self.push(rest, kids, item, f, null);
-            },
+            .pred => try self.push(item, pick, &.{}, f, null),
+            .and_op => try self.push(item, pick, kids, f, null),
+            .always => try self.push(item, pick, kids, f, f),
+            .or_op => try self.expand_or(item, pick, f, kids, set, todo),
+            .eventually => try self.expand_eventually(item, pick, f, kids, set, todo),
         }
     }
 
-    /// Pushes `(rest ++ extra, set + f, next [+ promise])`. `extra` lives in the tableau.
+    fn expand_or(
+        self: *TableauBuilder,
+        item: CoverItem,
+        pick: usize,
+        f: u32,
+        kids: []const u32,
+        set: []const u32,
+        todo: []const u32,
+    ) Error!void {
+        assert(kids.len > 0);
+        assert(self.tab.form_kinds.items[f] == .or_op);
+        for (kids) |kid| {
+            if (std.mem.indexOfScalar(u32, set, kid) != null or
+                std.mem.indexOfScalar(u32, todo, kid) != null)
+            {
+                return self.push(item, pick, &.{}, f, null);
+            }
+        }
+        var k: usize = kids.len;
+        while (k > 0) {
+            k -= 1;
+            try self.push(item, pick, kids[k..][0..1], f, null);
+        }
+    }
+
+    fn expand_eventually(
+        self: *TableauBuilder,
+        item: CoverItem,
+        pick: usize,
+        f: u32,
+        kids: []const u32,
+        set: []const u32,
+        todo: []const u32,
+    ) Error!void {
+        assert(kids.len == 1);
+        assert(self.tab.form_kinds.items[f] == .eventually);
+        if (std.mem.indexOfScalar(u32, set, kids[0]) != null or
+            std.mem.indexOfScalar(u32, todo, kids[0]) != null or
+            std.mem.indexOfScalar(u32, self.slice(item.next), f) != null)
+        {
+            return self.push(item, pick, &.{}, f, null);
+        }
+        try self.push(item, pick, &.{}, f, f);
+        try self.push(item, pick, kids, f, null);
+    }
+
+    /// Pushes `(todo \ pick ++ extra, set [+ add_f], next [+ promise])`.
     fn push(
         self: *TableauBuilder,
-        rest: Range,
-        extra: []const u32,
         item: CoverItem,
-        f: u32,
+        pick: usize,
+        extra: []const u32,
+        add_f: ?u32,
         promise: ?u32,
     ) Error!void {
-        assert(f < self.tab.form_ids.items.len);
-        assert(std.mem.indexOfScalar(u32, self.slice(item.set), f) == null);
+        assert(pick < item.todo.len);
+        const add_len: u32 = if (add_f != null) 1 else 0;
         const extra_len: u32 = @intCast(extra.len);
-        const total = rest.len + extra_len + item.set.len + 1 + item.next.len + 1;
+        const rem_todo: u32 = item.todo.len - 1;
+        const total = rem_todo + extra_len + item.set.len + add_len + item.next.len + 1;
         try self.work.ensureUnusedCapacity(self.gpa, total);
         const src = self.work.items;
         const todo_start: u32 = @intCast(self.work.items.len);
-        self.work.appendSliceAssumeCapacity(src[rest.start..][0..rest.len]);
+        const todo_src = src[item.todo.start..][0..item.todo.len];
+        self.work.appendSliceAssumeCapacity(todo_src[0..pick]);
+        self.work.appendSliceAssumeCapacity(todo_src[pick + 1 ..]);
         self.work.appendSliceAssumeCapacity(extra);
         const set_start: u32 = @intCast(self.work.items.len);
         self.work.appendSliceAssumeCapacity(src[item.set.start..][0..item.set.len]);
-        self.work.appendAssumeCapacity(f);
+        if (add_f) |f| {
+            assert(f < self.tab.form_ids.items.len);
+            self.work.appendAssumeCapacity(f);
+        }
         const next_start: u32 = @intCast(self.work.items.len);
         const next_src = src[item.next.start..][0..item.next.len];
         self.work.appendSliceAssumeCapacity(next_src);
@@ -1389,8 +1427,8 @@ const TableauBuilder = struct {
             }
         }
         try self.items.append(self.gpa, .{
-            .todo = .{ .start = todo_start, .len = rest.len + extra_len },
-            .set = .{ .start = set_start, .len = item.set.len + 1 },
+            .todo = .{ .start = todo_start, .len = rem_todo + extra_len },
+            .set = .{ .start = set_start, .len = item.set.len + add_len },
             .next = .{ .start = next_start, .len = next_len },
         });
     }
@@ -3899,6 +3937,7 @@ pub const SafetyMonitor = struct {
     ) Error!bool {
         assert(self.pool.level(root) <= level_state);
         self.eval_stack.clearRetainingCapacity();
+        defer self.eval_stack.clearRetainingCapacity();
         try self.eval_stack.append(self.gpa, .{ .node = root, .next_kid = 0 });
         var last = false;
         var steps: u32 = 0;
@@ -4087,7 +4126,7 @@ test "pool hash-conses, folds constants and flattens junctions" {
     try testing.expectEqual(pq, pq_again);
     const nested = try pool.conj2(gpa, pq, try pool.add_atom(gpa, .state_pred, 9));
     try testing.expectEqual(@as(usize, 3), pool.kids_of(nested).len);
-    try testing.expectEqual(t, try pool.always(gpa, t));
+    try testing.expectEqual(TempKind.always, pool.node(try pool.always(gpa, t)).kind);
     const act = try pool.add_atom(gpa, .action_pred, 1);
     try testing.expectEqual(level_action, pool.level(try pool.disj2(gpa, p, act)));
     try testing.expectEqual(level_temporal, pool.level(try pool.eventually(gpa, p)));

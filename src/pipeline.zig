@@ -3820,7 +3820,6 @@ const Lowered = struct {
     live_ir: general_ir.LiveCompiled = .empty,
     safety_mon: ?liveness.SafetyMonitor = null,
     tautology_hit: bool = false,
-    prop_atom_start: u32 = 0,
 
     /// False (with `r` filled, nothing left to free) when the formulas cannot be lowered.
     fn init_in_place(
@@ -3838,14 +3837,13 @@ const Lowered = struct {
         self.live_ir = .empty;
         self.safety_mon = null;
         self.tautology_hit = false;
-        self.prop_atom_start = 0;
         var ready = false;
         defer if (!ready) self.deinit(gpa);
         var fair: std.ArrayList(TempId) = .empty;
         defer fair.deinit(gpa);
         var props: std.ArrayList(TempId) = .empty;
         defer props.deinit(gpa);
-        lower_all(&self.lw, &fair, &props, &self.prop_atom_start) catch |err| {
+        lower_all(&self.lw, &fair, &props) catch |err| {
             try lower_failure(run, &self.lw, err, r);
             return false;
         };
@@ -4284,7 +4282,7 @@ const LiveHooksCtx = struct {
     fn hooks(self: *LiveHooksCtx) general_bfs.TemporalHooks {
         assert(self.run.env.frozen);
         assert(self.low.lw.pool == &self.low.pool);
-        const check_init = self.low.safety_mon != null or self.low.lw.atoms.items.len > 0;
+        const check_init = self.low.safety_mon != null or self.low.norm.branch_count() > 0;
         const use_on_step = use_online_safety_mon(self.run, self.low);
         const has_periodic = self.low.norm.branch_count() > 0 or
             (self.low.safety_mon != null and !use_on_step);
@@ -4370,28 +4368,35 @@ const LiveHooksCtx = struct {
                 }
             }
         }
-        if (try self.eval_init_prop_atoms(&actx, state_id, &err_text)) |hit| return hit;
+        if (try self.eval_init_tableau(&ev, state_id, &err_text)) |hit| return hit;
         return null;
     }
 
-    fn eval_init_prop_atoms(
+    fn eval_init_tableau(
         self: *LiveHooksCtx,
-        actx: *const SafetyAtomCtx,
+        ev: *const liveness.SafetyEval,
         state_id: u32,
         err_text: *const std.ArrayList(u8),
     ) OomError!?general_bfs.TemporalHit {
         assert(self.run.env.frozen);
-        const atoms = self.low.lw.atoms.items;
-        assert(self.low.prop_atom_start <= atoms.len);
-        for (self.low.prop_atom_start..atoms.len) |ai| {
-            const a = atoms[ai];
-            if (a.what != .pred or a.kind != .state_pred) continue;
-            _ = SafetyAtomCtx.eval_atom(actx, state_id, @intCast(ai)) catch |e| {
-                if (e == error.OutOfMemory) return error.OutOfMemory;
-                return .{
-                    .eval_error = try format_live_init_err(self.run.gpa, err_text.items),
-                };
-            };
+        assert(self.low.lw.pool == &self.low.pool);
+        for (self.low.norm.groups.items) |*grp| {
+            for (grp.tableau.init.items) |pi| {
+                for (grp.tableau.preds_of(pi)) |pred| {
+                    const ok = liveness.eval_state_temp(
+                        &self.low.pool,
+                        pred,
+                        state_id,
+                        ev.*,
+                    ) catch |e| {
+                        if (e == error.OutOfMemory) return error.OutOfMemory;
+                        return .{
+                            .eval_error = try format_live_init_err(self.run.gpa, err_text.items),
+                        };
+                    };
+                    if (!ok) break;
+                }
+            }
         }
         return null;
     }
@@ -5268,12 +5273,10 @@ fn lower_all(
     lw: *Lowerer,
     fair: *std.ArrayList(TempId),
     props: *std.ArrayList(TempId),
-    prop_atom_start: *u32,
 ) LowerError!void {
     assert(fair.items.len == 0);
     assert(props.items.len == 0);
     for (lw.env.fairness.items) |p| try fair.append(lw.gpa, try lw.lower(p));
-    prop_atom_start.* = @intCast(lw.atoms.items.len);
     for (lw.env.live_props.items) |p| try props.append(lw.gpa, try lw.lower(p));
     assert(props.items.len == lw.env.live_props.items.len);
 }
@@ -9786,4 +9789,213 @@ test "tlc 1.8.0: infinite lazy function state variable closure" {
     var r_lsve = check_text(lazy_state_var, lsv_en_cfg, .{});
     defer r_lsve.deinit(testing.allocator);
     try testing.expectEqual(types.CheckStatus.invariant, r_lsve.status);
+}
+
+fn expect_inv_tiers(
+    tla: []const u8,
+    cfg: []const u8,
+    generated: u64,
+    distinct: u64,
+    depth: u32,
+) !void {
+    assert(tla.len > 0 and cfg.len > 0);
+    assert(distinct > 0 and generated >= distinct);
+    for ([_]types.TierMode{ .auto, .force_general }) |tier| {
+        var r = check_text(tla, cfg, .{ .workers = 1, .tier_mode = tier });
+        defer r.deinit(testing.allocator);
+        try testing.expectEqual(types.CheckStatus.invariant, r.status);
+        try expect_counts(&r, generated, distinct, depth);
+    }
+}
+
+test "v0122: function domain change and packed bailout soundness" {
+    const fcn_cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\n";
+    // RedFableTypeGrow: growing domain 1..2 -> 1..3 must bail out of packed JIT.
+    const fcn_grow =
+        \\---- MODULE RedFableTypeGrow ----
+        \\EXTENDS Integers
+        \\VARIABLE f
+        \\TypeOK == f \in [1..2 -> {"a", "b"}]
+        \\Init == f \in [1..2 -> {"a", "b"}]
+        \\Flip == \E i \in 1..2 : f' = [f EXCEPT ![i] = IF @ = "a" THEN "b" ELSE "a"]
+        \\Grow == f[1] = "b" /\ f[2] = "b" /\ f' = [i \in 1..3 |-> "b"]
+        \\Next == Flip \/ Grow
+        \\====
+    ;
+    try expect_inv_tiers(fcn_grow, fcn_cfg, 13, 5, 2);
+
+    // Sibling domain shrink (1..2 -> 1..1), shift (1..2 -> 2..3), and range escape.
+    const fcn_shrink =
+        \\---- MODULE FcnShrink ----
+        \\EXTENDS Integers
+        \\VARIABLE f
+        \\TypeOK == f \in [1..2 -> {"a", "b"}]
+        \\Init == f \in [1..2 -> {"a", "b"}]
+        \\Next == (\E i \in 1..2 : f' = [f EXCEPT ![i] = "a"])
+        \\     \/ (f[1] = "b" /\ f[2] = "b" /\ f' = [i \in 1..1 |-> "b"])
+        \\====
+    ;
+    try expect_inv_tiers(fcn_shrink, fcn_cfg, 13, 5, 2);
+
+    const fcn_shift =
+        \\---- MODULE FcnShift ----
+        \\EXTENDS Integers
+        \\VARIABLE f
+        \\TypeOK == f \in [1..2 -> {"a", "b"}]
+        \\Init == f \in [1..2 -> {"a", "b"}]
+        \\Next == (\E i \in 1..2 : f' = [f EXCEPT ![i] = "a"])
+        \\     \/ (f[1] = "b" /\ f[2] = "b" /\ f' = [i \in 2..3 |-> "b"])
+        \\====
+    ;
+    try expect_inv_tiers(fcn_shift, fcn_cfg, 13, 5, 2);
+
+    const fcn_escape =
+        \\---- MODULE FcnEscape ----
+        \\EXTENDS Integers
+        \\VARIABLE f
+        \\TypeOK == f \in [1..2 -> {"a", "b"}]
+        \\Init == f \in [1..2 -> {"a", "b"}]
+        \\Next == (\E i \in 1..2 : f' = [f EXCEPT ![i] = "a"])
+        \\     \/ (f[1] = "b" /\ f[2] = "b" /\ f' = [i \in 1..2 |-> "c"])
+        \\====
+    ;
+    try expect_inv_tiers(fcn_escape, fcn_cfg, 13, 5, 2);
+}
+
+test "v0122: record extra field, sequence elem domain, tuple domain bailouts" {
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\n";
+    // Record literal adding an extra field beyond inferred record schema.
+    const rec_grow =
+        \\---- MODULE RecGrow ----
+        \\VARIABLE r
+        \\TypeOK == r \in [a : {0, 1}, b : {0, 1}]
+        \\Init == r = [a |-> 0, b |-> 0]
+        \\Next == r' = [a |-> 1, b |-> 0, c |-> 1]
+        \\====
+    ;
+    try expect_inv_tiers(rec_grow, cfg, 2, 2, 2);
+
+    // Sequence assignment across mismatched element domains (Seq({1,2}) <- Seq({1,2,3})).
+    const seq_mismatch =
+        \\---- MODULE SeqMismatch ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLES s, t
+        \\TypeOK == s \in {<<>>, <<1>>, <<2>>} /\ t \in {<<1, 3>>, <<3>>}
+        \\Init == s = <<1>> /\ t = <<1, 3>>
+        \\Next == (s' = Tail(t) /\ UNCHANGED t) \/ UNCHANGED <<s, t>>
+        \\====
+    ;
+    try expect_inv_tiers(seq_mismatch, cfg, 2, 2, 2);
+
+    // Multi-name quantifier (\A p, q \in crit : p = q) must not alias p and q in GPU/JIT.
+    const multi_quant =
+        \\---- MODULE MultiQuant ----
+        \\VARIABLE crit
+        \\TypeOK == crit \subseteq {1, 2} /\ (\A p, q \in crit : p = q)
+        \\Init == crit = {1}
+        \\Next == crit' = crit \union {2}
+        \\====
+    ;
+    try expect_inv_tiers(multi_quant, cfg, 2, 2, 2);
+
+    // Tuple literal assigned onto non-1..n function domain {2, 3}.
+    const tuple_dom =
+        \\---- MODULE TupleDom ----
+        \\EXTENDS Integers
+        \\VARIABLE f
+        \\TypeOK == f \in [{2, 3} -> {"a", "b"}]
+        \\Init == f = [i \in {2, 3} |-> "a"]
+        \\Next == f' = <<"a", "b">>
+        \\====
+    ;
+    try expect_inv_tiers(tuple_dom, cfg, 2, 2, 2);
+
+    // Multi-variable function domain [i, j \in 1..2 |-> "a"] vs 1..2 domain.
+    const fcn_multi =
+        \\---- MODULE FcnMulti ----
+        \\EXTENDS Integers
+        \\VARIABLE f
+        \\TypeOK == f \in [1..2 -> {"a", "b"}]
+        \\Init == f = [i \in 1..2 |-> "a"]
+        \\Next == f' = [i, j \in 1..2 |-> "a"]
+        \\====
+    ;
+    try expect_inv_tiers(fcn_multi, cfg, 2, 2, 2);
+}
+
+test "v0122: temporal init atom evaluation and tableau pruning parity" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const cfg = "SPECIFICATION Spec\nINVARIANT Inv\nPROPERTY Prop\n";
+    // []ENABLED is an implied invariant (level < 2), checked after explicit Inv.
+    const box_en =
+        \\---- MODULE BoxEn ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Inv == x = 1
+        \\Prop == [](ENABLED (x' = (CHOOSE y \in {1} : FALSE)))
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, box_en, cfg, .invariant);
+    const box_en_alone =
+        \\---- MODULE BoxEnAlone ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [](ENABLED (x = 1 /\ x' = 1))
+        \\====
+    ;
+    const prop_cfg = "SPECIFICATION Spec\nPROPERTY Prop\n";
+    try expect_fuzztla_status(gpa, io, box_en_alone, prop_cfg, .invariant);
+
+    // Short-circuiting tableau init predicates (50721bd0713d) and pure PEM ([]<>/<>[]).
+    const short_tab =
+        \\---- MODULE ShortTab ----
+        \\EXTENDS Integers
+        \\VARIABLE v
+        \\Init == v = FALSE
+        \\Next == UNCHANGED v
+        \\Spec == Init /\ [][Next]_v
+        \\Inv == v
+        \\Bad == (CHOOSE y \in {1} : FALSE) = 0
+        \\Prop == <>([](((v ~> <>([]Bad ~> v)) ~> FALSE) ~> v) ~> FALSE) ~> v
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, short_tab, cfg, .invariant);
+    const pem_head =
+        \\---- MODULE PemHead ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == UNCHANGED x
+        \\Spec == Init /\ [][Next]_x
+        \\Inv == x = 1
+        \\Bad == (CHOOSE y \in {1} : FALSE) = 0
+        \\
+    ;
+    try expect_fuzztla_status(gpa, io, pem_head ++ "Prop == []<>Bad\n====\n", cfg, .invariant);
+    try expect_fuzztla_status(gpa, io, pem_head ++ "Prop == <>[]Bad\n====\n", cfg, .invariant);
+    try expect_fuzztla_status(gpa, io, pem_head ++ "Prop == [][]Bad\n====\n", cfg, .runtime_error);
+
+    // Dead atom under <>FALSE ~> ... pruned by alpha-first tableau (08f77ca36c4a).
+    const dead_atom =
+        \\---- MODULE DeadAtom ----
+        \\EXTENDS Integers
+        \\VARIABLE step
+        \\Init == step = 0
+        \\Next == (step < 5 /\ step' = step + 1) \/ UNCHANGED step
+        \\Inv == -step <= step
+        \\Spec == Init /\ [][Next]_step
+        \\Prop == <>((<>FALSE ~> (([](CASE step > 1 -> FALSE) => FALSE) => FALSE)) ~> FALSE)
+        \\====
+    ;
+    var r = check_text(dead_atom, cfg, .{ .workers = 1, .check_deadlock = false });
+    defer r.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.property, r.status);
+    try expect_counts(&r, 12, 6, 6);
 }

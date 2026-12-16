@@ -4800,7 +4800,7 @@ const ModelCompiler = struct {
                 return .{ .val = .{ .fcn = .{ .keys = vm.fcn_keys, .vals = vals } }, .guard = g };
             },
             .record => {
-                if (sv != .record) return error.Unsupported;
+                if (sv != .record or sv.record.len != vm.rec_fields.len) return error.Unsupported;
                 const out = try self.arena.alloc(RecFieldVal, vm.rec_fields.len);
                 var g = self.b.one1;
                 for (vm.rec_fields, 0..) |rf, i| {
