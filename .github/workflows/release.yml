@@ -441,7 +441,3 @@ jobs:
       - name: Publish tiger-tla CLI
         working-directory: packaging/npm
         run: npm publish --provenance
-
-      - name: Publish ttla CLI
-        working-directory: packaging/npm-ttla
-        run: npm publish --provenance
