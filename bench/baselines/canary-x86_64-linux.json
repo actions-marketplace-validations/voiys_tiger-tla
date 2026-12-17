@@ -6,14 +6,14 @@
   "build_mode": "safe",
   "workers": 1,
   "git_sha": "",
-  "machine": "Linux x86_64, 8 CPUs",
-  "timestamp_utc": "2026-12-17T00:30:32Z",
+  "machine": "Linux x86_64, 4 CPUs",
+  "timestamp_utc": "2026-12-17T04:04:04Z",
   "summary": {
     "cases": 23,
-    "total_cpu_s": 54.876,
-    "total_wall_s": 54.963,
-    "median_rss_mb": 17.06,
-    "max_rss_mb": 796.14,
+    "total_cpu_s": 49.118,
+    "total_wall_s": 49.157,
+    "median_rss_mb": 17.86,
+    "max_rss_mb": 277.88,
     "geomean_vs_base": 1.0,
     "hard_fails": 0,
     "warns": 0,
@@ -21,17 +21,13 @@
   },
   "cold_start": {
     "rounds": 20,
-    "median_wall_ms": 9.267,
-    "median_cpu_ms": 8.014,
-    "p90_wall_ms": 12.988,
+    "median_wall_ms": 2.159,
+    "median_cpu_ms": 1.551,
+    "p90_wall_ms": 6.032,
     "build_mode": "safe",
     "target": "x86_64-linux"
   },
-  "wasm": {
-    "present": true,
-    "bytes": 3165203,
-    "imports": 0
-  },
+  "wasm": null,
   "cases": {
     "holdout/LeaseRaftCas": {
       "rc": 0,
@@ -40,33 +36,34 @@
       "distinct": 78265,
       "generated": 282488,
       "depth": 21,
-      "wall_ms": 105.64,
-      "cpu_ms": 104.337,
-      "rss_mb": 17.06,
+      "wall_ms": 43.954,
+      "cpu_ms": 42.879,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
-        "tier": "general",
-        "subtier": "general_packed_jit",
-        "jit_decline": "an action expression did not lower to GPU IR",
-        "ir_actions_compiled": 17,
-        "ir_actions_total": 17,
+        "tier": "jit",
+        "subtier": "jit_pure",
+        "jit_decline": null,
+        "ir_actions_compiled": 0,
+        "ir_actions_total": 0,
         "ir_guards_compiled": 0,
-        "ir_preds_compiled": 3,
-        "ir_preds_total": 3,
+        "ir_preds_compiled": 0,
+        "ir_preds_total": 0,
         "ir_view_compiled": false,
-        "packed_jit_active": true,
-        "parallel_safe": true,
+        "packed_jit_active": false,
+        "parallel_safe": false,
         "direct_sym_mode": "none",
         "eval_fallbacks": 0,
-        "vm_interp_steps": 117837,
-        "table_grows": 4,
+        "vm_interp_steps": 0,
+        "table_grows": 1,
         "peak_table_bytes": 2097152,
         "metal_compile_ms": 0,
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/TokenBucketRateLimit": {
       "rc": 0,
@@ -75,9 +72,9 @@
       "distinct": 13464,
       "generated": 62533,
       "depth": 33,
-      "wall_ms": 9.178,
-      "cpu_ms": 8.507,
-      "rss_mb": 17.06,
+      "wall_ms": 12.726,
+      "cpu_ms": 12.259,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -101,7 +98,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/Gf2Ternary64": {
       "rc": 0,
@@ -110,9 +108,9 @@
       "distinct": 729,
       "generated": 2188,
       "depth": 19,
-      "wall_ms": 19.225,
-      "cpu_ms": 18.697,
-      "rss_mb": 17.06,
+      "wall_ms": 13.842,
+      "cpu_ms": 13.538,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -136,7 +134,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/NestedExceptRecords": {
       "rc": 0,
@@ -145,9 +144,9 @@
       "distinct": 4142,
       "generated": 23091,
       "depth": 13,
-      "wall_ms": 21.871,
-      "cpu_ms": 21.431,
-      "rss_mb": 17.06,
+      "wall_ms": 17.12,
+      "cpu_ms": 16.516,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -171,7 +170,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/SparseDomainMap": {
       "rc": 0,
@@ -180,9 +180,9 @@
       "distinct": 1831,
       "generated": 15147,
       "depth": 11,
-      "wall_ms": 34.303,
-      "cpu_ms": 33.623,
-      "rss_mb": 17.06,
+      "wall_ms": 35.397,
+      "cpu_ms": 34.569,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -206,7 +206,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/BranchingPlusCal": {
       "rc": 0,
@@ -215,9 +216,9 @@
       "distinct": 20551,
       "generated": 63568,
       "depth": 29,
-      "wall_ms": 26.463,
-      "cpu_ms": 25.881,
-      "rss_mb": 17.06,
+      "wall_ms": 37.622,
+      "cpu_ms": 36.16,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -241,7 +242,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/MultiWfFairness": {
       "rc": 0,
@@ -250,9 +252,9 @@
       "distinct": 480,
       "generated": 1345,
       "depth": 16,
-      "wall_ms": 17.458,
-      "cpu_ms": 16.941,
-      "rss_mb": 17.06,
+      "wall_ms": 11.817,
+      "cpu_ms": 11.131,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -276,7 +278,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/MultiWfFairnessBug": {
       "rc": 13,
@@ -285,9 +288,9 @@
       "distinct": 480,
       "generated": 1345,
       "depth": 16,
-      "wall_ms": 17.341,
-      "cpu_ms": 16.446,
-      "rss_mb": 17.06,
+      "wall_ms": 6.741,
+      "cpu_ms": 6.274,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -311,7 +314,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/PartialOpErrorOrder": {
       "rc": 0,
@@ -320,14 +324,14 @@
       "distinct": 5403,
       "generated": 17669,
       "depth": 11,
-      "wall_ms": 20.462,
-      "cpu_ms": 16.381,
-      "rss_mb": 17.06,
+      "wall_ms": 14.586,
+      "cpu_ms": 14.235,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
         "tier": "jit",
-        "subtier": "jit_host_rt",
+        "subtier": "jit_pure",
         "jit_decline": null,
         "ir_actions_compiled": 0,
         "ir_actions_total": 0,
@@ -346,7 +350,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/PartialOpErrorOrderBug": {
       "rc": 75,
@@ -355,9 +360,9 @@
       "distinct": 6,
       "generated": 7,
       "depth": 2,
-      "wall_ms": 10.236,
-      "cpu_ms": 9.485,
-      "rss_mb": 17.06,
+      "wall_ms": 6.656,
+      "cpu_ms": 6.147,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -381,7 +386,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/SymmetryOrbitStress": {
       "rc": 0,
@@ -390,9 +396,9 @@
       "distinct": 1592,
       "generated": 23173,
       "depth": 11,
-      "wall_ms": 30.437,
-      "cpu_ms": 26.58,
-      "rss_mb": 17.06,
+      "wall_ms": 23.248,
+      "cpu_ms": 20.217,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -416,7 +422,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/ColdStartMicro": {
       "rc": 0,
@@ -425,9 +432,9 @@
       "distinct": 4,
       "generated": 5,
       "depth": 4,
-      "wall_ms": 17.183,
-      "cpu_ms": 15.858,
-      "rss_mb": 17.06,
+      "wall_ms": 4.589,
+      "cpu_ms": 2.362,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -451,7 +458,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/CheckpointCoordination/MCCheckpointCoordination": {
       "rc": 0,
@@ -460,9 +468,9 @@
       "distinct": 901692,
       "generated": 23112567,
       "depth": 29,
-      "wall_ms": 14682.1,
-      "cpu_ms": 14666.148,
-      "rss_mb": 95.2,
+      "wall_ms": 13339.116,
+      "cpu_ms": 13335.069,
+      "rss_mb": 96.38,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -486,7 +494,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/SlushProtocol/SlushMedium": {
       "rc": 0,
@@ -495,9 +504,9 @@
       "distinct": 9886336,
       "generated": 65138523,
       "depth": 90,
-      "wall_ms": 12300.858,
-      "cpu_ms": 12286.204,
-      "rss_mb": 796.14,
+      "wall_ms": 7054.596,
+      "cpu_ms": 7051.606,
+      "rss_mb": 277.88,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -516,12 +525,13 @@
         "eval_fallbacks": 0,
         "vm_interp_steps": 0,
         "table_grows": 6,
-        "peak_table_bytes": 536870912,
+        "peak_table_bytes": 268435456,
         "metal_compile_ms": 0,
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/ewd998/EWD998PCal": {
       "rc": 0,
@@ -530,9 +540,9 @@
       "distinct": 321370,
       "generated": 2808396,
       "depth": 47,
-      "wall_ms": 5990.171,
-      "cpu_ms": 5987.98,
-      "rss_mb": 29.7,
+      "wall_ms": 6625.987,
+      "cpu_ms": 6622.504,
+      "rss_mb": 28.85,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -556,7 +566,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/KeyValueStore/MCKVsnap": {
       "rc": 0,
@@ -565,9 +576,9 @@
       "distinct": 32293,
       "generated": 63082,
       "depth": 13,
-      "wall_ms": 3467.131,
-      "cpu_ms": 3462.529,
-      "rss_mb": 26.05,
+      "wall_ms": 3792.503,
+      "cpu_ms": 3791.432,
+      "rss_mb": 26.11,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -584,14 +595,15 @@
         "parallel_safe": true,
         "direct_sym_mode": "direct_small",
         "eval_fallbacks": 2464,
-        "vm_interp_steps": 237043,
+        "vm_interp_steps": 256019,
         "table_grows": 4,
         "peak_table_bytes": 1376256,
         "metal_compile_ms": 0,
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/Huang/Huang": {
       "rc": 0,
@@ -600,9 +612,9 @@
       "distinct": 81256,
       "generated": 1165101,
       "depth": 21,
-      "wall_ms": 4557.534,
-      "cpu_ms": 4555.545,
-      "rss_mb": 32.56,
+      "wall_ms": 5183.717,
+      "cpu_ms": 5181.002,
+      "rss_mb": 32.3,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -626,7 +638,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/cf1s-folklore/cf1s_folklore": {
       "rc": 0,
@@ -635,9 +648,9 @@
       "distinct": 2057174,
       "generated": 22438432,
       "depth": 25,
-      "wall_ms": 3210.253,
-      "cpu_ms": 3202.01,
-      "rss_mb": 150.31,
+      "wall_ms": 2627.008,
+      "cpu_ms": 2625.75,
+      "rss_mb": 150.41,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -661,7 +674,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/Bakery-Boulangerie/MCBoulanger": {
       "rc": 0,
@@ -670,9 +684,9 @@
       "distinct": 7866982,
       "generated": 63482135,
       "depth": 84,
-      "wall_ms": 5394.973,
-      "cpu_ms": 5387.701,
-      "rss_mb": 213.29,
+      "wall_ms": 5729.613,
+      "cpu_ms": 5722.599,
+      "rss_mb": 143.47,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -696,7 +710,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/transaction_commit/TwoPhase": {
       "rc": 0,
@@ -705,9 +720,9 @@
       "distinct": 288,
       "generated": 1146,
       "depth": 11,
-      "wall_ms": 16.832,
-      "cpu_ms": 14.092,
-      "rss_mb": 17.71,
+      "wall_ms": 10.947,
+      "cpu_ms": 10.78,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -731,7 +746,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/lamport_mutex/MCLamportMutex": {
       "rc": 0,
@@ -740,9 +756,9 @@
       "distinct": 724274,
       "generated": 2729079,
       "depth": 61,
-      "wall_ms": 967.356,
-      "cpu_ms": 962.552,
-      "rss_mb": 172.54,
+      "wall_ms": 708.989,
+      "cpu_ms": 708.38,
+      "rss_mb": 76.37,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -761,12 +777,13 @@
         "eval_fallbacks": 0,
         "vm_interp_steps": 0,
         "table_grows": 3,
-        "peak_table_bytes": 134217728,
+        "peak_table_bytes": 67108864,
         "metal_compile_ms": 0,
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/transaction_commit/PaxosCommit": {
       "rc": 0,
@@ -775,9 +792,9 @@
       "distinct": 1321761,
       "generated": 16375079,
       "depth": 28,
-      "wall_ms": 1369.64,
-      "cpu_ms": 1366.194,
-      "rss_mb": 187.39,
+      "wall_ms": 1129.622,
+      "cpu_ms": 1128.55,
+      "rss_mb": 151.09,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -795,13 +812,14 @@
         "direct_sym_mode": "none",
         "eval_fallbacks": 0,
         "vm_interp_steps": 0,
-        "table_grows": 3,
+        "table_grows": 4,
         "peak_table_bytes": 134217728,
         "metal_compile_ms": 0,
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "arena/LeastCircularSubstring/MCLeastCircularSubstringMedium": {
       "rc": 0,
@@ -810,9 +828,9 @@
       "distinct": 1007232,
       "generated": 1017073,
       "depth": 131,
-      "wall_ms": 2676.277,
-      "cpu_ms": 2671.367,
-      "rss_mb": 86.66,
+      "wall_ms": 2726.875,
+      "cpu_ms": 2724.375,
+      "rss_mb": 84.26,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -829,14 +847,15 @@
         "parallel_safe": true,
         "direct_sym_mode": "none",
         "eval_fallbacks": 9840,
-        "vm_interp_steps": 659346,
+        "vm_interp_steps": 954582,
         "table_grows": 1,
         "peak_table_bytes": 33554432,
         "metal_compile_ms": 0,
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     }
   }
 }

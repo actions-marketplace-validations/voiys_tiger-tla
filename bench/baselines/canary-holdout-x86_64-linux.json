@@ -6,14 +6,14 @@
   "build_mode": "safe",
   "workers": 1,
   "git_sha": "",
-  "machine": "Linux x86_64, 8 CPUs",
-  "timestamp_utc": "2026-12-17T00:30:32Z",
+  "machine": "Linux x86_64, 4 CPUs",
+  "timestamp_utc": "2026-12-17T04:04:04Z",
   "summary": {
     "cases": 12,
-    "total_cpu_s": 0.314,
-    "total_wall_s": 0.33,
-    "median_rss_mb": 17.06,
-    "max_rss_mb": 17.06,
+    "total_cpu_s": 0.216,
+    "total_wall_s": 0.228,
+    "median_rss_mb": 17.86,
+    "max_rss_mb": 17.86,
     "geomean_vs_base": 1.0,
     "hard_fails": 0,
     "warns": 0,
@@ -21,17 +21,13 @@
   },
   "cold_start": {
     "rounds": 20,
-    "median_wall_ms": 9.267,
-    "median_cpu_ms": 8.014,
-    "p90_wall_ms": 12.988,
+    "median_wall_ms": 2.159,
+    "median_cpu_ms": 1.551,
+    "p90_wall_ms": 6.032,
     "build_mode": "safe",
     "target": "x86_64-linux"
   },
-  "wasm": {
-    "present": true,
-    "bytes": 3165203,
-    "imports": 0
-  },
+  "wasm": null,
   "cases": {
     "holdout/LeaseRaftCas": {
       "rc": 0,
@@ -40,33 +36,34 @@
       "distinct": 78265,
       "generated": 282488,
       "depth": 21,
-      "wall_ms": 105.64,
-      "cpu_ms": 104.337,
-      "rss_mb": 17.06,
+      "wall_ms": 43.954,
+      "cpu_ms": 42.879,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
-        "tier": "general",
-        "subtier": "general_packed_jit",
-        "jit_decline": "an action expression did not lower to GPU IR",
-        "ir_actions_compiled": 17,
-        "ir_actions_total": 17,
+        "tier": "jit",
+        "subtier": "jit_pure",
+        "jit_decline": null,
+        "ir_actions_compiled": 0,
+        "ir_actions_total": 0,
         "ir_guards_compiled": 0,
-        "ir_preds_compiled": 3,
-        "ir_preds_total": 3,
+        "ir_preds_compiled": 0,
+        "ir_preds_total": 0,
         "ir_view_compiled": false,
-        "packed_jit_active": true,
-        "parallel_safe": true,
+        "packed_jit_active": false,
+        "parallel_safe": false,
         "direct_sym_mode": "none",
         "eval_fallbacks": 0,
-        "vm_interp_steps": 117837,
-        "table_grows": 4,
+        "vm_interp_steps": 0,
+        "table_grows": 1,
         "peak_table_bytes": 2097152,
         "metal_compile_ms": 0,
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/TokenBucketRateLimit": {
       "rc": 0,
@@ -75,9 +72,9 @@
       "distinct": 13464,
       "generated": 62533,
       "depth": 33,
-      "wall_ms": 9.178,
-      "cpu_ms": 8.507,
-      "rss_mb": 17.06,
+      "wall_ms": 12.726,
+      "cpu_ms": 12.259,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -101,7 +98,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/Gf2Ternary64": {
       "rc": 0,
@@ -110,9 +108,9 @@
       "distinct": 729,
       "generated": 2188,
       "depth": 19,
-      "wall_ms": 19.225,
-      "cpu_ms": 18.697,
-      "rss_mb": 17.06,
+      "wall_ms": 13.842,
+      "cpu_ms": 13.538,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -136,7 +134,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/NestedExceptRecords": {
       "rc": 0,
@@ -145,9 +144,9 @@
       "distinct": 4142,
       "generated": 23091,
       "depth": 13,
-      "wall_ms": 21.871,
-      "cpu_ms": 21.431,
-      "rss_mb": 17.06,
+      "wall_ms": 17.12,
+      "cpu_ms": 16.516,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -171,7 +170,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/SparseDomainMap": {
       "rc": 0,
@@ -180,9 +180,9 @@
       "distinct": 1831,
       "generated": 15147,
       "depth": 11,
-      "wall_ms": 34.303,
-      "cpu_ms": 33.623,
-      "rss_mb": 17.06,
+      "wall_ms": 35.397,
+      "cpu_ms": 34.569,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -206,7 +206,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/BranchingPlusCal": {
       "rc": 0,
@@ -215,9 +216,9 @@
       "distinct": 20551,
       "generated": 63568,
       "depth": 29,
-      "wall_ms": 26.463,
-      "cpu_ms": 25.881,
-      "rss_mb": 17.06,
+      "wall_ms": 37.622,
+      "cpu_ms": 36.16,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -241,7 +242,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/MultiWfFairness": {
       "rc": 0,
@@ -250,9 +252,9 @@
       "distinct": 480,
       "generated": 1345,
       "depth": 16,
-      "wall_ms": 17.458,
-      "cpu_ms": 16.941,
-      "rss_mb": 17.06,
+      "wall_ms": 11.817,
+      "cpu_ms": 11.131,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -276,7 +278,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/MultiWfFairnessBug": {
       "rc": 13,
@@ -285,9 +288,9 @@
       "distinct": 480,
       "generated": 1345,
       "depth": 16,
-      "wall_ms": 17.341,
-      "cpu_ms": 16.446,
-      "rss_mb": 17.06,
+      "wall_ms": 6.741,
+      "cpu_ms": 6.274,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -311,7 +314,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/PartialOpErrorOrder": {
       "rc": 0,
@@ -320,14 +324,14 @@
       "distinct": 5403,
       "generated": 17669,
       "depth": 11,
-      "wall_ms": 20.462,
-      "cpu_ms": 16.381,
-      "rss_mb": 17.06,
+      "wall_ms": 14.586,
+      "cpu_ms": 14.235,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
         "tier": "jit",
-        "subtier": "jit_host_rt",
+        "subtier": "jit_pure",
         "jit_decline": null,
         "ir_actions_compiled": 0,
         "ir_actions_total": 0,
@@ -346,7 +350,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/PartialOpErrorOrderBug": {
       "rc": 75,
@@ -355,9 +360,9 @@
       "distinct": 6,
       "generated": 7,
       "depth": 2,
-      "wall_ms": 10.236,
-      "cpu_ms": 9.485,
-      "rss_mb": 17.06,
+      "wall_ms": 6.656,
+      "cpu_ms": 6.147,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -381,7 +386,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/SymmetryOrbitStress": {
       "rc": 0,
@@ -390,9 +396,9 @@
       "distinct": 1592,
       "generated": 23173,
       "depth": 11,
-      "wall_ms": 30.437,
-      "cpu_ms": 26.58,
-      "rss_mb": 17.06,
+      "wall_ms": 23.248,
+      "cpu_ms": 20.217,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -416,7 +422,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     },
     "holdout/ColdStartMicro": {
       "rc": 0,
@@ -425,9 +432,9 @@
       "distinct": 4,
       "generated": 5,
       "depth": 4,
-      "wall_ms": 17.183,
-      "cpu_ms": 15.858,
-      "rss_mb": 17.06,
+      "wall_ms": 4.589,
+      "cpu_ms": 2.362,
+      "rss_mb": 17.86,
       "perf": {
         "build_mode": "safe",
         "target": "x86_64-linux",
@@ -451,7 +458,8 @@
         "metal_exec_ms": 0,
         "metal_cache_status": 0
       },
-      "tail": ""
+      "tail": "",
+      "trials": 3
     }
   }
 }

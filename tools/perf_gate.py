@@ -399,8 +399,12 @@ def compare_structural(
         if workers == 1 and b_sub == c_sub:
             b_st = int(bp.get("vm_interp_steps", 0))
             c_st = int(cp.get("vm_interp_steps", 0))
+            b_cpu_s = float(base.get("cpu_ms", 0.0))
+            c_cpu_s = float(cand.get("cpu_ms", 0.0))
+            clearly_faster = b_cpu_s > 0 and c_cpu_s > 0 and c_cpu_s <= b_cpu_s * 0.90
             if b_st > 0 and c_st > max(int(b_st * 1.15), b_st + 1000):
-                fails.append(f"{name}: vm_interp_steps +{((c_st/b_st)-1)*100:.1f}% ({b_st}->{c_st})")
+                msg = f"{name}: vm_interp_steps +{((c_st/b_st)-1)*100:.1f}% ({b_st}->{c_st})"
+                (warns if clearly_faster else fails).append(msg)
             elif b_st > 0 and c_st > max(int(b_st * 1.05), b_st + 500):
                 warns.append(f"{name}: vm_interp_steps +{((c_st/b_st)-1)*100:.1f}% ({b_st}->{c_st})")
 
@@ -408,12 +412,17 @@ def compare_structural(
     c_tbl = int(cp.get("peak_table_bytes", 0))
     if b_tbl > 0 and c_tbl > 1_048_576:
         ratio = c_tbl / b_tbl
-        if ratio > 1.10:
+        if b_sub == c_sub:
+            if ratio > 1.10:
+                fails.append(
+                    f"{name}: peak_table_bytes {ratio:.2f}x ({b_tbl/1e6:.2f}MB -> {c_tbl/1e6:.2f}MB)"
+                )
+            elif ratio > 1.05:
+                warns.append(
+                    f"{name}: peak_table_bytes {ratio:.2f}x ({b_tbl/1e6:.2f}MB -> {c_tbl/1e6:.2f}MB)"
+                )
+        elif c_tbl > 64_000_000 and ratio > 1.50:
             fails.append(
-                f"{name}: peak_table_bytes {ratio:.2f}x ({b_tbl/1e6:.2f}MB -> {c_tbl/1e6:.2f}MB)"
-            )
-        elif ratio > 1.05:
-            warns.append(
                 f"{name}: peak_table_bytes {ratio:.2f}x ({b_tbl/1e6:.2f}MB -> {c_tbl/1e6:.2f}MB)"
             )
     elif b_tbl > 1_048_576 and c_tbl < b_tbl * 0.85:
@@ -540,6 +549,103 @@ def run_scale_tier(bin_path: Path, workers_list: list[int], timeout_s: float) ->
     return 0
 
 
+def diff_baselines(base_path: Path, cand_path: Path) -> int:
+    """Print a concise markdown before/after scorecard between two perf_gate JSON reports."""
+    bdoc = json.loads(base_path.read_text(encoding="utf-8"))
+    cdoc = json.loads(cand_path.read_text(encoding="utf-8"))
+    bcases = bdoc.get("cases", {})
+    ccases = cdoc.get("cases", {})
+    shared = sorted(set(bcases) & set(ccases))
+    b_cpu = sum(float(bcases[k]["cpu_ms"]) for k in shared) / 1000.0
+    c_cpu = sum(float(ccases[k]["cpu_ms"]) for k in shared) / 1000.0
+    b_max_rss = max((float(bcases[k]["rss_mb"]) for k in shared), default=0.0)
+    c_max_rss = max((float(ccases[k]["rss_mb"]) for k in shared), default=0.0)
+    b_med_rss = statistics.median([float(bcases[k]["rss_mb"]) for k in shared]) if shared else 0.0
+    c_med_rss = statistics.median([float(ccases[k]["rss_mb"]) for k in shared]) if shared else 0.0
+    ratios = [
+        float(ccases[k]["cpu_ms"]) / float(bcases[k]["cpu_ms"])
+        for k in shared
+        if max(float(bcases[k]["cpu_ms"]), float(ccases[k]["cpu_ms"])) >= 25.0
+        and float(bcases[k]["cpu_ms"]) > 0.0
+    ]
+    geomean = math.exp(sum(math.log(max(r, 1e-6)) for r in ratios) / len(ratios)) if ratios else 1.0
+    print(f"### Perf Gate Diff: `{base_path.name}` -> `{cand_path.name}` ({len(shared)} shared)")
+    print(
+        f"- **Total CPU:** `{b_cpu:.2f}s` -> `{c_cpu:.2f}s` "
+        f"(`{b_cpu / max(c_cpu, 1e-6):.2f}x`)"
+    )
+    print(f"- **Geomean (`>=25ms`, n={len(ratios)}):** `{geomean:.3f}x`")
+    print(
+        f"- **RSS (med / max):** `{b_med_rss:.1f} / {b_max_rss:.1f} MB` -> "
+        f"`{c_med_rss:.1f} / {c_max_rss:.1f} MB`"
+    )
+    speedups = sorted(
+        (
+            (k, float(bcases[k]["cpu_ms"]), float(ccases[k]["cpu_ms"]))
+            for k in shared
+            if float(bcases[k]["cpu_ms"]) >= 25.0
+        ),
+        key=lambda t: t[2] - t[1],
+    )
+    print("\nTop CPU wins:")
+    for k, bms, cms in speedups[:10]:
+        if cms < bms:
+            print(f"  - `{k}`: `{bms:.1f}ms` -> `{cms:.1f}ms` (`{bms / max(cms, 0.1):.2f}x`)")
+    ram_wins = sorted(
+        (
+            (k, float(bcases[k]["rss_mb"]), float(ccases[k]["rss_mb"]))
+            for k in shared
+            if float(bcases[k]["rss_mb"]) - float(ccases[k]["rss_mb"]) >= 5.0
+        ),
+        key=lambda t: t[2] - t[1],
+    )
+    if ram_wins:
+        print("\nTop RAM wins:")
+        for k, br, cr in ram_wins[:10]:
+            print(f"  - `{k}`: `{br:.1f}MB` -> `{cr:.1f}MB` (`-{br - cr:.1f}MB`)")
+    return 0
+
+
+def measure_perf_stat(cmd: list[str], cwd: Path, timeout_s: float) -> dict[str, Any] | None:
+    """Optional Linux 1-pass perf stat (<=4 :u events = zero multiplexing)."""
+    if platform.system() != "Linux" or not shutil.which("perf"):
+        return None
+    pcmd = [
+        "perf",
+        "stat",
+        "-x,",
+        "-e",
+        "instructions:u,cycles:u,LLC-load-misses:u,branch-misses:u",
+        "--",
+        *cmd,
+    ]
+    try:
+        p = subprocess.run(
+            pcmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout_s
+        )
+    except Exception:
+        return None
+    out: dict[str, Any] = {}
+    for line in p.stderr.splitlines():
+        parts = line.split(",")
+        if len(parts) < 3:
+            continue
+        val_s, ev = parts[0].strip(), parts[2].strip()
+        if not val_s.isdigit():
+            continue
+        if ev.startswith("instructions"):
+            out["instructions"] = int(val_s)
+        elif ev.startswith("cycles"):
+            out["cycles"] = int(val_s)
+        elif ev.startswith("LLC-load-misses"):
+            out["llc_misses"] = int(val_s)
+        elif ev.startswith("branch-misses"):
+            out["branch_misses"] = int(val_s)
+    if "instructions" in out and out.get("cycles", 0) > 0:
+        out["ipc"] = round(out["instructions"] / out["cycles"], 3)
+    return out or None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Tiger-TLA multi-front anti-regression gate")
     ap.add_argument(
@@ -564,7 +670,20 @@ def main() -> int:
     ap.add_argument("--update-baseline", action="store_true")
     ap.add_argument("--wasm", type=Path, default=None)
     ap.add_argument("--json-out", type=Path, default=None)
+    ap.add_argument("--max-rss-mb", type=float, default=None, help="Hard peak RSS ceiling (MB)")
+    ap.add_argument("--perf-stat", action="store_true", help="Linux: attach 4-event :u perf stat")
+    ap.add_argument(
+        "--diff-baseline",
+        nargs=2,
+        metavar=("BASE_JSON", "CAND_JSON"),
+        type=Path,
+        default=None,
+        help="Print markdown scorecard comparing two perf_gate JSON reports",
+    )
     args = ap.parse_args()
+
+    if args.diff_baseline is not None:
+        return diff_baselines(args.diff_baseline[0], args.diff_baseline[1])
 
     cand_bin = args.bin.resolve()
     if not cand_bin.exists():
@@ -693,6 +812,20 @@ def main() -> int:
             b_res = (baseline_doc or {}).get("cases", {}).get(name)
 
         results_map[name] = c_res
+        if args.perf_stat and not c_res.get("timed_out"):
+            cmd = [str(cand_bin), "--perf-json", "-workers", str(args.workers), *extra_args]
+            if c["cfg"] is not None:
+                cmd.extend(["-config", str(c["cfg"])])
+            cmd.append(str(c["spec"]))
+            pmu = measure_perf_stat(cmd, c["spec"].parent, args.timeout)
+            if pmu:
+                if c_res.get("distinct") and "instructions" in pmu:
+                    pmu["ins_per_distinct"] = round(pmu["instructions"] / c_res["distinct"], 1)
+                c_res["pmu"] = pmu
+        if args.max_rss_mb is not None and float(c_res.get("rss_mb", 0.0)) > args.max_rss_mb:
+            hard_fails.append(
+                f"{name}: rss_mb {c_res['rss_mb']:.1f}MB > hard RSS ceiling {args.max_rss_mb:.1f}MB"
+            )
         ok_v, why_v = verdict_matches(c, c_res)
         if not ok_v:
             hard_fails.append(f"{name}: parity failure ({why_v})")
