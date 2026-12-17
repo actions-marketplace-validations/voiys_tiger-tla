@@ -2493,6 +2493,7 @@ const BitpackTier = if (has_bitpack) struct {
     ) OomError!void {
         assert(result.status == .ok);
         assert(pg.graph.state_count == result.distinct);
+        if (pg.graph.state_count == 0) return;
         if (low.safety_mon != null) {
             var rows: std.ArrayList(ValueId) = .empty;
             defer if (!r.opts.skip_teardown) rows.deinit(r.gpa);
@@ -3016,7 +3017,9 @@ const Lowerer = struct {
         assert(args.len < invalid);
         switch (kind) {
             .wf, .sf => return self.push(try self.fairness(item, kind, args)),
-            .box_act, .angle_act => return self.push(try self.subscripted(kind, args, item.env)),
+            .box_act, .angle_act => return self.push(
+                try self.subscripted(kind, item.node, args, item.env),
+            ),
             .always, .eventually, .leads_to => return self.descend(item, args),
             .not_op, .and_op, .or_op, .conj_list, .disj_list, .imp, .eqv => {
                 if (try self.level(item.node, item.env) < liveness.level_temporal) {
@@ -3337,20 +3340,39 @@ const Lowerer = struct {
             return self.unsupported(item.node, "fairness condition without an ENABLED node");
         };
         const en = try self.atom(.enabled_angle, .enabled, en_node, item.env);
-        const angle = try self.subscripted(.angle_act, &.{ args[1], args[0] }, item.env);
+        const angle_node = ast.AstStore.get_slice(
+            NodeId,
+            &self.env.store.node_ids,
+            self.node(en_node).op.args,
+        )[0];
+        const angle = try self.subscripted(
+            .angle_act,
+            angle_node,
+            &.{ args[1], args[0] },
+            item.env,
+        );
         if (kind == .wf) return self.pool.weak_fair(self.gpa, en, angle);
         return self.pool.strong_fair(self.gpa, en, angle);
     }
 
-    /// `[A]_v` / `<<A>>_v` (args `[A, v]`).
+    /// `[A]_v` / `<<A>>_v` (args `[A, v]`). Keeps a single short-circuiting atom when `v` is not
+    /// a pure variable tuple so a false `A` (or true `A` for `[A]_v`) never evaluates `v`.
     fn subscripted(
         self: *Lowerer,
         kind: ast.OpKind,
+        whole_node: NodeId,
         args: []const NodeId,
         env: u32,
     ) LowerError!TempId {
         assert(kind == .box_act or kind == .angle_act);
         assert(args.len == 2);
+        var unch_vars: [64]u8 = undefined;
+        const resolved = self.env.resolve_unchanged_vars(
+            args[1],
+            env,
+            &unch_vars,
+        ) catch |err| return self.eval_failed(err);
+        if (resolved == null) return self.atom(.action_pred, .pred, whole_node, env);
         const act = try self.atom(.action_pred, .pred, args[0], env);
         const unchanged = try self.atom(.action_pred, .unchanged, args[1], env);
         if (kind == .box_act) return self.pool.box_action(self.gpa, act, unchanged);
@@ -10601,4 +10623,49 @@ test "track2: jit decline bitpack skip guard and single ASSUME/Lowered pass" {
     try testing.expectEqual(types.CheckStatus.ok, r.status);
     try testing.expectEqual(@as(u64, 3), r.distinct);
     try testing.expect(r.jit_decline_reason != null);
+}
+
+test "v014: WF non-var subscript short-circuits false action and bitpack empty init liveness ok" {
+    const gpa = testing.allocator;
+
+    // 10k FuzzTLA dispute (480062066a1f): WF_(CASE FALSE -> 0)(var0) with var0 = FALSE must
+    // short-circuit <<var0>>_v without evaluating the failing CASE subscript (rc=13, not rc=75).
+    const wf_tla =
+        \\---- MODULE MiniWfShortCircuit ----
+        \\EXTENDS Integers
+        \\VARIABLES var0, step
+        \\Init == var0 = FALSE /\ step = 0
+        \\Next == (step < 2 /\ var0' = FALSE /\ step' = step + 1) \/ UNCHANGED <<var0, step>>
+        \\Fairness == WF_(CASE FALSE -> 0)(var0)
+        \\Spec == Init /\ [][Next]_<<var0, step>> /\ Fairness
+        \\Prop == <>(FALSE)
+        \\Liveness == Fairness => Prop
+        \\====
+    ;
+    const wf_cfg = "SPECIFICATION Spec\nPROPERTY Liveness\n";
+    var wf_res = check_text(wf_tla, wf_cfg, .{ .workers = 1, .check_deadlock = false });
+    defer wf_res.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.property, wf_res.status);
+
+    // 10k FuzzTLA crash (aec3d3dd0bf6): bitpack tier with 0 initial states + PROPERTY Liveness
+    // must return ok (0 distinct states) rather than panicking in liveness.check_liveness.
+    const empty_tla =
+        \\---- MODULE EmptyInitBitpackLive ----
+        \\EXTENDS Integers
+        \\VARIABLES x, step
+        \\Init == x \in { v \in BOOLEAN : FALSE } /\ step = 0
+        \\Next == (step < 2 /\ x' = x /\ step' = step + 1) \/ UNCHANGED <<x, step>>
+        \\Spec == Init /\ [][Next]_<<x, step>>
+        \\Prop == <>(x)
+        \\====
+    ;
+    const empty_cfg = "SPECIFICATION Spec\nPROPERTY Prop\n";
+    var empty_res = check_text(empty_tla, empty_cfg, .{
+        .workers = 1,
+        .check_deadlock = false,
+        .tier_mode = .force_bitpack,
+    });
+    defer empty_res.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.ok, empty_res.status);
+    try testing.expectEqual(@as(u64, 0), empty_res.distinct);
 }

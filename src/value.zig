@@ -1258,6 +1258,7 @@ pub const ValuePool = struct {
         self.curr_entries = if (curr) |c| @intCast(c.entries.items.len) else 0;
         self.perm_lazy_end = master.perm_lazy_end;
         self.need_serial = false;
+        self.scratch_epoch +%= 1;
         if (master.str_vals.items.len > self.str_vals.items.len) {
             self.str_vals.clearRetainingCapacity();
             try self.str_vals.appendSlice(self.gpa, master.str_vals.items);
@@ -3109,22 +3110,13 @@ pub const ValuePool = struct {
                 if (kv == arg) return true;
             }
         }
-        const ea = self.get(arg);
         var lo: usize = 0;
-        var hi: usize = ef.n;
+        var hi: usize = dom.len;
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
             const kv = dom[mid];
             if (kv == arg) return true;
-            const ek = self.get(kv);
-            const c: std.math.Order = if (ek.tag == ea.tag and
-                (ek.tag == .int_v or ek.tag == .bool_v))
-                std.math.order(ek.i, ea.i)
-            else if (ek.tag == ea.tag and
-                (ek.tag == .str_v or (ek.tag == .model_v and ek.b == ea.b)))
-                std.math.order(ek.a, ea.a)
-            else
-                return null;
+            const c = self.try_cmp_scalar_tuple(kv, arg) orelse return null;
             switch (c) {
                 .eq => return true,
                 .lt => lo = mid + 1,
@@ -5468,6 +5460,13 @@ pub const ValuePool = struct {
                 }
                 break :blk .eq;
             },
+            .record => blk: {
+                if (ea.n != eb.n) break :blk std.math.order(ea.n, eb.n);
+                if (ea.n > 4) break :blk null;
+                const ak = ra.ar.ids.items[ea.a..][0 .. ea.n * 2];
+                const bk = rb.ar.ids.items[eb.a..][0 .. eb.n * 2];
+                break :blk self.cmp_record_slices(ak, bk, ea.n);
+            },
             else => null,
         };
     }
@@ -6392,12 +6391,7 @@ pub const ValuePool = struct {
                 if (!in_a) return false;
                 return self.try_fast_contains_leaf(es.b, v);
             },
-            .subset => {
-                const ev = self.get(v);
-                if (ev.tag == .set_enum and ev.b == 0 and ev.deep) {
-                    return self.mem_check_slice_scalar(es.a, self.kids_slice(v)[0..ev.n]);
-                }
-            },
+            .subset => return self.try_fast_contains_subset(es.a, v),
             .seq_set => {
                 const ev = self.get(v);
                 if (ev.tag == .tuple and ev.deep) {
@@ -6418,6 +6412,35 @@ pub const ValuePool = struct {
             },
             .rec_set, .cross => return self.try_fast_contains_prod(s, es, v),
             else => {},
+        }
+        return null;
+    }
+
+    fn try_fast_contains_subset(self: *const ValuePool, base: ValueId, v: ValueId) ?bool {
+        assert(base != none and v != none);
+        assert(self.empty_set != none);
+        var cur_base = base;
+        var cur_v = v;
+        var depth: u8 = 0;
+        while (depth < 16) : (depth += 1) {
+            const ev = self.get(cur_v);
+            if (!is_set_tag(ev.tag) or !ev.fin) return null;
+            if (cur_v == cur_base and self.enumerable(cur_v)) return true;
+            const eb = self.get(cur_base);
+            if (ev.tag == .interval and eb.tag == .interval) {
+                const hi1 = self.interval_hi(cur_v);
+                const hi2 = self.interval_hi(cur_base);
+                return hi1 < ev.i or (ev.i >= eb.i and hi1 <= hi2);
+            }
+            if (ev.tag == .set_enum and ev.b == 0 and ev.deep) {
+                return self.mem_check_slice_scalar(cur_base, self.kids_slice(cur_v)[0..ev.n]);
+            }
+            if (ev.tag == .subset and eb.tag == .subset) {
+                cur_base = eb.a;
+                cur_v = ev.a;
+                continue;
+            }
+            return null;
         }
         return null;
     }
@@ -7032,6 +7055,19 @@ pub const ValuePool = struct {
                 "Attempted to check if a non-enumerable set is an element of SUBSET",
                 .{},
             );
+        }
+        if (e.tag == .subset) {
+            if (v == e.a and self.enumerable(v)) return true;
+            const ea = self.get(e.a);
+            if (ev.tag == .interval and ea.tag == .interval) {
+                const hi1 = self.interval_hi(v);
+                const hi2 = self.interval_hi(e.a);
+                return hi1 < ev.i or (ev.i >= ea.i and hi1 <= hi2);
+            }
+            if (ev.tag == .subset and ea.tag == .subset) {
+                try self.mem_push(.goal, e.a, ev.a, 0);
+                return true;
+            }
         }
         const c = try self.enum_for_core(v);
         const n = self.get(c).n;

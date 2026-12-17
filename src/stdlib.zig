@@ -1091,6 +1091,16 @@ fn set_union_sorted(p: *ValuePool, a: ValueId, b: ValueId) Error!ValueId {
     return p.mk_set_sorted(.scratch, p.set_scratch.items);
 }
 
+/// S \cup {elem}: avoids allocating a throwaway singleton set when `a` is sorted and `elem` deep.
+pub fn set_union_elem(p: *ValuePool, a: ValueId, elem: ValueId) Error!ValueId {
+    assert(p.consistent());
+    assert(a != none and elem != none);
+    _ = try set_arg(p, a, "\\cup", 0);
+    if (p.is_sorted_set(a) and p.is_deep(elem)) return set_union_singleton(p, a, elem);
+    const rhs = try p.mk_set(&.{elem});
+    return set_union(p, a, rhs);
+}
+
 fn set_union_singleton(p: *ValuePool, s: ValueId, x: ValueId) Error!ValueId {
     assert(p.is_sorted_set(s));
     assert(p.is_deep(x));
@@ -1236,6 +1246,17 @@ fn set_diff_sorted(p: *ValuePool, a: ValueId, b: ValueId) Error!ValueId {
     return p.mk_set_sorted(.scratch, p.set_scratch.items);
 }
 
+/// S \ {elem}: avoids allocating a throwaway singleton set when `a` is sorted and `elem` deep.
+pub fn set_diff_elem(p: *ValuePool, a: ValueId, elem: ValueId) Error!ValueId {
+    assert(p.consistent());
+    assert(a != none and elem != none);
+    _ = try set_arg(p, a, "\\", 0);
+    if (p.known_size(a) == 0) return p.empty_set;
+    if (p.is_sorted_set(a) and p.is_deep(elem)) return set_diff_singleton(p, a, elem);
+    const rhs = try p.mk_set(&.{elem});
+    return set_difference(p, a, rhs);
+}
+
 fn set_diff_singleton(p: *ValuePool, s: ValueId, x: ValueId) Error!ValueId {
     assert(p.is_sorted_set(s));
     assert(p.is_deep(x));
@@ -1358,6 +1379,19 @@ pub fn big_union(p: *ValuePool, s: ValueId) Error!ValueId {
     assert(p.consistent());
     assert(s != none);
     _ = try set_arg(p, s, "UNION", 0);
+    if (p.tag(s) == .subset) {
+        const base = p.get(s).a;
+        assert(p.is_set(base));
+        return base;
+    }
+    if (p.tag(s) == .k_subset) {
+        const ent = p.get(s);
+        if (ent.b == 0) return p.empty_set;
+        if (p.enumerable(ent.a)) {
+            const sz = try p.set_size(ent.a);
+            return if (ent.b > sz) p.empty_set else ent.a;
+        }
+    }
     const src = if (p.is_raw_set(s)) s else try p.elems(s);
     const n = p.get(src).n;
     if (n <= 32) {
@@ -2864,12 +2898,12 @@ fn k_subset(p: *ValuePool, kv: ValueId, s: ValueId) Error!ValueId {
         @intCast(@min(k, std.math.maxInt(u32))),
         s,
     );
-    const c = try p.elems(s);
-    const n = p.elem_count(c);
-    if (k > n) return p.empty_set;
-    const count = value.binomial(n, @intCast(k));
+    const n_i = try p.set_size(s);
+    if (k > n_i) return p.empty_set;
+    const count = value.binomial(n_i, @intCast(k));
     const too_many = count > 50 or value.sat_mul(count, k) > 4_000_000;
     if (too_many) return p.mk_k_subset(@intCast(k), s);
+    const c = try p.elems(s);
     return p.mk_k_subset_enum(c, @intCast(k));
 }
 
@@ -4290,4 +4324,58 @@ test "wave30: IsFiniteSet and Cardinality on infinite, Seq, cap, and diff sets" 
         "Attempted to compute the number of elements in the overridden value Int.",
         p.error_text(),
     );
+}
+
+test "v014: lazy UNION (SUBSET S) and KSubset/membership avoid large powerset enumeration" {
+    var t: T = undefined;
+    try t.init();
+    defer t.deinit();
+    const p = &t.pool;
+
+    const iv27 = try p.mk_interval(1, 27);
+    const sub27 = try p.mk_subset(iv27);
+    const un27 = try big_union(p, sub27);
+    try testing.expect(try p.value_eq(un27, iv27));
+
+    const sub_empty = try p.mk_subset(p.empty_set);
+    const u_empty = try big_union(p, sub_empty);
+    try testing.expect(try p.value_eq(u_empty, p.empty_set));
+
+    const iv30 = try p.mk_interval(1, 30);
+    const sub30 = try p.mk_subset(iv30);
+    const un30 = try big_union(p, sub30);
+    try testing.expect(try p.value_eq(un30, iv30));
+
+    // Nested SUBSET, KSubset, and non-set error parity.
+    const sub_sub27 = try p.mk_subset(sub27);
+    try testing.expect(try p.value_eq(try big_union(p, sub_sub27), sub27));
+    try testing.expect(try p.value_eq(try big_union(p, try big_union(p, sub_sub27)), iv27));
+
+    const ks15 = try t.callb("kSubset", &.{ try p.mk_int(15), iv30 });
+    try testing.expect(try p.value_eq(try big_union(p, ks15), iv30));
+    const ks0 = try t.callb("kSubset", &.{ try p.mk_int(0), iv30 });
+    try testing.expect(try p.value_eq(try big_union(p, ks0), p.empty_set));
+    const ks_big = try t.callb("kSubset", &.{ try p.mk_int(5), try p.mk_interval(1, 2) });
+    try testing.expect(try p.value_eq(try big_union(p, ks_big), p.empty_set));
+
+    // KSubset over SUBSET (1..27) and membership in SUBSET (SUBSET ...) stay lazy.
+    const ks_sub27 = try t.callb("kSubset", &.{ try p.mk_int(2), sub27 });
+    try testing.expectEqual(value.Tag.k_subset, p.tag(ks_sub27));
+    try testing.expect(try p.contains(try p.mk_subset(sub30), sub27));
+    try testing.expect(!try p.contains(sub_sub27, sub30));
+    try testing.expect(try p.contains(sub_sub27, sub27));
+    try testing.expect(try p.contains(sub30, iv27));
+    try testing.expect(!try p.contains(sub27, iv30));
+
+    // set_union_elem / set_diff_elem stay lazy for large powerset elements like SUBSET (1..30).
+    const u_lazy = try set_union_elem(p, p.empty_set, sub30);
+    try testing.expect(try p.contains(u_lazy, sub30));
+    const d_lazy = try set_diff_elem(p, u_lazy, sub30);
+    try testing.expect(try p.value_eq(d_lazy, p.empty_set));
+    const s1 = try p.mk_set(&.{try p.mk_int(1)});
+    const s12 = try set_union_elem(p, s1, try p.mk_int(2));
+    try testing.expect(try p.value_eq(try set_diff_elem(p, s12, try p.mk_int(2)), s1));
+    try testing.expectError(error.EvalFailed, set_diff_elem(p, s1, sub30));
+
+    try testing.expectError(error.EvalFailed, big_union(p, try p.mk_int(42)));
 }

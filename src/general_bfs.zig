@@ -1109,6 +1109,30 @@ fn var_term128(i: u32, vfp: value.Fp128) value.Fp128 {
     };
 }
 
+inline fn fp128_to_u128(fp: value.Fp128) u128 {
+    comptime assert(@sizeOf(value.Fp128) == @sizeOf(u128));
+    comptime assert(@bitSizeOf(u64) * 2 == @bitSizeOf(u128));
+    return (@as(u128, fp.hi) << 64) | @as(u128, fp.lo);
+}
+
+inline fn fp128_from_u128(v: u128) value.Fp128 {
+    comptime assert(@sizeOf(value.Fp128) == @sizeOf(u128));
+    comptime assert(@bitSizeOf(u64) * 2 == @bitSizeOf(u128));
+    return .{ .lo = @truncate(v), .hi = @truncate(v >> 64) };
+}
+
+inline fn fp128_add(a: value.Fp128, b: value.Fp128) value.Fp128 {
+    comptime assert(@sizeOf(value.Fp128) == 16);
+    comptime assert(@bitSizeOf(u128) == 128);
+    return fp128_from_u128(fp128_to_u128(a) +% fp128_to_u128(b));
+}
+
+inline fn fp128_delta(acc: value.Fp128, old_t: value.Fp128, new_t: value.Fp128) value.Fp128 {
+    comptime assert(@sizeOf(value.Fp128) == 16);
+    comptime assert(@bitSizeOf(u128) == 128);
+    return fp128_from_u128(fp128_to_u128(acc) -% fp128_to_u128(old_t) +% fp128_to_u128(new_t));
+}
+
 fn mix128(acc: value.Fp128) value.Fp128 {
     const seed_a: u64 = 0x243F_6A88_85A3_08D3;
     const seed_b: u64 = 0x1319_8A2E_0370_7344;
@@ -3827,8 +3851,7 @@ const DirectSym = struct {
         var acc: value.Fp128 = .{ .lo = direct_fp_salt_lo, .hi = direct_fp_salt_hi };
         for (self.flat_roots.items, 0..) |root_idx, v_idx| {
             const term = var_term128(@intCast(v_idx), fps[root_idx]);
-            acc.lo ^= term.lo;
-            acc.hi ^= term.hi;
+            acc = fp128_add(acc, term);
         }
         return acc;
     }
@@ -3898,8 +3921,7 @@ const DirectSym = struct {
         for (self.moving_roots.items) |v_idx| {
             const root_idx = self.flat_roots.items[v_idx];
             const term = var_term128(v_idx, fps[root_idx]);
-            acc.lo ^= term.lo;
-            acc.hi ^= term.hi;
+            acc = fp128_add(acc, term);
         }
         return acc;
     }
@@ -4357,14 +4379,12 @@ const DirectSym = struct {
             if (!orb.is_sym) {
                 const term = var_term128(@intCast(v_idx), orb.const_fp);
                 for (0..m) |p| {
-                    acc[p].lo ^= term.lo;
-                    acc[p].hi ^= term.hi;
+                    acc[p] = fp128_add(acc[p], term);
                 }
             } else {
                 for (0..m) |p| {
                     const term = var_term128(@intCast(v_idx), self.orb_res_fp(orb, p));
-                    acc[p].lo ^= term.lo;
-                    acc[p].hi ^= term.hi;
+                    acc[p] = fp128_add(acc[p], term);
                 }
             }
         }
@@ -4392,16 +4412,14 @@ const DirectSym = struct {
             for (0..m) |p| {
                 const prev = if (delta) dst[p] else value.Fp128.zero;
                 dst[p] = term;
-                self.orbit_parent_acc[p].lo ^= prev.lo ^ term.lo;
-                self.orbit_parent_acc[p].hi ^= prev.hi ^ term.hi;
+                self.orbit_parent_acc[p] = fp128_delta(self.orbit_parent_acc[p], prev, term);
             }
         } else {
             for (0..m) |p| {
                 const term = var_term128(@intCast(v_idx), self.orb_res_fp(orb, p));
                 const prev = if (delta) dst[p] else value.Fp128.zero;
                 dst[p] = term;
-                self.orbit_parent_acc[p].lo ^= prev.lo ^ term.lo;
-                self.orbit_parent_acc[p].hi ^= prev.hi ^ term.hi;
+                self.orbit_parent_acc[p] = fp128_delta(self.orbit_parent_acc[p], prev, term);
             }
         }
         return true;
@@ -4475,14 +4493,12 @@ const DirectSym = struct {
             if (!orb.is_sym) {
                 const nt = var_term128(@intCast(v_idx), orb.const_fp);
                 for (0..m) |p| {
-                    acc[p].lo ^= old[p].lo ^ nt.lo;
-                    acc[p].hi ^= old[p].hi ^ nt.hi;
+                    acc[p] = fp128_delta(acc[p], old[p], nt);
                 }
             } else {
                 for (0..m) |p| {
                     const nt = var_term128(@intCast(v_idx), self.orb_res_fp(orb, p));
-                    acc[p].lo ^= old[p].lo ^ nt.lo;
-                    acc[p].hi ^= old[p].hi ^ nt.hi;
+                    acc[p] = fp128_delta(acc[p], old[p], nt);
                 }
             }
         }
@@ -5074,7 +5090,25 @@ const DirectSym = struct {
         return flat_term_premixed(basis, flat_premix(fp));
     }
 
-    inline fn flat_xor_const_all_from(
+    const FlatV4Pair = struct { lo: FlatV4, hi: FlatV4 };
+
+    inline fn flat_v4_add(alo: FlatV4, ahi: FlatV4, blo: FlatV4, bhi: FlatV4) FlatV4Pair {
+        comptime assert(@sizeOf(FlatV4) == 32);
+        comptime assert(@bitSizeOf(u64) == 64);
+        const nlo = alo +% blo;
+        const carry = @select(u64, nlo < alo, @as(FlatV4, @splat(1)), @as(FlatV4, @splat(0)));
+        return .{ .lo = nlo, .hi = ahi +% bhi +% carry };
+    }
+
+    inline fn flat_v4_sub(alo: FlatV4, ahi: FlatV4, blo: FlatV4, bhi: FlatV4) FlatV4Pair {
+        comptime assert(@sizeOf(FlatV4) == 32);
+        comptime assert(@bitSizeOf(u64) == 64);
+        const nlo = alo -% blo;
+        const borrow = @select(u64, alo < blo, @as(FlatV4, @splat(1)), @as(FlatV4, @splat(0)));
+        return .{ .lo = nlo, .hi = ahi -% bhi -% borrow };
+    }
+
+    inline fn flat_add_const_all_from(
         src: *const FlatAcc,
         dst: *FlatAcc,
         m_pad: usize,
@@ -5089,55 +5123,65 @@ const DirectSym = struct {
         while (p < m_pad) : (p += 4) {
             const alo: FlatV4 = src.lo[p..][0..4].*;
             const ahi: FlatV4 = src.hi[p..][0..4].*;
-            dst.lo[p..][0..4].* = alo ^ vlo;
-            dst.hi[p..][0..4].* = ahi ^ vhi;
+            const sum = flat_v4_add(alo, ahi, vlo, vhi);
+            dst.lo[p..][0..4].* = sum.lo;
+            dst.hi[p..][0..4].* = sum.hi;
         }
     }
 
-    inline fn flat_xor_const_all(acc: *FlatAcc, m_pad: usize, dlo: u64, dhi: u64) void {
+    inline fn flat_add_const_all(acc: *FlatAcc, m_pad: usize, dlo: u64, dhi: u64) void {
         assert(m_pad >= 4 and m_pad <= max_small_group);
         assert((m_pad & 3) == 0);
-        flat_xor_const_all_from(acc, acc, m_pad, dlo, dhi);
+        flat_add_const_all_from(acc, acc, m_pad, dlo, dhi);
     }
 
-    inline fn min_orbit_acc_flat_xor(
+    inline fn min_orbit_acc_flat_add(
         acc: *const FlatAcc,
         m: usize,
-        xor_fp: value.Fp128,
+        add_fp: value.Fp128,
     ) value.Fp128 {
         assert(m >= 2 and m <= max_small_group);
         assert(acc.lo.len == max_small_group and acc.hi.len == max_small_group);
-        const xhi_v: FlatV4 = @splat(xor_fp.hi);
+        const alo_v: FlatV4 = @splat(add_fp.lo);
+        const ahi_v: FlatV4 = @splat(add_fp.hi);
         var vmin: FlatV4 = @splat(std.math.maxInt(u64));
         var p: usize = 0;
         while (p + 4 <= m) : (p += 4) {
-            const hv: FlatV4 = @as(FlatV4, acc.hi[p..][0..4].*) ^ xhi_v;
-            vmin = @min(vmin, hv);
+            const sum = flat_v4_add(
+                acc.lo[p..][0..4].*,
+                acc.hi[p..][0..4].*,
+                alo_v,
+                ahi_v,
+            );
+            vmin = @min(vmin, sum.hi);
         }
         var min_hi: u64 = @reduce(.Min, vmin);
         var t = p;
         while (t < m) : (t += 1) {
-            const chi = acc.hi[t] ^ xor_fp.hi;
-            if (chi < min_hi) min_hi = chi;
+            const sum = fp128_add(.{ .lo = acc.lo[t], .hi = acc.hi[t] }, add_fp);
+            if (sum.hi < min_hi) min_hi = sum.hi;
         }
         const mhi_v: FlatV4 = @splat(min_hi);
         var min_lo: u64 = std.math.maxInt(u64);
         p = 0;
         while (p + 4 <= m) : (p += 4) {
-            const hv: FlatV4 = @as(FlatV4, acc.hi[p..][0..4].*) ^ xhi_v;
-            var mask: u4 = @bitCast(hv == mhi_v);
+            const sum = flat_v4_add(
+                acc.lo[p..][0..4].*,
+                acc.hi[p..][0..4].*,
+                alo_v,
+                ahi_v,
+            );
+            var mask: u4 = @bitCast(sum.hi == mhi_v);
             while (mask != 0) {
                 const lane: usize = @intCast(@ctz(mask));
                 mask &= mask - 1;
-                const clo = acc.lo[p + lane] ^ xor_fp.lo;
+                const clo = acc.lo[p + lane] +% add_fp.lo;
                 if (clo < min_lo) min_lo = clo;
             }
         }
         while (p < m) : (p += 1) {
-            if ((acc.hi[p] ^ xor_fp.hi) == min_hi) {
-                const clo = acc.lo[p] ^ xor_fp.lo;
-                if (clo < min_lo) min_lo = clo;
-            }
+            const sum = fp128_add(.{ .lo = acc.lo[p], .hi = acc.hi[p] }, add_fp);
+            if (sum.hi == min_hi and sum.lo < min_lo) min_lo = sum.lo;
         }
         return mix128(.{ .lo = min_lo, .hi = min_hi });
     }
@@ -5145,13 +5189,14 @@ const DirectSym = struct {
     inline fn min_orbit_acc_flat(acc: *const FlatAcc, m: usize) value.Fp128 {
         assert(m >= 2 and m <= max_small_group);
         assert(acc.lo.len == max_small_group);
-        return min_orbit_acc_flat_xor(acc, m, .zero);
+        return min_orbit_acc_flat_add(acc, m, .zero);
     }
 
-    inline fn flat_xor_bitset_word_from(
+    inline fn flat_bitset_word_from(
         plan: *const PackedSymPlan,
         si: usize,
-        diff_bits: packed_row.LeafId,
+        bits: packed_row.LeafId,
+        comptime is_sub: bool,
         src0: *const FlatAcc,
         dst: *FlatAcc,
     ) void {
@@ -5161,7 +5206,7 @@ const DirectSym = struct {
         const uo = plan.univ_off[plan.raw_slot_ui[si]];
         const wbase: u32 = @as(u32, plan.raw_slot_word[si]) * 32;
         var src = src0;
-        var w = diff_bits;
+        var w = bits;
         while (w != 0) {
             const bit: u32 = wbase + @ctz(w);
             w &= w - 1;
@@ -5174,21 +5219,26 @@ const DirectSym = struct {
                 const ahi: FlatV4 = src.hi[p..][0..4].*;
                 const tlo: FlatV4 = blo[p..][0..4].*;
                 const thi: FlatV4 = bhi[p..][0..4].*;
-                dst.lo[p..][0..4].* = alo ^ tlo;
-                dst.hi[p..][0..4].* = ahi ^ thi;
+                const res = if (is_sub)
+                    flat_v4_sub(alo, ahi, tlo, thi)
+                else
+                    flat_v4_add(alo, ahi, tlo, thi);
+                dst.lo[p..][0..4].* = res.lo;
+                dst.hi[p..][0..4].* = res.hi;
             }
             src = dst;
         }
     }
 
-    inline fn flat_xor_bitset_word(
+    inline fn flat_bitset_word(
         plan: *const PackedSymPlan,
         si: usize,
-        diff_bits: packed_row.LeafId,
+        bits: packed_row.LeafId,
+        comptime is_sub: bool,
         acc: *FlatAcc,
     ) void {
         assert(plan.flat_active and si < packed_row.max_flat_slots);
-        flat_xor_bitset_word_from(plan, si, diff_bits, acc, acc);
+        flat_bitset_word_from(plan, si, bits, is_sub, acc, acc);
     }
 
     const FlatPmPtrs = struct {
@@ -5385,10 +5435,11 @@ const DirectSym = struct {
         return off;
     }
 
-    inline fn flat_xor_one_slice(
+    inline fn flat_add_one_slice(
         src: *const FlatAcc,
         dst: *FlatAcc,
         m_pad: usize,
+        comptime is_sub: bool,
         tlo: [*]const u64,
         thi: [*]const u64,
     ) void {
@@ -5400,12 +5451,16 @@ const DirectSym = struct {
             const ahi: FlatV4 = src.hi[p..][0..4].*;
             const vlo: FlatV4 = tlo[p..][0..4].*;
             const vhi: FlatV4 = thi[p..][0..4].*;
-            dst.lo[p..][0..4].* = alo ^ vlo;
-            dst.hi[p..][0..4].* = ahi ^ vhi;
+            const res = if (is_sub)
+                flat_v4_sub(alo, ahi, vlo, vhi)
+            else
+                flat_v4_add(alo, ahi, vlo, vhi);
+            dst.lo[p..][0..4].* = res.lo;
+            dst.hi[p..][0..4].* = res.hi;
         }
     }
 
-    inline fn flat_xor_two_slices(
+    inline fn flat_delta_two_slices(
         src: *const FlatAcc,
         dst: *FlatAcc,
         m_pad: usize,
@@ -5424,12 +5479,14 @@ const DirectSym = struct {
             const ohi: FlatV4 = othi[p..][0..4].*;
             const nlo: FlatV4 = ntlo[p..][0..4].*;
             const nhi: FlatV4 = nthi[p..][0..4].*;
-            dst.lo[p..][0..4].* = alo ^ olo ^ nlo;
-            dst.hi[p..][0..4].* = ahi ^ ohi ^ nhi;
+            const sub = flat_v4_sub(alo, ahi, olo, ohi);
+            const res = flat_v4_add(sub.lo, sub.hi, nlo, nhi);
+            dst.lo[p..][0..4].* = res.lo;
+            dst.hi[p..][0..4].* = res.hi;
         }
     }
 
-    inline fn flat_xor_leaf_one(
+    inline fn flat_add_leaf_one(
         self: *const DirectSym,
         plan: *const PackedSymPlan,
         lsym: ?*const WorkerLocalSym,
@@ -5443,16 +5500,16 @@ const DirectSym = struct {
         const orb = packed_leaf_orb(plan, lsym, lid);
         if (orb.src == .const_fp and plan.slot_fixed[si]) {
             const t = flat_term(plan.slot_basis[si], orb.const_fp);
-            flat_xor_const_all(acc, m_pad, t.lo, t.hi);
+            flat_add_const_all(acc, m_pad, t.lo, t.hi);
             return;
         }
         var tlo: [max_small_group]u64 = undefined;
         var thi: [max_small_group]u64 = undefined;
         self.compute_flat_leaf_term(plan, lsym, si, orb, &tlo, &thi);
-        flat_xor_one_slice(acc, acc, m_pad, &tlo, &thi);
+        flat_add_one_slice(acc, acc, m_pad, false, &tlo, &thi);
     }
 
-    fn flat_xor_leaf_delta_uncached(
+    fn flat_delta_leaf_uncached(
         self: *const DirectSym,
         plan: *const PackedSymPlan,
         lsym: ?*const WorkerLocalSym,
@@ -5485,10 +5542,10 @@ const DirectSym = struct {
             &nlo,
             &nhi,
         );
-        flat_xor_two_slices(src, dst, m_pad, &olo, &ohi, &nlo, &nhi);
+        flat_delta_two_slices(src, dst, m_pad, &olo, &ohi, &nlo, &nhi);
     }
 
-    inline fn flat_xor_leaf_delta_cached(
+    inline fn flat_delta_leaf_cached(
         self: *DirectSym,
         plan: *const PackedSymPlan,
         lsym: ?*const WorkerLocalSym,
@@ -5502,7 +5559,7 @@ const DirectSym = struct {
         assert(plan.flat_active and m_pad >= 4 and m_pad <= max_small_group);
         assert(self.term_cache_keys.len == term_cache_size);
         if (((old_lid | new_lid) & packed_row.ephem_leaf_bit) != 0) {
-            self.flat_xor_leaf_delta_uncached(plan, lsym, si, old_lid, new_lid, src, dst);
+            self.flat_delta_leaf_uncached(plan, lsym, si, old_lid, new_lid, src, dst);
             return;
         }
         const idx0 = term_cache_idx(si, old_lid);
@@ -5510,7 +5567,7 @@ const DirectSym = struct {
         if (idx0 != idx1) {
             const o_off = self.fill_term_cache_slot(plan, lsym, si, old_lid, idx0);
             const n_off = self.fill_term_cache_slot(plan, lsym, si, new_lid, idx1);
-            flat_xor_two_slices(
+            flat_delta_two_slices(
                 src,
                 dst,
                 m_pad,
@@ -5522,18 +5579,20 @@ const DirectSym = struct {
             return;
         }
         const o_off = self.fill_term_cache_slot(plan, lsym, si, old_lid, idx0);
-        flat_xor_one_slice(
+        flat_add_one_slice(
             src,
             dst,
             m_pad,
+            true,
             self.term_cache_lo.ptr + o_off,
             self.term_cache_hi.ptr + o_off,
         );
         const n_off = self.fill_term_cache_slot(plan, lsym, si, new_lid, idx1);
-        flat_xor_one_slice(
+        flat_add_one_slice(
             dst,
             dst,
             m_pad,
+            false,
             self.term_cache_lo.ptr + n_off,
             self.term_cache_hi.ptr + n_off,
         );
@@ -5555,19 +5614,59 @@ const DirectSym = struct {
         @memset(acc.hi[0..m_pad], 0);
         for (slots, 0..) |lid, si| {
             if (schema.slot_is_raw[si]) {
-                if (lid != 0) flat_xor_bitset_word(plan, si, lid, acc);
+                if (lid != 0) flat_bitset_word(plan, si, lid, false, acc);
                 continue;
             }
             const orb = packed_leaf_orb(plan, lsym, lid);
             if (orb.src == .const_fp and plan.slot_fixed[si]) {
                 const t = flat_term(plan.slot_basis[si], orb.const_fp);
-                fixed.lo ^= t.lo;
-                fixed.hi ^= t.hi;
+                fixed = fp128_add(fixed, t);
                 continue;
             }
-            self.flat_xor_leaf_one(plan, lsym, si, lid, acc);
+            self.flat_add_leaf_one(plan, lsym, si, lid, acc);
         }
-        flat_xor_const_all(acc, m_pad, fixed.lo, fixed.hi);
+        flat_add_const_all(acc, m_pad, fixed.lo, fixed.hi);
+    }
+
+    fn flat_step_parent_slot(
+        self: *DirectSym,
+        schema: *const packed_row.PackedSchema,
+        plan: *const PackedSymPlan,
+        lsym: ?*const WorkerLocalSym,
+        si: usize,
+        old_lid: packed_row.LeafId,
+        new_lid: packed_row.LeafId,
+        fixed_delta: *value.Fp128,
+    ) void {
+        assert(plan.flat_active and si < schema.total_slots);
+        assert(old_lid != new_lid);
+        if (schema.slot_is_raw[si]) {
+            const added = new_lid & ~old_lid;
+            const removed = old_lid & ~new_lid;
+            if (added != 0) flat_bitset_word(plan, si, added, false, &self.orbit_parent_flat);
+            if (removed != 0) flat_bitset_word(plan, si, removed, true, &self.orbit_parent_flat);
+            return;
+        }
+        if (plan.slot_fixed[si]) {
+            const old_o = packed_leaf_orb(plan, lsym, old_lid);
+            const new_o = packed_leaf_orb(plan, lsym, new_lid);
+            if (old_o.src == .const_fp and new_o.src == .const_fp) {
+                const b = plan.slot_basis[si];
+                const t0 = flat_term(b, old_o.const_fp);
+                const t1 = flat_term(b, new_o.const_fp);
+                fixed_delta.* = fp128_delta(fixed_delta.*, t0, t1);
+                return;
+            }
+        }
+        self.flat_delta_leaf_cached(
+            plan,
+            lsym,
+            si,
+            old_lid,
+            new_lid,
+            &self.orbit_parent_flat,
+            &self.orbit_parent_flat,
+        );
     }
 
     fn flat_step_parent_acc(
@@ -5598,34 +5697,18 @@ const DirectSym = struct {
                     const new_lid = s_slots[si];
                     if (old_lid == new_lid) continue;
                     self.orbit_parent_slots[si] = new_lid;
-                    if (schema.slot_is_raw[si]) {
-                        flat_xor_bitset_word(plan, si, old_lid ^ new_lid, &self.orbit_parent_flat);
-                        continue;
-                    }
-                    if (plan.slot_fixed[si]) {
-                        const old_o = packed_leaf_orb(plan, lsym, old_lid);
-                        const new_o = packed_leaf_orb(plan, lsym, new_lid);
-                        if (old_o.src == .const_fp and new_o.src == .const_fp) {
-                            const b = plan.slot_basis[si];
-                            const t0 = flat_term(b, old_o.const_fp);
-                            const t1 = flat_term(b, new_o.const_fp);
-                            fixed_delta.lo ^= t0.lo ^ t1.lo;
-                            fixed_delta.hi ^= t0.hi ^ t1.hi;
-                            continue;
-                        }
-                    }
-                    self.flat_xor_leaf_delta_cached(
+                    self.flat_step_parent_slot(
+                        schema,
                         plan,
                         lsym,
                         si,
                         old_lid,
                         new_lid,
-                        &self.orbit_parent_flat,
-                        &self.orbit_parent_flat,
+                        &fixed_delta,
                     );
                 }
                 if (fixed_delta.lo != 0 or fixed_delta.hi != 0) {
-                    flat_xor_const_all(
+                    flat_add_const_all(
                         &self.orbit_parent_flat,
                         m_pad,
                         fixed_delta.lo,
@@ -5669,8 +5752,7 @@ const DirectSym = struct {
             for (0..m) |p| {
                 const prev = if (delta) dst[p] else value.Fp128.zero;
                 dst[p] = term;
-                self.orbit_parent_acc[p].lo ^= prev.lo ^ term.lo;
-                self.orbit_parent_acc[p].hi ^= prev.hi ^ term.hi;
+                self.orbit_parent_acc[p] = fp128_delta(self.orbit_parent_acc[p], prev, term);
             }
         } else {
             const vp = self.packed_orb_slice(plan, lsym, orb);
@@ -5678,8 +5760,7 @@ const DirectSym = struct {
                 const term = var_term128(vi, vp[p]);
                 const prev = if (delta) dst[p] else value.Fp128.zero;
                 dst[p] = term;
-                self.orbit_parent_acc[p].lo ^= prev.lo ^ term.lo;
-                self.orbit_parent_acc[p].hi ^= prev.hi ^ term.hi;
+                self.orbit_parent_acc[p] = fp128_delta(self.orbit_parent_acc[p], prev, term);
             }
         }
     }
@@ -5776,9 +5857,18 @@ const DirectSym = struct {
         packed_row.slot_mask_set(&st.dmask, si);
         const acc = &self.orbit_work_flat;
         if (schema.slot_is_raw[si]) {
-            const src: *const FlatAcc = if (st.has_work) acc else &self.orbit_parent_flat;
-            flat_xor_bitset_word_from(plan, si, sl ^ tl, src, acc);
-            st.has_work = true;
+            const added = tl & ~sl;
+            const removed = sl & ~tl;
+            var src: *const FlatAcc = if (st.has_work) acc else &self.orbit_parent_flat;
+            if (added != 0) {
+                flat_bitset_word_from(plan, si, added, false, src, acc);
+                src = acc;
+                st.has_work = true;
+            }
+            if (removed != 0) {
+                flat_bitset_word_from(plan, si, removed, true, src, acc);
+                st.has_work = true;
+            }
             return;
         }
         if (plan.slot_fixed[si]) {
@@ -5788,13 +5878,12 @@ const DirectSym = struct {
                 const b = plan.slot_basis[si];
                 const t0 = flat_term(b, old_o.const_fp);
                 const t1 = flat_term(b, new_o.const_fp);
-                st.fixed_delta.lo ^= t0.lo ^ t1.lo;
-                st.fixed_delta.hi ^= t0.hi ^ t1.hi;
+                st.fixed_delta = fp128_delta(st.fixed_delta, t0, t1);
                 return;
             }
         }
         const src: *const FlatAcc = if (st.has_work) acc else &self.orbit_parent_flat;
-        self.flat_xor_leaf_delta_cached(plan, lsym, si, sl, tl, src, acc);
+        self.flat_delta_leaf_cached(plan, lsym, si, sl, tl, src, acc);
         st.has_work = true;
     }
 
@@ -5844,7 +5933,7 @@ const DirectSym = struct {
         else
             &self.orbit_parent_flat;
         return .{
-            .fp = min_orbit_acc_flat_xor(final_acc, m, st.fixed_delta),
+            .fp = min_orbit_acc_flat_add(final_acc, m, st.fixed_delta),
             .changed_mask = st.changed_mask,
             .dirty_mask = st.dmask,
         };
@@ -5894,15 +5983,13 @@ const DirectSym = struct {
             if (orb.src == .const_fp) {
                 const nt = var_term128(vi, orb.const_fp);
                 for (0..m) |p| {
-                    acc[p].lo ^= old[p].lo ^ nt.lo;
-                    acc[p].hi ^= old[p].hi ^ nt.hi;
+                    acc[p] = fp128_delta(acc[p], old[p], nt);
                 }
             } else {
                 const vp = self.packed_orb_slice(plan, lsym, orb);
                 for (0..m) |p| {
                     const nt = var_term128(vi, vp[p]);
-                    acc[p].lo ^= old[p].lo ^ nt.lo;
-                    acc[p].hi ^= old[p].hi ^ nt.hi;
+                    acc[p] = fp128_delta(acc[p], old[p], nt);
                 }
             }
         }
@@ -5970,15 +6057,13 @@ const DirectSym = struct {
             if (orb.src == .const_fp) {
                 const term = var_term128(vi, orb.const_fp);
                 for (0..m) |p| {
-                    acc[p].lo ^= term.lo;
-                    acc[p].hi ^= term.hi;
+                    acc[p] = fp128_add(acc[p], term);
                 }
             } else {
                 const vp = self.packed_orb_slice(plan, null, orb);
                 for (0..m) |p| {
                     const term = var_term128(vi, vp[p]);
-                    acc[p].lo ^= term.lo;
-                    acc[p].hi ^= term.hi;
+                    acc[p] = fp128_add(acc[p], term);
                 }
             }
         }
@@ -6003,8 +6088,7 @@ const DirectSym = struct {
         for (self.flat_roots.items, 0..) |root_idx, v_idx| {
             if (self.moving_flags.items[root_idx] == 0) {
                 const t = var_term128(@intCast(v_idx), self.fp_buf.items[root_idx]);
-                acc.lo ^= t.lo;
-                acc.hi ^= t.hi;
+                acc = fp128_add(acc, t);
             }
         }
         return acc;
@@ -7925,8 +8009,7 @@ const GeneralWorker = struct {
         var acc: value.Fp128 = .zero;
         for (input, 0..) |x, i| {
             const term = var_term128(@intCast(i), try Checker.fingerprint_value(&self.env.pool, x));
-            acc.lo ^= term.lo;
-            acc.hi ^= term.hi;
+            acc = fp128_add(acc, term);
         }
         const fp = if (ck.opts.force_zero_fp) value.Fp128.zero else mix128(acc);
         return .{
@@ -7970,8 +8053,7 @@ const GeneralWorker = struct {
                         i,
                         try Checker.fingerprint_value(&self.env.pool, tv),
                     );
-                    acc.lo ^= old_t.lo ^ new_t.lo;
-                    acc.hi ^= old_t.hi ^ new_t.hi;
+                    acc = fp128_delta(acc, old_t, new_t);
                 }
                 return .{ .fp = mix128(acc), .acc = acc };
             }
@@ -9273,11 +9355,16 @@ const GeneralWorker = struct {
         assert(ck.packed_active);
         assert(sid < ck.count());
         self.leaf_buf.next_parent();
+        var clean_ok = false;
         defer {
             self.leaf_buf.clear_ephem();
             self.local_sym.clear_ephem();
             self.reset_temp_stage();
-            self.env.reset_scratch();
+            if (clean_ok) {
+                maybe_reset_packed_scratch_env(self.env);
+            } else {
+                self.env.reset_scratch();
+            }
         }
         const cur_slots = ck.read_packed_row(sid, &self.cur_slots_buf);
         value.truncate_list(&self.packed_rows, 0);
@@ -9314,6 +9401,7 @@ const GeneralWorker = struct {
             .old_start = old_start,
             .old_len = olen,
         });
+        clean_ok = true;
         return true;
     }
 
@@ -11932,6 +12020,7 @@ const GeneralWorkerPool = struct {
         assert(id < self.workers.len);
         assert(self.chunk_size > 0);
         const w = &self.workers[id];
+        defer w.env.reset_scratch();
         const ck = self.checker;
         while (true) {
             if (self.oom_flag.load(.acquire) or self.need_serial_flag.load(.acquire) or
@@ -11958,6 +12047,28 @@ const GeneralWorkerPool = struct {
         }
     }
 };
+
+fn maybe_reset_packed_scratch_env(env: *ModelEnv) void {
+    assert(env.frozen);
+    assert(env.pool.empty_set != none);
+    if (env.pool.scratch_count() >= 4096 or
+        env.cells.items.len > env.cells_frozen or
+        env.scopes.items.len > env.scopes_frozen or
+        env.lazy_fns.items.len > env.lazy_frozen or
+        env.lazy_state_vals.items.len > env.lazy_vals_frozen or
+        env.pool.scratch_lazy_end > 0 or
+        env.pool.scratch_rewind_depth > 0 or
+        env.pool.err_msg.items.len > 0 or
+        env.memo.len > 0 or
+        env.scratch_op_memo.len > 0 or
+        env.frames.items.len > 0 or
+        env.eval_marks.items.len > 0 or
+        env.goals.items.len > 0 or
+        env.cdot_extra_generated > 0)
+    {
+        env.reset_scratch();
+    }
+}
 
 const FastConSlot = struct {
     slot: u16,
@@ -13198,7 +13309,7 @@ const Checker = struct {
         return self.state_accs.items[id];
     }
 
-    /// Full 128-bit fingerprint of a state: VIEW and SYMMETRY applied, then XOR of per-var terms.
+    /// Full 128-bit fingerprint of a state: VIEW and SYMMETRY applied, then u128 sum of var terms.
     fn fingerprint_full(
         self: *Checker,
         r: []const ValueId,
@@ -13229,8 +13340,7 @@ const Checker = struct {
         var acc: value.Fp128 = .zero;
         for (input, 0..) |x, i| {
             const term = var_term128(@intCast(i), try fingerprint_value(&self.env.pool, x));
-            acc.lo ^= term.lo;
-            acc.hi ^= term.hi;
+            acc = fp128_add(acc, term);
         }
         const fp = if (self.opts.force_zero_fp) value.Fp128.zero else mix128(acc);
         return .{
@@ -13260,8 +13370,7 @@ const Checker = struct {
                     const i: u32 = @intCast(idx);
                     const old_t = var_term128(i, try fingerprint_value(&self.env.pool, sv));
                     const new_t = var_term128(i, try fingerprint_value(&self.env.pool, tv));
-                    acc.lo ^= old_t.lo ^ new_t.lo;
-                    acc.hi ^= old_t.hi ^ new_t.hi;
+                    acc = fp128_delta(acc, old_t, new_t);
                 }
                 return .{ .fp = mix128(acc), .acc = acc };
             }
@@ -13787,6 +13896,7 @@ const Checker = struct {
             }
             if (try self.step_serial_state(lvl, level_end, deadlock)) |f| return f;
         }
+        if (self.packed_active) self.env.reset_scratch();
         self.sync_stats(self.depth);
         return self.finish_ok();
     }
@@ -13851,6 +13961,7 @@ const Checker = struct {
             switch (try self.expand_packed(sid, lvl, deadlock)) {
                 .ok => {
                     if (self.head == level_end) {
+                        self.env.reset_scratch();
                         if (self.frontier) |*front| {
                             front.advance_packed(self.gpa, self.count());
                             self.direct_sym.begin_level();
@@ -15683,6 +15794,12 @@ const Checker = struct {
         return ctx.ck.packed_leaves.intern_master(ctx.ck.gpa, pool, vid);
     }
 
+    inline fn maybe_reset_packed_scratch(self: *Checker) void {
+        assert(self.packed_active);
+        assert(self.env.frozen);
+        maybe_reset_packed_scratch_env(self.env);
+    }
+
     fn expand_packed(
         self: *Checker,
         sid: u32,
@@ -15691,7 +15808,7 @@ const Checker = struct {
     ) BfsError!PackedExpandResult {
         assert(self.packed_active);
         assert(sid < self.total_distinct);
-        defer self.env.reset_scratch();
+        self.maybe_reset_packed_scratch();
         const raw_cur = self.read_packed_row(sid, &self.packed_cur_buf);
         if (raw_cur.ptr != &self.packed_cur_buf) {
             @memcpy(self.packed_cur_buf[0..raw_cur.len], raw_cur);
@@ -15719,12 +15836,18 @@ const Checker = struct {
         switch (exp_res) {
             .ok => {},
             .shape_mismatch => {
+                self.env.reset_scratch();
                 self.need_restart_unpacked = true;
                 return .fallback_unpacked;
             },
-            .eval_err => |f| return self.finish_packed_eval_err(sid, lvl, cur_slots, f),
+            .eval_err => |f| {
+                const res = self.finish_packed_eval_err(sid, lvl, cur_slots, f);
+                self.env.reset_scratch();
+                return res;
+            },
         }
         if (self.acts.items.len + stutter_count == 0 and deadlock) {
+            self.env.reset_scratch();
             return .{ .failure = .{
                 .status = .deadlock,
                 .message = try self.gpa.dupe(u8, "Deadlock reached."),
@@ -15732,7 +15855,9 @@ const Checker = struct {
             } };
         }
         self.generated += stutter_count;
-        return self.commit_serial_packed_succs(sid, lvl, cur_slots);
+        const cres = try self.commit_serial_packed_succs(sid, lvl, cur_slots);
+        if (cres != .ok) self.env.reset_scratch();
+        return cres;
     }
 
     inline fn can_fast_stutter(self: *const Checker) bool {
@@ -16695,6 +16820,7 @@ const Checker = struct {
         }
         if (deferred_fail) |f| return f;
         if (self.head == level_end) {
+            self.env.reset_scratch();
             self.frontier.?.advance_packed(self.gpa, self.count());
             self.direct_sym.begin_level();
         }
@@ -17650,6 +17776,7 @@ const Checker = struct {
     ) BfsError!?Failure {
         assert(self.packed_active);
         assert(fail_sid < level_end and self.head <= fail_sid);
+        defer self.env.reset_scratch();
         self.direct_sym.orbit_parent_sid = no_parent;
         while (self.head <= fail_sid) {
             const sid = self.head;
@@ -17658,6 +17785,7 @@ const Checker = struct {
             switch (try self.expand_packed(sid, lvl, deadlock)) {
                 .ok => {
                     if (self.head == level_end) {
+                        self.env.reset_scratch();
                         if (self.frontier) |*front| {
                             front.advance_packed(self.gpa, self.count());
                             self.direct_sym.begin_level();
@@ -24080,26 +24208,24 @@ test "DirectSym: flat_term and flat_premix are bijective with no 2-bit kernel co
     }
     // Verify SIMD hi-min + exact 128-bit lo tie-break across all group sizes including tails.
     const sizes = [_]usize{ 2, 3, 4, 6, 12, 24, 36, 48 };
-    const xor_fp: value.Fp128 = .{ .lo = 0x1357_9bdf_2468_ace0, .hi = 0xfedc_ba98_7654_3210 };
+    const add_fp: value.Fp128 = .{ .lo = 0x1357_9bdf_2468_ace0, .hi = 0xfedc_ba98_7654_3210 };
     for (sizes) |m| {
         var acc: DirectSym.FlatAcc = .{ .lo = @splat(0), .hi = @splat(0) };
-        const tie_hi: u64 = 0x0000_0000_0000_0042 ^ xor_fp.hi;
+        const tie_hi: u64 = 0x0000_0000_0000_0042 -% add_fp.hi;
         for (0..m) |p| {
-            acc.hi[p] = if (p == 0 or p == m - 1 or (p & 3) == 2) tie_hi else rnd.int(u64);
-            acc.lo[p] = rnd.int(u64);
+            acc.lo[p] = if (p == 0) 0xffff_ffff_ffff_ffff else rnd.int(u64);
+            const carry: u64 = @intFromBool((acc.lo[p] +% add_fp.lo) < acc.lo[p]);
+            acc.hi[p] = if (p == 0 or p == m - 1 or (p & 3) == 2)
+                tie_hi -% carry
+            else
+                rnd.int(u64);
         }
-        var best: value.Fp128 = .{
-            .lo = acc.lo[0] ^ xor_fp.lo,
-            .hi = acc.hi[0] ^ xor_fp.hi,
-        };
+        var best = fp128_add(.{ .lo = acc.lo[0], .hi = acc.hi[0] }, add_fp);
         for (1..m) |p| {
-            const cand: value.Fp128 = .{
-                .lo = acc.lo[p] ^ xor_fp.lo,
-                .hi = acc.hi[p] ^ xor_fp.hi,
-            };
+            const cand = fp128_add(.{ .lo = acc.lo[p], .hi = acc.hi[p] }, add_fp);
             if (cand.hi < best.hi or (cand.hi == best.hi and cand.lo < best.lo)) best = cand;
         }
-        const got = DirectSym.min_orbit_acc_flat_xor(&acc, m, xor_fp);
+        const got = DirectSym.min_orbit_acc_flat_add(&acc, m, add_fp);
         try testing.expect(got.eql(mix128(best)));
     }
 }
@@ -24350,4 +24476,145 @@ test "GeneralWorkerPool: lazy thread spawn and work-aware parallel frontier thre
             try testing.expect(ck.fps.get(k) != null);
         }
     }
+}
+
+test "v014: 64-ternary-var GF(2) XOR collision pair gets distinct u128 fps and exact delta" {
+    const gpa = testing.allocator;
+    const n_vars: usize = 64;
+    var tla_buf: std.ArrayList(u8) = .empty;
+    defer tla_buf.deinit(gpa);
+    try tla_buf.appendSlice(gpa, "---- MODULE Gf2Xor64 ----\nVARIABLES ");
+    for (0..n_vars) |i| {
+        if (i > 0) try tla_buf.appendSlice(gpa, ", ");
+        var tmp: [16]u8 = undefined;
+        try tla_buf.appendSlice(gpa, std.fmt.bufPrint(&tmp, "v{d}", .{i}) catch unreachable);
+    }
+    try tla_buf.appendSlice(gpa, "\nInit == ");
+    for (0..n_vars) |i| {
+        if (i > 0) try tla_buf.appendSlice(gpa, " /\\ ");
+        var tmp: [24]u8 = undefined;
+        try tla_buf.appendSlice(gpa, std.fmt.bufPrint(&tmp, "v{d} = 0", .{i}) catch unreachable);
+    }
+    try tla_buf.appendSlice(gpa, "\nNext == ");
+    for (0..n_vars) |i| {
+        if (i > 0) try tla_buf.appendSlice(gpa, " /\\ ");
+        var tmp: [32]u8 = undefined;
+        try tla_buf.appendSlice(
+            gpa,
+            std.fmt.bufPrint(&tmp, "v{d}' = v{d}", .{ i, i }) catch unreachable,
+        );
+    }
+    try tla_buf.appendSlice(gpa, "\n====\n");
+
+    var m: Model = undefined;
+    _ = try m.init();
+    defer m.deinit();
+    try parse_test_model(&m, tla_buf.items, "INIT Init\nNEXT Next\n");
+    var ck = try Checker.init(
+        gpa,
+        &m.env,
+        .{ .check_deadlock = false, .workers = 1 },
+        false,
+        false,
+        null,
+    );
+    defer ck.deinit();
+    const pool = &m.env.pool;
+
+    // Find a ternary value set {0, 1, k} whose 128 GF(2) delta vectors are linearly dependent.
+    const v0 = try pool.mk_int(0);
+    const v1 = try pool.mk_int(1);
+    const fp0 = try Checker.fingerprint_value(pool, v0);
+    const fp1 = try Checker.fingerprint_value(pool, v1);
+    var v2: ValueId = none;
+    var kernel: u128 = 0;
+    var cand_k: i64 = 2;
+    while (cand_k < 64 and kernel == 0) : (cand_k += 1) {
+        v2 = try pool.mk_int(cand_k);
+        const fp2 = try Checker.fingerprint_value(pool, v2);
+        var basis_vec: [128]u128 = @splat(0);
+        var basis_comb: [128]u128 = @splat(0);
+        var i: usize = 0;
+        while (i < n_vars and kernel == 0) : (i += 1) {
+            const t0 = fp128_to_u128(var_term128(@intCast(i), fp0));
+            const deltas = [_]u128{
+                fp128_to_u128(var_term128(@intCast(i), fp1)) ^ t0,
+                fp128_to_u128(var_term128(@intCast(i), fp2)) ^ t0,
+            };
+            for (deltas, 0..) |d0, sub| {
+                var v = d0;
+                var comb: u128 = @as(u128, 1) << @intCast(i * 2 + sub);
+                while (v != 0) {
+                    const bit: usize = @intCast(@ctz(v));
+                    if (basis_vec[bit] == 0) {
+                        basis_vec[bit] = v;
+                        basis_comb[bit] = comb;
+                        break;
+                    }
+                    v ^= basis_vec[bit];
+                    comb ^= basis_comb[bit];
+                }
+                if (v == 0) {
+                    kernel = comb;
+                    break;
+                }
+            }
+        }
+    }
+    try testing.expect(kernel != 0);
+
+    var s0: [n_vars]ValueId = undefined;
+    var s1: [n_vars]ValueId = undefined;
+    var diffs: usize = 0;
+    var xor0: u128 = 0;
+    var xor1: u128 = 0;
+    for (0..n_vars) |i| {
+        const b0 = ((kernel >> @intCast(i * 2)) & 1) != 0;
+        const b1 = ((kernel >> @intCast(i * 2 + 1)) & 1) != 0;
+        if (!b0 and !b1) {
+            s0[i] = v0;
+            s1[i] = v0;
+        } else if (b0 and !b1) {
+            s0[i] = v0;
+            s1[i] = v1;
+        } else if (!b0 and b1) {
+            s0[i] = v0;
+            s1[i] = v2;
+        } else {
+            s0[i] = v1;
+            s1[i] = v2;
+        }
+        if (s0[i] != s1[i]) diffs += 1;
+        xor0 ^= fp128_to_u128(
+            var_term128(@intCast(i), try Checker.fingerprint_value(pool, s0[i])),
+        );
+        xor1 ^= fp128_to_u128(
+            var_term128(@intCast(i), try Checker.fingerprint_value(pool, s1[i])),
+        );
+    }
+    // Confirm the pair is a genuine 128-bit GF(2) XOR collision, yet distinct under u128 +%!
+    try testing.expect(diffs > 0);
+    try testing.expectEqual(xor0, xor1);
+
+    const k0 = try ck.fingerprint_full(&s0, 0);
+    const k1 = try ck.fingerprint_full(&s1, 0);
+    try testing.expect(!k0.acc.eql(k1.acc));
+    try testing.expect(!k0.fp.eql(k1.fp));
+
+    // Seed sid=0 with s0 and confirm incremental fingerprint_succ matches fingerprint_full.
+    try ck.state_accs.append(gpa, k0.acc);
+    try ck.states.appendSlice(gpa, &s0);
+    try ck.parent.append(gpa, no_parent);
+    try ck.level.append(gpa, 0);
+    try ck.act.append(gpa, 0);
+    ck.total_distinct = 1;
+    ck.init_distinct = 1;
+    var t_row = s0;
+    t_row[0] = v2;
+    t_row[17] = v1;
+    t_row[63] = v2;
+    const kd = try ck.fingerprint_succ(.{ .sid = 0, .lvl = 0, .s = &s0, .t = &t_row, .ai = 0 });
+    const kf = try ck.fingerprint_full(&t_row, 0);
+    try testing.expectEqual(kf.acc, kd.acc);
+    try testing.expectEqual(kf.fp, kd.fp);
 }

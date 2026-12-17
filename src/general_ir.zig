@@ -3875,6 +3875,29 @@ fn fold_ast_bin_op(kind: ast.OpKind) ?Op {
     };
 }
 
+fn fold_bin_op_name(env: *const ModelEnv, name: StrId) ?Op {
+    assert(name != invalid);
+    assert(env.frozen);
+    if (env.any_shadowed_ops != 0) return null;
+    const map = std.StaticStringMap(Op).initComptime(.{
+        .{ "+", .add },
+        .{ "-", .sub },
+        .{ "*", .mul },
+        .{ "\\div", .div_floor },
+        .{ "%", .mod_op },
+        .{ "^", .pow_op },
+        .{ "\\cup", .set_cup },
+        .{ "\\union", .set_cup },
+        .{ "\\cap", .set_cap },
+        .{ "\\intersect", .set_cap },
+        .{ "\\", .set_diff },
+        .{ "\\o", .seq_cat },
+        .{ "\\circ", .seq_cat },
+        .{ "@@", .fcn_combine },
+    });
+    return map.get(env.name_text(name));
+}
+
 fn fold_bin_op(env: *const ModelEnv, op_node: NodeId) ?Op {
     assert(op_node != invalid);
     assert(env.frozen);
@@ -3883,6 +3906,7 @@ fn fold_bin_op(env: *const ModelEnv, op_node: NodeId) ?Op {
         .lambda => |lb| {
             const prms = AstStore.get_slice(ast.Param, &env.store.params, lb.params);
             if (prms.len != 2 or prms[0].arity != 0 or prms[1].arity != 0) return null;
+            if (prms[0].name == prms[1].name) return null;
             const bo = switch (env.node(lb.body)) {
                 .op => |o| o,
                 else => return null,
@@ -3903,23 +3927,7 @@ fn fold_bin_op(env: *const ModelEnv, op_node: NodeId) ?Op {
         },
         .ident => |id| {
             if (id.module_alias != invalid) return null;
-            const map = std.StaticStringMap(Op).initComptime(.{
-                .{ "+", .add },
-                .{ "-", .sub },
-                .{ "*", .mul },
-                .{ "\\div", .div_floor },
-                .{ "%", .mod_op },
-                .{ "^", .pow_op },
-                .{ "\\cup", .set_cup },
-                .{ "\\union", .set_cup },
-                .{ "\\cap", .set_cap },
-                .{ "\\intersect", .set_cap },
-                .{ "\\", .set_diff },
-                .{ "\\o", .seq_cat },
-                .{ "\\circ", .seq_cat },
-                .{ "@@", .fcn_combine },
-            });
-            return map.get(env.name_text(id.name));
+            return fold_bin_op_name(env, id.name);
         },
         else => return null,
     }
@@ -3988,6 +3996,21 @@ const RecSetExtrema = struct {
     set_node: NodeId,
     base_node: NodeId,
     cmp_op: Op,
+};
+
+const RecSetFold = struct {
+    set_node: NodeId,
+    base_node: NodeId,
+    comb_node: NodeId,
+    acc_first: bool,
+};
+
+const RecDefSetFold = struct {
+    set_idx: u8,
+    x_name: StrId,
+    base_node: NodeId,
+    item_node: NodeId,
+    comb_node: NodeId,
 };
 
 fn push_expr_children_cap(env: *const ModelEnv, stack: *[128]NodeId, sp: *usize, nid: NodeId) bool {
@@ -4192,6 +4215,7 @@ fn match_rec_set_extrema(
         .ident => |i| if (i.module_alias == invalid) i.name else return null,
         else => return null,
     };
+    if (s_id == d.name or t_name == d.name) return null;
     if (!is_plain_ident(env, bargs[0], s_id)) return null;
     return match_rec_set_extrema_body(env, fd.body, d.name, t_name, s_node);
 }
@@ -4217,7 +4241,7 @@ fn match_rec_set_extrema_body(
     if (ca.len != 2) return null;
     const is_t_empty = (is_plain_ident(env, ca[0], t_name) and is_empty_set_lit(env, ca[1])) or
         (is_plain_ident(env, ca[1], t_name) and is_empty_set_lit(env, ca[0]));
-    if (!is_t_empty) return null;
+    if (!is_t_empty or expr_mentions_any(env, ie.then_br, &.{ f_name, t_name })) return null;
     const il = switch (env.node(ie.else_br)) {
         .let_in => |l| l,
         else => return null,
@@ -4228,6 +4252,8 @@ fn match_rec_set_extrema_body(
     const dn = env.def_of(idids[0]);
     const dr = env.def_of(idids[1]);
     if (dn.body == invalid or dr.body == invalid) return null;
+    if (dn.name == f_name or dn.name == t_name or dr.name == dn.name or
+        dr.name == f_name or dr.name == t_name) return null;
     const ch = switch (env.node(dn.body)) {
         .choose => |c| c,
         else => return null,
@@ -4261,6 +4287,315 @@ fn match_rec_set_extrema_body(
     };
     const cmp_op = match_extrema_cmp(env, ib, dn.name, dr.name) orelse return null;
     return .{ .set_node = s_node, .base_node = ie.then_br, .cmp_op = cmp_op };
+}
+
+fn expr_mentions_any(env: *const ModelEnv, root: NodeId, names: []const StrId) bool {
+    assert(root != invalid and names.len > 0);
+    assert(env.frozen);
+    var stack: [128]NodeId = undefined;
+    var sp: usize = 1;
+    stack[0] = root;
+    var steps: u32 = 0;
+    while (sp > 0 and steps < 512) : (steps += 1) {
+        sp -= 1;
+        const nid = stack[sp];
+        switch (env.node(nid)) {
+            .ident => |i| if (i.module_alias == invalid) {
+                for (names) |nm| if (i.name == nm) return true;
+            },
+            .apply => |a| if (a.module_alias == invalid) {
+                for (names) |nm| if (a.op_name == nm) return true;
+            },
+            else => {},
+        }
+        if (!push_expr_children_cap(env, &stack, &sp, nid)) return true;
+    }
+    return sp > 0;
+}
+
+fn match_set_peel_diff(env: *const ModelEnv, node: NodeId, set_name: StrId, x_name: StrId) bool {
+    assert(node != invalid and set_name != invalid);
+    assert(x_name != invalid);
+    const diff = switch (env.node(node)) {
+        .op => |o| o,
+        else => return false,
+    };
+    if (diff.kind != .set_diff) return false;
+    const da = env.node_ids(diff.args);
+    if (da.len != 2 or !is_plain_ident(env, da[0], set_name)) return false;
+    const sing = switch (env.node(da[1])) {
+        .op => |o| o,
+        else => return false,
+    };
+    if (sing.kind != .set_enum) return false;
+    const sa = env.node_ids(sing.args);
+    return sa.len == 1 and is_plain_ident(env, sa[0], x_name);
+}
+
+fn match_choose_any(env: *const ModelEnv, node: NodeId, set_name: StrId) bool {
+    assert(node != invalid and set_name != invalid);
+    assert(env.frozen);
+    const ch = switch (env.node(node)) {
+        .choose => |c| c,
+        else => return false,
+    };
+    if (ch.bound.is_tuple or ch.bound.names.len != 1 or ch.bound.set_node == invalid) return false;
+    if (!is_plain_ident(env, ch.bound.set_node, set_name)) return false;
+    return env.node(ch.body) == .bool_lit and env.node(ch.body).bool_lit;
+}
+
+fn match_set_empty_cond(env: *const ModelEnv, cond: NodeId, set_name: StrId) bool {
+    assert(cond != invalid and set_name != invalid);
+    assert(env.frozen);
+    const co = switch (env.node(cond)) {
+        .op => |o| o,
+        else => return false,
+    };
+    if (co.kind != .eq) return false;
+    const ca = env.node_ids(co.args);
+    if (ca.len != 2) return false;
+    return (is_plain_ident(env, ca[0], set_name) and is_empty_set_lit(env, ca[1])) or
+        (is_plain_ident(env, ca[1], set_name) and is_empty_set_lit(env, ca[0]));
+}
+
+fn match_fcn_peel_call(
+    env: *const ModelEnv,
+    node: NodeId,
+    f_name: StrId,
+    s_name: StrId,
+    x_name: StrId,
+) bool {
+    assert(node != invalid and f_name != invalid);
+    assert(s_name != invalid and x_name != invalid);
+    const fa = switch (env.node(node)) {
+        .fcn_apply => |f| f,
+        else => return false,
+    };
+    const fargs = env.node_ids(fa.args);
+    return fargs.len == 1 and is_plain_ident(env, fa.fcn, f_name) and
+        match_set_peel_diff(env, fargs[0], s_name, x_name);
+}
+
+/// Matches recursive set-fold LETs such as `Util!ReduceSet`:
+/// `LET iter[s \in SUBSET S] == IF s = {} THEN base ELSE LET x == CHOOSE _ \in s : TRUE
+///  IN op(x, iter[s \ {x}]) IN iter[S]` (or with a second LET `r == iter[s \ {x}]`).
+fn match_rec_set_fold(env: *const ModelEnv, defs_r: ast.RangeSlice, body: NodeId) ?RecSetFold {
+    assert(body != invalid and env.frozen);
+    assert(defs_r.start <= env.store.def_ids.items.len);
+    if (env.any_shadowed_ops != 0 or defs_r.len != 1) return null;
+    const did = AstStore.get_slice(DefId, &env.store.def_ids, defs_r)[0];
+    const d = env.def_of(did);
+    if (env.def_params(did).len != 0 or d.body == invalid) return null;
+    const fd = switch (env.node(d.body)) {
+        .fcn_def => |f| f,
+        else => return null,
+    };
+    if (fd.rec_name != d.name or fd.bounds.len != 1) return null;
+    const b = AstStore.get_slice(ast.Bound, &env.store.bounds, fd.bounds)[0];
+    if (b.is_tuple or b.names.len != 1 or b.set_node == invalid) return null;
+    const s_name = env.str_ids(b.names)[0];
+    const ps = switch (env.node(b.set_node)) {
+        .op => |o| o,
+        else => return null,
+    };
+    if (ps.kind != .powerset or ps.args.len != 1) return null;
+    const s_node = env.node_ids(ps.args)[0];
+    const bfa = switch (env.node(body)) {
+        .fcn_apply => |fa| fa,
+        else => return null,
+    };
+    const bargs = env.node_ids(bfa.args);
+    if (bargs.len != 1 or !is_plain_ident(env, bfa.fcn, d.name)) return null;
+    const s_id = switch (env.node(s_node)) {
+        .ident => |i| if (i.module_alias == invalid) i.name else return null,
+        else => return null,
+    };
+    if (!is_plain_ident(env, bargs[0], s_id)) return null;
+    if (s_id == d.name or s_name == d.name) return null;
+    return match_rec_set_fold_body(env, fd.body, d.name, s_name, s_node);
+}
+
+fn match_rec_set_fold_body(
+    env: *const ModelEnv,
+    fbody: NodeId,
+    f_name: StrId,
+    s_name: StrId,
+    s_node: NodeId,
+) ?RecSetFold {
+    assert(fbody != invalid and s_node != invalid);
+    const ie = switch (env.node(fbody)) {
+        .if_expr => |i| i,
+        else => return null,
+    };
+    if (!match_set_empty_cond(env, ie.cond, s_name)) return null;
+    if (expr_mentions_any(env, ie.then_br, &.{ f_name, s_name })) return null;
+    const il = switch (env.node(ie.else_br)) {
+        .let_in => |l| l,
+        else => return null,
+    };
+    if (il.insts.len != 0 or (il.defs.len != 1 and il.defs.len != 2)) return null;
+    const idids = AstStore.get_slice(DefId, &env.store.def_ids, il.defs);
+    if (env.def_params(idids[0]).len != 0) return null;
+    const dx = env.def_of(idids[0]);
+    if (dx.body == invalid or dx.name == f_name or dx.name == s_name or
+        !match_choose_any(env, dx.body, s_name)) return null;
+    var r_name: StrId = invalid;
+    if (idids.len == 2) {
+        if (env.def_params(idids[1]).len != 0) return null;
+        const dr = env.def_of(idids[1]);
+        if (dr.body == invalid or dr.name == dx.name or dr.name == f_name or dr.name == s_name or
+            !match_fcn_peel_call(env, dr.body, f_name, s_name, dx.name)) return null;
+        r_name = dr.name;
+    }
+    const cargs: []const NodeId = switch (env.node(il.body)) {
+        .apply => |a| blk: {
+            if (a.module_alias == invalid and (a.op_name == dx.name or a.op_name == r_name or
+                a.op_name == f_name or a.op_name == s_name)) return null;
+            break :blk env.node_ids(a.args);
+        },
+        .op => |o| if (fold_ast_bin_op(o.kind) != null) env.node_ids(o.args) else return null,
+        else => return null,
+    };
+    if (cargs.len != 2) return null;
+    const a0_x = is_plain_ident(env, cargs[0], dx.name);
+    const a1_x = is_plain_ident(env, cargs[1], dx.name);
+    const a0_r = if (r_name != invalid)
+        is_plain_ident(env, cargs[0], r_name)
+    else
+        match_fcn_peel_call(env, cargs[0], f_name, s_name, dx.name);
+    const a1_r = if (r_name != invalid)
+        is_plain_ident(env, cargs[1], r_name)
+    else
+        match_fcn_peel_call(env, cargs[1], f_name, s_name, dx.name);
+    if (a0_x and a1_r) {
+        return .{
+            .set_node = s_node,
+            .base_node = ie.then_br,
+            .comb_node = il.body,
+            .acc_first = false,
+        };
+    }
+    if (a0_r and a1_x) {
+        return .{
+            .set_node = s_node,
+            .base_node = ie.then_br,
+            .comb_node = il.body,
+            .acc_first = true,
+        };
+    }
+    return null;
+}
+
+fn match_rec_def_self_call(
+    env: *const ModelEnv,
+    node: NodeId,
+    d_name: StrId,
+    prms: []const ast.Param,
+    set_idx: usize,
+    x_name: StrId,
+) bool {
+    assert(node != invalid and set_idx < prms.len);
+    assert(d_name != invalid and x_name != invalid);
+    const ap = switch (env.node(node)) {
+        .apply => |a| a,
+        else => return false,
+    };
+    if (ap.module_alias != invalid or ap.op_name != d_name) return false;
+    const args = env.node_ids(ap.args);
+    if (args.len != prms.len) return false;
+    for (prms, 0..) |p, k| {
+        if (k == set_idx) {
+            if (!match_set_peel_diff(env, args[k], p.name, x_name)) return false;
+        } else if (!is_plain_ident(env, args[k], p.name)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn name_clashes_rec_params(name: StrId, def_name: StrId, prms: []const ast.Param) bool {
+    assert(name != invalid and def_name != invalid);
+    assert(prms.len > 0);
+    if (name == def_name) return true;
+    for (prms) |p| if (p.name == name) return true;
+    return false;
+}
+
+fn rec_def_params_valid(def_name: StrId, prms: []const ast.Param) bool {
+    assert(def_name != invalid);
+    assert(prms.len > 0 and prms.len <= 8);
+    for (prms, 0..) |p, i| {
+        if (p.arity != 0 or p.name == def_name) return false;
+        for (prms[0..i]) |prev| if (prev.name == p.name) return false;
+    }
+    return true;
+}
+
+/// Matches `RECURSIVE F(p_0, ..., set_p, ...) == IF set_p = {} THEN base ELSE LET x ==
+/// CHOOSE _ \in set_p : TRUE [; r == F(..., set_p \ {x}, ...)] IN comb(item(x), F(...))`.
+fn match_rec_def_set_fold(env: *const ModelEnv, d: DefId) ?RecDefSetFold {
+    assert(d < env.store.defs.items.len and env.frozen);
+    if (env.any_shadowed_ops != 0) return null;
+    const def = env.def_of(d);
+    if (!def.is_recursive or def.body == invalid or env.def_impure.items[d]) return null;
+    const prms = env.def_params(d);
+    if (prms.len == 0 or prms.len > 8 or !rec_def_params_valid(def.name, prms)) return null;
+    const ie = switch (env.node(def.body)) {
+        .if_expr => |i| i,
+        else => return null,
+    };
+    var set_idx: ?usize = null;
+    for (prms, 0..) |p, k| {
+        if (match_set_empty_cond(env, ie.cond, p.name)) {
+            set_idx = k;
+            break;
+        }
+    }
+    const si = set_idx orelse return null;
+    const s_name = prms[si].name;
+    if (expr_mentions_any(env, ie.then_br, &.{ def.name, s_name })) return null;
+    const il = switch (env.node(ie.else_br)) {
+        .let_in => |l| l,
+        else => return null,
+    };
+    if (il.insts.len != 0 or (il.defs.len != 1 and il.defs.len != 2)) return null;
+    const idids = AstStore.get_slice(DefId, &env.store.def_ids, il.defs);
+    if (env.def_params(idids[0]).len != 0) return null;
+    const dx = env.def_of(idids[0]);
+    if (dx.body == invalid or name_clashes_rec_params(dx.name, def.name, prms) or
+        !match_choose_any(env, dx.body, s_name)) return null;
+    var r_name: StrId = invalid;
+    if (idids.len == 2) {
+        if (env.def_params(idids[1]).len != 0) return null;
+        const dr = env.def_of(idids[1]);
+        if (dr.body == invalid or dr.name == dx.name or
+            name_clashes_rec_params(dr.name, def.name, prms) or
+            !match_rec_def_self_call(env, dr.body, def.name, prms, si, dx.name)) return null;
+        r_name = dr.name;
+    }
+    const cargs: []const NodeId = switch (env.node(il.body)) {
+        .apply => |a| blk: {
+            if (a.module_alias == invalid and (a.op_name == dx.name or a.op_name == r_name or
+                name_clashes_rec_params(a.op_name, def.name, prms))) return null;
+            break :blk env.node_ids(a.args);
+        },
+        .op => |o| if (fold_ast_bin_op(o.kind) != null) env.node_ids(o.args) else return null,
+        else => return null,
+    };
+    if (cargs.len != 2) return null;
+    const a1_r = if (r_name != invalid)
+        is_plain_ident(env, cargs[1], r_name)
+    else
+        match_rec_def_self_call(env, cargs[1], def.name, prms, si, dx.name);
+    if (!a1_r or expr_mentions_any(env, cargs[0], &.{ def.name, s_name })) return null;
+    if (r_name != invalid and expr_mentions_any(env, cargs[0], &.{r_name})) return null;
+    return .{
+        .set_idx = @intCast(si),
+        .x_name = dx.name,
+        .base_node = ie.then_br,
+        .item_node = cargs[0],
+        .comb_node = il.body,
+    };
 }
 
 const MaskAnalyzer = struct {
@@ -4965,6 +5300,12 @@ const MaskAnalyzer = struct {
         }
         const res = self.env.resolve_ref(name, alias, env, args) catch {
             self.push_args(args, env, primed);
+            if (alias == invalid and self.env.any_shadowed_ops == 0 and
+                fold_bin_op_name(self.env, name) != null)
+            {
+                self.info.has_partial = true;
+                return;
+            }
             self.mark_opaque();
             return;
         };
@@ -5177,7 +5518,10 @@ const MaskAnalyzer = struct {
                     if (ov.builtin != invalid) {
                         const info = stdlib.table[ov.builtin].info;
                         if (is_parallel_unsafe_builtin(info)) self.info.parallel_safe = false;
-                        if (info.kind == .impure or info.kind == .higher_order or
+                        if (info.kind != .constant) self.info.has_partial = true;
+                        if (info.kind == .higher_order and !is_parallel_unsafe_builtin(info)) {
+                            self.info.has_partial = true;
+                        } else if (info.kind == .impure or
                             (!is_vm_pure_builtin(info) and info.kind != .constant))
                         {
                             self.mark_opaque();
@@ -5252,7 +5596,10 @@ const MaskAnalyzer = struct {
             if (ov.builtin != invalid) {
                 const info = stdlib.table[ov.builtin].info;
                 if (is_parallel_unsafe_builtin(info)) self.info.parallel_safe = false;
-                if (info.kind == .impure or info.kind == .higher_order or
+                if (info.kind != .constant) self.info.has_partial = true;
+                if (info.kind == .higher_order and !is_parallel_unsafe_builtin(info)) {
+                    self.info.has_partial = true;
+                } else if (info.kind == .impure or
                     (!is_vm_pure_builtin(info) and info.kind != .constant))
                 {
                     self.mark_opaque();
@@ -5381,7 +5728,16 @@ const MaskAnalyzer = struct {
 
 // ==================================================================== bytecode compiler
 
-const LexBindKind = enum(u8) { slot, const_val, thunk, let_def, op_lambda, op_def, rec_fcn };
+const LexBindKind = enum(u8) {
+    slot,
+    const_val,
+    thunk,
+    let_def,
+    op_lambda,
+    op_def,
+    op_bin,
+    rec_fcn,
+};
 
 const LexBind = struct {
     name: StrId,
@@ -5434,9 +5790,11 @@ const TaskKind = enum(u8) {
     emit_load_const,
     emit_store_local,
     emit_eval_enabled,
+    emit_bin_op,
     beta_fcn,
     ho_seq,
     ho_fold,
+    rec_set_fold,
     in_filter,
     quant_filter,
     fold_filter,
@@ -5587,8 +5945,9 @@ const HoFoldCtx = struct {
     base_node: NodeId,
     col_node: NodeId,
     set_node: NodeId = invalid,
-    op_kind: enum(u8) { lambda, def_ref, builtin },
+    op_kind: enum(u8) { lambda, def_ref, builtin, bin_op },
     op_builtin: stdlib.Fn = .plus,
+    op_bin: Op = .add,
     op_node: NodeId = invalid,
     op_def: DefId = invalid,
     op_scope: u32 = invalid,
@@ -5605,6 +5964,29 @@ const HoFoldCtx = struct {
     ipc: u32 = 0,
     loop_pc: u16 = 0,
     bind_base: u32 = 0,
+};
+
+const RecSetFoldCtx = struct {
+    is_def_fold: bool = false,
+    acc_first: bool = false,
+    comb_is_builtin: bool = false,
+    comb_op: Op = .add,
+    comb_builtin: stdlib.Fn = .plus,
+    set_node: NodeId = invalid,
+    base_node: NodeId = invalid,
+    item_node: NodeId = invalid,
+    x_name: StrId = invalid,
+    call_env: u32 = invalid,
+    call_bl: u16 = 0,
+    def_env: u32 = invalid,
+    primed: bool = false,
+    saved_local: u16 = 0,
+    slot0: u16 = 0,
+    bind_base: u32 = 0,
+    param_head: u16 = 0,
+    x_bind_base: u32 = 0,
+    ipc: u32 = 0,
+    loop_pc: u16 = 0,
 };
 
 const UnrollQuantCtx = struct {
@@ -5752,6 +6134,7 @@ const Compiler = struct {
     beta_ctxs: std.ArrayList(BetaFcnCtx) = .empty,
     ho_ctxs: std.ArrayList(HoSeqCtx) = .empty,
     hf_ctxs: std.ArrayList(HoFoldCtx) = .empty,
+    rf_ctxs: std.ArrayList(RecSetFoldCtx) = .empty,
     qh_ctxs: std.ArrayList(QuantHoistCtx) = .empty,
     op_ctxs: std.ArrayList(OnePointCtx) = .empty,
     mf_ctxs: std.ArrayList(MapFilterCtx) = .empty,
@@ -5818,14 +6201,14 @@ const Compiler = struct {
         assert(self.code.items.len == self.spans.items.len);
         assert(self.next_local <= max_unit_locals);
         inline for (.{
-            &self.code,          &self.spans,       &self.consts,          &self.def_keys,
-            &self.field_names,   &self.tasks,       &self.binds,           &self.patches,
-            &self.thunk_patches, &self.flat_bounds, &self.qf_ctxs,         &self.ff_ctxs,
-            &self.sfp_ctxs,      &self.unroll_ctxs, &self.beta_ctxs,       &self.ho_ctxs,
-            &self.hf_ctxs,       &self.qh_ctxs,     &self.op_ctxs,         &self.mf_ctxs,
-            &self.bsa_ctxs,      &self.cf_ctxs,     &self.flat_except_ups, &self.flat_except_paths,
-            &self.ev_ctxs,       &self.inv_clauses, &self.range_sets,      &self.rec_defs,
-            &self.ps_filters,    &self.dead_ranges,
+            &self.code,              &self.spans,       &self.consts,      &self.def_keys,
+            &self.field_names,       &self.tasks,       &self.binds,       &self.patches,
+            &self.thunk_patches,     &self.flat_bounds, &self.qf_ctxs,     &self.ff_ctxs,
+            &self.sfp_ctxs,          &self.unroll_ctxs, &self.beta_ctxs,   &self.ho_ctxs,
+            &self.hf_ctxs,           &self.rf_ctxs,     &self.qh_ctxs,     &self.op_ctxs,
+            &self.mf_ctxs,           &self.bsa_ctxs,    &self.cf_ctxs,     &self.flat_except_ups,
+            &self.flat_except_paths, &self.ev_ctxs,     &self.inv_clauses, &self.range_sets,
+            &self.rec_defs,          &self.ps_filters,  &self.dead_ranges,
         }) |list| list.deinit(self.gpa);
     }
 
@@ -7872,6 +8255,7 @@ const Compiler = struct {
         self.beta_ctxs.clearRetainingCapacity();
         self.ho_ctxs.clearRetainingCapacity();
         self.hf_ctxs.clearRetainingCapacity();
+        self.rf_ctxs.clearRetainingCapacity();
         self.qh_ctxs.clearRetainingCapacity();
         self.op_ctxs.clearRetainingCapacity();
         self.mf_ctxs.clearRetainingCapacity();
@@ -7917,6 +8301,7 @@ const Compiler = struct {
         self.beta_ctxs.clearRetainingCapacity();
         self.ho_ctxs.clearRetainingCapacity();
         self.hf_ctxs.clearRetainingCapacity();
+        self.rf_ctxs.clearRetainingCapacity();
         self.qh_ctxs.clearRetainingCapacity();
         self.op_ctxs.clearRetainingCapacity();
         self.mf_ctxs.clearRetainingCapacity();
@@ -8278,10 +8663,12 @@ const Compiler = struct {
                 .emit_load_const,
                 .emit_store_local,
                 .emit_eval_enabled,
+                .emit_bin_op,
                 => try self.step_emit_simple(t),
                 .beta_fcn => try self.step_beta_fcn(ti),
                 .ho_seq => try self.step_ho_seq(ti),
                 .ho_fold => try self.step_ho_fold(ti),
+                .rec_set_fold => try self.step_rec_set_fold(ti),
                 .in_filter => try self.step_compile_in_filter(ti),
                 .quant_filter => try self.step_quant_filter(ti),
                 .fold_filter => try self.step_fold_filter(ti),
@@ -8365,6 +8752,7 @@ const Compiler = struct {
             .emit_load_const => .{ .op = .load_const, .a = t.slot },
             .emit_store_local => .{ .op = .store_local, .a = t.slot },
             .emit_eval_enabled => .{ .op = .eval_enabled, .a = t.slot, .b = @intCast(t.aux1) },
+            .emit_bin_op => .{ .op = @fromBackingInt(@intCast(t.aux1)), .a = 2 },
             else => unreachable,
         };
         _ = try self.emit(inst, t.node);
@@ -11519,7 +11907,7 @@ const Compiler = struct {
                 if (!ps.push_bound_names(self.env.str_ids(lm.params))) return false;
                 break :blk lm.body;
             },
-            .rec_fcn, .slot, .const_val => return false,
+            .rec_fcn, .op_bin, .slot, .const_val => return false,
         };
         if (body == invalid) return false;
         return ps.push(.{
@@ -12803,7 +13191,7 @@ const Compiler = struct {
                     .bind_limit = lb.bind_base,
                 });
             },
-            .let_def, .op_lambda, .op_def, .rec_fcn => self.aborted = true,
+            .let_def, .op_lambda, .op_def, .op_bin, .rec_fcn => self.aborted = true,
         }
     }
 
@@ -12877,6 +13265,29 @@ const Compiler = struct {
             if (!(try self.inline_lambda_body(lb.node, lb.env, args, lb.bind_base, false, t))) {
                 self.aborted = true;
             }
+            return true;
+        }
+        if (lb.kind == .op_bin) {
+            if (args.len != 2) {
+                self.aborted = true;
+                return true;
+            }
+            _ = self.tasks.pop();
+            try self.push_task(.{ .kind = .emit_bin_op, .node = t.node, .aux1 = lb.aux });
+            try self.push_task(.{
+                .kind = .expr,
+                .node = args[1],
+                .env = t.env,
+                .primed = t.primed,
+                .bind_limit = t.bind_limit,
+            });
+            try self.push_task(.{
+                .kind = .expr,
+                .node = args[0],
+                .env = t.env,
+                .primed = t.primed,
+                .bind_limit = t.bind_limit,
+            });
             return true;
         }
         if (args.len == 0) {
@@ -13031,12 +13442,13 @@ const Compiler = struct {
     }
 
     const ResolvedOpArg = struct {
-        kind: enum(u8) { lambda, def_ref },
+        kind: enum(u8) { lambda, def_ref, bin_op },
         node: NodeId = invalid,
         def_id: DefId = invalid,
         scope: u32 = invalid,
         env: u32 = invalid,
         bl: u16 = 0,
+        bin_op: Op = .add,
     };
 
     fn resolve_op_arg(
@@ -13053,6 +13465,11 @@ const Compiler = struct {
                 const prms = AstStore.get_slice(ast.Param, &self.env.store.params, lb.params);
                 if (prms.len != arity) return null;
                 for (prms) |p| if (p.arity != 0) return null;
+                if (arity == 2) {
+                    if (fold_bin_op(self.env, arg)) |op| {
+                        return .{ .kind = .bin_op, .bin_op = op };
+                    }
+                }
                 return .{ .kind = .lambda, .node = arg, .env = env, .bl = bl };
             },
             .ident => |id| {
@@ -13061,8 +13478,22 @@ const Compiler = struct {
                         return self.resolve_op_bind(lb, arity);
                     }
                 }
-                const res = self.env.resolve_ref(id.name, id.module_alias, env, &.{}) catch
+                const res = self.env.resolve_ref(id.name, id.module_alias, env, &.{}) catch {
+                    if (arity == 2 and id.module_alias == invalid) {
+                        if (fold_bin_op_name(self.env, id.name)) |op| {
+                            return .{ .kind = .bin_op, .bin_op = op };
+                        }
+                    }
                     return null;
+                };
+                if (res.kind == .builtin) {
+                    if (arity == 2 and id.module_alias == invalid) {
+                        if (fold_bin_op_name(self.env, id.name)) |op| {
+                            return .{ .kind = .bin_op, .bin_op = op };
+                        }
+                    }
+                    return null;
+                }
                 if (res.kind != .sym or res.sym.kind != .def) return null;
                 const d = res.sym.id;
                 const def = self.env.def_of(d);
@@ -13085,6 +13516,10 @@ const Compiler = struct {
 
     fn resolve_op_bind(self: *const Compiler, lb: LexBind, arity: u8) ?ResolvedOpArg {
         assert(lb.name != invalid and arity > 0);
+        if (lb.kind == .op_bin) {
+            if (arity != 2) return null;
+            return .{ .kind = .bin_op, .bin_op = @fromBackingInt(lb.aux) };
+        }
         if (lb.kind == .op_lambda) {
             const lm = self.env.node(lb.node).lambda;
             const ps = AstStore.get_slice(ast.Param, &self.env.store.params, lm.params);
@@ -13177,6 +13612,12 @@ const Compiler = struct {
                         .def_id = ro.def_id,
                         .env = ro.env,
                         .bind_base = ro.bl,
+                    },
+                    .bin_op => .{
+                        .name = p.name,
+                        .kind = .op_bin,
+                        .prev = head,
+                        .aux = @backingInt(ro.bin_op),
                     },
                 })) orelse return false;
             } else {
@@ -13708,6 +14149,7 @@ const Compiler = struct {
         const prms = self.env.def_params(d);
         if (prms.len != args.len or prms.len == 0 or prms.len > 8) return false;
         for (prms) |p| if (p.arity != 0) return false;
+        if (try self.try_compile_rec_def_set_fold(d, scope, args, t)) return true;
         const rec_id = (try self.get_or_register_rec_def(
             d,
             scope,
@@ -14123,6 +14565,7 @@ const Compiler = struct {
         const arity: u8 = if (kind == .sort_seq or kind == .set_to_sort_seq) 2 else 1;
         if (self.inline_depth >= max_inline_depth) return false;
         const ro = self.resolve_op_arg(args[1], t.env, t.bind_limit, arity) orelse return false;
+        if (ro.kind == .bin_op) return false;
         const ci: u32 = @intCast(self.ho_ctxs.items.len);
         try self.ho_ctxs.append(self.gpa, .{
             .kind = kind,
@@ -14130,6 +14573,7 @@ const Compiler = struct {
             .op_kind = switch (ro.kind) {
                 .lambda => .lambda,
                 .def_ref => .def_ref,
+                .bin_op => unreachable,
             },
             .op_node = ro.node,
             .op_def = ro.def_id,
@@ -14329,8 +14773,10 @@ const Compiler = struct {
             .op_kind = if (b_op != null) .builtin else switch (ro_opt.?.kind) {
                 .lambda => .lambda,
                 .def_ref => .def_ref,
+                .bin_op => .bin_op,
             },
             .op_builtin = b_op orelse .plus,
+            .op_bin = if (ro_opt) |ro| ro.bin_op else .add,
             .call_env = t.env,
             .call_bl = t.bind_limit,
             .primed = t.primed,
@@ -14412,7 +14858,6 @@ const Compiler = struct {
         if (ctx.id == .fold_function) {
             _ = try self.emit(.{ .op = .dup }, t.node);
             _ = try self.emit(.{ .op = .store_local, .a = ctx.fun_slot }, t.node);
-            _ = try self.emit(.{ .op = .domain, .a = 1 }, t.node);
             return self.step_ho_fold_body(ti, ci);
         }
         if (ctx.id == .fold_function_on_set) {
@@ -14438,8 +14883,13 @@ const Compiler = struct {
         assert(ti < self.tasks.items.len and ci < self.hf_ctxs.items.len);
         const t = self.tasks.items[ti];
         const ctx = self.hf_ctxs.items[ci];
-        _ = try self.emit(.{ .op = .check_set }, t.node);
-        const ipc = try self.emit(.{ .op = .iter_push, .flags = 0, .a = ctx.key_slot }, t.node);
+        const is_dom_fold = ctx.id == .fold_function;
+        if (!is_dom_fold) _ = try self.emit(.{ .op = .check_set }, t.node);
+        const ipc = try self.emit(.{
+            .op = .iter_push,
+            .flags = if (is_dom_fold) domain_loop_flag else 0,
+            .a = ctx.key_slot,
+        }, t.node);
         const loop_pc = self.rel_pc();
         if (ctx.id != .fold_set) {
             _ = try self.emit(.{ .op = .load_local, .a = ctx.fun_slot }, t.node);
@@ -14447,7 +14897,7 @@ const Compiler = struct {
             _ = try self.emit(.{ .op = .fcn_apply, .a = 1 }, t.node);
             _ = try self.emit(.{ .op = .store_local, .a = ctx.elem_slot }, t.node);
         }
-        if (ctx.op_kind == .builtin) {
+        if (ctx.op_kind == .builtin or ctx.op_kind == .bin_op) {
             return self.finish_ho_fold_call(ctx, ipc, loop_pc, t.node, null);
         }
         if (ctx.op_kind == .def_ref and ctx.op_bl == 0 and !ctx.primed and
@@ -14472,7 +14922,7 @@ const Compiler = struct {
                 };
             },
             .def_ref => .{ self.env.def_params(ctx.op_def), self.env.def_of(ctx.op_def).body },
-            .builtin => unreachable,
+            .builtin, .bin_op => unreachable,
         };
         assert(prms.len == 2);
         var head = ctx.op_bl;
@@ -14510,6 +14960,8 @@ const Compiler = struct {
         _ = try self.emit(.{ .op = .load_local, .a = ctx.acc_slot }, span);
         if (rec_id) |rid| {
             _ = try self.emit(.{ .op = .call_def, .a = rid }, span);
+        } else if (ctx.op_kind == .bin_op) {
+            _ = try self.emit(.{ .op = ctx.op_bin, .a = 2 }, span);
         } else {
             _ = try self.emit(.{
                 .op = .call_builtin,
@@ -14756,7 +15208,6 @@ const Compiler = struct {
             if (id == .fold_function) {
                 _ = try self.emit(.{ .op = .dup }, t.node);
                 _ = try self.emit(.{ .op = .store_local, .a = fun_slot }, t.node);
-                _ = try self.emit(.{ .op = .domain, .a = 1 }, t.node);
             } else {
                 _ = try self.emit(.{ .op = .dup }, t.node);
                 _ = try self.emit(.{ .op = .domain, .a = 1 }, t.node);
@@ -14773,8 +15224,13 @@ const Compiler = struct {
                 return;
             }
         }
-        _ = try self.emit(.{ .op = .check_set }, t.node);
-        const ipc = try self.emit(.{ .op = .iter_push, .flags = 0, .a = key_slot }, t.node);
+        const is_dom_fold = id == .fold_function;
+        if (!is_dom_fold) _ = try self.emit(.{ .op = .check_set }, t.node);
+        const ipc = try self.emit(.{
+            .op = .iter_push,
+            .flags = if (is_dom_fold) domain_loop_flag else 0,
+            .a = key_slot,
+        }, t.node);
         const loop_pc = self.rel_pc();
         if (id == .fold_set) {
             _ = try self.emit(.{ .op = .load_local, .a = key_slot }, t.node);
@@ -20804,6 +21260,7 @@ const Compiler = struct {
                 return null;
             }
         }
+        if (expr_mentions_any(self.env, qb.set_node, &.{x_name})) return null;
         var cmp_n = q.body;
         while (self.env.node(cmp_n) == .label) cmp_n = self.env.node(cmp_n).label.body;
         const o = switch (self.env.node(cmp_n)) {
@@ -21638,6 +22095,7 @@ const Compiler = struct {
                 if (match_rec_set_extrema(self.env, defs_r, body)) |ex| {
                     return self.compile_rec_set_extrema(ti, ex);
                 }
+                if (try self.try_compile_rec_set_fold(ti, defs_r, body)) return;
             }
             if (t.kind != .assign_rhs and t.kind != .enabled_guard and t.kind != .field_proj) {
                 if (try self.try_compile_rec_fcn_let(ti, defs_r, body, is_action)) return;
@@ -22054,6 +22512,337 @@ const Compiler = struct {
         self.release_locals(t.slot);
         _ = self.tasks.pop();
     }
+
+    const FoldCombiner = struct {
+        is_builtin: bool,
+        op: Op = .add,
+        builtin: stdlib.Fn = .plus,
+    };
+
+    fn resolve_fold_combiner(
+        self: *const Compiler,
+        comb_node: NodeId,
+        env: u32,
+        bl: u16,
+    ) ?FoldCombiner {
+        assert(comb_node != invalid and env < self.env.cells.items.len);
+        switch (self.env.node(comb_node)) {
+            .op => |o| {
+                const bin_op = fold_ast_bin_op(o.kind) orelse return null;
+                return .{ .is_builtin = false, .op = bin_op };
+            },
+            .apply => |a| {
+                if (a.module_alias == invalid) {
+                    if (self.lookup_bind(a.op_name, bl)) |lb| {
+                        if (lb.kind == .op_bin) {
+                            return .{ .is_builtin = false, .op = @fromBackingInt(lb.aux) };
+                        }
+                        return null;
+                    }
+                }
+                const res = self.env.resolve_ref(a.op_name, a.module_alias, env, &.{}) catch {
+                    if (a.module_alias == invalid) {
+                        if (fold_bin_op_name(self.env, a.op_name)) |bin_op| {
+                            return .{ .is_builtin = false, .op = bin_op };
+                        }
+                    }
+                    return null;
+                };
+                if (res.kind == .builtin) {
+                    const info = stdlib.table[res.builtin].info;
+                    if (info.arity == 2 and is_vm_pure_builtin(info)) {
+                        return .{ .is_builtin = true, .builtin = info.id };
+                    }
+                    return null;
+                }
+                if (res.kind != .sym or res.sym.kind != .def) return null;
+                const ov = self.env.def_over.get(res.sym.id) orelse return null;
+                if (!self.env.override_applies(
+                    ov,
+                    self.env.scope_of(env),
+                    a.module_alias != invalid,
+                )) return null;
+                if (ov.builtin == invalid) return null;
+                const info = stdlib.table[ov.builtin].info;
+                if (info.arity == 2 and is_vm_pure_builtin(info)) {
+                    return .{ .is_builtin = true, .builtin = info.id };
+                }
+                return null;
+            },
+            else => return null,
+        }
+    }
+
+    fn try_compile_rec_set_fold(
+        self: *Compiler,
+        ti: usize,
+        defs_r: ast.RangeSlice,
+        body: NodeId,
+    ) error{OutOfMemory}!bool {
+        assert(ti < self.tasks.items.len and body != invalid);
+        const rf = match_rec_set_fold(self.env, defs_r, body) orelse return false;
+        const t = self.tasks.items[ti];
+        const comb = self.resolve_fold_combiner(rf.comb_node, t.env, t.bind_limit) orelse
+            return false;
+        const ci: u32 = @intCast(self.rf_ctxs.items.len);
+        try self.rf_ctxs.append(self.gpa, .{
+            .is_def_fold = false,
+            .acc_first = rf.acc_first,
+            .comb_is_builtin = comb.is_builtin,
+            .comb_op = comb.op,
+            .comb_builtin = comb.builtin,
+            .set_node = rf.set_node,
+            .base_node = rf.base_node,
+            .call_env = t.env,
+            .call_bl = t.bind_limit,
+            .primed = t.primed,
+        });
+        self.tasks.items[ti] = .{
+            .kind = .rec_set_fold,
+            .node = t.node,
+            .env = t.env,
+            .primed = t.primed,
+            .aux1 = ci,
+            .bind_limit = t.bind_limit,
+        };
+        return true;
+    }
+
+    fn try_compile_rec_def_set_fold(
+        self: *Compiler,
+        d: DefId,
+        scope: u32,
+        args: []const NodeId,
+        t: Task,
+    ) error{OutOfMemory}!bool {
+        assert(d < self.env.store.defs.items.len and scope < self.env.scopes.items.len);
+        assert(!t.primed and self.tasks.items.len > 0);
+        if (self.inline_depth >= max_inline_depth) return false;
+        const rd = match_rec_def_set_fold(self.env, d) orelse return false;
+        const def_env = self.env.scopes.items[scope].root;
+        const comb = self.resolve_fold_combiner(rd.comb_node, def_env, 0) orelse return false;
+        const prms = self.env.def_params(d);
+        assert(prms.len == args.len and rd.set_idx < prms.len);
+        const saved = self.next_local;
+        const s0 = self.alloc_locals(4) orelse return false;
+        const bbase: u32 = @intCast(self.binds.items.len);
+        var head: u16 = 0;
+        for (prms, args, 0..) |p, a, k| {
+            if (k == rd.set_idx) continue;
+            head = (try self.push_bind(.{
+                .name = p.name,
+                .kind = .thunk,
+                .prev = head,
+                .node = a,
+                .env = t.env,
+                .bind_base = t.bind_limit,
+            })) orelse {
+                self.binds.shrinkRetainingCapacity(bbase);
+                self.release_locals(saved);
+                return false;
+            };
+        }
+        const ci: u32 = @intCast(self.rf_ctxs.items.len);
+        try self.rf_ctxs.append(self.gpa, .{
+            .is_def_fold = true,
+            .comb_is_builtin = comb.is_builtin,
+            .comb_op = comb.op,
+            .comb_builtin = comb.builtin,
+            .set_node = args[rd.set_idx],
+            .base_node = rd.base_node,
+            .item_node = rd.item_node,
+            .x_name = rd.x_name,
+            .call_env = t.env,
+            .call_bl = t.bind_limit,
+            .def_env = def_env,
+            .saved_local = saved,
+            .slot0 = s0,
+            .bind_base = bbase,
+            .param_head = head,
+        });
+        self.inline_depth += 1;
+        const ti = self.tasks.items.len - 1;
+        self.tasks.items[ti] = .{
+            .kind = .rec_set_fold,
+            .node = t.node,
+            .env = t.env,
+            .aux1 = ci,
+            .bind_limit = t.bind_limit,
+        };
+        return true;
+    }
+
+    fn emit_rec_fold_comb(
+        self: *Compiler,
+        ctx: RecSetFoldCtx,
+        span: NodeId,
+    ) error{OutOfMemory}!void {
+        assert(span != invalid and self.code.items.len == self.spans.items.len);
+        if (ctx.comb_is_builtin) {
+            _ = try self.emit(.{
+                .op = .call_builtin,
+                .a = @backingInt(ctx.comb_builtin),
+                .b = 2,
+            }, span);
+        } else {
+            _ = try self.emit(.{ .op = ctx.comb_op, .a = 2 }, span);
+        }
+    }
+
+    fn step_rec_set_fold(self: *Compiler, ti: usize) error{OutOfMemory}!void {
+        assert(ti < self.tasks.items.len);
+        const t = self.tasks.items[ti];
+        const ci: usize = t.aux1;
+        assert(ci < self.rf_ctxs.items.len);
+        const ctx = self.rf_ctxs.items[ci];
+        if (ctx.is_def_fold) return self.step_rec_def_fold(ti, ci);
+        if (t.step == 0) {
+            const saved = self.next_local;
+            const s0 = self.alloc_locals(3) orelse return;
+            self.rf_ctxs.items[ci].saved_local = saved;
+            self.rf_ctxs.items[ci].slot0 = s0;
+            self.tasks.items[ti].step = 1;
+            try self.push_task(.{
+                .kind = .expr,
+                .node = ctx.set_node,
+                .env = ctx.call_env,
+                .primed = ctx.primed,
+                .bind_limit = ctx.call_bl,
+            });
+            return;
+        }
+        const flag_slot = ctx.slot0;
+        const acc_slot = ctx.slot0 + 1;
+        const elem_slot = ctx.slot0 + 2;
+        if (t.step == 1) {
+            _ = try self.emit(.{ .op = .check_set }, t.node);
+            const ipc = try self.emit(
+                .{ .op = .seq_iter_push, .flags = 5, .a = elem_slot },
+                t.node,
+            );
+            const c_true = (try self.intern_const(value.true_id)) orelse return;
+            const c_false = (try self.intern_const(value.false_id)) orelse return;
+            _ = try self.emit(.{ .op = .load_const, .a = c_true }, t.node);
+            const j_base = try self.emit(.{ .op = .jmp }, t.node);
+            self.code.items[ipc].b = self.rel_pc();
+            _ = try self.emit(.{ .op = .load_const, .a = c_false }, t.node);
+            self.code.items[j_base].a = self.rel_pc();
+            _ = try self.emit(.{ .op = .store_local, .a = flag_slot }, t.node);
+            self.tasks.items[ti].step = 2;
+            try self.push_task(.{
+                .kind = .expr,
+                .node = ctx.base_node,
+                .env = ctx.call_env,
+                .primed = ctx.primed,
+                .bind_limit = ctx.call_bl,
+            });
+            return;
+        }
+        _ = try self.emit(.{ .op = .store_local, .a = acc_slot }, t.node);
+        _ = try self.emit(.{ .op = .load_local, .a = flag_slot }, t.node);
+        const j_done = try self.emit(.{ .op = .jmp_false }, t.node);
+        const loop_pc = self.rel_pc();
+        const lhs_s = if (ctx.acc_first) acc_slot else elem_slot;
+        const rhs_s = if (ctx.acc_first) elem_slot else acc_slot;
+        _ = try self.emit(.{ .op = .load_local, .a = lhs_s }, t.node);
+        _ = try self.emit(.{ .op = .load_local, .a = rhs_s }, t.node);
+        try self.emit_rec_fold_comb(ctx, t.node);
+        _ = try self.emit(.{ .op = .store_local, .a = acc_slot }, t.node);
+        _ = try self.emit(.{ .op = .iter_next, .a = loop_pc }, t.node);
+        self.code.items[j_done].a = self.rel_pc();
+        _ = try self.emit(.{ .op = .load_local, .a = acc_slot }, t.node);
+        self.release_locals(ctx.saved_local);
+        assert(ci + 1 == self.rf_ctxs.items.len);
+        _ = self.rf_ctxs.pop();
+        _ = self.tasks.pop();
+    }
+
+    fn step_rec_def_fold(self: *Compiler, ti: usize, ci: usize) error{OutOfMemory}!void {
+        assert(ti < self.tasks.items.len and ci < self.rf_ctxs.items.len);
+        const t = self.tasks.items[ti];
+        const ctx = self.rf_ctxs.items[ci];
+        const vec_slot = ctx.slot0;
+        const x_slot = ctx.slot0 + 3;
+        if (t.step == 0) {
+            self.tasks.items[ti].step = 1;
+            try self.push_task(.{
+                .kind = .expr,
+                .node = ctx.set_node,
+                .env = ctx.call_env,
+                .bind_limit = ctx.call_bl,
+            });
+            return;
+        }
+        if (t.step == 1) {
+            _ = try self.emit(.{ .op = .check_set }, t.node);
+            _ = try self.emit(.{ .op = .build_begin, .flags = 3 }, t.node);
+            const ipc = try self.emit(.{ .op = .iter_push, .flags = 0, .a = x_slot }, t.node);
+            const loop_pc = self.rel_pc();
+            const xb: u32 = @intCast(self.binds.items.len);
+            const xhead = (try self.push_bind(.{
+                .name = ctx.x_name,
+                .kind = .slot,
+                .prev = ctx.param_head,
+                .slot = x_slot,
+            })) orelse return;
+            self.rf_ctxs.items[ci].ipc = ipc;
+            self.rf_ctxs.items[ci].loop_pc = loop_pc;
+            self.rf_ctxs.items[ci].x_bind_base = xb;
+            self.tasks.items[ti].step = 2;
+            try self.push_task(.{
+                .kind = .expr,
+                .node = ctx.item_node,
+                .env = ctx.def_env,
+                .bind_limit = xhead,
+            });
+            return;
+        }
+        if (t.step == 2) {
+            self.binds.shrinkRetainingCapacity(ctx.x_bind_base);
+            _ = try self.emit(.{ .op = .build_push_val }, t.node);
+            _ = try self.emit(.{ .op = .iter_next, .a = ctx.loop_pc }, t.node);
+            self.code.items[ctx.ipc].b = self.rel_pc();
+            _ = try self.emit(.{ .op = .build_end }, t.node);
+            _ = try self.emit(.{ .op = .store_local, .a = vec_slot }, t.node);
+            self.tasks.items[ti].step = 3;
+            try self.push_task(.{
+                .kind = .expr,
+                .node = ctx.base_node,
+                .env = ctx.def_env,
+                .bind_limit = ctx.param_head,
+            });
+            return;
+        }
+        return self.finish_rec_def_fold(ctx, t.node, ci);
+    }
+
+    fn finish_rec_def_fold(
+        self: *Compiler,
+        ctx: RecSetFoldCtx,
+        span: NodeId,
+        ci: usize,
+    ) error{OutOfMemory}!void {
+        assert(span != invalid and ci + 1 == self.rf_ctxs.items.len);
+        const vec_slot = ctx.slot0;
+        const acc_slot = ctx.slot0 + 1;
+        const elem_slot = ctx.slot0 + 2;
+        self.binds.shrinkRetainingCapacity(ctx.bind_base);
+        self.inline_depth -= 1;
+        _ = try self.emit(.{ .op = .store_local, .a = acc_slot }, span);
+        _ = try self.emit(.{ .op = .load_local, .a = vec_slot }, span);
+        const sipc = try self.emit(.{ .op = .seq_iter_push, .flags = 1, .a = elem_slot }, span);
+        const comb_pc = self.rel_pc();
+        _ = try self.emit(.{ .op = .load_local, .a = elem_slot }, span);
+        _ = try self.emit(.{ .op = .load_local, .a = acc_slot }, span);
+        try self.emit_rec_fold_comb(ctx, span);
+        _ = try self.emit(.{ .op = .store_local, .a = acc_slot }, span);
+        _ = try self.emit(.{ .op = .iter_next, .a = comb_pc }, span);
+        self.code.items[sipc].b = self.rel_pc();
+        _ = try self.emit(.{ .op = .load_local, .a = acc_slot }, span);
+        self.release_locals(ctx.saved_local);
+        _ = self.rf_ctxs.pop();
+        _ = self.tasks.pop();
+    }
 };
 
 // ==================================================================== stack-allocated VM
@@ -22221,6 +23010,17 @@ const RecMemoSlot = struct {
     local_result: ValueId = none,
 };
 
+const Rec0Mru = struct {
+    gen: u64 = 0,
+    slot_count: u8 = 0,
+    is_perm: bool = false,
+    slots: [4]packed_row.LeafId = @splat(0),
+    result: ValueId = none,
+    local_epoch: u64 = 0,
+    local_pool: ?*const ValuePool = null,
+    local_result: ValueId = none,
+};
+
 const InvMemoSlot = struct {
     gen: u64 = 0,
     key_fp: value.Fp128 = value.Fp128.zero,
@@ -22268,6 +23068,10 @@ pub const VmExec = struct {
     rec_memo_promoted: u32 = 0,
     rec_memo_probes: [max_rec_defs]u16 = @splat(0),
     rec_memo_hits: [max_rec_defs]u16 = @splat(0),
+    rec0_mru: [64][2]Rec0Mru = @splat(@splat(.{})),
+    dyadic_strings: ?*const intern.StringPool = null,
+    dyadic_den_str: StrId = intern.invalid_id,
+    dyadic_num_str: StrId = intern.invalid_id,
     inv_memo: []InvMemoSlot = &.{},
     inv_memo_gpa: ?std.mem.Allocator = null,
     inv_memo_model: ?*const CompiledModel = null,
@@ -23900,6 +24704,111 @@ pub const VmExec = struct {
         return local_res;
     }
 
+    inline fn hash_packed0_slots(
+        def_id: u16,
+        svals: []const packed_row.LeafId,
+    ) value.Fp128 {
+        assert(svals.len > 0 and svals.len <= 4);
+        assert(def_id < 64);
+        var key_fp: value.Fp128 = .{
+            .lo = (@as(u64, def_id) +% 0x9E37_79B9_7F4A_7C15) *% 0xBF58_476D_1CE4_E5B9,
+            .hi = 1,
+        };
+        var k: usize = 0;
+        while (k < svals.len) : (k += 1) {
+            if (k + 1 < svals.len) {
+                mix_fp_u64(&key_fp, @as(u64, svals[k]) | (@as(u64, svals[k + 1]) << 32));
+                k += 1;
+            } else {
+                mix_fp_u64(&key_fp, svals[k]);
+            }
+        }
+        return key_fp;
+    }
+
+    const Packed0Probe = union(enum) { hit: ValueId, miss, ineligible };
+
+    fn try_rec_memo_packed0(
+        self: *VmExec,
+        rc: *const RunCtx,
+        pc: *const PackedExecCtx,
+        cur_slots: []const packed_row.LeafId,
+        def_id: u16,
+        read_mask: u64,
+        mru_way: u1,
+        sp: *usize,
+    ) error{OutOfMemory}!Packed0Probe {
+        assert(def_id < 64 and sp.* <= max_vm_stack);
+        assert(read_mask != 0 and @popCount(read_mask) == 1);
+        if (sp.* >= max_vm_stack) return .ineligible;
+        const vi: usize = @intCast(@ctz(read_mask));
+        if (vi >= pc.schema.n_vars) return .ineligible;
+        const st: usize = pc.schema.var_slot_start[vi];
+        const cnt: usize = pc.schema.var_slot_count[vi];
+        if (cnt == 0 or cnt > 4) return .ineligible;
+        var svals: [4]packed_row.LeafId = @splat(0);
+        for (0..cnt) |k| {
+            const si = st + k;
+            const lid = cur_slots[si];
+            if (!pc.schema.slot_is_raw[si] and (lid & packed_row.local_leaf_bit) != 0) {
+                return .ineligible;
+            }
+            svals[k] = lid;
+        }
+        const gen = self.rec_memo_gen;
+        const cnt_u8: u8 = @intCast(cnt);
+        var refill_way: usize = mru_way;
+        for (&self.rec0_mru[def_id], 0..) |*mru, wi| {
+            if (mru.gen != gen or mru.slot_count != cnt_u8) continue;
+            if (!std.mem.eql(packed_row.LeafId, mru.slots[0..cnt], svals[0..cnt])) continue;
+            const res: ValueId = if (mru.is_perm)
+                mru.result
+            else if (mru.local_epoch == rc.pool.scratch_epoch and mru.local_pool == rc.pool and
+                mru.local_result != none)
+                mru.local_result
+            else {
+                refill_way = wi;
+                continue;
+            };
+            self.stack[sp.*] = res;
+            sp.* += 1;
+            return .{ .hit = res };
+        }
+        const key_fp = hash_packed0_slots(def_id, svals[0..cnt]);
+        const s0: usize = @intCast(key_fp.lo & rec_memo_mask);
+        for ([_]usize{ s0, s0 ^ 1 }) |idx| {
+            const slot = &self.rec_memo[idx];
+            if (slot.gen != gen or slot.def_id != def_id or !slot.key_fp.eql(key_fp)) continue;
+            const res = (try self.fetch_rec_memo_slot(rc.pool, slot)) orelse return .miss;
+            self.rec0_mru[def_id][refill_way] = .{
+                .gen = gen,
+                .slot_count = cnt_u8,
+                .is_perm = slot.is_perm,
+                .slots = svals,
+                .result = slot.result,
+                .local_epoch = slot.local_epoch,
+                .local_pool = slot.local_pool,
+                .local_result = slot.local_result,
+            };
+            self.bump_rec_memo_hit(def_id);
+            self.stack[sp.*] = res;
+            sp.* += 1;
+            return .{ .hit = res };
+        }
+        return .miss;
+    }
+
+    inline fn bump_rec_memo_hit(self: *VmExec, def_id: u16) void {
+        assert(def_id < max_rec_defs);
+        assert(self.rec_memo_hits[def_id] <= self.rec_memo_probes[def_id]);
+        if (self.rec_memo_probes[def_id] >= 512) {
+            self.rec_memo_probes[def_id] >>= 1;
+            self.rec_memo_hits[def_id] >>= 1;
+        }
+        self.rec_memo_probes[def_id] += 1;
+        self.rec_memo_hits[def_id] += 1;
+    }
+
     pub noinline fn try_rec_memo_hit_jit(
         self: *VmExec,
         rc: *const RunCtx,
@@ -23920,6 +24829,23 @@ pub const VmExec = struct {
         if (self.rec_memo_perm != perm_ptr) return null;
         const probes = self.rec_memo_probes[def_id];
         if (probes >= 64 and @as(u32, self.rec_memo_hits[def_id]) * 6 < probes) return null;
+        if (arity == 0 and def_id < 64 and @popCount(def.read_cur_mask) == 1) {
+            if (rc.packed_ctx) |pc| {
+                switch (try self.try_rec_memo_packed0(
+                    rc,
+                    pc,
+                    pc.cur_slots,
+                    def_id,
+                    def.read_cur_mask,
+                    0,
+                    sp,
+                )) {
+                    .hit => |v| return v,
+                    .miss => return null,
+                    .ineligible => {},
+                }
+            }
+        }
         const args = self.stack[sp.* - arity .. sp.*];
         const key_fp = (try compute_def_memo_key(rc, def_id, def.read_cur_mask, args)) orelse
             return null;
@@ -23933,12 +24859,7 @@ pub const VmExec = struct {
                 continue;
             }
             const res = (try self.fetch_rec_memo_slot(rc.pool, slot)) orelse return null;
-            if (self.rec_memo_probes[def_id] >= 512) {
-                self.rec_memo_probes[def_id] >>= 1;
-                self.rec_memo_hits[def_id] >>= 1;
-            }
-            self.rec_memo_probes[def_id] += 1;
-            self.rec_memo_hits[def_id] += 1;
+            self.bump_rec_memo_hit(def_id);
             sp.* -= arity;
             self.stack[sp.*] = res;
             sp.* += 1;
@@ -23957,6 +24878,33 @@ pub const VmExec = struct {
         assert(rc.pool.empty_set != none);
         const def = rc.model.rec_defs[def_id];
         if (!def.is_pure or def.arity != 0 or def.entry == invalid_pc) return null;
+        if (def_id < 64 and @popCount(def.read_cur_mask) == 1 and
+            self.rec_memo.len == rec_memo_size and self.rec_memo_model == rc.model)
+        {
+            const perm_ptr: *const value.Arena = rc.pool.shared_perm orelse &rc.pool.arenas[0];
+            if (self.rec_memo_perm == perm_ptr) {
+                const probes = self.rec_memo_probes[def_id];
+                if (probes >= 64 and @as(u32, self.rec_memo_hits[def_id]) * 6 < probes) {
+                    return null;
+                }
+                if (rc.packed_ctx) |pc| {
+                    const ns = pc.nxt_slots orelse return null;
+                    switch (try self.try_rec_memo_packed0(
+                        rc,
+                        pc,
+                        ns,
+                        def_id,
+                        def.read_cur_mask,
+                        1,
+                        sp,
+                    )) {
+                        .hit => |v| return v,
+                        .miss => return null,
+                        .ineligible => {},
+                    }
+                }
+            }
+        }
         var rc_nxt = rc.*;
         var pc_nxt: PackedExecCtx = undefined;
         if (rc.packed_ctx) |pc| {
@@ -24957,6 +25905,66 @@ pub const VmExec = struct {
         };
     }
 
+    const Except1Target = union(enum) { int_v: i64, val: ValueId, eval_failed };
+
+    inline fn try_int_of(pool: *const ValuePool, v: ValueId) ?i64 {
+        assert(v != none);
+        assert(pool.empty_set != none);
+        if (ValuePool.is_small_int(v)) return ValuePool.small_int_of(v);
+        const ev = pool.get(v);
+        return if (ev.tag == .int_v) ev.i else null;
+    }
+
+    fn eval_except1_fast(
+        pool: *ValuePool,
+        old_val: ValueId,
+        rhs_val: ValueId,
+        mode: u8,
+    ) error{OutOfMemory}!Except1Target {
+        assert(old_val != none and rhs_val != none);
+        assert(mode <= 2);
+        if (mode == 0) return .{ .val = rhs_val };
+        if (try_int_of(pool, old_val)) |oi| {
+            if (try_int_of(pool, rhs_val)) |ri| {
+                const sum_opt = if (mode == 1)
+                    std.math.add(i64, oi, ri) catch null
+                else
+                    std.math.sub(i64, oi, ri) catch null;
+                if (sum_opt) |v| {
+                    if (v >= value.tlc_int_min and v <= value.tlc_int_max) return .{ .int_v = v };
+                }
+            }
+        }
+        const fn_id: stdlib.Fn = if (mode == 1) .plus else .minus;
+        const r = stdlib.arith(pool, fn_id, old_val, rhs_val) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.EvalFailed => return .eval_failed,
+        };
+        return .{ .val = r };
+    }
+
+    fn val_eq_except1_target(
+        pool: *ValuePool,
+        v: ValueId,
+        tgt: Except1Target,
+    ) value.Error!bool {
+        assert(v != none);
+        assert(tgt != .eval_failed);
+        switch (tgt) {
+            .int_v => |ti| {
+                if (try_int_of(pool, v)) |vi| return vi == ti;
+                const tv = try pool.mk_int(ti);
+                return pool.value_eq(v, tv);
+            },
+            .val => |tv| {
+                if (v == tv) return true;
+                if (pool.try_cmp_scalar(v, tv)) |ord| return ord == .eq;
+                return pool.value_eq(v, tv);
+            },
+            .eval_failed => unreachable,
+        }
+    }
+
     fn eval_except1_target(
         pool: *ValuePool,
         old_val: ValueId,
@@ -24965,11 +25973,13 @@ pub const VmExec = struct {
     ) error{OutOfMemory}!?ValueId {
         assert(old_val != none and rhs_val != none);
         assert(mode <= 2);
-        if (mode == 0) return rhs_val;
-        const fn_id: stdlib.Fn = if (mode == 1) .plus else .minus;
-        return stdlib.arith(pool, fn_id, old_val, rhs_val) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.EvalFailed => return null,
+        return switch (try eval_except1_fast(pool, old_val, rhs_val, mode)) {
+            .int_v => |iv| pool.mk_int(iv) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.EvalFailed => null,
+            },
+            .val => |tv| tv,
+            .eval_failed => null,
         };
     }
 
@@ -25002,21 +26012,15 @@ pub const VmExec = struct {
                             pctx.wbuf,
                             pctx.cur_slots[start + rel],
                         );
-                        const tgt = (try eval_except1_target(
-                            rc.pool,
-                            old_val,
-                            rhs_val,
-                            mode,
-                        )) orelse return .eval_failed;
+                        const tgt = try eval_except1_fast(rc.pool, old_val, rhs_val, mode);
+                        if (tgt == .eval_failed) return .eval_failed;
                         const nxt_val = packed_row.WorkerLeafBuf.val_of(
                             pctx.leaves,
                             pctx.wbuf,
                             ns[start + rel],
                         );
-                        const match_at = if (nxt_val == tgt)
-                            true
-                        else
-                            rc.pool.value_eq(nxt_val, tgt) catch |err| return map_err(err);
+                        const match_at = val_eq_except1_target(rc.pool, nxt_val, tgt) catch |err|
+                            return map_err(err);
                         const eq = if (!match_at)
                             false
                         else
@@ -25080,21 +26084,13 @@ pub const VmExec = struct {
         lhs_val: ValueId,
         base_val: ValueId,
         k: u32,
-        tgt: ValueId,
+        tgt: Except1Target,
     ) error{OutOfMemory}!?bool {
-        assert(lhs_val != none and base_val != none and tgt != none);
+        assert(lhs_val != none and base_val != none and tgt != .eval_failed);
         const bt = pool.tag(base_val);
         if (pool.tag(lhs_val) != bt) return null;
         const bn = pool.get(base_val).n;
         if (pool.get(lhs_val).n != bn) return null;
-        const lv_k = pool.fcn_val_at(lhs_val, k);
-        if (lv_k != tgt) {
-            const same = pool.value_eq(lv_k, tgt) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.EvalFailed => return null,
-            };
-            if (!same) return false;
-        }
         const bk = pool.kids_slice(base_val);
         const lk = pool.kids_slice(lhs_val);
         const v_off: usize = if (bt == .tuple) 0 else bn;
@@ -25103,6 +26099,10 @@ pub const VmExec = struct {
         } else if (bt == .fcn) {
             for (0..bn) |j| {
                 if (bk[j] == lk[j]) continue;
+                if (pool.try_cmp_scalar(bk[j], lk[j])) |ord| {
+                    if (ord != .eq) return false;
+                    continue;
+                }
                 const same = pool.value_eq(bk[j], lk[j]) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.EvalFailed => return null,
@@ -25110,11 +26110,21 @@ pub const VmExec = struct {
                 if (!same) return false;
             }
         }
+        const lv_k = lk[v_off + k];
+        const match_k = val_eq_except1_target(pool, lv_k, tgt) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.EvalFailed => return null,
+        };
+        if (!match_k) return false;
         for (0..bn) |j| {
             if (j == k) continue;
             const a = bk[v_off + j];
             const b = lk[v_off + j];
             if (a == b) continue;
+            if (pool.try_cmp_scalar(a, b)) |ord| {
+                if (ord != .eq) return false;
+                continue;
+            }
             const same = pool.value_eq(a, b) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.EvalFailed => return null,
@@ -25139,15 +26149,21 @@ pub const VmExec = struct {
         st.sp -= 4;
         const bt = pool.tag(base_val);
         if (bt != .tuple and bt != .record and bt != .fcn) return .fallback;
-        const found = pool.fcn_find(base_val, key_val) catch |err| return map_err(err);
+        const found = pool.fcn_find_fast(base_val, key_val) orelse
+            (pool.fcn_find(base_val, key_val) catch |err| return map_err(err));
         const eq = if (found) |k| blk: {
             const old_val = pool.fcn_val_at(base_val, k);
-            const tgt = (try eval_except1_target(pool, old_val, rhs_val, mode)) orelse
-                return .eval_failed;
+            const tgt = try eval_except1_fast(pool, old_val, rhs_val, mode);
+            if (tgt == .eval_failed) return .eval_failed;
             if (try eq_fcn_except1_inplace(pool, lhs_val, base_val, k, tgt)) |fast| {
                 break :blk fast;
             }
-            const upd = pool.fcn_replace(base_val, k, tgt) catch |err| return map_err(err);
+            const tv: ValueId = switch (tgt) {
+                .int_v => |iv| pool.mk_int(iv) catch |err| return map_err(err),
+                .val => |v| v,
+                .eval_failed => unreachable,
+            };
+            const upd = pool.fcn_replace(base_val, k, tv) catch |err| return map_err(err);
             break :blk pool.value_eq(lhs_val, upd) catch |err| return map_err(err);
         } else pool.value_eq(lhs_val, base_val) catch |err| return map_err(err);
         self.stack[st.sp] = @intFromBool(eq);
@@ -26575,6 +27591,7 @@ pub const VmExec = struct {
         assert(span != invalid and obj != none);
         const pool = rc.pool;
         const eo = pool.get(obj);
+        if (eo.tag == .lazy_fcn) return .fallback;
         if (eo.tag == .tuple) {
             if (eo.n == 0) return self.backtrack(rc, span, st);
             const first = pool.mk_int(1) catch |err| {
@@ -27785,6 +28802,7 @@ pub const VmExec = struct {
         assert(lp.* <= max_vm_loops and obj != none);
         if (lp.* >= max_vm_loops) return .fallback;
         const eo = pool.get(obj);
+        if (eo.tag == .lazy_fcn) return .fallback;
         if (eo.tag == .tuple) {
             if (eo.n == 0) return .empty;
             const first = pool.mk_int(1) catch |err| {
@@ -27970,12 +28988,18 @@ pub const VmExec = struct {
             return .done;
         }
         if (lf.is_seq) {
-            lf.idx += 1;
-            if (lf.idx < lf.len) {
-                self.locals[lf.slot] = pool.fcn_val_at(lf.set_c, lf.idx);
-                return .more;
+            if (lf.is_seq_rev) {
+                if (lf.idx == 0) return .done;
+                lf.idx -= 1;
+            } else {
+                lf.idx += 1;
+                if (lf.idx >= lf.len) return .done;
             }
-            return .done;
+            self.locals[lf.slot] = if (pool.tag(lf.set_c) == .tuple)
+                pool.fcn_val_at(lf.set_c, lf.idx)
+            else
+                pool.elem_at(lf.set_c, lf.idx);
+            return .more;
         }
         lf.idx += 1;
         if (lf.idx < lf.len) {
@@ -28748,10 +29772,19 @@ pub const VmExec = struct {
         st: *VmState,
     ) error{OutOfMemory}!StepStatus {
         assert(st.sp >= 1 and st.lp <= max_vm_loops);
+        assert(pool.empty_set != none);
         st.sp -= 1;
         const seq = self.stack[st.sp];
-        if (pool.tag(seq) != .tuple) return .fallback;
-        const n = pool.fcn_len(seq);
+        const is_set = (inst.flags & 4) != 0;
+        const src: ValueId = if (is_set) blk: {
+            if (!pool.is_set(seq)) return .eval_failed;
+            if (!pool.enumerable(seq)) return .fallback;
+            break :blk pool.elems(seq) catch |err| return map_err(err);
+        } else blk: {
+            if (pool.tag(seq) != .tuple) return .fallback;
+            break :blk seq;
+        };
+        const n: u32 = if (is_set) pool.elem_count(src) else pool.fcn_len(src);
         if (n == 0) {
             if ((inst.flags & 2) != 0) {
                 if (st.sp >= max_vm_stack) return .fallback;
@@ -28765,14 +29798,14 @@ pub const VmExec = struct {
         const rev = (inst.flags & 1) != 0;
         const idx: u32 = if (rev) n - 1 else 0;
         const slot = st.local_base + inst.a;
-        self.locals[slot] = pool.fcn_val_at(seq, idx);
+        self.locals[slot] = if (is_set) pool.elem_at(src, idx) else pool.fcn_val_at(src, idx);
         self.loops[st.lp] = .{
             .is_intv = false,
             .is_seq = true,
             .is_seq_rev = rev,
             .is_forall = false,
             .slot = slot,
-            .set_c = seq,
+            .set_c = src,
             .idx = idx,
             .len = n,
         };
@@ -29347,10 +30380,6 @@ pub const VmExec = struct {
                     return .ok;
                 }
             },
-            .sub_seq => {
-                const st = self.exec_sub_seq_fast_jit(pool, base, sp);
-                if (st != .miss) return @fromBackingInt(@intCast(@backingInt(st)));
-            },
             .cardinality => {
                 const s = self.stack[base];
                 if (pool.is_sorted_set(s)) {
@@ -29360,9 +30389,169 @@ pub const VmExec = struct {
                     return .ok;
                 }
             },
+            .sub_seq, .dyadic_add, .dyadic_half, .dyadic_is_dyadic => {
+                const st = self.exec_ext_builtin_fast_jit(fn_id, pool, base, sp);
+                if (st != .miss) return @fromBackingInt(@intCast(@backingInt(st)));
+            },
             else => {},
         }
         return to_jit_status(self.exec_builtin_slow(rc, inst, sp));
+    }
+
+    inline fn exec_ext_builtin_fast_jit(
+        self: *VmExec,
+        fn_id: stdlib.Fn,
+        pool: *ValuePool,
+        base: usize,
+        sp: *usize,
+    ) SubSeqJit {
+        assert(base < sp.* and pool.empty_set != none);
+        return switch (fn_id) {
+            .sub_seq => self.exec_sub_seq_fast_jit(pool, base, sp),
+            .dyadic_add => self.exec_dyadic_add_fast(pool, base, sp),
+            .dyadic_half => self.exec_dyadic_half_fast(pool, base, sp),
+            .dyadic_is_dyadic => self.exec_dyadic_is_fast(pool, base, sp),
+            else => unreachable,
+        };
+    }
+
+    const FastDyadic = struct { num: i64, den: i64, fnames: [2]StrId, den_first: bool };
+
+    inline fn read_dyadic_cached(self: *VmExec, pool: *const ValuePool, r: ValueId) ?FastDyadic {
+        assert(r != none and pool.empty_set != none);
+        const e = pool.get(r);
+        if (e.tag != .record or e.n != 2) return null;
+        if (self.dyadic_strings != pool.strings or self.dyadic_den_str == intern.invalid_id or
+            self.dyadic_num_str == intern.invalid_id)
+        {
+            self.dyadic_strings = pool.strings;
+            self.dyadic_den_str = pool.strings.lookup("den") orelse intern.invalid_id;
+            self.dyadic_num_str = pool.strings.lookup("num") orelse intern.invalid_id;
+            if (self.dyadic_den_str == intern.invalid_id or
+                self.dyadic_num_str == intern.invalid_id) return null;
+        }
+        const kids = pool.kids_slice(r)[0..4];
+        const v0 = try_int_of(pool, kids[2]) orelse return null;
+        const v1 = try_int_of(pool, kids[3]) orelse return null;
+        if (kids[0] == self.dyadic_den_str and kids[1] == self.dyadic_num_str) {
+            return .{ .num = v1, .den = v0, .fnames = .{ kids[0], kids[1] }, .den_first = true };
+        }
+        if (kids[0] == self.dyadic_num_str and kids[1] == self.dyadic_den_str) {
+            return .{ .num = v0, .den = v1, .fnames = .{ kids[0], kids[1] }, .den_first = false };
+        }
+        return null;
+    }
+
+    inline fn mk_dyadic_fast(
+        pool: *ValuePool,
+        num: i64,
+        den: i64,
+        fnames: [2]StrId,
+        den_first: bool,
+    ) value.Error!ValueId {
+        assert(fnames[0] != fnames[1] and pool.empty_set != none);
+        const v_den = try pool.mk_int(den);
+        const v_num = try pool.mk_int(num);
+        const vals = if (den_first) [_]ValueId{ v_den, v_num } else [_]ValueId{ v_num, v_den };
+        if (!ValuePool.is_scratch(vals[0]) and !ValuePool.is_scratch(vals[1])) {
+            if (pool.find_perm_record2(fnames[0], fnames[1], vals[0], vals[1])) |hit| return hit;
+        }
+        return pool.mk_record_sorted(.scratch, &fnames, &vals);
+    }
+
+    fn exec_dyadic_add_fast(
+        self: *VmExec,
+        pool: *ValuePool,
+        base: usize,
+        sp: *usize,
+    ) SubSeqJit {
+        assert(base + 2 <= sp.* and pool.empty_set != none);
+        const a = self.stack[base];
+        const b = self.stack[base + 1];
+        const pa = self.read_dyadic_cached(pool, a) orelse return .miss;
+        if (pa.num == 0 and pa.den == 1) {
+            self.stack[base] = b;
+            sp.* = base + 1;
+            return .ok;
+        }
+        const pb = self.read_dyadic_cached(pool, b) orelse return .miss;
+        if (pa.den <= 0 or pb.den <= 0 or
+            pa.den > value.tlc_int_max or pb.den > value.tlc_int_max) return .miss;
+        if ((pa.den & (pa.den - 1)) != 0 or (pb.den & (pb.den - 1)) != 0) return .miss;
+        if (pb.num == 0 and pb.den == 1 and ((pa.num & 1) != 0 or pa.den == 1) and
+            pa.num >= value.tlc_int_min and pa.num <= value.tlc_int_max)
+        {
+            self.stack[base] = a;
+            sp.* = base + 1;
+            return .ok;
+        }
+        const lcn = @max(pa.den, pb.den);
+        const qd = @divExact(lcn, pb.den);
+        const pd = @divExact(lcn, pa.den);
+        const qn = std.math.mul(i64, pb.num, qd) catch return .miss;
+        const pn = std.math.mul(i64, pa.num, pd) catch return .miss;
+        if (qn < value.tlc_int_min or qn > value.tlc_int_max or
+            pn < value.tlc_int_min or pn > value.tlc_int_max) return .miss;
+        const sum = std.math.add(i64, qn, pn) catch return .miss;
+        if (sum < value.tlc_int_min or sum > value.tlc_int_max) return .miss;
+        var r_num: i64 = 0;
+        var r_den: i64 = 1;
+        if (sum != 0) {
+            const tz = @min(@ctz(@abs(sum)), @ctz(@as(u64, @intCast(lcn))));
+            r_num = sum >> @intCast(tz);
+            r_den = lcn >> @intCast(tz);
+        }
+        self.stack[base] = mk_dyadic_fast(pool, r_num, r_den, pa.fnames, pa.den_first) catch |err| {
+            return if (err == error.OutOfMemory) .oom else .eval_failed;
+        };
+        sp.* = base + 1;
+        return .ok;
+    }
+
+    fn exec_dyadic_half_fast(
+        self: *VmExec,
+        pool: *ValuePool,
+        base: usize,
+        sp: *usize,
+    ) SubSeqJit {
+        assert(base + 1 <= sp.* and pool.empty_set != none);
+        const dp = self.read_dyadic_cached(pool, self.stack[base]) orelse return .miss;
+        if (dp.den <= 0 or (dp.den & (dp.den - 1)) != 0) return .miss;
+        const den2 = std.math.mul(i64, dp.den, 2) catch return .miss;
+        if (den2 > value.tlc_int_max) return .miss;
+        var r_num: i64 = 0;
+        var r_den: i64 = 1;
+        if (dp.num != 0) {
+            const tz = @min(@ctz(@abs(dp.num)), @ctz(@as(u64, @intCast(den2))));
+            r_num = dp.num >> @intCast(tz);
+            r_den = den2 >> @intCast(tz);
+        }
+        self.stack[base] = mk_dyadic_fast(pool, r_num, r_den, dp.fnames, dp.den_first) catch |err| {
+            return if (err == error.OutOfMemory) .oom else .eval_failed;
+        };
+        sp.* = base + 1;
+        return .ok;
+    }
+
+    fn exec_dyadic_is_fast(
+        self: *VmExec,
+        pool: *ValuePool,
+        base: usize,
+        sp: *usize,
+    ) SubSeqJit {
+        assert(base + 1 <= sp.* and pool.empty_set != none);
+        const dp = self.read_dyadic_cached(pool, self.stack[base]) orelse return .miss;
+        const ok = if (dp.den <= 0)
+            false
+        else if ((dp.den & (dp.den - 1)) == 0 and dp.den <= (@as(i64, 1) << 30))
+            true
+        else if (dp.den <= 30)
+            false
+        else
+            return .miss;
+        self.stack[base] = @intFromBool(ok);
+        sp.* = base + 1;
+        return .ok;
     }
 
     inline fn exec_builtin_fast(
@@ -29800,6 +30989,21 @@ pub const VmExec = struct {
         return pv;
     }
 
+    inline fn eval_set_cup_diff(
+        op: Op,
+        is_elem: bool,
+        pool: *ValuePool,
+        a: ValueId,
+        b: ValueId,
+    ) value.Error!ValueId {
+        assert(op == .set_cup or op == .set_diff);
+        assert(a != none and b != none);
+        if (op == .set_cup) {
+            return if (is_elem) stdlib.set_union_elem(pool, a, b) else stdlib.set_union(pool, a, b);
+        }
+        return if (is_elem) stdlib.set_diff_elem(pool, a, b) else stdlib.set_difference(pool, a, b);
+    }
+
     fn exec_binary_set_cached(
         self: *VmExec,
         op: Op,
@@ -29848,14 +31052,8 @@ pub const VmExec = struct {
             self.stack[sp.* - 1] = hit;
             return .ok;
         }
-        const rhs = if (is_elem)
-            (pool.mk_set(&.{b}) catch |err| return try map_err(err))
-        else
-            b;
-        const r = (if (op == .set_cup)
-            stdlib.set_union(pool, a, rhs)
-        else
-            stdlib.set_difference(pool, a, rhs)) catch |err| return try map_err(err);
+        const r = eval_set_cup_diff(op, is_elem, pool, a, b) catch |err|
+            return try map_err(err);
         const final_r = if (!ValuePool.is_scratch(r)) blk: {
             oc.put(cop, a, cache_b, r);
             break :blk r;
@@ -30024,14 +31222,16 @@ pub const VmExec = struct {
                 }
             }
         }
-        const rhs = if (is_elem and (op == .set_cup or op == .set_diff))
-            (pool.mk_set(&.{b}) catch |err| return map_err(err))
-        else
-            b;
         const r = switch (op) {
-            .set_cup => stdlib.set_union(pool, a, rhs),
+            .set_cup => if (is_elem)
+                stdlib.set_union_elem(pool, a, b)
+            else
+                stdlib.set_union(pool, a, b),
             .set_cap => stdlib.set_intersect(pool, a, b),
-            .set_diff => stdlib.set_difference(pool, a, rhs),
+            .set_diff => if (is_elem)
+                stdlib.set_diff_elem(pool, a, b)
+            else
+                stdlib.set_difference(pool, a, b),
             .seq_cat => stdlib.seq_concat(pool, a, b),
             .fcn_single => stdlib.colon_gt(pool, a, b),
             .fcn_combine => stdlib.at_at(pool, a, b),
@@ -33033,6 +34233,315 @@ test "wave2a: fcn_set non-function, thunk arith barrier, and asymmetric cap_empt
                 EvalBoolResult{ .ok = true },
                 try vm_jit.eval_bool(&env.compiled, entry, &env, row, null),
             );
+        }
+    }
+}
+
+test "v014: ReduceSet, RECURSIVE set-peel fold, fast dyadics, and FoldFunction domain loop" {
+    const gpa = testing.allocator;
+    const tla =
+        \\---- MODULE V014HotPaths ----
+        \\EXTENDS Integers, Sequences, Functions, DyadicRationals
+        \\VARIABLES x, y
+        \\ReduceSet(op(_, _), set, base) ==
+        \\  LET iter[s \in SUBSET set] ==
+        \\        IF s = {} THEN base
+        \\        ELSE LET e == CHOOSE e \in s : TRUE
+        \\             IN op(e, iter[s \ {e}])
+        \\  IN iter[set]
+        \\INTERSECTION(setOfSets) == ReduceSet(\intersect, setOfSets, UNION setOfSets)
+        \\RECURSIVE SubFold(_, _)
+        \\SubFold(f, s) ==
+        \\  IF s = {} THEN 0
+        \\  ELSE LET p == CHOOSE p \in s : TRUE
+        \\       IN f[p] - SubFold(f, s \ {p})
+        \\RECURSIVE DSum(_, _)
+        \\DSum(f, s) ==
+        \\  IF s = {} THEN Zero
+        \\  ELSE LET p == CHOOSE p \in s : TRUE
+        \\       IN Add(FoldFunction(Add, Zero, f[p]), DSum(f, s \ {p}))
+        \\Init ==
+        \\  /\ x = {{1, 2, 3}, {2, 3, 4}}
+        \\  /\ y = [i \in {1, 2} |->
+        \\          IF i = 1 THEN <<Half(One), Half(Half(One))>> ELSE <<Half(Half(One))>>]
+        \\Next == UNCHANGED <<x, y>>
+        \\InvInter == INTERSECTION(x) = {2, 3}
+        \\InvSubOrder == ReduceSet(-, {1, 2, 3}, 0) = 2 /\ ReduceSet(-, {}, 7) = 7
+        \\InvRecOrder ==
+        \\  SubFold([i \in 1..3 |-> i * 10], {1, 2, 3}) = 20 /\ SubFold(1 \div 0, {}) = 0
+        \\InvDyadic ==
+        \\  /\ DSum(y, {1, 2}) = One
+        \\  /\ Add(Zero, [num |-> 2, den |-> 4]) = [num |-> 2, den |-> 4]
+        \\  /\ Add([num |-> 2, den |-> 4], Zero) = Half(One)
+        \\  /\ Add([num |-> -1, den |-> 2], [num |-> 1, den |-> 4]) = [num |-> -1, den |-> 4]
+        \\  /\ Add([num |-> -1, den |-> 2], Half(One)) = Zero
+        \\  /\ Half([num |-> 0, den |-> 4]) = Zero
+        \\  /\ IsDyadicRational(Half(One)) /\ ~IsDyadicRational([num |-> 1, den |-> 3])
+        \\  /\ FoldFunction(+, 0, [a |-> 2, b |-> 5]) = 7
+        \\  /\ FoldFunction(+, 0, <<3, 4>>) = 7
+        \\InvErrNonSet == ReduceSet(+, 42, 1 \div 0) = 0
+        \\InvErrBase == ReduceSet(+, {1, 2}, 1 \div 0) = 0
+        \\InvErrDyadicOv == IsDyadicRational([num |-> 1, den |-> 31])
+        \\InvErrFoldNonFcn == FoldFunction(+, 0, 42) = 0
+        \\====
+    ;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var store: AstStore = undefined;
+    AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    var loaded: module_loader.Loaded = undefined;
+    var diag: parser.Diagnostic = .{};
+    try module_loader.load_source(gpa, testing.io, &strings, &store, tla, &loaded, &diag);
+    defer loaded.deinit(gpa);
+    var cfg: ast.CfgSpec = undefined;
+    ast.CfgSpec.init_in_place(&cfg);
+    defer cfg.deinit(gpa);
+    const cfg_src =
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT InvInter
+        \\INVARIANT InvSubOrder
+        \\INVARIANT InvRecOrder
+        \\INVARIANT InvDyadic
+        \\INVARIANT InvErrNonSet
+        \\INVARIANT InvErrBase
+        \\INVARIANT InvErrDyadicOv
+        \\INVARIANT InvErrFoldNonFcn
+    ;
+    try cfg_parser.parse(gpa, &strings, cfg_src, &cfg);
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, loaded.root, &cfg);
+    defer env.deinit();
+
+    // InvInter must compile cleanly AND have closed mask reading ONLY variable `x`.
+    const inter_inv = env.compiled.invariants[0];
+    try testing.expect(inter_inv.entry != invalid_pc);
+    try testing.expect(inter_inv.masks_closed and inter_inv.is_pure_total);
+    try testing.expectEqual(@as(u64, 1), inter_inv.read_cur_mask);
+
+    var inits: std.ArrayList(ValueId) = .empty;
+    defer inits.deinit(gpa);
+    try env.eval_init(&inits);
+    const row = inits.items[0..env.var_count()];
+    var vm_int: VmExec = .{ .disable_jit = true };
+    defer vm_int.deinit(gpa);
+    var vm_jit: VmExec = .{};
+    defer vm_jit.deinit(gpa);
+    const expect_err = [_]bool{ false, false, false, false, true, true, true, true };
+    for (expect_err, 0..) |want_err, i| {
+        const entry = env.compiled.invariants[i].entry;
+        try testing.expect(entry != invalid_pc);
+        if (want_err) {
+            try testing.expectError(
+                error.EvalFailed,
+                env.eval_pred(env.invariants.items[i], row, null),
+            );
+            try testing.expectEqual(
+                EvalBoolResult.eval_failed,
+                try vm_int.eval_bool(&env.compiled, entry, &env, row, null),
+            );
+            try testing.expectEqual(
+                EvalBoolResult.eval_failed,
+                try vm_jit.eval_bool(&env.compiled, entry, &env, row, null),
+            );
+        } else {
+            try testing.expect(try env.eval_pred(env.invariants.items[i], row, null));
+            try testing.expectEqual(
+                EvalBoolResult{ .ok = true },
+                try vm_int.eval_bool(&env.compiled, entry, &env, row, null),
+            );
+            try testing.expectEqual(
+                EvalBoolResult{ .ok = true },
+                try vm_jit.eval_bool(&env.compiled, entry, &env, row, null),
+            );
+        }
+    }
+}
+
+test "v014: rec set-fold matchers reject shadowed and duplicate parameter names" {
+    const gpa = testing.allocator;
+    const tla =
+        \\---- MODULE RecFoldShadow ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\S == {1, 2}
+        \\RECURSIVE F(_)
+        \\F(F) ==
+        \\  IF F = {} THEN 0
+        \\  ELSE LET e == CHOOSE e \in F : TRUE IN e + F(F \ {e})
+        \\RECURSIVE OkSum(_)
+        \\OkSum(s) ==
+        \\  IF s = {} THEN 0
+        \\  ELSE LET e == CHOOSE e \in s : TRUE IN e + OkSum(s \ {e})
+        \\Init == x = 0
+        \\Next == x' = x
+        \\InvShadowLet ==
+        \\  (LET S[s \in SUBSET S] ==
+        \\         IF s = {} THEN 0
+        \\         ELSE LET e == CHOOSE e \in s : TRUE IN e + S[s \ {e}]
+        \\   IN S[S]) = 3
+        \\InvShadowRecDef == F(S) = 3
+        \\InvOkFold ==
+        \\  (LET iter[s \in SUBSET S] ==
+        \\         IF s = {} THEN 0
+        \\         ELSE LET e == CHOOSE e \in s : TRUE IN e + iter[s \ {e}]
+        \\   IN iter[S]) = 3 /\ OkSum(S) = 3
+        \\====
+    ;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var store: AstStore = undefined;
+    AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    var loaded: module_loader.Loaded = undefined;
+    var diag: parser.Diagnostic = .{};
+    try module_loader.load_source(gpa, testing.io, &strings, &store, tla, &loaded, &diag);
+    defer loaded.deinit(gpa);
+    var cfg: ast.CfgSpec = undefined;
+    ast.CfgSpec.init_in_place(&cfg);
+    defer cfg.deinit(gpa);
+    const cfg_src =
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT InvShadowLet
+        \\INVARIANT InvShadowRecDef
+        \\INVARIANT InvOkFold
+    ;
+    try cfg_parser.parse(gpa, &strings, cfg_src, &cfg);
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, loaded.root, &cfg);
+    defer env.deinit();
+
+    var inits: std.ArrayList(ValueId) = .empty;
+    defer inits.deinit(gpa);
+    try env.eval_init(&inits);
+    const row = inits.items[0..env.var_count()];
+    var vm_int: VmExec = .{ .disable_jit = true };
+    defer vm_int.deinit(gpa);
+    var vm_jit: VmExec = .{};
+    defer vm_jit.deinit(gpa);
+    const expect_err = [_]bool{ true, true, false };
+    for (expect_err, 0..) |want_err, i| {
+        const entry = env.compiled.invariants[i].entry;
+        if (want_err) {
+            try testing.expectError(
+                error.EvalFailed,
+                env.eval_pred(env.invariants.items[i], row, null),
+            );
+            if (entry != invalid_pc) {
+                const ri = try vm_int.eval_bool(&env.compiled, entry, &env, row, null);
+                try testing.expect(ri == .eval_failed or ri == .fallback);
+                const rj = try vm_jit.eval_bool(&env.compiled, entry, &env, row, null);
+                try testing.expect(rj == .eval_failed or rj == .fallback);
+            }
+        } else {
+            try testing.expect(entry != invalid_pc);
+            try testing.expect(try env.eval_pred(env.invariants.items[i], row, null));
+            try testing.expectEqual(
+                EvalBoolResult{ .ok = true },
+                try vm_int.eval_bool(&env.compiled, entry, &env, row, null),
+            );
+            try testing.expectEqual(
+                EvalBoolResult{ .ok = true },
+                try vm_jit.eval_bool(&env.compiled, entry, &env, row, null),
+            );
+        }
+    }
+}
+
+test "v014: extrema and fold_bin_op matchers reject shadowed names and duplicate lambda params" {
+    const gpa = testing.allocator;
+    const tla =
+        \\---- MODULE ExtremaFoldShadow ----
+        \\EXTENDS Integers, FiniteSetsExt
+        \\VARIABLE x
+        \\T == 99
+        \\S == {1, 2}
+        \\A == {x, 2}
+        \\Init == x = 1
+        \\Next == x' = x
+        \\InvExtremaSelf ==
+        \\  (LET S[U \in SUBSET S] == IF U = {} THEN 0
+        \\       ELSE LET n == CHOOSE e \in U : TRUE
+        \\                r == S[U \ {n}]
+        \\            IN IF n >= r THEN n ELSE r
+        \\   IN S[S]) = 2
+        \\InvExtremaBase ==
+        \\  (LET F[T \in SUBSET S] == IF T = {} THEN T
+        \\       ELSE LET n == CHOOSE e \in T : TRUE
+        \\                r == F[T \ {n}]
+        \\            IN IF n >= r THEN n ELSE r
+        \\   IN F[S]) = 2
+        \\InvExtremaInnerLet ==
+        \\  (LET F[U \in SUBSET S] == IF U = {} THEN 0
+        \\       ELSE LET F == CHOOSE e \in U : TRUE
+        \\                r == F[U \ {F}]
+        \\            IN IF F >= r THEN F ELSE r
+        \\   IN F[S]) = 2
+        \\InvChooseShadow == (CHOOSE A \in A : \A z \in A : A >= z) = 2
+        \\InvDupLambda == FoldSet(LAMBDA a, a : a + a, 1, {x, 20}) = 4
+        \\====
+    ;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var store: AstStore = undefined;
+    AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    var loaded: module_loader.Loaded = undefined;
+    var diag: parser.Diagnostic = .{};
+    try module_loader.load_source(gpa, testing.io, &strings, &store, tla, &loaded, &diag);
+    defer loaded.deinit(gpa);
+    var cfg: ast.CfgSpec = undefined;
+    ast.CfgSpec.init_in_place(&cfg);
+    defer cfg.deinit(gpa);
+    const cfg_src =
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT InvExtremaSelf
+        \\INVARIANT InvExtremaBase
+        \\INVARIANT InvExtremaInnerLet
+        \\INVARIANT InvChooseShadow
+        \\INVARIANT InvDupLambda
+    ;
+    try cfg_parser.parse(gpa, &strings, cfg_src, &cfg);
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, loaded.root, &cfg);
+    defer env.deinit();
+
+    var inits: std.ArrayList(ValueId) = .empty;
+    defer inits.deinit(gpa);
+    try env.eval_init(&inits);
+    const row = inits.items[0..env.var_count()];
+    var vm_int: VmExec = .{ .disable_jit = true };
+    defer vm_int.deinit(gpa);
+    var vm_jit: VmExec = .{};
+    defer vm_jit.deinit(gpa);
+    const expect_err = [_]bool{ true, true, true, true, false };
+    for (expect_err, 0..) |want_err, i| {
+        const entry = env.compiled.invariants[i].entry;
+        if (want_err) {
+            try testing.expectError(
+                error.EvalFailed,
+                env.eval_pred(env.invariants.items[i], row, null),
+            );
+            if (entry != invalid_pc) {
+                const ri = try vm_int.eval_bool(&env.compiled, entry, &env, row, null);
+                try testing.expect(ri == .eval_failed or ri == .fallback);
+                const rj = try vm_jit.eval_bool(&env.compiled, entry, &env, row, null);
+                try testing.expect(rj == .eval_failed or rj == .fallback);
+            }
+        } else {
+            try testing.expect(try env.eval_pred(env.invariants.items[i], row, null));
+            if (entry != invalid_pc) {
+                const ri = try vm_int.eval_bool(&env.compiled, entry, &env, row, null);
+                try testing.expect(ri == .fallback or std.meta.eql(ri, .{ .ok = true }));
+                const rj = try vm_jit.eval_bool(&env.compiled, entry, &env, row, null);
+                try testing.expect(rj == .fallback or std.meta.eql(rj, .{ .ok = true }));
+            }
         }
     }
 }
