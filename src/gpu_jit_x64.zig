@@ -45,7 +45,46 @@ const off_emit_cnt: i32 = @intCast(@offsetOf(ExecCtx, "emit_count"));
 const off_sh_host_ctx: i32 = @intCast(@offsetOf(aot.Shared, "host_ctx"));
 const off_sh_host_eval: i32 = @intCast(@offsetOf(aot.Shared, "host_eval"));
 
+fn compile_inv_offs(
+    gpa: Allocator,
+    c: *Compiler,
+    invs: []const gpu_ir.GpuInvariant,
+) Error![]u32 {
+    assert(c.lanes >= 1 and c.lanes <= 8);
+    const out = try gpa.alloc(u32, invs.len);
+    errdefer gpa.free(out);
+    for (invs, out) |inv, *dst| {
+        dst.* = if (inv.fast) |fp|
+            try c.compile_fast_pred(fp)
+        else if (inv.ops.len > 0)
+            try c.compile_pred(inv.ops)
+        else
+            return error.Unsupported;
+    }
+    assert(out.len == invs.len);
+    return out;
+}
+
+fn compile_pred_list(gpa: Allocator, c: *Compiler, ranges: []const ir.Range) Error![]u32 {
+    assert(c.lanes >= 1 and c.lanes <= 8);
+    const out = try gpa.alloc(u32, ranges.len);
+    errdefer gpa.free(out);
+    for (ranges, out) |r, *dst| dst.* = try c.compile_pred(r);
+    assert(out.len == ranges.len);
+    return out;
+}
+
 pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
+    assert(prog.vars.len > 0);
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
+    return compile_with_sym(gpa, prog, null);
+}
+
+pub fn compile_with_sym(
+    gpa: Allocator,
+    prog: *const GpuProgram,
+    sym_override: ?*const jrt.JitSym,
+) Error!jrt.JitProg {
     if (comptime !supported) return error.Unsupported;
     assert(prog.vars.len > 0);
     assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
@@ -57,20 +96,13 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
         .prog = prog,
         .lanes = lanes,
         .has_popcnt = host_has_popcnt(),
+        .cons_mask = jrt.cons_read_mask(prog),
         .a = Asm.init(gpa),
     };
     defer c.deinit();
 
-    const inv_offs = try gpa.alloc(u32, prog.invariants.len);
+    const inv_offs = try compile_inv_offs(gpa, &c, prog.invariants);
     defer gpa.free(inv_offs);
-    for (prog.invariants, inv_offs) |inv, *dst| {
-        dst.* = if (inv.fast) |fp|
-            try c.compile_fast_pred(fp)
-        else if (inv.ops.len > 0)
-            try c.compile_pred(inv.ops)
-        else
-            return error.Unsupported;
-    }
     const cons_off: ?u32 = if (prog.constraints_fast) |fp|
         try c.compile_fast_pred(fp)
     else if (prog.constraints) |r|
@@ -81,12 +113,10 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
         if (prog.state_domain) |r| break :blk try c.compile_pred(r);
         break :blk null;
     } else null;
-    const impl_offs = try gpa.alloc(u32, prog.implied_actions.len);
+    const impl_offs = try compile_pred_list(gpa, &c, prog.implied_actions);
     defer gpa.free(impl_offs);
-    for (prog.implied_actions, impl_offs) |r, *dst| dst.* = try c.compile_pred(r);
-    const impl_init_offs = try gpa.alloc(u32, prog.implied_inits.len);
+    const impl_init_offs = try compile_pred_list(gpa, &c, prog.implied_inits);
     defer gpa.free(impl_init_offs);
-    for (prog.implied_inits, impl_init_offs) |r, *dst| dst.* = try c.compile_pred(r);
 
     const bit_off = try c.compile_bit_rules();
     const delta_offs = try gpa.alloc(u32, prog.delta_rules.len);
@@ -103,13 +133,21 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
         dst.* = try c.compile_action(act, lg.*);
     }
     const expand_off = try c.compile_expand_all(bit_off, delta_offs, act_offs, act_guards);
-    return finalize_code(gpa, prog, lanes, c.a.buf.items, .{
+    var sym_plan: ?jrt.JitSym = if (prog.symmetry) |sym|
+        try jrt.JitSym.from_gpu_sym(gpa, prog.total_bits, sym)
+    else
+        null;
+    errdefer if (sym_plan) |*s| s.deinit(gpa);
+    const sym_ref: ?*const jrt.JitSym = if (sym_plan) |*sp| sp else sym_override;
+    const sym_off: ?u32 = if (sym_ref) |sp| try c.compile_sym_canon(sp) else null;
+    return finalize_code(gpa, prog, lanes, c.a.buf.items, sym_plan, .{
         .expand_off = expand_off,
         .inv_offs = inv_offs,
         .cons_off = cons_off,
         .dom_off = dom_off,
         .impl_offs = impl_offs,
         .impl_init_offs = impl_init_offs,
+        .sym_off = sym_off,
     });
 }
 
@@ -120,7 +158,11 @@ pub fn program_decline_reason(prog: *const GpuProgram) ?[]const u8 {
         return "x86_64 JIT: no lowered actions";
     }
     if (prog.view != null) return "x86_64 JIT: VIEW not supported";
-    if (prog.symmetry != null) return "x86_64 JIT: SYMMETRY not supported";
+    if (prog.symmetry) |sym| {
+        if (!jrt.JitSym.gpu_sym_supported(sym)) {
+            return "x86_64 JIT: SYMMETRY group exceeds |G| <= 24 limit";
+        }
+    }
     if (prog.except_invs.len > 0) return "x86_64 JIT: except-invariants not supported";
     for (prog.actions) |act| {
         if (act.pop_grid != null) return "x86_64 JIT: pop_grid actions not supported";
@@ -141,6 +183,7 @@ const FinalOffs = struct {
     dom_off: ?u32,
     impl_offs: []const u32,
     impl_init_offs: []const u32,
+    sym_off: ?u32 = null,
 };
 
 fn finalize_code(
@@ -148,6 +191,7 @@ fn finalize_code(
     prog: *const GpuProgram,
     lanes: u8,
     bytes: []const u8,
+    sym_plan: ?jrt.JitSym,
     offs: FinalOffs,
 ) Error!jrt.JitProg {
     assert(bytes.len > 0);
@@ -187,6 +231,8 @@ fn finalize_code(
         .dom_fn = if (offs.dom_off) |o| @ptrFromInt(base + o) else null,
         .impl_fns = impl_fns,
         .impl_init_fns = impl_init_fns,
+        .sym = sym_plan,
+        .sym_fn = if (offs.sym_off) |o| @ptrFromInt(base + o) else null,
     };
 }
 
@@ -217,6 +263,7 @@ const TapeCtx = struct {
     pred_uses_at: bool = false,
     aid: u32 = 0,
     im: u64 = gpu_ir.all_invariants,
+    skip_cons: bool = false,
     /// 2-register TOS cache (`r10`, `r11`): logical stack slot index per register, or `-1`.
     cache_slot: [2]i32 = .{ -1, -1 },
     bail_patches: std.ArrayList(u32) = .empty,
@@ -240,6 +287,7 @@ const Compiler = struct {
     prog: *const GpuProgram,
     lanes: u8,
     has_popcnt: bool = false,
+    cons_mask: ?WordVal = null,
     a: Asm,
 
     fn deinit(self: *Compiler) void {
@@ -902,6 +950,7 @@ const Compiler = struct {
             .first_write_pc = compute_first_write_pc(ops, entry),
             .aid = act.action_id,
             .im = act.inv_mask,
+            .skip_cons = jrt.action_can_skip_cons(self.prog, act, self.cons_mask),
         };
         defer t.bail_patches.deinit(self.gpa);
         defer t.done_patches.deinit(self.gpa);
@@ -2110,6 +2159,15 @@ const Compiler = struct {
 
     fn emit_emit_state(self: *Compiler, t: *TapeCtx, mult_slot: ?u32, live_h: u32) Error!void {
         assert(t.is_action);
+        if (mult_slot) |ms| {
+            try self.load_slot(t, .r8, ms);
+        }
+        try self.flush_cache(t, live_h);
+        var j_zero: ?u32 = null;
+        if (mult_slot != null) {
+            try self.a.test_rr64(.r8, .r8);
+            j_zero = try self.a.jcc_rel32(.e);
+        }
         for (0..self.lanes) |ln| {
             try self.a.mov_rm64(.rax, .rbx, off_oa + @as(i32, @intCast(ln * 8)));
             try self.emit_cmp_u64_imm(.rax, self.prog.state_mask[ln]);
@@ -2122,21 +2180,21 @@ const Compiler = struct {
             try self.a.alu_rr64(.cmp, .rax, .rcx);
             try self.emit_bail_jcc(t, .ne);
         }
-        if (mult_slot) |ms| {
-            try self.load_slot(t, .rcx, ms);
+        if (mult_slot != null) {
+            try self.a.mov_rr64(.rcx, .r8);
         } else {
             try self.a.mov_ri32(.rcx, 1);
         }
-        try self.flush_cache(t, live_h);
         try self.a.mov_rr64(.rdi, .rbx);
         try self.a.mov_ri32(.rsi, t.aid);
         try self.a.mov_ri64(.rdx, t.im);
-        try self.a.call_abs(self.cand_fn_addr());
+        try self.a.call_abs(self.cand_fn_addr(t.skip_cons));
         try self.a.test_rr32(.rax, .rax);
         const j_ok = try self.a.jcc_rel32(.e);
         try self.emit_done_jmp(t);
         self.a.patch_rel32(j_ok, self.a.pos());
         try self.a.alu_mi32(.add, .rbx, off_emit_cnt, 1);
+        if (j_zero) |jz| self.a.patch_rel32(jz, self.a.pos());
         assert(self.a.pos() > 0);
     }
 
@@ -2174,10 +2232,10 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn cand_fn_addr(self: *const Compiler) usize {
+    fn cand_fn_addr(self: *const Compiler, skip_cons: bool) usize {
         assert(self.lanes >= 1 and self.lanes <= 8);
-        const fast = self.prog.constraints == null and self.prog.constraints_fast == null and
-            self.prog.implied_actions.len == 0;
+        const fast = skip_cons or (self.prog.constraints == null and
+            self.prog.constraints_fast == null and self.prog.implied_actions.len == 0);
         const addr: usize = if (fast) switch (self.lanes) {
             1 => @intFromPtr(&jrt.jit_emit_cand_fast_1),
             2 => @intFromPtr(&jrt.jit_emit_cand_fast_2),
@@ -2607,7 +2665,7 @@ const Compiler = struct {
         try self.a.mov_ri32(.rsi, action_id);
         try self.a.mov_ri64(.rdx, inv_mask);
         try self.a.mov_ri32(.rcx, 1);
-        try self.a.call_abs(self.cand_fn_addr());
+        try self.a.call_abs(self.cand_fn_addr(false));
         assert(self.a.pos() > 0);
     }
 
@@ -2874,6 +2932,427 @@ const Compiler = struct {
         try self.emit_cmp_u64_imm(.rax, limit);
         try bails.append(self.gpa, try self.a.jcc_rel32(.a));
         try self.emit_setf_os(f.offset, f.width, .rax);
+    }
+
+    // ---------------------------------------------------------------- native sym canonicalizer
+
+    const SymRegs = struct {
+        active: usize,
+        state_in_regs: bool,
+        best: [4]Reg,
+        cand: [4]Reg,
+        state: [4]Reg,
+        saved: [6]Reg,
+        saved_len: usize,
+
+        fn for_active(active: usize) SymRegs {
+            assert(active >= 1 and active <= 4);
+            const out: SymRegs = switch (active) {
+                1 => .{
+                    .active = 1,
+                    .state_in_regs = true,
+                    .best = .{ .r9, .r9, .r9, .r9 },
+                    .cand = .{ .r10, .r10, .r10, .r10 },
+                    .state = .{ .r11, .r11, .r11, .r11 },
+                    .saved = .{ .rbx, .rbp, .r12, .r13, .r14, .r15 },
+                    .saved_len = 0,
+                },
+                2 => .{
+                    .active = 2,
+                    .state_in_regs = true,
+                    .best = .{ .r9, .r10, .r9, .r9 },
+                    .cand = .{ .r11, .rbx, .r11, .r11 },
+                    .state = .{ .rbp, .r12, .rbp, .rbp },
+                    .saved = .{ .rbx, .rbp, .r12, .r13, .r14, .r15 },
+                    .saved_len = 3,
+                },
+                3 => .{
+                    .active = 3,
+                    .state_in_regs = true,
+                    .best = .{ .r9, .r10, .r11, .r9 },
+                    .cand = .{ .rbx, .rbp, .r12, .rbx },
+                    .state = .{ .r13, .r14, .r15, .r13 },
+                    .saved = .{ .rbx, .rbp, .r12, .r13, .r14, .r15 },
+                    .saved_len = 6,
+                },
+                4 => .{
+                    .active = 4,
+                    .state_in_regs = false,
+                    .best = .{ .r9, .r10, .r11, .rbx },
+                    .cand = .{ .rbp, .r12, .r13, .r14 },
+                    .state = .{ .rdi, .rdi, .rdi, .rdi },
+                    .saved = .{ .rbx, .rbp, .r12, .r13, .r14, .r15 },
+                    .saved_len = 5,
+                },
+                else => unreachable,
+            };
+            assert(out.saved_len <= out.saved.len);
+            return out;
+        }
+    };
+
+    fn sym_leaf_jittable(
+        sym: *const jrt.JitSym,
+        instr: jrt.SymInstr,
+        shift: u16,
+        lim: u32,
+        est: *u32,
+    ) bool {
+        assert(lim >= 64 and lim <= 256);
+        assert(shift < lim);
+        switch (instr) {
+            .copy_field => |cf| {
+                if (cf.width == 0 or cf.width > 64) return false;
+                if (@as(u32, cf.src_off) + shift + cf.width > lim) return false;
+                if (@as(u32, cf.dst_off) + shift + cf.width > lim) return false;
+                est.* +|= 5;
+                return true;
+            },
+            .map_enum => |me| {
+                if (me.width == 0 or me.width > 64 or me.domain_len == 0) return false;
+                if (@as(u32, me.src_off) + shift + me.width > lim) return false;
+                if (@as(u32, me.dst_off) + shift + me.width > lim) return false;
+                if (@as(u64, me.table_start) + me.domain_len > sym.maps.len) return false;
+                est.* +|= 10;
+                return true;
+            },
+            .map_subset => |ms| {
+                if (ms.len == 0 or ms.len > 32) return false;
+                if (@as(u32, ms.src_off) + shift + ms.len > lim) return false;
+                if (@as(u64, ms.map_start) + ms.len > sym.maps.len) return false;
+                for (sym.maps[ms.map_start..][0..ms.len]) |db| {
+                    if (@as(u32, db) + shift >= lim) return false;
+                }
+                est.* +|= @as(u32, ms.len) * 2;
+                return true;
+            },
+            .map_wide_subset, .map_seq => return false,
+        }
+    }
+
+    fn sym_plan_jittable(sym: *const jrt.JitSym, active: usize) bool {
+        assert(active >= 1 and active <= 4);
+        assert(sym.perm_count >= 1 and sym.perm_count <= jrt.max_sym_perms);
+        const lim: u32 = @intCast(active * 64);
+        var est: u32 = 0;
+        for (0..sym.perm_count) |p| {
+            for (active..8) |ln| {
+                if (sym.perm_inv[p][ln] != 0) return false;
+            }
+            const r = sym.perm_ranges[p];
+            if (r.start > sym.instrs.len or r.len > sym.instrs.len - r.start) return false;
+            for (sym.instrs[r.start..][0..r.len]) |instr| {
+                if (instr == .map_seq) {
+                    const sq = instr.map_seq;
+                    if (sq.capacity > 16 or sq.len_width > 64) return false;
+                    if (@as(u32, sq.src_len_off) + sq.len_width > lim) return false;
+                    if (@as(u32, sq.dst_len_off) + sq.len_width > lim) return false;
+                    if (sq.body_start > sym.seq_body.len or
+                        sq.body_len > sym.seq_body.len - sq.body_start)
+                    {
+                        return false;
+                    }
+                    const body = sym.seq_body[sq.body_start..][0..sq.body_len];
+                    est +|= 8;
+                    for (0..sq.capacity) |idx| {
+                        const sh = std.math.cast(u16, idx * @as(usize, sq.stride)) orelse {
+                            return false;
+                        };
+                        if (sh >= lim) return false;
+                        for (body) |bi| {
+                            if (!sym_leaf_jittable(sym, bi, sh, lim, &est)) return false;
+                        }
+                    }
+                } else if (!sym_leaf_jittable(sym, instr, 0, lim, &est)) {
+                    return false;
+                }
+            }
+            est +|= 24;
+        }
+        return est <= 8192;
+    }
+
+    fn emit_sym_load_state(self: *Compiler, regs: SymRegs, dst: Reg, ln: usize) Error!void {
+        assert(ln < regs.active);
+        assert(dst != .rdi and dst != .rsi and dst != .rdx);
+        if (regs.state_in_regs) {
+            try self.a.mov_rr64(dst, regs.state[ln]);
+        } else {
+            try self.a.mov_rm64(dst, .rdi, @intCast(ln * 8));
+        }
+    }
+
+    fn emit_sym_mask_low(self: *Compiler, dst: Reg, width: u8) Error!void {
+        assert(width >= 1 and width <= 63);
+        assert(dst != .rcx);
+        if (width <= 31) {
+            const mask: u32 = @intCast(ir.mask64(width));
+            try self.a.alu_ri32(.and_op, dst, @intCast(mask));
+        } else if (width == 32) {
+            try self.a.mov_rr32(dst, dst);
+        } else {
+            try self.a.mov_ri64(.rcx, ir.mask64(width));
+            try self.a.alu_rr64(.and_op, dst, .rcx);
+        }
+    }
+
+    fn emit_sym_extract(self: *Compiler, regs: SymRegs, dst: Reg, off: u16, width: u8) Error!void {
+        assert(width >= 1 and width <= 64 and dst != .rcx);
+        assert(@as(u32, off) + width <= regs.active * 64);
+        const ln: usize = off >> 6;
+        const sh: u6 = @truncate(off);
+        try self.emit_sym_load_state(regs, dst, ln);
+        if (@as(u32, sh) + width <= 64) {
+            if (sh > 0) try self.a.shift_ri64(.shr, dst, sh);
+            if (@as(u32, sh) + width < 64) try self.emit_sym_mask_low(dst, width);
+        } else {
+            assert(sh > 0);
+            const lo_bits: u6 = @intCast(64 - @as(u32, sh));
+            try self.a.shift_ri64(.shr, dst, sh);
+            try self.emit_sym_load_state(regs, .rcx, ln + 1);
+            try self.a.shift_ri64(.shl, .rcx, lo_bits);
+            try self.a.alu_rr64(.or_op, dst, .rcx);
+            if (width < 64) try self.emit_sym_mask_low(dst, width);
+        }
+    }
+
+    fn emit_sym_insert(self: *Compiler, regs: SymRegs, off: u16, width: u8, val: Reg) Error!void {
+        assert(width >= 1 and width <= 64 and val != .rcx);
+        assert(@as(u32, off) + width <= regs.active * 64);
+        const ln: usize = off >> 6;
+        const sh: u6 = @truncate(off);
+        if (@as(u32, sh) + width <= 64) {
+            if (width == 64) {
+                try self.a.mov_rr64(regs.cand[ln], val);
+            } else if (sh == 0) {
+                try self.a.alu_rr64(.or_op, regs.cand[ln], val);
+            } else {
+                try self.a.mov_rr64(.rcx, val);
+                try self.a.shift_ri64(.shl, .rcx, sh);
+                try self.a.alu_rr64(.or_op, regs.cand[ln], .rcx);
+            }
+        } else {
+            assert(sh > 0);
+            const lo_bits: u6 = @intCast(64 - @as(u32, sh));
+            try self.a.mov_rr64(.rcx, val);
+            try self.a.shift_ri64(.shl, .rcx, sh);
+            try self.a.alu_rr64(.or_op, regs.cand[ln], .rcx);
+            try self.a.mov_rr64(.rcx, val);
+            try self.a.shift_ri64(.shr, .rcx, lo_bits);
+            try self.a.alu_rr64(.or_op, regs.cand[ln + 1], .rcx);
+        }
+    }
+
+    fn emit_sym_leaf(
+        self: *Compiler,
+        regs: SymRegs,
+        sym: *const jrt.JitSym,
+        instr: jrt.SymInstr,
+        shift: u16,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(shift < regs.active * 64);
+        switch (instr) {
+            .copy_field => |cf| {
+                try self.emit_sym_extract(regs, .rax, cf.src_off + shift, cf.width);
+                try self.emit_sym_insert(regs, cf.dst_off + shift, cf.width, .rax);
+            },
+            .map_enum => |me| {
+                try self.emit_sym_extract(regs, .rax, me.src_off + shift, me.width);
+                const full = me.width < 16 and
+                    @as(u32, me.domain_len) == (@as(u32, 1) << @intCast(me.width));
+                if (!full) {
+                    try self.emit_cmp_u64_imm(.rax, me.domain_len);
+                    try bails.append(self.gpa, try self.a.jcc_rel32(.ae));
+                }
+                const byte_off: u64 = @as(u64, me.table_start) * 2;
+                if (std.math.cast(i32, byte_off)) |disp| {
+                    try self.a.mov_rm16_zx_sib(.rax, .rdx, .rax, 1, disp);
+                } else {
+                    try self.a.mov_ri64(.rcx, byte_off);
+                    try self.a.alu_rr64(.add, .rcx, .rdx);
+                    try self.a.mov_rm16_zx_sib(.rax, .rcx, .rax, 1, 0);
+                }
+                try self.emit_sym_insert(regs, me.dst_off + shift, me.width, .rax);
+            },
+            .map_subset => |ms| {
+                try self.emit_sym_extract(regs, .rax, ms.src_off + shift, ms.len);
+                for (0..ms.len) |b| {
+                    const db: u16 = sym.maps[ms.map_start + b] + shift;
+                    const dst_ln: usize = db >> 6;
+                    const dst_bit: u6 = @truncate(db);
+                    try self.a.mov_rr64(.rcx, .rax);
+                    if (dst_bit >= b) {
+                        const mask: u32 = @as(u32, 1) << @intCast(b);
+                        try self.a.alu_ri32(.and_op, .rcx, @bitCast(mask));
+                        if (dst_bit > b) {
+                            try self.a.shift_ri64(.shl, .rcx, @intCast(dst_bit - b));
+                        }
+                    } else {
+                        try self.a.shift_ri64(.shr, .rcx, @intCast(b - dst_bit));
+                        const mask: u32 = @as(u32, 1) << @intCast(dst_bit);
+                        try self.a.alu_ri32(.and_op, .rcx, @bitCast(mask));
+                    }
+                    try self.a.alu_rr64(.or_op, regs.cand[dst_ln], .rcx);
+                }
+            },
+            .map_wide_subset, .map_seq => unreachable,
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_sym_seq(
+        self: *Compiler,
+        regs: SymRegs,
+        sym: *const jrt.JitSym,
+        sq: @FieldType(jrt.SymInstr, "map_seq"),
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(sq.capacity <= 16);
+        if (sq.len_width == 0) return;
+        try self.emit_sym_extract(regs, .r8, sq.src_len_off, sq.len_width);
+        const full_len = sq.len_width < 16 and
+            (@as(u32, sq.capacity) + 1) == (@as(u32, 1) << @intCast(sq.len_width));
+        if (!full_len) {
+            try self.emit_cmp_u64_imm(.r8, sq.capacity);
+            try bails.append(self.gpa, try self.a.jcc_rel32(.a));
+        }
+        try self.emit_sym_insert(regs, sq.dst_len_off, sq.len_width, .r8);
+        const body = sym.seq_body[sq.body_start..][0..sq.body_len];
+        var exits: [16]u32 = undefined;
+        var n_exits: usize = 0;
+        for (0..sq.capacity) |idx| {
+            if (idx == 0) {
+                try self.a.test_rr64(.r8, .r8);
+                exits[n_exits] = try self.a.jcc_rel32(.e);
+            } else {
+                try self.a.alu_ri64(.cmp, .r8, @intCast(idx));
+                exits[n_exits] = try self.a.jcc_rel32(.be);
+            }
+            n_exits += 1;
+            const sh: u16 = @intCast(idx * @as(usize, sq.stride));
+            for (body) |bi| try self.emit_sym_leaf(regs, sym, bi, sh, bails);
+        }
+        const done = self.a.pos();
+        for (exits[0..n_exits]) |ex| self.a.patch_rel32(ex, done);
+        assert(n_exits == sq.capacity);
+    }
+
+    fn emit_sym_min_update(self: *Compiler, regs: SymRegs) Error!void {
+        assert(regs.active >= 1 and regs.active <= 4);
+        if (regs.active == 1) {
+            try self.a.alu_rr64(.cmp, regs.cand[0], regs.best[0]);
+            try self.a.cmovcc64(.b, regs.best[0], regs.cand[0]);
+            assert(self.a.pos() > 0);
+            return;
+        }
+        var takes: [4]u32 = undefined;
+        var n_takes: usize = 0;
+        var skips: [4]u32 = undefined;
+        var n_skips: usize = 0;
+        var ln: usize = regs.active;
+        while (ln > 1) {
+            ln -= 1;
+            try self.a.alu_rr64(.cmp, regs.cand[ln], regs.best[ln]);
+            takes[n_takes] = try self.a.jcc_rel32(.b);
+            n_takes += 1;
+            skips[n_skips] = try self.a.jcc_rel32(.a);
+            n_skips += 1;
+        }
+        try self.a.alu_rr64(.cmp, regs.cand[0], regs.best[0]);
+        skips[n_skips] = try self.a.jcc_rel32(.ae);
+        n_skips += 1;
+        const take_pos = self.a.pos();
+        for (takes[0..n_takes]) |tp| self.a.patch_rel32(tp, take_pos);
+        for (0..regs.active) |i| try self.a.mov_rr64(regs.best[i], regs.cand[i]);
+        const done_pos = self.a.pos();
+        for (skips[0..n_skips]) |sp| self.a.patch_rel32(sp, done_pos);
+        assert(n_skips == regs.active);
+    }
+
+    fn emit_sym_init_cand(self: *Compiler, regs: SymRegs, inv: *const [8]u64) Error!void {
+        assert(regs.active >= 1 and regs.active <= 4);
+        for (0..regs.active) |i| {
+            const m = inv[i];
+            if (m == 0) {
+                try self.a.alu_rr32(.xor_op, regs.cand[i], regs.cand[i]);
+            } else if (m == std.math.maxInt(u64)) {
+                try self.emit_sym_load_state(regs, regs.cand[i], i);
+            } else {
+                try self.emit_sym_load_state(regs, regs.cand[i], i);
+                const sm: i64 = @bitCast(m);
+                if (std.math.cast(i32, sm)) |imm| {
+                    try self.a.alu_ri64(.and_op, regs.cand[i], imm);
+                } else {
+                    try self.a.mov_ri64(.rax, m);
+                    try self.a.alu_rr64(.and_op, regs.cand[i], .rax);
+                }
+            }
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_sym_epilogue(self: *Compiler, regs: SymRegs) Error!void {
+        assert(regs.saved_len <= regs.saved.len);
+        var i = regs.saved_len;
+        while (i > 0) {
+            i -= 1;
+            try self.a.pop_r(regs.saved[i]);
+        }
+        try self.a.ret();
+        assert(self.a.pos() > 0);
+    }
+
+    /// Emits a SysV AMD64 `SymCanonFn(state=rdi, out=rsi, maps=rdx) -> eax` for `L <= 4`.
+    fn compile_sym_canon(self: *Compiler, sym: *const jrt.JitSym) Error!?u32 {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        if (self.lanes > 4) return null;
+        const active: usize = @min(
+            @as(usize, self.lanes),
+            @max(@as(usize, 1), (self.prog.total_bits + 63) / 64),
+        );
+        if (!sym_plan_jittable(sym, active)) return null;
+
+        const regs = SymRegs.for_active(active);
+        const start = self.a.pos();
+        for (regs.saved[0..regs.saved_len]) |r| try self.a.push_r(r);
+        for (0..active) |i| {
+            if (regs.state_in_regs) {
+                try self.a.mov_rm64(regs.state[i], .rdi, @intCast(i * 8));
+                try self.a.mov_rr64(regs.best[i], regs.state[i]);
+            } else {
+                try self.a.mov_rm64(regs.best[i], .rdi, @intCast(i * 8));
+            }
+        }
+        var bails: std.ArrayList(u32) = .empty;
+        defer bails.deinit(self.gpa);
+        for (0..sym.perm_count) |p| {
+            try self.emit_sym_init_cand(regs, &sym.perm_inv[p]);
+            const r = sym.perm_ranges[p];
+            for (sym.instrs[r.start..][0..r.len]) |instr| {
+                if (instr == .map_seq) {
+                    try self.emit_sym_seq(regs, sym, instr.map_seq, &bails);
+                } else {
+                    try self.emit_sym_leaf(regs, sym, instr, 0, &bails);
+                }
+            }
+            try self.emit_sym_min_update(regs);
+        }
+        for (0..active) |i| try self.a.mov_mr64(.rsi, @intCast(i * 8), regs.best[i]);
+        if (active < self.lanes) {
+            try self.a.alu_rr32(.xor_op, .rax, .rax);
+            for (active..self.lanes) |i| try self.a.mov_mr64(.rsi, @intCast(i * 8), .rax);
+        }
+        try self.a.mov_ri32(.rax, 1);
+        try self.emit_sym_epilogue(regs);
+        if (bails.items.len > 0) {
+            const bail_pos = self.a.pos();
+            for (bails.items) |bp| self.a.patch_rel32(bp, bail_pos);
+            try self.a.alu_rr32(.xor_op, .rax, .rax);
+            try self.emit_sym_epilogue(regs);
+        }
+        assert(self.a.pos() > start);
+        return start;
     }
 };
 
@@ -3553,4 +4032,300 @@ test "gpu_jit_x64: inline popcnt, lea-rip, jump table, bsearch, and 2-reg TOS ca
         const swar = (v *% 0x0101_0101_0101_0101) >> 56;
         try testing.expectEqual(@as(u64, @popCount(v0)), swar);
     }
+}
+
+test "gpu_jit_x64: emit_emit_state skips emit_count when mult == 0" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const dummy_vars = [_]gpu_ir.VarInfo{.{ .name = "x", .offset = 0, .width = 4 }};
+    const act_ops = [_]GpuOp{
+        .{ .push = 0 },
+        .{ .assign_field = .{ .offset = 0, .width = 4, .max_code = 10, .int_base = 0 } },
+        .{ .push = 0 },
+        .emit_state_mult,
+    };
+    const prog: GpuProgram = .{
+        .spec_name = "MultZero",
+        .word_kind = .w64,
+        .total_bits = 4,
+        .state_mask = .{ 0xf, 0, 0, 0, 0, 0, 0, 0 },
+        .required_assignments = 0,
+        .check_deadlock = false,
+        .trusted_domains = true,
+        .hash_layout = gpu_ir.HashLayout.for_word_kind(.w64),
+        .vars = &dummy_vars,
+        .init_states = &.{},
+        .bit_rules = &.{},
+        .delta_rules = &.{},
+        .actions = &.{},
+        .ops = &act_ops,
+        .compact_guards = &.{},
+        .rule_guards = &.{},
+        .rule_updates = &.{},
+        .pred_ops = &.{},
+        .pattern_masks = &.{},
+        .pattern_values = &.{},
+        .reject_bits = &.{},
+        .pop_grid_cells = &.{},
+        .sequences = &.{},
+        .functions = &.{},
+        .values = &.{},
+        .invariants = &.{},
+        .except_invs = &.{},
+        .action_inv_indices = &.{},
+        .inv_indices = &.{},
+        .constraints = null,
+        .constraints_fast = null,
+        .implied_inits = &.{},
+        .implied_actions = &.{},
+        .state_fields = &.{},
+        .state_sequences = &.{},
+        .state_domain = null,
+        .view = null,
+        .symmetry = null,
+        .lowered_from_bitpack = true,
+        .arena = undefined,
+    };
+    var c: Compiler = .{
+        .gpa = gpa,
+        .prog = &prog,
+        .lanes = 1,
+        .has_popcnt = true,
+        .a = Asm.init(gpa),
+    };
+    defer c.deinit();
+    const off = try c.compile_action(.{
+        .ops = .{ .start = 0, .len = act_ops.len },
+        .action_id = 0,
+    }, .none);
+    const code = c.a.buf.items[off..];
+    // Must test r8, r8 (`4D 85 C0`) and branch `je rel32` (`0F 84`) over emit + emit_count++.
+    const test_r8 = [_]u8{ 0x4D, 0x85, 0xC0, 0x0F, 0x84 };
+    try testing.expect(std.mem.indexOf(u8, code, &test_r8) != null);
+}
+
+test "gpu_jit_x64: compile_sym_canon encodes lanes 1..4, composite ops, |G|=2/6/24, and bail" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const dummy_vars = [_]gpu_ir.VarInfo{.{ .name = "x", .offset = 0, .width = 8 }};
+
+    // Composite symmetry instructions: enum, subset, seq (enum body), cross-lane copy, full enum.
+    const maps_arr = [_]u16{
+        2, 0, 1, // 0..3: 3-val enum perm
+        4, 2, 3, // 3..6: 3-bit subset dst bit offsets
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, // 6..22: 16-val full enum
+    };
+    const seq_body = [_]jrt.SymInstr{
+        .{ .map_enum = .{
+            .src_off = 10,
+            .dst_off = 10,
+            .width = 2,
+            .table_start = 0,
+            .domain_len = 3,
+        } },
+    };
+    const instrs_1 = [_]jrt.SymInstr{
+        .{ .map_enum = .{
+            .src_off = 0,
+            .dst_off = 0,
+            .width = 2,
+            .table_start = 0,
+            .domain_len = 3,
+        } },
+        .{ .map_subset = .{ .src_off = 2, .len = 3, .map_start = 3 } },
+        .{ .map_seq = .{
+            .src_len_off = 8,
+            .dst_len_off = 8,
+            .len_width = 2,
+            .capacity = 2,
+            .stride = 2,
+            .body_start = 0,
+            .body_len = 1,
+        } },
+    };
+    const instrs_multi = [_]jrt.SymInstr{
+        instrs_1[0],
+        instrs_1[1],
+        instrs_1[2],
+        .{ .copy_field = .{ .src_off = 62, .dst_off = 68, .width = 4 } },
+        .{ .map_enum = .{
+            .src_off = 68,
+            .dst_off = 62,
+            .width = 4,
+            .table_start = 6,
+            .domain_len = 16,
+        } },
+    };
+
+    const Case = struct {
+        wk: ir.WordKind,
+        bits: u32,
+        lanes: u8,
+        perms: u8,
+        multi: bool,
+    };
+    const cases = [_]Case{
+        .{ .wk = .w64, .bits = 20, .lanes = 1, .perms = 1, .multi = false },
+        .{ .wk = .w64, .bits = 20, .lanes = 1, .perms = 5, .multi = false },
+        .{ .wk = .w128, .bits = 100, .lanes = 2, .perms = 5, .multi = true },
+        .{ .wk = .w256, .bits = 140, .lanes = 4, .perms = 23, .multi = true },
+        .{ .wk = .w256, .bits = 250, .lanes = 4, .perms = 23, .multi = true },
+    };
+
+    for (cases) |tc| {
+        const sl: []const jrt.SymInstr = if (tc.multi) &instrs_multi else &instrs_1;
+        var sym: jrt.JitSym = .{
+            .perm_count = tc.perms,
+            .perm_inv = @splat(@splat(0)),
+            .perm_ranges = @splat(.{}),
+            .instrs = sl,
+            .seq_body = &seq_body,
+            .maps = &maps_arr,
+        };
+        for (0..tc.perms) |p| {
+            sym.perm_inv[p][0] = 0b111 << 5;
+            if (tc.bits > 192) sym.perm_inv[p][3] = 0x1234_5678_9ABC_DEF0;
+            sym.perm_ranges[p] = .{ .start = 0, .len = @intCast(sl.len) };
+        }
+        const prog: GpuProgram = .{
+            .spec_name = "SymX64",
+            .word_kind = tc.wk,
+            .total_bits = tc.bits,
+            .state_mask = .{ 0xff, 0, 0, 0, 0, 0, 0, 0 },
+            .required_assignments = 0,
+            .check_deadlock = false,
+            .trusted_domains = true,
+            .hash_layout = gpu_ir.HashLayout.for_word_kind(tc.wk),
+            .vars = &dummy_vars,
+            .init_states = &.{},
+            .bit_rules = &.{},
+            .delta_rules = &.{},
+            .actions = &.{},
+            .ops = &.{},
+            .compact_guards = &.{},
+            .rule_guards = &.{},
+            .rule_updates = &.{},
+            .pred_ops = &.{},
+            .pattern_masks = &.{},
+            .pattern_values = &.{},
+            .reject_bits = &.{},
+            .pop_grid_cells = &.{},
+            .sequences = &.{},
+            .functions = &.{},
+            .values = &.{},
+            .invariants = &.{},
+            .except_invs = &.{},
+            .action_inv_indices = &.{},
+            .inv_indices = &.{},
+            .constraints = null,
+            .constraints_fast = null,
+            .implied_inits = &.{},
+            .implied_actions = &.{},
+            .state_fields = &.{},
+            .state_sequences = &.{},
+            .state_domain = null,
+            .view = null,
+            .symmetry = null,
+            .lowered_from_bitpack = true,
+            .arena = undefined,
+        };
+        var c: Compiler = .{
+            .gpa = gpa,
+            .prog = &prog,
+            .lanes = tc.lanes,
+            .has_popcnt = true,
+            .a = Asm.init(gpa),
+        };
+        defer c.deinit();
+        const off = (try c.compile_sym_canon(&sym)) orelse return error.TestUnexpectedResult;
+        const code = c.a.buf.items[off..];
+        try testing.expect(code.len > 32);
+        try testing.expectEqual(@as(u8, 0xC3), code[code.len - 1]); // ends with ret
+        // Uses `movzx eax, word [rdx + rax*2 ...]` (`0F B7`) for enum table lookup.
+        try testing.expect(std.mem.indexOf(u8, code, &.{ 0x0F, 0xB7 }) != null);
+        if (tc.lanes == 1) {
+            // Single-lane leaf: uses `cmovb r9, r10` (`4D 0F 42 CA`) and zero callee-saved push.
+            try testing.expect(std.mem.indexOf(u8, code, &.{ 0x4D, 0x0F, 0x42, 0xCA }) != null);
+            try testing.expect(code[0] != 0x53); // no `push rbx`
+        } else {
+            // Multi-lane: pushes rbx (`53`) and uses unsigned `jb`/`ja`/`jae`.
+            try testing.expectEqual(@as(u8, 0x53), code[0]);
+            try testing.expect(std.mem.indexOf(u8, code, &.{ 0x0F, 0x82 }) != null);
+            try testing.expect(std.mem.indexOf(u8, code, &.{ 0x0F, 0x83 }) != null);
+        }
+    }
+
+    // Lanes > 4 and map_wide_subset must cleanly decline (`null`) to fall back to interpreter.
+    var sym_wide: jrt.JitSym = .{
+        .perm_count = 1,
+        .perm_inv = @splat(@splat(0)),
+        .perm_ranges = @splat(.{}),
+        .instrs = &.{.{ .map_wide_subset = .{ .src_off = 0, .len = 64, .map_start = 0 } }},
+        .seq_body = &.{},
+        .maps = &maps_arr,
+    };
+    sym_wide.perm_ranges[0] = .{ .start = 0, .len = 1 };
+    const prog_w512: GpuProgram = .{
+        .spec_name = "SymWide",
+        .word_kind = .w512,
+        .total_bits = 300,
+        .state_mask = .{ 0xff, 0, 0, 0, 0, 0, 0, 0 },
+        .required_assignments = 0,
+        .check_deadlock = false,
+        .trusted_domains = true,
+        .hash_layout = gpu_ir.HashLayout.for_word_kind(.w512),
+        .vars = &dummy_vars,
+        .init_states = &.{},
+        .bit_rules = &.{},
+        .delta_rules = &.{},
+        .actions = &.{},
+        .ops = &.{},
+        .compact_guards = &.{},
+        .rule_guards = &.{},
+        .rule_updates = &.{},
+        .pred_ops = &.{},
+        .pattern_masks = &.{},
+        .pattern_values = &.{},
+        .reject_bits = &.{},
+        .pop_grid_cells = &.{},
+        .sequences = &.{},
+        .functions = &.{},
+        .values = &.{},
+        .invariants = &.{},
+        .except_invs = &.{},
+        .action_inv_indices = &.{},
+        .inv_indices = &.{},
+        .constraints = null,
+        .constraints_fast = null,
+        .implied_inits = &.{},
+        .implied_actions = &.{},
+        .state_fields = &.{},
+        .state_sequences = &.{},
+        .state_domain = null,
+        .view = null,
+        .symmetry = null,
+        .lowered_from_bitpack = true,
+        .arena = undefined,
+    };
+    var c_w512: Compiler = .{
+        .gpa = gpa,
+        .prog = &prog_w512,
+        .lanes = 8,
+        .has_popcnt = true,
+        .a = Asm.init(gpa),
+    };
+    defer c_w512.deinit();
+    try testing.expectEqual(@as(?u32, null), try c_w512.compile_sym_canon(&sym_wide));
+    var prog_w64 = prog_w512;
+    prog_w64.word_kind = .w64;
+    prog_w64.total_bits = 60;
+    var c_w64: Compiler = .{
+        .gpa = gpa,
+        .prog = &prog_w64,
+        .lanes = 1,
+        .has_popcnt = true,
+        .a = Asm.init(gpa),
+    };
+    defer c_w64.deinit();
+    try testing.expectEqual(@as(?u32, null), try c_w64.compile_sym_canon(&sym_wide));
 }

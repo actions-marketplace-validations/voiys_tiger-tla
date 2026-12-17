@@ -63,19 +63,15 @@ const darwin_jit = if (builtin.target.os.tag == .macos) struct {
     extern "c" fn sys_icache_invalidate(start: *anyopaque, len: usize) void;
 } else struct {};
 
-pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
-    if (comptime !supported) return error.Unsupported;
-    assert(prog.vars.len > 0);
-    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
-    if (program_decline_reason(prog) != null) return error.Unsupported;
-
-    const lanes = gpu_ir.kind_lanes(prog.word_kind);
-    var c: Compiler = .{ .gpa = gpa, .prog = prog, .lanes = lanes, .a = Asm.init(gpa) };
-    defer c.deinit();
-
-    const inv_offs = try gpa.alloc(u32, prog.invariants.len);
-    defer gpa.free(inv_offs);
-    for (prog.invariants, inv_offs) |inv, *dst| {
+fn compile_inv_offs(
+    gpa: Allocator,
+    c: *Compiler,
+    invs: []const gpu_ir.GpuInvariant,
+) Error![]u32 {
+    assert(c.lanes >= 1 and c.lanes <= 8);
+    const out = try gpa.alloc(u32, invs.len);
+    errdefer gpa.free(out);
+    for (invs, out) |inv, *dst| {
         dst.* = if (inv.fast) |fp|
             try c.compile_fast_pred(fp)
         else if (inv.ops.len > 0)
@@ -83,6 +79,47 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
         else
             return error.Unsupported;
     }
+    assert(out.len == invs.len);
+    return out;
+}
+
+fn compile_pred_list(gpa: Allocator, c: *Compiler, ranges: []const ir.Range) Error![]u32 {
+    assert(c.lanes >= 1 and c.lanes <= 8);
+    const out = try gpa.alloc(u32, ranges.len);
+    errdefer gpa.free(out);
+    for (ranges, out) |r, *dst| dst.* = try c.compile_pred(r);
+    assert(out.len == ranges.len);
+    return out;
+}
+
+pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
+    assert(prog.vars.len > 0);
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
+    return compile_with_sym(gpa, prog, null);
+}
+
+pub fn compile_with_sym(
+    gpa: Allocator,
+    prog: *const GpuProgram,
+    sym_override: ?*const jrt.JitSym,
+) Error!jrt.JitProg {
+    if (comptime !supported) return error.Unsupported;
+    assert(prog.vars.len > 0);
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
+    if (program_decline_reason(prog) != null) return error.Unsupported;
+
+    const lanes = gpu_ir.kind_lanes(prog.word_kind);
+    var c: Compiler = .{
+        .gpa = gpa,
+        .prog = prog,
+        .lanes = lanes,
+        .cons_mask = jrt.cons_read_mask(prog),
+        .a = Asm.init(gpa),
+    };
+    defer c.deinit();
+
+    const inv_offs = try compile_inv_offs(gpa, &c, prog.invariants);
+    defer gpa.free(inv_offs);
     const cons_off: ?u32 = if (prog.constraints_fast) |fp|
         try c.compile_fast_pred(fp)
     else if (prog.constraints) |r|
@@ -93,12 +130,10 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
         if (prog.state_domain) |r| break :blk try c.compile_pred(r);
         break :blk null;
     } else null;
-    const impl_offs = try gpa.alloc(u32, prog.implied_actions.len);
+    const impl_offs = try compile_pred_list(gpa, &c, prog.implied_actions);
     defer gpa.free(impl_offs);
-    for (prog.implied_actions, impl_offs) |r, *dst| dst.* = try c.compile_pred(r);
-    const impl_init_offs = try gpa.alloc(u32, prog.implied_inits.len);
+    const impl_init_offs = try compile_pred_list(gpa, &c, prog.implied_inits);
     defer gpa.free(impl_init_offs);
-    for (prog.implied_inits, impl_init_offs) |r, *dst| dst.* = try c.compile_pred(r);
 
     const bit_off = try c.compile_bit_rules();
     const delta_offs = try gpa.alloc(u32, prog.delta_rules.len);
@@ -115,13 +150,21 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
         dst.* = try c.compile_action(act, lg.*);
     }
     const expand_off = try c.compile_expand_all(bit_off, delta_offs, act_offs, act_guards);
-    return finalize_code(gpa, prog, lanes, c.a.buf.items, .{
+    var sym_plan: ?jrt.JitSym = if (prog.symmetry) |sym|
+        try jrt.JitSym.from_gpu_sym(gpa, prog.total_bits, sym)
+    else
+        null;
+    errdefer if (sym_plan) |*s| s.deinit(gpa);
+    const sym_ref: ?*const jrt.JitSym = if (sym_plan) |*sp| sp else sym_override;
+    const sym_off: ?u32 = if (sym_ref) |sp| try c.compile_sym_canon(sp) else null;
+    return finalize_code(gpa, prog, lanes, c.a.buf.items, sym_plan, .{
         .expand_off = expand_off,
         .inv_offs = inv_offs,
         .cons_off = cons_off,
         .dom_off = dom_off,
         .impl_offs = impl_offs,
         .impl_init_offs = impl_init_offs,
+        .sym_off = sym_off,
     });
 }
 
@@ -146,7 +189,11 @@ pub fn program_decline_reason(prog: *const GpuProgram) ?[]const u8 {
         return "aarch64 JIT: no lowered actions";
     }
     if (prog.view != null) return "aarch64 JIT: VIEW not supported";
-    if (prog.symmetry != null) return "aarch64 JIT: SYMMETRY not supported";
+    if (prog.symmetry) |sym| {
+        if (!jrt.JitSym.gpu_sym_supported(sym)) {
+            return "aarch64 JIT: SYMMETRY group exceeds |G| <= 24 limit";
+        }
+    }
     if (prog.except_invs.len > 0) return "aarch64 JIT: except-invariants not supported";
     if (rules_decline_reason(prog)) |why| return why;
     if (tapes_decline_reason(prog)) |why| return why;
@@ -232,6 +279,7 @@ const FinalOffs = struct {
     dom_off: ?u32,
     impl_offs: []const u32,
     impl_init_offs: []const u32,
+    sym_off: ?u32 = null,
 };
 
 fn write_darwin_exec(ptr: [*]align(page_size) u8, bytes: []const u8) void {
@@ -328,6 +376,7 @@ fn finalize_code(
     prog: *const GpuProgram,
     lanes: u8,
     bytes: []const u8,
+    sym_plan: ?jrt.JitSym,
     offs: FinalOffs,
 ) Error!jrt.JitProg {
     assert(bytes.len > 0 and (bytes.len & 3) == 0);
@@ -354,6 +403,8 @@ fn finalize_code(
         .dom_fn = if (offs.dom_off) |o| @ptrFromInt(base + o) else null,
         .impl_fns = impl_fns,
         .impl_init_fns = impl_init_fns,
+        .sym = sym_plan,
+        .sym_fn = if (offs.sym_off) |o| @ptrFromInt(base + o) else null,
     };
 }
 
@@ -410,6 +461,7 @@ const TapeCtx = struct {
     pred_uses_at: bool = false,
     aid: u32 = 0,
     im: u64 = gpu_ir.all_invariants,
+    skip_cons: bool = false,
     /// 2-register TOS cache (`x14`, `x15`): logical stack slot index per register, or `-1`.
     cache_slot: [2]i32 = .{ -1, -1 },
     bail_patches: std.ArrayList(Patch) = .empty,
@@ -449,6 +501,7 @@ const Compiler = struct {
     gpa: Allocator,
     prog: *const GpuProgram,
     lanes: u8,
+    cons_mask: ?WordVal = null,
     a: Asm,
 
     fn deinit(self: *Compiler) void {
@@ -1317,6 +1370,7 @@ const Compiler = struct {
         if (entry > ops.len) return error.Unsupported;
         var t = try self.init_tape(ops, true, entry, act.action_id, act.inv_mask);
         defer self.deinit_tape(&t);
+        t.skip_cons = jrt.action_can_skip_cons(self.prog, act, self.cons_mask);
         try self.analyze_tape(&t);
         if (t.in_h[ops.len] > 0) return error.Unsupported;
 
@@ -2945,7 +2999,7 @@ const Compiler = struct {
         try self.a.mov_rr64(.x0, r_ctx);
         try self.a.mov_ri32(.x1, t.aid);
         try self.a.mov_ri64(.x2, t.im);
-        try self.a.call_abs(self.cand_fn_addr());
+        try self.a.call_abs(self.cand_fn_addr(t.skip_cons));
         const j_ok = try self.a.cbz_placeholder(false, .x0);
         try self.emit_done_jmp(t);
         self.a.patch_cond(j_ok);
@@ -2990,10 +3044,10 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn cand_fn_addr(self: *const Compiler) usize {
+    fn cand_fn_addr(self: *const Compiler, skip_cons: bool) usize {
         assert(self.lanes >= 1 and self.lanes <= 8);
-        const fast = self.prog.constraints == null and self.prog.constraints_fast == null and
-            self.prog.implied_actions.len == 0;
+        const fast = skip_cons or (self.prog.constraints == null and
+            self.prog.constraints_fast == null and self.prog.implied_actions.len == 0);
         const addr: usize = if (fast) switch (self.lanes) {
             1 => @intFromPtr(&jrt.jit_emit_cand_fast_1),
             2 => @intFromPtr(&jrt.jit_emit_cand_fast_2),
@@ -3329,7 +3383,7 @@ const Compiler = struct {
         try self.a.mov_ri32(.x1, action_id);
         try self.a.mov_ri64(.x2, inv_mask);
         try self.a.movz(true, .x3, 1, 0);
-        try self.a.call_abs(self.cand_fn_addr());
+        try self.a.call_abs(self.cand_fn_addr(false));
         assert(self.a.pos() > 0);
     }
 
@@ -3705,6 +3759,293 @@ const Compiler = struct {
         if (after_h > t.max_h) t.max_h = after_h;
         try merge_h(t, pc + 1, h0);
         try merge_h(t, loop.end, after_h);
+    }
+
+    // ---------------------------------------------------------------- native sym canonicalizer
+
+    const sym_state_regs = [4]Reg{ .x3, .x4, .x5, .x6 };
+    const sym_best_regs = [4]Reg{ .x7, .x8, .x9, .x10 };
+    const sym_cand_regs = [4]Reg{ .x11, .x12, .x13, .x14 };
+
+    fn sym_leaf_jittable(
+        sym: *const jrt.JitSym,
+        instr: jrt.SymInstr,
+        shift: u16,
+        lim: u32,
+        est: *u32,
+    ) bool {
+        assert(lim >= 64 and lim <= 256);
+        assert(shift < lim);
+        switch (instr) {
+            .copy_field => |cf| {
+                if (cf.width == 0 or cf.width > 64) return false;
+                if (@as(u32, cf.src_off) + shift + cf.width > lim) return false;
+                if (@as(u32, cf.dst_off) + shift + cf.width > lim) return false;
+                est.* +|= 5;
+                return true;
+            },
+            .map_enum => |me| {
+                if (me.width == 0 or me.width > 64 or me.domain_len == 0) return false;
+                if (@as(u32, me.src_off) + shift + me.width > lim) return false;
+                if (@as(u32, me.dst_off) + shift + me.width > lim) return false;
+                if (@as(u64, me.table_start) + me.domain_len > sym.maps.len) return false;
+                est.* +|= 10;
+                return true;
+            },
+            .map_subset => |ms| {
+                if (ms.len == 0 or ms.len > 32) return false;
+                if (@as(u32, ms.src_off) + shift + ms.len > lim) return false;
+                if (@as(u64, ms.map_start) + ms.len > sym.maps.len) return false;
+                for (sym.maps[ms.map_start..][0..ms.len]) |db| {
+                    if (@as(u32, db) + shift >= lim) return false;
+                }
+                est.* +|= @as(u32, ms.len) * 2;
+                return true;
+            },
+            .map_wide_subset, .map_seq => return false,
+        }
+    }
+
+    fn sym_plan_jittable(sym: *const jrt.JitSym, active: usize) bool {
+        assert(active >= 1 and active <= 4);
+        assert(sym.perm_count >= 1 and sym.perm_count <= jrt.max_sym_perms);
+        const lim: u32 = @intCast(active * 64);
+        var est: u32 = 0;
+        for (0..sym.perm_count) |p| {
+            for (active..8) |ln| {
+                if (sym.perm_inv[p][ln] != 0) return false;
+            }
+            const r = sym.perm_ranges[p];
+            if (r.start > sym.instrs.len or r.len > sym.instrs.len - r.start) return false;
+            for (sym.instrs[r.start..][0..r.len]) |instr| {
+                if (instr == .map_seq) {
+                    const sq = instr.map_seq;
+                    if (sq.capacity > 16 or sq.len_width > 64) return false;
+                    if (@as(u32, sq.src_len_off) + sq.len_width > lim) return false;
+                    if (@as(u32, sq.dst_len_off) + sq.len_width > lim) return false;
+                    if (sq.body_start > sym.seq_body.len or
+                        sq.body_len > sym.seq_body.len - sq.body_start)
+                    {
+                        return false;
+                    }
+                    const body = sym.seq_body[sq.body_start..][0..sq.body_len];
+                    est +|= 8;
+                    for (0..sq.capacity) |idx| {
+                        const sh = std.math.cast(u16, idx * @as(usize, sq.stride)) orelse {
+                            return false;
+                        };
+                        if (sh >= lim) return false;
+                        for (body) |bi| {
+                            if (!sym_leaf_jittable(sym, bi, sh, lim, &est)) return false;
+                        }
+                    }
+                } else if (!sym_leaf_jittable(sym, instr, 0, lim, &est)) {
+                    return false;
+                }
+            }
+            est +|= 24;
+        }
+        return est <= 8192;
+    }
+
+    fn emit_sym_extract(self: *Compiler, dst: Reg, off: u16, width: u8) Error!void {
+        assert(width >= 1 and width <= 64);
+        assert(@as(u32, off) + width <= 256);
+        const ln: usize = off >> 6;
+        const sh: u6 = @truncate(off);
+        if (@as(u32, sh) + width <= 64) {
+            if (width == 64) {
+                try self.a.mov_rr64(dst, sym_state_regs[ln]);
+            } else {
+                try self.a.ubfx64(dst, sym_state_regs[ln], sh, @intCast(width));
+            }
+        } else {
+            try self.a.extr64(dst, sym_state_regs[ln + 1], sym_state_regs[ln], sh);
+            if (width < 64) try self.a.ubfx64(dst, dst, 0, @intCast(width));
+        }
+    }
+
+    fn emit_sym_insert(self: *Compiler, off: u16, width: u8, val: Reg) Error!void {
+        assert(width >= 1 and width <= 64 and val != .x16);
+        assert(@as(u32, off) + width <= 256);
+        const ln: usize = off >> 6;
+        const sh: u6 = @truncate(off);
+        if (@as(u32, sh) + width <= 64) {
+            if (width == 64) {
+                try self.a.mov_rr64(sym_cand_regs[ln], val);
+            } else {
+                try self.a.bfi64(sym_cand_regs[ln], val, sh, @intCast(width));
+            }
+        } else {
+            const lo_w: u7 = @intCast(64 - @as(u32, sh));
+            const hi_w: u7 = @intCast(@as(u32, width) - lo_w);
+            try self.a.bfi64(sym_cand_regs[ln], val, sh, lo_w);
+            try self.a.lsr_ri64(.x16, val, @intCast(lo_w));
+            try self.a.bfi64(sym_cand_regs[ln + 1], .x16, 0, hi_w);
+        }
+    }
+
+    fn emit_sym_leaf(
+        self: *Compiler,
+        sym: *const jrt.JitSym,
+        instr: jrt.SymInstr,
+        shift: u16,
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(shift < 256);
+        switch (instr) {
+            .copy_field => |cf| {
+                try self.emit_sym_extract(.x15, cf.src_off + shift, cf.width);
+                try self.emit_sym_insert(cf.dst_off + shift, cf.width, .x15);
+            },
+            .map_enum => |me| {
+                try self.emit_sym_extract(.x15, me.src_off + shift, me.width);
+                const full = me.width < 16 and
+                    @as(u32, me.domain_len) == (@as(u32, 1) << @intCast(me.width));
+                if (!full) {
+                    try self.emit_cmp_u64_imm(.x15, me.domain_len);
+                    try bails.append(self.gpa, try self.a.b_cond_placeholder(.cs));
+                }
+                const byte_off: u64 = @as(u64, me.table_start) * 2;
+                if (byte_off == 0) {
+                    try self.a.ldrh_reg_lsl1(.x15, .x2, .x15);
+                } else if (byte_off <= 4095) {
+                    try self.a.add_ri64(.x16, .x2, @intCast(byte_off));
+                    try self.a.ldrh_reg_lsl1(.x15, .x16, .x15);
+                } else {
+                    try self.a.mov_ri64(.x16, byte_off);
+                    try self.a.add_rr64(.x16, .x2, .x16);
+                    try self.a.ldrh_reg_lsl1(.x15, .x16, .x15);
+                }
+                try self.emit_sym_insert(me.dst_off + shift, me.width, .x15);
+            },
+            .map_subset => |ms| {
+                for (0..ms.len) |b| {
+                    const sb: u16 = ms.src_off + shift + @as(u16, @intCast(b));
+                    const db: u16 = sym.maps[ms.map_start + b] + shift;
+                    try self.a.ubfx64(.x15, sym_state_regs[sb >> 6], @truncate(sb), 1);
+                    try self.a.bfi64(sym_cand_regs[db >> 6], .x15, @truncate(db), 1);
+                }
+            },
+            .map_wide_subset, .map_seq => unreachable,
+        }
+        assert(self.a.pos() > 0);
+    }
+
+    fn emit_sym_seq(
+        self: *Compiler,
+        sym: *const jrt.JitSym,
+        sq: @FieldType(jrt.SymInstr, "map_seq"),
+        bails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(sq.capacity <= 16);
+        if (sq.len_width == 0) return;
+        try self.emit_sym_extract(.x0, sq.src_len_off, sq.len_width);
+        const full_len = sq.len_width < 16 and
+            (@as(u32, sq.capacity) + 1) == (@as(u32, 1) << @intCast(sq.len_width));
+        if (!full_len) {
+            try self.emit_cmp_u64_imm(.x0, sq.capacity);
+            try bails.append(self.gpa, try self.a.b_cond_placeholder(.hi));
+        }
+        try self.emit_sym_insert(sq.dst_len_off, sq.len_width, .x0);
+        const body = sym.seq_body[sq.body_start..][0..sq.body_len];
+        var exits: [16]u32 = undefined;
+        var n_exits: usize = 0;
+        for (0..sq.capacity) |idx| {
+            if (idx == 0) {
+                exits[n_exits] = try self.a.cbz_placeholder(true, .x0);
+            } else {
+                try self.a.cmp_ri64(.x0, @intCast(idx));
+                exits[n_exits] = try self.a.b_cond_placeholder(.ls);
+            }
+            n_exits += 1;
+            const sh: u16 = @intCast(idx * @as(usize, sq.stride));
+            for (body) |bi| try self.emit_sym_leaf(sym, bi, sh, bails);
+        }
+        for (exits[0..n_exits]) |ex| self.a.patch_cond(ex);
+        assert(n_exits == sq.capacity);
+    }
+
+    fn emit_sym_min_update(self: *Compiler, active: usize) Error!void {
+        assert(active >= 1 and active <= 4);
+        if (active == 1) {
+            try self.a.cmp_rr64(sym_cand_regs[0], sym_best_regs[0]);
+            try self.a.csel64(sym_best_regs[0], sym_cand_regs[0], sym_best_regs[0], .cc);
+            assert(self.a.pos() > 0);
+            return;
+        }
+        var takes: [4]u32 = undefined;
+        var n_takes: usize = 0;
+        var skips: [4]u32 = undefined;
+        var n_skips: usize = 0;
+        var ln: usize = active;
+        while (ln > 1) {
+            ln -= 1;
+            try self.a.cmp_rr64(sym_cand_regs[ln], sym_best_regs[ln]);
+            takes[n_takes] = try self.a.b_cond_placeholder(.cc);
+            n_takes += 1;
+            skips[n_skips] = try self.a.b_cond_placeholder(.hi);
+            n_skips += 1;
+        }
+        try self.a.cmp_rr64(sym_cand_regs[0], sym_best_regs[0]);
+        skips[n_skips] = try self.a.b_cond_placeholder(.cs);
+        n_skips += 1;
+        for (takes[0..n_takes]) |tp| self.a.patch_cond(tp);
+        for (0..active) |i| try self.a.mov_rr64(sym_best_regs[i], sym_cand_regs[i]);
+        for (skips[0..n_skips]) |sp| self.a.patch_cond(sp);
+        assert(n_skips == active);
+    }
+
+    /// Emits a zero-frame leaf AArch64 `SymCanonFn(state, out, maps) -> u32` for `L <= 4`.
+    fn compile_sym_canon(self: *Compiler, sym: *const jrt.JitSym) Error!?u32 {
+        assert(self.lanes >= 1 and self.lanes <= 8);
+        if (self.lanes > 4) return null;
+        const active: usize = @min(
+            @as(usize, self.lanes),
+            @max(@as(usize, 1), (self.prog.total_bits + 63) / 64),
+        );
+        if (!sym_plan_jittable(sym, active)) return null;
+
+        const start = self.a.pos();
+        for (0..active) |i| {
+            try self.a.ldr_u64(sym_state_regs[i], .x0, @intCast(i * 8));
+            try self.a.mov_rr64(sym_best_regs[i], sym_state_regs[i]);
+        }
+        var bails: std.ArrayList(u32) = .empty;
+        defer bails.deinit(self.gpa);
+        for (0..sym.perm_count) |p| {
+            for (0..active) |i| {
+                const inv = sym.perm_inv[p][i];
+                if (inv == 0) {
+                    try self.a.movz(true, sym_cand_regs[i], 0, 0);
+                } else if (inv == std.math.maxInt(u64)) {
+                    try self.a.mov_rr64(sym_cand_regs[i], sym_state_regs[i]);
+                } else {
+                    try self.a.mov_ri64(.x16, inv);
+                    try self.a.and_rr64(sym_cand_regs[i], sym_state_regs[i], .x16);
+                }
+            }
+            const r = sym.perm_ranges[p];
+            for (sym.instrs[r.start..][0..r.len]) |instr| {
+                if (instr == .map_seq) {
+                    try self.emit_sym_seq(sym, instr.map_seq, &bails);
+                } else {
+                    try self.emit_sym_leaf(sym, instr, 0, &bails);
+                }
+            }
+            try self.emit_sym_min_update(active);
+        }
+        for (0..active) |i| try self.a.str_u64(sym_best_regs[i], .x1, @intCast(i * 8));
+        for (active..self.lanes) |i| try self.a.str_u64(a64.xzr, .x1, @intCast(i * 8));
+        try self.a.movz(false, .x0, 1, 0);
+        try self.a.ret();
+        if (bails.items.len > 0) {
+            for (bails.items) |bp| self.a.patch_cond(bp);
+            try self.a.movz(false, .x0, 0, 0);
+            try self.a.ret();
+        }
+        assert(self.a.pos() > start);
+        return start;
     }
 };
 
@@ -5246,4 +5587,114 @@ test "gpu_jit_a64: seq_copy, dynamic ops, emit_mult, nested loops, implied viol,
     try testing.expectEqual(emit.viol_implied, jit_r.viol_kind);
     try testing.expectEqual(types.CheckStatus.action_property, sim_r.status);
     try testing.expectEqual(sim_r.generated, jit_r.generated);
+}
+
+test "gpu_jit_a64: native sym_fn matches canonicalize_lanes across composite fields and seqs" {
+    if (comptime !supported) return;
+    const testing = std.testing;
+    const gpa = testing.allocator;
+
+    // 4-lane (w256) program with total_bits = 140 (active_lanes = 3, lane 3 must be zeroed):
+    //   [0..1]: 2-bit enum (domain 0..2, swaps 1 <-> 2; raw=3 must bail)
+    //   [2..4]: 3-bit subset (swaps bit 2 <-> bit 4, bit 3 fixed)
+    //   [5..7]: 3-bit invariant counter
+    //   [8..15]: seq (2-bit len cap 2, stride 2, 2-bit enum elem swaps 1 <-> 2)
+    //   [62..65]: 4-bit field crossing lane 0 -> lane 1, copied to [68..71] and vice versa
+    //   [128..131]: 4-bit full-width enum on lane 2
+    const maps_arr = [_]u16{
+        0, 2, 1, // table_start=0: domain 3 enum swap 1<->2
+        4, 3, 2, // map_start=3: 3-bit subset swap 2<->4
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14, // table_start=6: 4-bit full enum
+    };
+    const seq_body = [_]jrt.SymInstr{.{ .map_enum = .{
+        .src_off = 10,
+        .dst_off = 10,
+        .width = 2,
+        .table_start = 0,
+        .domain_len = 3,
+    } }};
+    const instrs = [_]jrt.SymInstr{
+        .{ .map_enum = .{
+            .src_off = 0,
+            .dst_off = 0,
+            .width = 2,
+            .table_start = 0,
+            .domain_len = 3,
+        } },
+        .{ .map_subset = .{ .src_off = 2, .len = 3, .map_start = 3 } },
+        .{ .map_seq = .{
+            .src_len_off = 8,
+            .dst_len_off = 8,
+            .len_width = 2,
+            .capacity = 2,
+            .stride = 2,
+            .body_start = 0,
+            .body_len = 1,
+        } },
+        .{ .copy_field = .{ .src_off = 62, .dst_off = 68, .width = 4 } },
+        .{ .copy_field = .{ .src_off = 68, .dst_off = 62, .width = 4 } },
+        .{ .map_enum = .{
+            .src_off = 128,
+            .dst_off = 128,
+            .width = 4,
+            .table_start = 6,
+            .domain_len = 16,
+        } },
+    };
+    var sym: jrt.JitSym = .{
+        .perm_count = 1,
+        .perm_inv = @splat(@splat(0)),
+        .perm_ranges = @splat(.{}),
+        .instrs = &instrs,
+        .seq_body = &seq_body,
+        .maps = &maps_arr,
+    };
+    sym.perm_inv[0][0] = 0b111 << 5;
+    sym.perm_ranges[0] = .{ .start = 0, .len = instrs.len };
+
+    const prog = test_base_prog(.w256, 140, .{ std.math.maxInt(u64), 0xFFF, 0xFFF, 0, 0, 0, 0, 0 });
+    var c: Compiler = .{ .gpa = gpa, .prog = &prog, .lanes = 4, .a = Asm.init(gpa) };
+    defer c.deinit();
+    const off = (try c.compile_sym_canon(&sym)) orelse return error.TestUnexpectedResult;
+    const mem = alloc_exec_mem(c.a.buf.items) orelse return error.TestUnexpectedResult;
+    defer free_exec_mem(mem.ptr, mem.len);
+    const sf: jrt.SymCanonFn = @ptrFromInt(@intFromPtr(mem.ptr) + off);
+
+    const cases = [_][4]u64{
+        .{
+            2 | (@as(u64, 0b100) << 2) | (@as(u64, 5) << 5) |
+                (@as(u64, 2) << 8) | (@as(u64, 2) << 10) | (@as(u64, 1) << 12) |
+                (@as(u64, 0b11) << 62),
+            0b10 | (@as(u64, 0b0101) << 4),
+            13,
+            0,
+        },
+        .{
+            1 | (@as(u64, 0b001) << 2) | (@as(u64, 3) << 5) | (@as(u64, 0) << 8),
+            @as(u64, 0b1010) << 4,
+            0,
+            0,
+        },
+        .{
+            0 | (@as(u64, 0b010) << 2) | (@as(u64, 1) << 8) | (@as(u64, 2) << 10),
+            0b01 | (@as(u64, 0b1111) << 4),
+            8,
+            0,
+        },
+    };
+    for (cases) |st| {
+        var ref: [4]u64 = .{ 9, 9, 9, 9 };
+        var got: [4]u64 = .{ 9, 9, 9, 9 };
+        const ref_ok = jrt.canonicalize_lanes(4, &sym, &st, &ref);
+        const got_ok = sf(&st, &got, sym.maps.ptr) != 0;
+        try testing.expectEqual(ref_ok, got_ok);
+        try testing.expectEqual(ref, got);
+    }
+
+    // Out-of-domain enum (raw=3) and seq len (3 > cap=2) must bail (return 0).
+    const bad_enum = [4]u64{ 3, 0, 0, 0 };
+    var out_bad: [4]u64 = undefined;
+    try testing.expectEqual(@as(u32, 0), sf(&bad_enum, &out_bad, sym.maps.ptr));
+    const bad_len = [4]u64{ @as(u64, 3) << 8, 0, 0, 0 };
+    try testing.expectEqual(@as(u32, 0), sf(&bad_len, &out_bad, sym.maps.ptr));
 }

@@ -3889,8 +3889,65 @@ noinline fn Compiler(comptime Word: type) type {
             try self.emit(.guard_bail_if_false);
         }
 
+        fn forall_body_needs_bool(ctx: Context, root: Term) bool {
+            assert(root.node < ctx.store.nodes.items.len);
+            var stack: [64]Term = undefined;
+            var sp: usize = 1;
+            stack[0] = root;
+            var steps: u32 = 0;
+            while (sp > 0) : (steps += 1) {
+                if (steps >= 128) return true;
+                sp -= 1;
+                const t = ctx.expand(stack[sp]) catch return true;
+                const n = ctx.expr(t);
+                switch (n) {
+                    .quant => |q| {
+                        if (!q.is_forall) return true;
+                        if (sp < stack.len) {
+                            stack[sp] = t.with(q.body);
+                            sp += 1;
+                        } else return true;
+                    },
+                    .op => |o| switch (o.kind) {
+                        .or_op, .disj_list, .imp => return true,
+                        .and_op, .conj_list => {
+                            for (ctx.args(o.args)) |a| {
+                                if (sp >= stack.len) return true;
+                                stack[sp] = t.with(a);
+                                sp += 1;
+                            }
+                        },
+                        else => {},
+                    },
+                    .if_expr => |ie| {
+                        if (sp + 2 > stack.len) return true;
+                        stack[sp] = t.with(ie.then_br);
+                        stack[sp + 1] = t.with(ie.else_br);
+                        sp += 2;
+                    },
+                    .label => |lb| {
+                        if (sp >= stack.len) return true;
+                        stack[sp] = t.with(lb.body);
+                        sp += 1;
+                    },
+                    else => {},
+                }
+            }
+            assert(steps > 0);
+            return false;
+        }
+
         fn goal_quant(self: *Self, t: Term, quant: @FieldType(ast.Expr, "quant")) Error!void {
             assert(self.assigned != self.layout.required());
+            if (!self.initial and quant.is_forall and
+                forall_body_needs_bool(self.ctx, t.with(quant.body)))
+            {
+                const lvl = self.ctx.env.node_level_in_env(t.node, t.env) catch return error.Bail;
+                if (lvl <= 1) {
+                    try self.compile_expr(t, .boolean);
+                    return self.emit(.guard_bail_if_false);
+                }
+            }
             const terms = try bound_terms(self.ctx, t.with(quant.body), quant.bounds);
             assert(terms.len <= max_items);
             if (!quant.is_forall) return self.goal_disjunction(terms);

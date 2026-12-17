@@ -823,6 +823,14 @@ pub const Asm = struct {
         assert(self.buf.items.len >= 3);
     }
 
+    pub fn cmovcc64(self: *Asm, cc: Cc, dst: Reg, src: Reg) error{OutOfMemory}!void {
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
+        try self.emit_rex(1, dst.hi(), 0, src.hi(), true);
+        try self.emit2(0x0F, 0x40 | @as(u8, @backingInt(cc)));
+        try self.emit1(modrm(3, dst.lo(), src.lo()));
+        assert(self.buf.items.len >= 4);
+    }
+
     // ---------------------------------------------------------------- control flow
 
     pub fn jmp_rel32(self: *Asm) error{OutOfMemory}!u32 {
@@ -1016,6 +1024,16 @@ test "x64_asm encodes ALU, branches, and patch_rel32" {
     try testing.expectEqualSlices(
         u8,
         &.{ 0x48, 0x0F, 0xBC, 0xC8, 0x49, 0x0F, 0xB3, 0xC0 },
+        a.buf.items,
+    );
+
+    a.buf.clearRetainingCapacity();
+    // cmovb r9, r10 -> 4D 0F 42 CA; cmovae rax, rcx -> 48 0F 43 C1
+    try a.cmovcc64(.b, .r9, .r10);
+    try a.cmovcc64(.ae, .rax, .rcx);
+    try testing.expectEqualSlices(
+        u8,
+        &.{ 0x4D, 0x0F, 0x42, 0xCA, 0x48, 0x0F, 0x43, 0xC1 },
         a.buf.items,
     );
 }
