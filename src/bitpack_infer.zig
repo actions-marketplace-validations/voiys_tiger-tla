@@ -2008,8 +2008,109 @@ noinline fn Compiler(comptime Word: type) type {
             return self.push_expr(t.with(args[0]), .boolean);
         }
 
+        fn total_int_bounds(self: *Self, t0: Term, depth: u8) ?ir.IntRange {
+            assert(t0.env < self.ctx.env.cells.items.len);
+            assert(t0.node < self.ctx.store.nodes.items.len);
+            if (depth == 0) return null;
+            const ctx = self.ctx;
+            const t = ctx.expand(t0) catch return null;
+            switch (ctx.expr(t)) {
+                .int_lit => |x| {
+                    if (x < value.tlc_int_min or x > value.tlc_int_max) return null;
+                    return .{ .lo = @intCast(x), .hi = @intCast(x) };
+                },
+                .ident => {
+                    if (self.read_ref(t) catch null) |read| {
+                        const d = self.layout.variables[read.index].domain;
+                        if (d == .integer) return d.integer;
+                    }
+                    if (ctx.constant(t) catch null) |id| {
+                        if (ctx.env.pool.tag(id) == .int_v) {
+                            const x = ctx.env.pool.int_of(id);
+                            if (x >= value.tlc_int_min and x <= value.tlc_int_max) {
+                                return .{ .lo = @intCast(x), .hi = @intCast(x) };
+                            }
+                        }
+                    }
+                },
+                .field_access => |fa| {
+                    const read = (self.read_ref(t.with(fa.rec)) catch null) orelse return null;
+                    const v = self.layout.variables[read.index];
+                    if (v.domain != .record) return null;
+                    for (v.domain.record) |f| {
+                        if (f.name == fa.field and f.scalar == .integer) return f.scalar.integer;
+                    }
+                },
+                .op => |o| {
+                    if (o.kind != .add and o.kind != .sub) return null;
+                    const xs = ctx.args(o.args);
+                    if (xs.len != 2) return null;
+                    const a = self.total_int_bounds(t.with(xs[0]), depth - 1) orelse return null;
+                    const b = self.total_int_bounds(t.with(xs[1]), depth - 1) orelse return null;
+                    const lo: i64 = if (o.kind == .add)
+                        @as(i64, a.lo) + @as(i64, b.lo)
+                    else
+                        @as(i64, a.lo) - @as(i64, b.hi);
+                    const hi: i64 = if (o.kind == .add)
+                        @as(i64, a.hi) + @as(i64, b.hi)
+                    else
+                        @as(i64, a.hi) - @as(i64, b.lo);
+                    if (lo < value.tlc_int_min or hi > value.tlc_int_max) return null;
+                    return .{ .lo = @intCast(lo), .hi = @intCast(hi) };
+                },
+                else => {},
+            }
+            return null;
+        }
+
+        fn tuple_sibling_total(self: *Self, t0: Term, depth: u8) bool {
+            assert(t0.env < self.ctx.env.cells.items.len);
+            assert(t0.node < self.ctx.store.nodes.items.len);
+            if (depth == 0) return false;
+            if (self.total_int_bounds(t0, depth) != null) return true;
+            const ctx = self.ctx;
+            const t = ctx.expand(t0) catch return false;
+            switch (ctx.expr(t)) {
+                .bool_lit, .str_lit => return true,
+                .ident => if ((self.read_ref(t) catch null) != null) return true,
+                .field_access => |fa| {
+                    if (self.read_ref(t.with(fa.rec)) catch null) |read| {
+                        const v = self.layout.variables[read.index];
+                        if (v.domain == .record) {
+                            for (v.domain.record) |f| if (f.name == fa.field) return true;
+                        }
+                    }
+                },
+                .record => |fields| {
+                    const fs = ast.AstStore.get_slice(
+                        ast.FieldNode,
+                        &ctx.store.field_nodes,
+                        fields,
+                    );
+                    for (fs) |f| {
+                        if (!self.tuple_sibling_total(t.with(f.node), depth - 1)) return false;
+                    }
+                    return true;
+                },
+                .op => |o| {
+                    const xs = ctx.args(o.args);
+                    if (o.kind == .tuple) {
+                        for (xs) |x| {
+                            if (!self.tuple_sibling_total(t.with(x), depth - 1)) return false;
+                        }
+                        return true;
+                    }
+                    if (o.kind == .set_enum and xs.len <= 1) {
+                        return xs.len == 0 or self.tuple_sibling_total(t.with(xs[0]), depth - 1);
+                    }
+                },
+                else => {},
+            }
+            return (ctx.constant(t) catch null) != null;
+        }
+
         fn tuple_index_elem(
-            self: *const Self,
+            self: *Self,
             t: Term,
             a: @FieldType(ast.Expr, "fcn_apply"),
         ) Error!?Term {
@@ -2024,7 +2125,11 @@ noinline fn Compiler(comptime Word: type) type {
             const k = self.ctx.env.pool.int_of(idx_id);
             const elems = self.ctx.args(fn_expr.op.args);
             if (k < 1 or k > @as(i64, @intCast(elems.len))) return null;
-            return ft.with(elems[@intCast(k - 1)]);
+            const idx: usize = @intCast(k - 1);
+            for (elems, 0..) |elem, i| {
+                if (i != idx and !self.tuple_sibling_total(ft.with(elem), 8)) return null;
+            }
+            return ft.with(elems[idx]);
         }
 
         fn op_shape(self: *Self, t: Term, kind: ast.OpKind) Error!?Scalar {

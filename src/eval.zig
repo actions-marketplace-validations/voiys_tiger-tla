@@ -11257,6 +11257,32 @@ pub const ModelEnv = struct {
         return h;
     }
 
+    /// Evaluates domain expressions of a lazy or recursive function definition (matching TLC
+    /// `OPCODE_fc` / `OPCODE_rfs`) without forcing or enumerating the domains or body.
+    fn ev_lazy_fcn_def(self: *ModelEnv, f: Frame, bounds: RangeSlice) Error!void {
+        assert(f.vbase <= self.vstack.items.len);
+        assert(bounds.len > 0);
+        if (f.c > 0) {
+            const s = self.take();
+            if (self.pool.is_set(s) and !self.pool.enumerable(s) and self.top().d == 0) {
+                self.top().d = s;
+            }
+        }
+        if (f.c < bounds.len) {
+            const b = self.bound_at(bounds.start + f.c);
+            if (b.set_node == invalid) return self.fail(
+                "TLC cannot handle unbounded quantification.",
+                .{},
+            );
+            self.top().c = f.c + 1;
+            return self.push_eval(b.set_node, f.env, f.lazy);
+        }
+        const dom: ValueId = if (self.top().d != 0) self.top().d else none;
+        try self.finish(
+            try self.pool.mk_lazy_fcn_dom(try self.lazy_handle(f.node, f.env), dom, &.{}, &.{}),
+        );
+    }
+
     /// [x \in S |-> e]: explicit when every domain set is enumerable, the function is not
     /// recursive, and the caller does not request lazy evaluation (TLC's `EvalControl.KeepLazy`).
     fn ev_fcn_def(
@@ -11268,9 +11294,7 @@ pub const ModelEnv = struct {
     ) Error!void {
         assert(f.vbase <= self.vstack.items.len);
         if (f.step == 0) {
-            if (rec_name != invalid or f.lazy) return self.finish(
-                try self.pool.mk_lazy_fcn(try self.lazy_handle(f.node, f.env), &.{}, &.{}),
-            );
+            if (rec_name != invalid or f.lazy) return self.ev_lazy_fcn_def(f, bounds);
             const count = try self.eval_bound_sets(f, bounds, true) orelse return;
             if (self.top().x == 1) {
                 const dom: ValueId = if (self.top().d != 0) self.top().d else none;

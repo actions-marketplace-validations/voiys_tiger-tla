@@ -1727,7 +1727,7 @@ const Run = struct {
             null;
         if (run.opts.dump_path) |path| try run.write_dump(path, &graph, rows.items, &r);
         if (r.hit_state_limit or r.cancelled) return r;
-        const completed_states: u64 = (r.distinct -| r.queue) -| 1;
+        const completed_states: u64 = r.completed_expands;
         const pending_ok = r.status == .ok or
             (r.status == .runtime_error and hooks_ctx.pending_state < completed_states);
         if (pending_ok and hooks_ctx.pending_hit != null) {
@@ -1766,7 +1766,7 @@ const Run = struct {
         assert(r.status == .runtime_error);
         assert(low.safety_mon != null);
         if (graph.state_count == 0) return;
-        const completed_states: u64 = (r.distinct -| r.queue) -| 1;
+        const completed_states: u64 = r.completed_expands;
         if (completed_states == 0) return;
         if (r.depth <= 1 and r.eval_code == types.eval_code_invariant) return;
         var probe: types.CheckResult = .{};
@@ -1796,6 +1796,7 @@ const Run = struct {
             .generated = saved.generated,
             .distinct = saved.distinct,
             .queue = saved.queue,
+            .completed_expands = saved.completed_expands,
             .depth = saved.depth,
             .init_generated = saved.init_generated,
             .init_distinct = saved.init_distinct,
@@ -4675,7 +4676,7 @@ const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(self.run.env.frozen);
         assert(dst_row.len == n);
-        if (self.pending_hit != null and src_id == self.pending_state) {
+        if (self.pending_hit != null and src_id > self.pending_state) {
             return try self.take_pending_hit();
         }
         var err_text: std.ArrayList(u8) = .empty;
@@ -4724,18 +4725,20 @@ const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(result.status == .ok);
         assert(self.run.env.frozen);
-        if (self.pending_hit) |hit| {
-            self.pending_hit = null;
-            self.pending_state = invalid;
-            try report_safety_hit(
-                self.run,
-                all_rows,
-                null,
-                self.run.env.var_count(),
-                hit,
-                result,
-            );
-            return result.status != .ok;
+        if (self.pending_state < result.completed_expands) {
+            if (self.pending_hit) |hit| {
+                self.pending_hit = null;
+                self.pending_state = invalid;
+                try report_safety_hit(
+                    self.run,
+                    all_rows,
+                    null,
+                    self.run.env.var_count(),
+                    hit,
+                    result,
+                );
+                return result.status != .ok;
+            }
         }
         try check_temporal_graph(self.run, self.low, graph, all_rows, null, result);
         return result.status != .ok;
@@ -4750,18 +4753,20 @@ const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(result.status == .ok);
         assert(packed_graph.active());
-        if (self.pending_hit) |hit| {
-            self.pending_hit = null;
-            self.pending_state = invalid;
-            try report_safety_hit(
-                self.run,
-                &.{},
-                packed_graph,
-                self.run.env.var_count(),
-                hit,
-                result,
-            );
-            return result.status != .ok;
+        if (self.pending_state < result.completed_expands) {
+            if (self.pending_hit) |hit| {
+                self.pending_hit = null;
+                self.pending_state = invalid;
+                try report_safety_hit(
+                    self.run,
+                    &.{},
+                    packed_graph,
+                    self.run.env.var_count(),
+                    hit,
+                    result,
+                );
+                return result.status != .ok;
+            }
         }
         try check_temporal_graph(self.run, self.low, graph, &.{}, packed_graph, result);
         return result.status != .ok;
@@ -9804,6 +9809,57 @@ test "corpus105: ttla-006, ttla-008, ttla-010 and deep recursion overflow regres
         "Inv == RecWrap(DOMAIN (lbl :: [a \\in {1, 2} |-> CHOOSE z \\in {1} : FALSE]))" ++
         " # {}\n====\n";
     try expect_fuzztla_status(gpa, io, kl_dom_rec, kl_cfg, .ok);
+    // corpus109 (5325e79c, f5ab623b): TLC OPCODE_fc/OPCODE_rfs still evaluate function domain
+    // expressions under KeepLazy / recursive fcn defs even when the body stays lazy.
+    const kl_lazy_dom_err = kl_head ++
+        "RecWrap(S) == LET p[T \\in SUBSET S] == IF T = {} THEN {{}} ELSE {{T}} IN p[S]\n" ++
+        "Inv == RecWrap({\"\" : m \\in {[y \\in {1 \\div step} |-> 1]}}) = {{}, {\"\"}}\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_lazy_dom_err, kl_cfg, .runtime_error);
+    const kl_rec_dom_err = kl_head ++
+        "Inv == Len(<<LET f[k \\in 0..(1 \\div step)] == IF k = 0 THEN 1 ELSE f[k - 1] IN f>>)" ++
+        " = 1\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_rec_dom_err, kl_cfg, .runtime_error);
+    const kl_lazy_body_ok = kl_head ++
+        "RecWrap(S) == LET p[T \\in SUBSET S] == IF T = {} THEN {{}} ELSE {{T}} IN p[S]\n" ++
+        "Inv == RecWrap({\"\" : m \\in {[y \\in {1} |-> 1 \\div step]}}) = {{{\"\"" ++
+        "}}}\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_lazy_body_ok, kl_cfg, .ok);
+    // M_mt_temporal (505954eb): tuple/record projection in JIT/bitpack must not drop runtime
+    // errors in sibling elements/fields.
+    const mt_pair_err =
+        \\---- MODULE MtPairErr ----
+        \\EXTENDS Integers
+        \\VARIABLES var0, step
+        \\Init == var0 = FALSE /\ step = 0
+        \\Next == (step < 3 /\ var0' = FALSE /\ step' = step + 1) \/ UNCHANGED <<var0, step>>
+        \\Pair(u, w) == <<u, w>>
+        \\Inv == var0 = (Pair(FALSE, [t \in {"1", "2"} |-> 1][""]))[1]
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, mt_pair_err, kl_cfg, .runtime_error);
+    // F_bags (5f4e6a25, 429b8e70): match TLC tlc2.module.Bags overrides for zero/non-int counts.
+    const bags_zero_in =
+        \\---- MODULE BagsZeroIn ----
+        \\EXTENDS Integers, Bags
+        \\VARIABLE step
+        \\Init == step = 0
+        \\Next == UNCHANGED step
+        \\Inv == ~BagIn(TRUE, [t \in {TRUE, FALSE} |-> step])
+        \\    /\ ([t \in {TRUE} |-> 0] \sqsubseteq EmptyBag)
+        \\    /\ CopiesIn(TRUE, [t \in {TRUE} |-> 0]) = 0
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, bags_zero_in, kl_cfg, .ok);
+    const bags_card_err =
+        \\---- MODULE BagsCardErr ----
+        \\EXTENDS Integers, Bags
+        \\VARIABLE step
+        \\Init == step = 0
+        \\Next == UNCHANGED step
+        \\Inv == BagCardinality([t \in {TRUE} |-> step]) = 0
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, bags_card_err, kl_cfg, .runtime_error);
 
     // ttla-008: bounded \A property over empty set -> tautology (77); over const FALSE -> 151.
     const t008_head =
@@ -10360,6 +10416,28 @@ test "v0123: corpus109 ttla-013..016, QuantHoist, SymFault, grammar, and E0 tele
         var r = check_text(t014_err0, t013_cfg, .{ .workers = w, .check_deadlock = false });
         defer r.deinit(gpa);
         try testing.expectEqual(@as(u8, 75), r.exit_code());
+    }
+    // corpus109 (127acb09, ecc117cb): when Inv fails on a successor of state 0, expand(0) has
+    // not completed (`completed_expands == 0`), so error 76 must not be overridden by [][]P.
+    const t014_succ_err =
+        \\---- MODULE T014SuccErr ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x = 0 /\ x' \in {1, 2, 3}
+        \\Spec == Init /\ [][Next]_x
+        \\Inv == x < 3 \/ (1 \div (x - 3) = 0)
+        \\Prop == [][](x > 0)
+        \\====
+    ;
+    const t014_succ_cfg = "SPECIFICATION Spec\nINVARIANT Inv\nPROPERTY Prop\n";
+    for ([_]u32{ 1, 4 }) |w| {
+        var r = check_text(t014_succ_err, t014_succ_cfg, .{
+            .workers = w,
+            .check_deadlock = false,
+        });
+        defer r.deinit(gpa);
+        try testing.expectEqual(@as(u8, 76), r.exit_code());
     }
 
     // ttla-015: lazy fcn_def inside primed record/tuple under ENABLED and Next.

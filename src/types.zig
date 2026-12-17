@@ -238,6 +238,8 @@ pub const CheckResult = struct {
     generated: u64 = 0,
     distinct: u64 = 0,
     queue: u64 = 0,
+    /// Number of distinct states whose `Next` expansion and successor checks completed cleanly.
+    completed_expands: u64 = 0,
     depth: u32 = 0,
     init_generated: u64 = 0,
     init_distinct: u64 = 0,

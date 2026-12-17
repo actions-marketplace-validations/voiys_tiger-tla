@@ -372,6 +372,52 @@ pub const ExtCtx = struct {
         return error.Bail;
     }
 
+    /// True when evaluating `t0` cannot fail at runtime, so projecting away `t0` from an enclosing
+    /// tuple or record constructor preserves TLC evaluation errors.
+    fn term_is_total(self: ExtCtx, t0: Term, depth: u8) bool {
+        assert(t0.node < self.store.nodes.items.len);
+        assert(t0.env < self.env.cells.items.len);
+        if (depth == 0) return false;
+        const t = self.expand_shallow(t0) catch return false;
+        switch (self.expr(t)) {
+            .bool_lit, .str_lit => return true,
+            .int_lit => |x| return x >= value.tlc_int_min and x <= value.tlc_int_max,
+            .ident => |id| {
+                if (self.variable_of(t) != null) return true;
+                if (id.module_alias == none) {
+                    if (self.lookup_local(t, id.name)) |ci| {
+                        if (self.env.cells.items[ci].kind == .val) return true;
+                    }
+                }
+            },
+            .record => |fields| {
+                const fs = ast.AstStore.get_slice(ast.FieldNode, &self.store.field_nodes, fields);
+                for (fs) |f| {
+                    if (!self.term_is_total(t.with(f.node), depth - 1)) return false;
+                }
+                return true;
+            },
+            .op => |o| {
+                const xs = self.args(o.args);
+                if (o.kind == .tuple) {
+                    for (xs) |x| {
+                        if (!self.term_is_total(t.with(x), depth - 1)) return false;
+                    }
+                    return true;
+                }
+                if (o.kind == .set_enum and xs.len <= 1) {
+                    return xs.len == 0 or self.term_is_total(t.with(xs[0]), depth - 1);
+                }
+                if (o.kind == .prime and xs.len == 1) {
+                    const inner = self.expand_shallow(t.with(xs[0])) catch return false;
+                    return self.variable_of(inner) != null;
+                }
+            },
+            else => {},
+        }
+        return (self.eval_const(t) catch return false) != null;
+    }
+
     fn expand_record_proj(
         self: ExtCtx,
         cur: Term,
@@ -382,10 +428,16 @@ pub const ExtCtx = struct {
         const rec_t = self.expand_shallow(cur.with(fa.rec)) catch return null;
         const rn = self.expr(rec_t);
         if (rn != .record) return null;
-        for (ast.AstStore.get_slice(ast.FieldNode, &self.store.field_nodes, rn.record)) |fn_n| {
-            if (fn_n.name == fa.field) return rec_t.with(fn_n.node);
+        const fs = ast.AstStore.get_slice(ast.FieldNode, &self.store.field_nodes, rn.record);
+        var found: ?Term = null;
+        for (fs) |fn_n| {
+            if (fn_n.name == fa.field) {
+                found = rec_t.with(fn_n.node);
+            } else if (!self.term_is_total(rec_t.with(fn_n.node), 8)) {
+                return null;
+            }
         }
-        return null;
+        return found;
     }
 
     fn eval_fcn_arg_val(self: ExtCtx, cur: Term, fargs: []const ast.NodeId) Err!?Id {
@@ -418,6 +470,9 @@ pub const ExtCtx = struct {
             const elems = self.args(fn_e.op.args);
             const idx: usize = @intCast(k - 1);
             if (idx >= elems.len) return null;
+            for (elems, 0..) |elem, i| {
+                if (i != idx and !self.term_is_total(fcn_t.with(elem), 8)) return null;
+            }
             assert(elems[idx] < self.store.nodes.items.len);
             return fcn_t.with(elems[idx]);
         }
