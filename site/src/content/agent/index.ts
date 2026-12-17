@@ -25,45 +25,37 @@ import {
 } from "./pages.ts";
 import type { PresetCatalog } from "./presets.ts";
 import { DOWNLOADS } from "../../pages/downloads/copy.ts";
-import { SKILL_DESCRIPTION, SKILL_MD, SKILL_NAME } from "./skill.ts";
+import {
+  SKILL_ARCHIVE_DIGEST,
+  SKILL_ARCHIVE_PATH,
+  SKILL_DESCRIPTION,
+  SKILL_MD,
+  SKILL_NAME,
+  SKILL_REFERENCES,
+} from "./skill.gen.ts";
 
-export { SKILL_MD } from "./skill.ts";
+export { SKILL_ARCHIVE_DIGEST, SKILL_ARCHIVE_PATH, SKILL_MD, SKILL_REFERENCES } from "./skill.gen.ts";
 
 export const AGENT_SKILLS_SCHEMA = "https://schemas.agentskills.io/discovery/0.2.0/schema.json";
 
-let skillDigestPromise: Promise<string> | undefined;
-
-const computeSkillDigest = (): Promise<string> => {
-  if (skillDigestPromise === undefined) {
-    const bytes = new TextEncoder().encode(SKILL_MD);
-    skillDigestPromise = crypto.subtle.digest("SHA-256", bytes).then((buf) => {
-      const hex = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-      return `sha256:${hex}`;
-    });
-  }
-  return skillDigestPromise;
-};
-
 /** RFC 8615 Agent Skills Discovery catalog (/.well-known/agent-skills/index.json); name and description are the skill's own front matter. */
-export const buildAgentSkillsIndex = async (origin: string): Promise<string> => {
-  const digest = await computeSkillDigest();
-  return `${JSON.stringify(
+export const buildAgentSkillsIndex = async (origin: string): Promise<string> =>
+  `${JSON.stringify(
     {
       $schema: AGENT_SKILLS_SCHEMA,
       skills: [
         {
           name: SKILL_NAME,
-          type: "skill-md",
+          type: "archive",
           description: SKILL_DESCRIPTION,
-          url: `${origin}/skill.md`,
-          digest,
+          url: `${origin}${SKILL_ARCHIVE_PATH}`,
+          digest: SKILL_ARCHIVE_DIGEST,
         },
       ],
     },
     null,
     2,
   )}\n`;
-};
 
 const DOC_ORDER = ["tutorials", "guides", "reference", "explanation"] as const;
 

@@ -183,12 +183,6 @@ end
         )
         pypi_init.write_text(init_text, encoding="utf-8")
 
-    skill_md = root / "skills" / "tiger-tla" / "SKILL.md"
-    if skill_md.exists():
-        skill_text = skill_md.read_text(encoding="utf-8")
-        skill_text = re.sub(r"^version:\s*[^\s]+", f"version: {ver}", skill_text, count=1, flags=re.MULTILINE)
-        skill_md.write_text(skill_text, encoding="utf-8")
-
     identity_ts = root / "site" / "src" / "facts" / "identity.ts"
     if identity_ts.exists():
         its = identity_ts.read_text(encoding="utf-8")

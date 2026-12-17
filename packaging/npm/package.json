@@ -12,7 +12,8 @@
   "files": [
     "bin/ttla.mjs",
     "checksums.json",
-    "README.md"
+    "README.md",
+    "skills"
   ],
   "keywords": [
     "tla",

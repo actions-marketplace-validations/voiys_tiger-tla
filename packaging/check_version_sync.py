@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Verify that every versioned manifest and action in the repo stays in sync with src/main.zig.
+"""Verify that every versioned manifest and action in the repo stays in sync with build.zig.zon.
 
-Single source of truth: `pub const version = "X.Y.Z";` in src/main.zig.
-Run in CI and before cutting any release so version/MCP/Action drift fails loudly.
+Single source of truth: `.version = "X.Y.Z",` in build.zig.zon (propagated via build_options).
+Run in CI and before cutting any release so version/MCP/Action/skill drift fails loudly.
 """
 
 from __future__ import annotations
@@ -16,10 +16,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def read_canonical_version() -> str:
-    main_zig = (ROOT / "src" / "main.zig").read_text(encoding="utf-8")
-    m = re.search(r'pub const version(?:\s*:\s*[^=]+)?\s*=\s*"([^"]+)";', main_zig)
+    zon = (ROOT / "build.zig.zon").read_text(encoding="utf-8")
+    m = re.search(r'\.version\s*=\s*"([^"]+)"', zon)
     if not m:
-        raise RuntimeError("Could not find `pub const version = \"...\";` in src/main.zig")
+        raise RuntimeError("Could not find `.version = \"...\"` in build.zig.zon")
     return m.group(1)
 
 
@@ -43,12 +43,17 @@ def main() -> int:
     tag = f"v{ver}"
     errors: list[str] = []
 
-    check_regex("build.zig.zon", r'\.version\s*=\s*"([^"]+)"', ver, errors)
-    check_regex("build.zig", r'const pkg_version\s*=\s*"([^"]+)"', ver, errors)
-    check_regex("src/pipeline.zig", r'const cache_build_version\s*=\s*"([^"]+)";', ver, errors)
-    check_regex("src/skill.zig", r'pub const skill_version\s*=\s*"([^"]+)";', ver, errors)
-    check_regex("src/skill.zig", r'\\\\version:\s*([0-9]+\.[0-9]+\.[0-9]+[^\s]*)', ver, errors)
-    check_regex("skills/tiger-tla/SKILL.md", r'^version:\s*([^\s]+)\s*$', ver, errors)
+    check_regex("build.zig", r'const pkg_version(?:\s*:\s*[^=]+)?\s*=\s*(@import\("build\.zig\.zon"\)\.version);', '@import("build.zig.zon").version', errors)
+    check_regex("src/main.zig", r'pub const version(?:\s*:\s*[^=]+)?\s*=\s*(build_options\.version);', "build_options.version", errors)
+    check_regex("src/pipeline.zig", r'const cache_build_version(?:\s*:\s*[^=]+)?\s*=\s*(build_options\.version);', "build_options.version", errors)
+    check_regex("src/skill.zig", r'pub const skill_version(?:\s*:\s*[^=]+)?\s*=\s*(build_options\.version);', "build_options.version", errors)
+    check_regex("src/mcp.zig", r'pub const server_version(?:\s*:\s*[^=]+)?\s*=\s*(build_options\.version);', "build_options.version", errors)
+    check_regex("src/lsp.zig", r'pub const server_version(?:\s*:\s*[^=]+)?\s*=\s*(build_options\.version);', "build_options.version", errors)
+    check_regex("skills/tiger-tla/SKILL.md", r'^metadata:\n\s+version:\s*"?([^\s"]+)"?\s*$', ver, errors)
+    for slug in ("model", "evidence", "diagnose", "rewrite", "reduce", "prove", "progress", "trace"):
+        ref_path = ROOT / "skills" / "tiger-tla" / "references" / f"{slug}.md"
+        if not ref_path.exists():
+            errors.append(f"skills/tiger-tla/references/{slug}.md: missing guide file")
     check_regex("site/src/facts/identity.ts", r'export const VERSION\s*=\s*"([^"]+)"', ver, errors)
     check_regex("packaging/pypi/pyproject.toml", r'^version\s*=\s*"([^"]+)"', ver, errors)
     check_regex("packaging/pypi/src/tiger_tla/__init__.py", r'^__version__\s*=\s*"([^"]+)"', ver, errors)
@@ -130,7 +135,7 @@ def main() -> int:
         errors.append("packaging/npm-ttla/bin/ttla.mjs: drifted from packaging/npm/bin/ttla.mjs")
 
     if errors:
-        print(f"version-sync FAILED (canonical src/main.zig = {ver}, tag = {tag}):", file=sys.stderr)
+        print(f"version-sync FAILED (canonical build.zig.zon = {ver}, tag = {tag}):", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1

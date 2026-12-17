@@ -28,14 +28,14 @@ export const SITE_DESCRIPTION = CLAIMS.metaDescription;
 export const CLI_SUBCOMMANDS: ReadonlyArray<{ readonly usage: string; readonly summary: string }> = [
   { usage: "ttla [options] SPEC[.tla]", summary: "Model-check a spec (reads SPEC.cfg unless -config is given)." },
   { usage: "ttla mcp", summary: `MCP server (JSON-RPC 2.0 on stdio) exposing ${FACTS.mcp.tools} tools and ttla://skill.` },
-  { usage: "ttla skill [--json]", summary: "Print the built-in LLM skill document (Markdown or JSON)." },
+  { usage: "ttla skill [--list | --guide <slug>] [--json]", summary: "Print the built-in LLM skill document or a deep guide (Markdown or JSON)." },
   // `ttla --help` (main.zig:251) omits SLUG; `ttla explain --help` (error_codes.zig:1163) and `lookup_code` (error_codes.zig:793) take it.
   { usage: "ttla explain <CODE|EXIT|SLUG|--list> [-json]", summary: "Explain any RFC #15 error code, process exit code or error slug." },
   { usage: "ttla fix [--write] [--auto-cfg] [-json] SPEC[.tla]", summary: "Apply safe mechanical fixes and optional auto-cfg." },
   { usage: "ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]", summary: "Translate a PlusCal algorithm to TLA+." },
   { usage: "ttla conform [options] SPEC[.tla] TRACE", summary: "Check a recorded trace conforms to the spec." },
   { usage: "ttla mutate [options] SPEC[.tla]", summary: "Spec mutation testing: check whether invariants catch injected bugs." },
-  { usage: "ttla quality [options] SPEC[.tla]", summary: "Run vacuity, observation, and mutation quality gates." },
+  { usage: "ttla quality [options] SPEC[.tla]", summary: "Run vacuity and observation quality gates." },
   { usage: "ttla suite [options] SUITE.(json|toml|cfg)", summary: "Run a multi-spec verification manifest." },
   { usage: "ttla typecheck [-json] [-DTLA-Library=DIRS] SPEC[.tla]", summary: "Snowcat TS 1.2 static typechecker for @type: annotations." },
   { usage: "ttla lsp", summary: `Language server (LSP ${FACTS.lspVersion}) over stdio for .tla and .cfg.` },

@@ -76,6 +76,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Verify version and skill sync before building
+        run: python3 packaging/check_version_sync.py
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
@@ -413,6 +415,9 @@ jobs:
           python3 packaging/gen_homebrew_formula.py "$TAG_NAME" checksums/SHA256SUMS.txt
           tar -xzf wasm-dist/tiger-tla-wasm32.tar.gz -C wasm-dist
           cp wasm-dist/tiger-tla-wasm32/tiger-tla-core.wasm sdk/js/tiger-tla-core.wasm
+          rm -rf packaging/npm/skills
+          mkdir -p packaging/npm/skills
+          cp -R skills/tiger-tla packaging/npm/skills/tiger-tla
           node sdk/js/smoke_test.mjs
 
       - name: Publish @tiger-tla/core

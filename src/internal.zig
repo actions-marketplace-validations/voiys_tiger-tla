@@ -64,8 +64,6 @@ pub const lsp_features = @import("lsp_features.zig");
 pub const lsp = @import("lsp.zig");
 pub const error_codes = @import("error_codes.zig");
 pub const unicode_norm = @import("unicode_norm.zig");
-pub const skill = @import("skill.zig");
-pub const mcp = @import("mcp.zig");
 pub const mutate = @import("mutate.zig");
 pub const vacuity = @import("vacuity.zig");
 pub const suite = @import("suite.zig");
@@ -136,8 +134,6 @@ test {
     _ = lsp;
     _ = error_codes;
     _ = unicode_norm;
-    _ = skill;
-    _ = mcp;
     _ = mutate;
     _ = vacuity;
     _ = suite;

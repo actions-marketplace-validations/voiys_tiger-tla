@@ -20,8 +20,8 @@ import {
   renderSitemapXml,
   resolveRouteMeta,
 } from "../../server/seo.ts";
-import { AGENT_SKILLS_SCHEMA, SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./index.ts";
-import { SKILL_DESCRIPTION } from "./skill.ts";
+import { AGENT_SKILLS_SCHEMA, SKILL_ARCHIVE_DIGEST, SKILL_ARCHIVE_PATH, SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./index.ts";
+import { SKILL_DESCRIPTION } from "./skill.gen.ts";
 import { parseMarkdownPath } from "../../contracts.ts";
 import { CLAIMS, FACTS, fmt } from "../../facts.ts";
 import { CLI_JSON_FIELDS, EXIT_STATUS } from "./facts.ts";
@@ -708,7 +708,7 @@ describe("OG text hygiene", () => {
 });
 
 describe("AEO & Agent Skills Discovery", () => {
-  test("buildAgentSkillsIndex follows v0.2.0 schema with exact SHA-256 digest of SKILL_MD", async () => {
+  test("buildAgentSkillsIndex follows v0.2.0 archive schema with exact SHA-256 digest of the skill zip", async () => {
     const raw = await buildAgentSkillsIndex(ORIGIN);
     const parsed = JSON.parse(raw) as {
       $schema: string;
@@ -718,9 +718,36 @@ describe("AEO & Agent Skills Discovery", () => {
     expect(parsed.skills).toHaveLength(1);
     const skill = parsed.skills[0]!;
     expect(skill.name).toBe("tiger-tla");
-    expect(skill.type).toBe("skill-md");
-    expect(skill.url).toBe(`${ORIGIN}/skill.md`);
+    expect(skill.type).toBe("archive");
+    expect(skill.url).toBe(`${ORIGIN}${SKILL_ARCHIVE_PATH}`);
+    expect(skill.digest).toBe(SKILL_ARCHIVE_DIGEST);
     expect(skill.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  test("worker serves /references/<slug>.md and revalidates /.well-known/agent-skills/index.json", async () => {
+    const { default: worker } = await import("../../worker.ts");
+    const env = {
+      ASSETS: { fetch: async () => new Response("unused", { status: 404 }) },
+      SHARES_KV: { get: async () => null },
+      SITE_ORIGIN: ORIGIN,
+    } as unknown as WorkerEnv;
+    const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as EdgeContext["ctx"];
+
+    const idxRes = await worker.fetch(new Request(`${ORIGIN}/.well-known/agent-skills/index.json`), env, ctx);
+    expect(idxRes.status).toBe(200);
+    expect(idxRes.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
+
+    const refRes = await worker.fetch(new Request(`${ORIGIN}/references/progress.md`), env, ctx);
+    expect(refRes.status).toBe(200);
+    expect(refRes.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(await refRes.text()).toContain("implied_inits");
+
+    const wkRefRes = await worker.fetch(new Request(`${ORIGIN}/.well-known/agent-skills/tiger-tla/references/evidence.md`), env, ctx);
+    expect(wkRefRes.status).toBe(200);
+    expect(await wkRefRes.text()).toContain("--oracle-only");
+
+    const missRes = await worker.fetch(new Request(`${ORIGIN}/references/missing.md`), env, ctx);
+    expect(missRes.status).toBe(404);
   });
 
   test("robots.txt emits Content-Signal governance directive", () => {

@@ -7,12 +7,15 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const assert = std.debug.assert;
 const tiger_tla = @import("tiger_tla_internal");
 const localtime = @import("localtime.zig");
+const mcp = @import("mcp.zig");
+const skill = @import("skill.zig");
 const types = tiger_tla.types;
 
-pub const version = "0.12.2";
+pub const version = build_options.version;
 
 /// Exit code for command-line usage errors (TLC and fasttlc use 1).
 pub const exit_usage: u8 = 1;
@@ -248,8 +251,8 @@ const usage =
     \\
     \\Usage: ttla [options] SPEC[.tla]
     \\       ttla mcp
-    \\       ttla skill [--json]
-    \\       ttla explain <CODE|EXIT|--list> [-json]
+    \\       ttla skill [--list | --guide <slug>] [--json]
+    \\       ttla explain <CODE|EXIT|SLUG|--list> [-json]
     \\       ttla fix [--write] [--auto-cfg] [-json] SPEC[.tla]
     \\       ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]
     \\       ttla conform [options] SPEC[.tla] TRACE
@@ -1689,9 +1692,9 @@ fn dispatch_subcommand(
     if (std.mem.eql(u8, cmd, "typecheck")) return try run_typecheck_cli(gpa, env, argv[1..], w);
     if (std.mem.eql(u8, cmd, "lsp")) return try run_lsp_cli(gpa, env.io, argv[1..], w);
     if (std.mem.eql(u8, cmd, "mcp")) {
-        return try tiger_tla.mcp.run_mcp_cli(gpa, env.io, argv[1..], w);
+        return try mcp.run_mcp_cli(gpa, env.io, argv[1..], w);
     }
-    if (std.mem.eql(u8, cmd, "skill")) return try tiger_tla.skill.run_skill_cli(argv[1..], w);
+    if (std.mem.eql(u8, cmd, "skill")) return try skill.run_skill_cli(argv[1..], w);
     if (std.mem.eql(u8, cmd, "explain")) {
         return try tiger_tla.error_codes.run_explain_cli(argv[1..], w);
     }
@@ -5069,4 +5072,9 @@ test "cli --perf-json emits additive perf block without breaking plain -json" {
     try testing.expectEqualStrings(@tagName(builtin.mode), perf.get("build_mode").?.string);
     try testing.expect(perf.get("ir_actions_total").?.integer >= 1);
     try testing.expect(perf.get("peak_table_bytes").?.integer > 0);
+}
+
+test {
+    _ = mcp;
+    _ = skill;
 }

@@ -345,7 +345,7 @@ describe("facts guard: no fact typed outside src/facts.ts", () => {
 
 describe("facts match the product's own sources", () => {
   test("version: ../src/main.zig, ../build.zig.zon, contracts.ts", () => {
-    expect(repoFile("src/main.zig")).toContain(`pub const version = "${FACTS.version}";`);
+    expect(repoFile("src/main.zig")).toContain("pub const version = build_options.version;");
     expect(repoFile("build.zig.zon")).toContain(`.version = "${FACTS.version}",`);
     expect(SITE_VERSION).toBe(FACTS.version);
     expect(contracts.SITE_VERSION).toBe(FACTS.version);

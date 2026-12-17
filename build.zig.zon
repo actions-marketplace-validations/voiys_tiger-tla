@@ -10,6 +10,7 @@
         "src",
         "include",
         "sdk",
+        "skills",
         "tools",
         "LICENSE",
         "README.md",
