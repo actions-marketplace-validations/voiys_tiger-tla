@@ -313,6 +313,20 @@ const MetalBuffers = struct {
         return 0x00;
     }
 
+    fn visited_bytes(self: *const MetalBuffers, prog: *const GpuProgram) u64 {
+        assert(self.table_pow2 >= 8 and self.table_pow2 <= max_metal_table_pow2);
+        const wb = word_bytes(prog.word_kind);
+        const tcap: usize = @as(usize, 1) << self.table_pow2;
+        const exact_slots = prog.hash_layout.strategy == .exact_u32;
+        const slots_bytes: usize = if (exact_slots or self.mode == .dense_bitmap)
+            wb
+        else
+            tcap * wb;
+        const pbytes = primary_bytes(prog, self.mode, self.table_pow2);
+        assert(pbytes > 0 and slots_bytes > 0);
+        return @intCast(pbytes + slots_bytes);
+    }
+
     fn init(
         ctx: *MetalCtx,
         prog: *const GpuProgram,
@@ -942,11 +956,21 @@ pub fn run_metal_archive(
     const force_hash = cfg.visited_mode == .hash or
         std.mem.eql(u8, EnvBridge.get("TTLA_GPU_VISITED") orelse "", "hash");
     const mode = gpu_ir.select_visited_mode(prog, force_hash);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const t_compile = std.Io.Timestamp.now(io, .awake);
     const msl_src = try gpu_msl.emit_kernel_mode(gpa, prog, .msl, mode);
     defer gpa.free(msl_src);
     const ctx = try create_metal_ctx(gpa, msl_src, archive, err_out);
     defer MetalBridge.ttla_metal_destroy(ctx);
-    const res = try run_metal_attempts(ctx, prog, cfg, mode);
+    const t_exec = std.Io.Timestamp.now(io, .awake);
+    var res = try run_metal_attempts(ctx, prog, cfg, mode);
+    const t_done = std.Io.Timestamp.now(io, .awake);
+    res.compile_ms = @intCast(@max(t_compile.durationTo(t_exec).toMilliseconds(), 0));
+    res.exec_ms = @intCast(@max(t_exec.durationTo(t_done).toMilliseconds(), 0));
+    const cstat = MetalBridge.ttla_metal_cache_status(ctx);
+    res.cache_status = if (cstat >= 0 and cstat <= 255) @intCast(cstat) else 0;
+    res.used_metal = true;
+    res.dense_visited = mode == .dense_bitmap;
     if (res.status == .runtime_error) {
         std.debug.print("ttla-metal: GPU run ended in runtime error ({s})\n", .{
             @tagName(res.violation),
@@ -1330,6 +1354,7 @@ fn run_metal_waves(
         cur_out = tmp;
         flen = next_len;
     }
+    res.peak_table_bytes = bufs.visited_bytes(prog);
     return res;
 }
 

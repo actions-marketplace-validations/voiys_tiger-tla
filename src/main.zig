@@ -453,6 +453,11 @@ fn apply_aot_flag(arg: []const u8, opts: *CliOptions) bool {
         opts.perf_report = true;
         return true;
     }
+    if (std.mem.eql(u8, arg, "--perf-json") or std.mem.eql(u8, arg, "-perf-json")) {
+        opts.json = true;
+        opts.perf_report = true;
+        return true;
+    }
     return false;
 }
 
@@ -1499,6 +1504,16 @@ pub fn write_json_string(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!v
 pub fn write_json(w: *std.Io.Writer, res: *const types.CheckResult) std.Io.Writer.Error!void {
     assert(res.outdegree.min <= res.outdegree.max);
     assert(res.distinct <= res.generated or res.generated == 0);
+    return write_json_opts(w, res, false);
+}
+
+fn write_json_opts(
+    w: *std.Io.Writer,
+    res: *const types.CheckResult,
+    include_perf: bool,
+) std.Io.Writer.Error!void {
+    assert(res.outdegree.min <= res.outdegree.max);
+    assert(res.distinct <= res.generated or res.generated == 0);
     try w.writeAll("{\"status\":");
     try write_json_string(w, res.status.label());
     if (res.violated_name) |n| {
@@ -1551,7 +1566,62 @@ pub fn write_json(w: *std.Io.Writer, res: *const types.CheckResult) std.Io.Write
         try write_json_string(w, why);
     }
     try tiger_tla.error_codes.write_check_json_fields(w, res);
+    if (include_perf) try write_json_perf(w, res);
     try w.writeAll("}\n");
+}
+
+fn write_json_perf(w: *std.Io.Writer, res: *const types.CheckResult) std.Io.Writer.Error!void {
+    assert(res.distinct <= res.generated or res.generated == 0);
+    const p = res.perf;
+    const subtier: types.SubTier = if (p.subtier != .unknown)
+        p.subtier
+    else if (res.symbolic_active) .symbolic else if (res.simulated) .simulate else .unknown;
+    const is_gpu = subtier == .gpu_metal_dense or subtier == .gpu_metal_hash or
+        subtier == .gpu_sim;
+    const tier: []const u8 = if (is_gpu)
+        "gpu"
+    else if (res.used_jit)
+        "jit"
+    else if (res.used_bitpack)
+        "bitpack"
+    else if (res.symbolic_active)
+        "symbolic"
+    else if (res.simulated)
+        "simulate"
+    else
+        "general";
+    assert(tier.len > 0);
+    try w.print(
+        ",\"perf\":{{\"build_mode\":\"{s}\",\"target\":\"{s}-{s}\"," ++
+            "\"tier\":\"{s}\",\"subtier\":\"{s}\",\"jit_decline\":",
+        .{
+            @tagName(builtin.mode),          @tagName(builtin.target.cpu.arch),
+            @tagName(builtin.target.os.tag), tier,
+            subtier.label(),
+        },
+    );
+    if (res.jit_decline_reason) |why| try write_json_string(w, why) else try w.writeAll("null");
+    const b_view: []const u8 = if (p.ir_view_compiled) "true" else "false";
+    const b_jit: []const u8 = if (p.packed_jit_active) "true" else "false";
+    const b_par: []const u8 = if (p.parallel_safe) "true" else "false";
+    try w.print(
+        ",\"ir_actions_compiled\":{d},\"ir_actions_total\":{d}," ++
+            "\"ir_guards_compiled\":{d},\"ir_preds_compiled\":{d}," ++
+            "\"ir_preds_total\":{d},\"ir_view_compiled\":{s}," ++
+            "\"packed_jit_active\":{s},\"parallel_safe\":{s}," ++
+            "\"direct_sym_mode\":\"{s}\",\"eval_fallbacks\":{d}," ++
+            "\"vm_interp_steps\":{d},\"table_grows\":{d}," ++
+            "\"peak_table_bytes\":{d},\"metal_compile_ms\":{d}," ++
+            "\"metal_exec_ms\":{d},\"metal_cache_status\":{d}}}",
+        .{
+            p.ir_actions_compiled, p.ir_actions_total, p.ir_guards_compiled,
+            p.ir_preds_compiled,   p.ir_preds_total,   b_view,
+            b_jit,                 b_par,              p.direct_sym_mode.label(),
+            p.eval_fallbacks,      p.vm_interp_steps,  p.table_grows,
+            p.peak_table_bytes,    p.metal_compile_ms, p.metal_exec_ms,
+            p.metal_cache_status,
+        },
+    );
 }
 
 // ---- driver ----
@@ -1893,7 +1963,7 @@ fn emit_gpu_check_result(
     assert(result.distinct <= result.generated or result.generated == 0);
     assert(env.cpu_count >= 1);
     if (opts.json) {
-        try write_json(w, result);
+        try write_json_opts(w, result, opts.perf_report);
         return result.exit_code();
     }
     const rep: Reporter = .{ .w = w, .tool = opts.tool };
@@ -2249,7 +2319,7 @@ fn emit_check_result(
     assert(opts.workers >= 1);
     assert(result.distinct <= result.generated or result.generated == 0);
     if (opts.json) {
-        try write_json(w, result);
+        try write_json_opts(w, result, opts.perf_report);
         return result.exit_code();
     }
     const ts = now_timestamp(env, ts_buf);
@@ -2930,7 +3000,7 @@ fn run_check(
     }
     try export_trace_viz(gpa, env.io, opts, paths, library_dirs, &result);
     if (opts.json) {
-        try write_json(w, &result);
+        try write_json_opts(w, &result, opts.perf_report);
         return result.exit_code();
     }
     const ts = now_timestamp(env, &ts_buf);
@@ -4875,4 +4945,53 @@ test "cli P0: conform JSON exposes ignored, ambiguous, and notes; fix propagates
     aw.clearRetainingCapacity();
     const fix_argv: []const []const u8 = &.{ "fix", "--write", "--auto-cfg", spec_p };
     try testing.expectError(error.IsDir, run_cli(gpa, env, fix_argv, pipeline_runner, &aw.writer));
+}
+
+test "cli --perf-json emits additive perf block without breaking plain -json" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const env = test_env(io);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "PerfMini.tla", .data =
+        \\---- MODULE PerfMini ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = (x + 1) % 4
+        \\Inv == x < 4
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "PerfMini.cfg", .data =
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT Inv
+    });
+    const base = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer gpa.free(base);
+    const spec_p = try std.fs.path.join(gpa, &.{ base, "PerfMini.tla" });
+    defer gpa.free(spec_p);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+
+    const plain_argv: []const []const u8 = &.{ "-json", "-workers", "1", spec_p };
+    const rc1 = try run_cli(gpa, env, plain_argv, pipeline_runner, &aw.writer);
+    try testing.expectEqual(@as(u8, 0), rc1);
+    const p1 = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer p1.deinit();
+    try testing.expect(p1.value.object.get("perf") == null);
+
+    aw.clearRetainingCapacity();
+    const perf_argv: []const []const u8 = &.{
+        "--perf-json", "--tier", "general", "-workers", "1", spec_p,
+    };
+    const rc2 = try run_cli(gpa, env, perf_argv, pipeline_runner, &aw.writer);
+    try testing.expectEqual(@as(u8, 0), rc2);
+    const p2 = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer p2.deinit();
+    const perf = p2.value.object.get("perf").?.object;
+    try testing.expectEqualStrings("general", perf.get("tier").?.string);
+    try testing.expectEqualStrings(@tagName(builtin.mode), perf.get("build_mode").?.string);
+    try testing.expect(perf.get("ir_actions_total").?.integer >= 1);
+    try testing.expect(perf.get("peak_table_bytes").?.integer > 0);
 }

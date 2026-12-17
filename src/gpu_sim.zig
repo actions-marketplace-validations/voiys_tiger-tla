@@ -64,6 +64,12 @@ pub const GpuRunResult = struct {
     violation_parent: ?WordVal = null,
     violation_inv_idx: ?u32 = null,
     violated_name: ?[]const u8 = null,
+    compile_ms: u32 = 0,
+    exec_ms: u32 = 0,
+    cache_status: u8 = 0,
+    peak_table_bytes: u64 = 0,
+    used_metal: bool = false,
+    dense_visited: bool = false,
 
     pub fn to_check_result(self: GpuRunResult, gpa: Allocator) Allocator.Error!types.CheckResult {
         assert(self.distinct <= self.generated or self.generated == 0);
@@ -87,6 +93,12 @@ pub const GpuRunResult = struct {
                     "GPU model checking encountered a runtime error.",
             ),
         };
+        const subtier: types.SubTier = if (!self.used_metal)
+            .gpu_sim
+        else if (self.dense_visited)
+            .gpu_metal_dense
+        else
+            .gpu_metal_hash;
         return .{
             .status = self.status,
             .generated = self.generated,
@@ -97,6 +109,14 @@ pub const GpuRunResult = struct {
             .violated_name = vname,
             .message = msg,
             .used_bitpack = true,
+            .perf = .{
+                .subtier = subtier,
+                .table_grows = self.table_resizes,
+                .peak_table_bytes = self.peak_table_bytes,
+                .metal_compile_ms = self.compile_ms,
+                .metal_exec_ms = self.exec_ms,
+                .metal_cache_status = self.cache_status,
+            },
         };
     }
 };

@@ -204,6 +204,7 @@ pub const FpSet128 = struct {
     owner_sids: []std.atomic.Value(u32) = &.{},
     group_mask: usize,
     size: u32,
+    table_grows: u32 = 0,
     _pad_atomic: [std.atomic.cache_line]u8 = undefined,
     atomic_size: std.atomic.Value(u32) = .init(0),
     _pad_atomic_tail: [std.atomic.cache_line]u8 = undefined,
@@ -286,6 +287,14 @@ pub const FpSet128 = struct {
         assert(self.groups.len == self.group_mask + 1);
         assert(self.groups.len >= 1);
         return self.groups.len * group_width;
+    }
+
+    fn allocated_bytes(self: *const FpSet128) u64 {
+        assert(self.groups.len == 0 or self.groups.len == self.group_mask + 1);
+        assert(self.ids.len == 0 or self.ids.len == self.groups.len * group_width);
+        return @as(u64, self.groups.len) * @sizeOf(FpGroup) +
+            @as(u64, self.ids.len) * @sizeOf(u32) +
+            @as(u64, self.owner_sids.len) * @sizeOf(std.atomic.Value(u32));
     }
 
     fn max_load(self: *const FpSet128) usize {
@@ -422,8 +431,10 @@ pub const FpSet128 = struct {
             }
         }
         assert(bigger.size == self.size);
+        const next_grows = self.table_grows + 1;
         self.deinit(gpa);
         self.* = bigger;
+        self.table_grows = next_grows;
         assert(self.capacity() == cap);
     }
 
@@ -799,6 +810,7 @@ const FastFpSet128 = struct {
     size: u32 = 0,
     mmap_len: usize = 0,
     has_zero: bool = false,
+    table_grows: u32 = 0,
 
     const can_mmap = builtin.target.os.tag == .linux or builtin.target.os.tag == .macos;
 
@@ -1028,6 +1040,13 @@ const FastFpSet128 = struct {
         const cur_cap: u64 = @as(u64, self.buckets.len) * 4;
         if (cur_cap > std.math.maxInt(u64) / 2) return error.OutOfMemory;
         try self.rehash_to(gpa, cur_cap * 2);
+        self.table_grows += 1;
+    }
+
+    fn allocated_bytes(self: *const FastFpSet128) u64 {
+        assert(self.buckets.len == 0 or self.buckets.len == self.mask + 1);
+        assert(self.size <= self.buckets.len * 4);
+        return @as(u64, self.buckets.len) * @sizeOf(FastFpBucket);
     }
 };
 
@@ -6273,6 +6292,7 @@ const GeneralWorker = struct {
     had_high_deg: bool = false,
     has_shallow: bool = false,
     local_atomic_ins: u32 = 0,
+    eval_fallbacks: u64 = 0,
     initialized: bool = false,
     cur_slots_buf: [packed_row.max_flat_slots]packed_row.LeafId = undefined,
     mat_cur_buf: [packed_row.max_vars]ValueId = undefined,
@@ -7020,6 +7040,7 @@ const GeneralWorker = struct {
                 }
             }
         }
+        self.eval_fallbacks += 1;
         return self.env.eval_value(v, input, null);
     }
 
@@ -7055,11 +7076,13 @@ const GeneralWorker = struct {
                     c.read_cur_mask,
                 );
                 if (pr.hit) |b| return b;
+                self.eval_fallbacks += 1;
                 const b = try self.env.eval_pred(p, cur, null);
                 if (pr.active) self.vm.store_ast_inv_memo(cm, p.node, pr, b);
                 return b;
             }
         }
+        self.eval_fallbacks += 1;
         return self.env.eval_pred(p, cur, nxt);
     }
 
@@ -7172,7 +7195,10 @@ const GeneralWorker = struct {
             const gr = try self.vm.eval_bool(cm, ca.guard_entry, env, cur, null);
             if (gr == .ok and !gr.ok) return;
         }
-        if (!handled) try env.eval_next_one(ai, cur, &self.rows, &self.acts);
+        if (!handled) {
+            self.eval_fallbacks += 1;
+            try env.eval_next_one(ai, cur, &self.rows, &self.acts);
+        }
         if (record_ords) {
             const added = self.acts.items.len - before;
             try self.por_ords.ensureUnusedCapacity(self.gpa, added);
@@ -7943,6 +7969,7 @@ const GeneralWorker = struct {
             )
         else
             null;
+        self.eval_fallbacks += 1;
         return self.env.eval_pred(p, cur_row, nxt_row);
     }
 
@@ -8284,6 +8311,7 @@ const GeneralWorker = struct {
         );
         value.truncate_list(&self.rows, 0);
         const acts_before = self.acts.items.len;
+        self.eval_fallbacks += 1;
         try self.env.eval_next_one(ai, cur_row, &self.rows, &self.acts);
         const added = self.acts.items.len - acts_before;
         const stride: usize = ck.packed_schema.total_slots;
@@ -11312,6 +11340,7 @@ const Checker = struct {
     last_live_ms: i64 = 0,
     live_interval_ms: i64 = 5_000,
     vm: general_ir.VmExec = .{},
+    eval_fallbacks: u64 = 0,
     worker_pool: ?*GeneralWorkerPool = null,
     parallel_disabled: bool = false,
     parallel_min_frontier: u32 = parallel_frontier_min_default,
@@ -12579,6 +12608,7 @@ const Checker = struct {
                 }
             }
         }
+        self.eval_fallbacks += 1;
         return self.env.eval_value(v, input, null);
     }
 
@@ -12614,11 +12644,13 @@ const Checker = struct {
                     c.read_cur_mask,
                 );
                 if (pr.hit) |b| return b;
+                self.eval_fallbacks += 1;
                 const b = try self.env.eval_pred(p, cur, null);
                 if (pr.active) self.vm.store_ast_inv_memo(cm, p.node, pr, b);
                 return b;
             }
         }
+        self.eval_fallbacks += 1;
         return self.env.eval_pred(p, cur, nxt);
     }
 
@@ -15230,6 +15262,7 @@ const Checker = struct {
         const acts_before = self.acts.items.len;
         var deferred_err: ?Failure = null;
         errdefer if (deferred_err) |df| if (df.message) |m| self.gpa.free(m);
+        self.eval_fallbacks += 1;
         self.env.eval_next_one(ai, cur_row, &self.rows, &self.acts) catch |err| {
             deferred_err = try self.spec_eval_failure(err, "", sid, null, -1);
         };
@@ -16392,6 +16425,7 @@ const Checker = struct {
             try materialize_row_buf(pctx.schema, pctx.leaves, null, &self.env.pool, ns, &nxt_buf)
         else
             null;
+        self.eval_fallbacks += 1;
         return self.env.eval_pred(p, cur_row, nxt_row);
     }
 
@@ -18629,7 +18663,10 @@ const Checker = struct {
             const gr = try self.vm.eval_bool(cm, ca.guard_entry, env, cur, null);
             if (gr == .ok and !gr.ok) return;
         }
-        if (!handled) try env.eval_next_one(ai, cur, &self.rows, &self.acts);
+        if (!handled) {
+            self.eval_fallbacks += 1;
+            try env.eval_next_one(ai, cur, &self.rows, &self.acts);
+        }
         if (record_ords) {
             const added = self.acts.items.len - before;
             try self.por_ords.ensureUnusedCapacity(self.gpa, added);
@@ -18931,6 +18968,7 @@ const Checker = struct {
             else
                 0,
             .por_ample_commits = self.por_ample_commits,
+            .perf = self.collect_perf_stats(),
         };
         errdefer r.deinit(self.gpa);
         if (r.trace_text == null and (f.trace_to != no_parent or f.extra_row != null)) {
@@ -18950,6 +18988,57 @@ const Checker = struct {
         }
         assert(r.distinct == self.count());
         return r;
+    }
+
+    fn collect_perf_stats(self: *const Checker) types.PerfStats {
+        assert(self.metadata_valid());
+        const sum = self.env.compiled.perf_summary();
+        const packed_jit = self.packed_code.jit.buf.code_ptr != null or sum.packed_jit_active;
+        var fallbacks = self.eval_fallbacks;
+        var steps = self.vm.interp_steps;
+        if (self.worker_pool) |pool| {
+            for (pool.workers) |*w| {
+                fallbacks += w.eval_fallbacks;
+                steps += w.vm.interp_steps;
+            }
+        }
+        const sym_mode: types.DirectSymMode = if (self.direct_sym.active())
+            (if (self.direct_sym.small_m > 0) .direct_small else .direct_general)
+        else if (self.perms.items.len > 0)
+            .perm_list
+        else
+            .none;
+        const has_vm = sum.ir_actions_compiled > 0 or sum.ir_preds_compiled > 0 or
+            sum.ir_guards_compiled > 0 or sum.ir_view_compiled;
+        const subtier: types.SubTier = if (self.packed_active and packed_jit)
+            .general_packed_jit
+        else if (self.packed_active)
+            .general_packed_vm
+        else if (has_vm)
+            .general_unpacked_vm
+        else
+            .general_ast;
+        const dense_bytes = @as(u64, self.dense_bits.len) * @sizeOf(u64) +
+            @as(u64, self.dense_flat_table.len) * @sizeOf(u32);
+        const table_bytes = self.fps.allocated_bytes() + self.fast_fps.allocated_bytes() +
+            dense_bytes;
+        assert(sum.ir_actions_compiled <= sum.ir_actions_total);
+        return .{
+            .subtier = subtier,
+            .ir_actions_compiled = sum.ir_actions_compiled,
+            .ir_actions_total = sum.ir_actions_total,
+            .ir_guards_compiled = sum.ir_guards_compiled,
+            .ir_preds_compiled = sum.ir_preds_compiled,
+            .ir_preds_total = sum.ir_preds_total,
+            .ir_view_compiled = sum.ir_view_compiled,
+            .packed_jit_active = packed_jit,
+            .parallel_safe = sum.parallel_safe,
+            .direct_sym_mode = sym_mode,
+            .eval_fallbacks = fallbacks,
+            .vm_interp_steps = steps,
+            .table_grows = self.fps.table_grows + self.fast_fps.table_grows,
+            .peak_table_bytes = table_bytes,
+        };
     }
 
     const TraceStep = struct {

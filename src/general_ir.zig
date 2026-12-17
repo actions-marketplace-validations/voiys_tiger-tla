@@ -341,6 +341,47 @@ pub const CompiledModel = struct {
 
     pub const empty: CompiledModel = .{};
 
+    pub const PerfSummary = struct {
+        ir_actions_compiled: u32 = 0,
+        ir_actions_total: u32 = 0,
+        ir_guards_compiled: u32 = 0,
+        ir_preds_compiled: u32 = 0,
+        ir_preds_total: u32 = 0,
+        ir_view_compiled: bool = false,
+        packed_jit_active: bool = false,
+        parallel_safe: bool = false,
+    };
+
+    /// Deterministic compilation coverage summary (zero runtime cost; called once on teardown).
+    pub fn perf_summary(self: *const CompiledModel) PerfSummary {
+        assert(self.code.len == self.spans.len);
+        var out: PerfSummary = .{
+            .ir_actions_total = @intCast(self.actions.len),
+            .ir_view_compiled = if (self.view) |v| v.entry != invalid_pc else false,
+            .packed_jit_active = self.jit.buf.code_ptr != null,
+            .parallel_safe = self.parallel_safe,
+        };
+        for (self.actions) |a| {
+            if (a.fast_body_entry != invalid_pc) out.ir_actions_compiled += 1;
+            if (a.guard_entry != invalid_pc) out.ir_guards_compiled += 1;
+        }
+        const pred_lists = [_][]const CompiledPred{
+            self.invariants,
+            self.constraints,
+            self.action_constraints,
+            self.implied_actions,
+        };
+        for (pred_lists) |list| {
+            out.ir_preds_total += @intCast(list.len);
+            for (list) |p| {
+                if (p.entry != invalid_pc) out.ir_preds_compiled += 1;
+            }
+        }
+        assert(out.ir_actions_compiled <= out.ir_actions_total);
+        assert(out.ir_preds_compiled <= out.ir_preds_total);
+        return out;
+    }
+
     pub fn deinit(self: *CompiledModel, gpa: std.mem.Allocator) void {
         assert(self.code.len == self.spans.len);
         assert(self.var_read_inv_mask.len == 64);

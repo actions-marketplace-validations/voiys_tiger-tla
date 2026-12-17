@@ -210,6 +210,29 @@ const PagedBitSet = struct {
         gpa.free(self.groups);
     }
 
+    fn allocated_bytes(self: *const PagedBitSet) u64 {
+        assert(self.pages.len == 0 or self.groups.len == 0);
+        var total: u64 = @as(u64, self.pages.len) * @sizeOf(?*Page) +
+            @as(u64, self.groups.len) * @sizeOf(?*Group);
+        for (&self.pools) |*pool| {
+            total += slab_bytes(Page, pool.pages.head) + slab_bytes(Group, pool.groups.head);
+        }
+        assert(total > 0);
+        return total;
+    }
+
+    fn slab_bytes(comptime T: type, head: anytype) u64 {
+        assert(@sizeOf(T) > 0);
+        var total: u64 = 0;
+        var cur = head;
+        while (cur) |node| {
+            total += @as(u64, node.items.len) * @sizeOf(T);
+            cur = node.next;
+        }
+        assert(head != null or total == 0);
+        return total;
+    }
+
     inline fn insert(
         self: *PagedBitSet,
         gpa: Allocator,
@@ -308,6 +331,7 @@ pub noinline fn AtomicWordSet(comptime Word: type) type {
         mask: u32,
         shift: u6,
         threshold: u32,
+        grows: u32 = 0,
 
         pub fn init(gpa: Allocator, estimate: u32) !Self {
             if (estimate == 0 or estimate > state_capacity_max) return error.Bail;
@@ -473,6 +497,7 @@ pub noinline fn AtomicWordSet(comptime Word: type) type {
             self.mask = new_mask;
             self.shift = new_shift;
             self.threshold = new_total / 2 + new_total / 8;
+            self.grows += 1;
         }
     };
 }
@@ -490,6 +515,7 @@ pub noinline fn StaticHashSet(comptime Word: type) type {
         mask: u32,
         threshold: u32,
         count: u32 = 0,
+        grows: u32 = 0,
 
         pub fn init(gpa: Allocator, estimate: u32) !Self {
             const table = try init_indexed(gpa, estimate, true);
@@ -587,8 +613,10 @@ pub noinline fn StaticHashSet(comptime Word: type) type {
                 if (indexed) larger.ids[entry.slot] = self.ids[i];
             }
             assert(larger.count == self.count);
+            const next_grows = self.grows + 1;
             self.deinit(gpa);
             self.* = larger;
+            self.grows = next_grows;
         }
 
         fn prefetch(self: *const Self, hash: u32) void {
@@ -1557,9 +1585,49 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
                     .init_generated = engine.init_generated,
                     .init_distinct = engine.init_count,
                     .outdegree = outdegree,
+                    .perf = engine.visited_perf(),
                 },
                 .graph = graph,
                 .all_states = states,
+            };
+        }
+
+        fn visited_perf(self: *const Self) types.PerfStats {
+            assert(self.workers >= 1 and self.workers <= workers_max);
+            assert(self.shard_count <= self.workers);
+            if (self.direct) |direct| {
+                return .{
+                    .subtier = .bitpack_direct,
+                    .peak_table_bytes = @as(u64, direct.buckets.len) * @sizeOf(u64) +
+                        @as(u64, self.direct_ids.len) * @sizeOf(u32),
+                };
+            }
+            if (self.paged) |*paged| {
+                return .{
+                    .subtier = .bitpack_paged,
+                    .peak_table_bytes = paged.allocated_bytes(),
+                };
+            }
+            if (comptime has_atomic_word) {
+                if (self.atomic_set) |set| {
+                    return .{
+                        .subtier = .bitpack_atomic,
+                        .table_grows = set.grows,
+                        .peak_table_bytes = @as(u64, set.capacity()) * @sizeOf(Word),
+                    };
+                }
+            }
+            var grows: u32 = 0;
+            var bytes: u64 = 0;
+            for (self.shards[0..self.shard_count]) |shard| {
+                grows += shard.grows;
+                bytes += @as(u64, shard.keys.len) * @sizeOf(Word) +
+                    @as(u64, shard.ids.len) * @sizeOf(u32);
+            }
+            return .{
+                .subtier = .bitpack_sharded,
+                .table_grows = grows,
+                .peak_table_bytes = bytes,
             };
         }
 
@@ -2936,7 +3004,8 @@ fn parallel_compare(comptime Word: type, model: *const ir.CompiledModel(Word)) !
         parallel_options.check.workers = workers;
         var parallel = try run(Word, gpa, model, parallel_options);
         defer parallel.deinit(gpa);
-        try std.testing.expectEqualDeep(serial.stats, parallel.stats);
+        try expect_stats_equal(serial.stats, parallel.stats);
+        try std.testing.expect(parallel.stats.perf.peak_table_bytes > 0);
         try std.testing.expectEqualDeep(serial.all_states, parallel.all_states);
         try std.testing.expectEqualDeep(serial.graph.?, parallel.graph.?);
     }
@@ -2946,10 +3015,21 @@ fn parallel_compare(comptime Word: type, model: *const ir.CompiledModel(Word)) !
         no_graph.check.workers = 4;
         var direct = try run(Word, gpa, model, no_graph);
         defer direct.deinit(gpa);
-        try std.testing.expectEqualDeep(serial.stats, direct.stats);
+        try expect_stats_equal(serial.stats, direct.stats);
+        try std.testing.expectEqual(types.SubTier.bitpack_direct, direct.stats.perf.subtier);
         try std.testing.expectEqual(@as(usize, 0), direct.all_states.len);
         try std.testing.expect(direct.graph == null);
     }
+}
+
+fn expect_stats_equal(expected: types.CheckResult, actual: types.CheckResult) !void {
+    assert(expected.distinct <= expected.generated or expected.generated == 0);
+    assert(actual.distinct <= actual.generated or actual.generated == 0);
+    var lhs = expected;
+    var rhs = actual;
+    lhs.perf = .{};
+    rhs.perf = .{};
+    try std.testing.expectEqualDeep(lhs, rhs);
 }
 
 test "radix shards preserve deterministic BFS on hash and atomic direct backends" {
@@ -3297,7 +3377,7 @@ test "adaptive thresholds avoid spawning workers on tiny frontiers while matchin
     });
     defer auto_res.deinit(gpa);
     try std.testing.expectEqual(@as(u64, 2400), serial.stats.distinct);
-    try std.testing.expectEqualDeep(serial.stats, auto_res.stats);
+    try expect_stats_equal(serial.stats, auto_res.stats);
 }
 
 test "wave30: rolling frontier matches keep_states outdegree and enforces state_capacity" {

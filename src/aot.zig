@@ -724,6 +724,10 @@ fn run_program_inner(
         .ok => {},
         .declined => |why| return .{ .declined = why },
     }
+    const subtier: types.SubTier = if (jp != null)
+        (if (prog.host_regions.len > 0) .jit_host_rt else .jit_pure)
+    else
+        .aot_c;
     return .{ .checked = .{
         .status = .ok,
         .generated = stats.generated,
@@ -733,6 +737,11 @@ fn run_program_inner(
         .init_distinct = stats.init_distinct,
         .outdegree = stats.outdegree,
         .used_bitpack = true,
+        .perf = .{
+            .subtier = subtier,
+            .table_grows = eng.grows,
+            .peak_table_bytes = @as(u64, eng.tab.len) * @sizeOf(u64),
+        },
     } };
 }
 
@@ -756,6 +765,7 @@ const Engine = struct {
     job: Job = .work,
     old_tab: []const u64 = &.{},
     rehash_failed: std.atomic.Value(u32) = .init(0),
+    grows: u32 = 0,
 
     fn init(
         self: *Engine,
@@ -1023,6 +1033,7 @@ const Engine = struct {
         }
         self.old_tab = &.{};
         table_free(old);
+        self.grows += 1;
         assert(self.rehash_failed.load(.monotonic) == 0);
     }
 
