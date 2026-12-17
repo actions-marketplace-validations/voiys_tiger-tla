@@ -3200,7 +3200,8 @@ pub const PackedCode = struct {
     }
 
     fn dead_step_logic_or_set(dv: *DeadVerify, inst: Inst) bool {
-        assert(dv.sp <= dv.stk.len and dv.n_req <= dv.req_slots.len);
+        assert(dv.sp <= dv.stk.len);
+        assert(dv.n_req <= dv.req_slots.len);
         switch (inst.op) {
             .pop => {
                 if (dv.sp == 0) return false;
@@ -3224,7 +3225,9 @@ pub const PackedCode = struct {
                 if (!dead_check_set(dv, dv.stk[dv.sp - 2]) or
                     !dead_check_set(dv, dv.stk[dv.sp - 1])) return false;
                 dv.sp -= 1;
-                dv.stk[dv.sp - 1] = .{ .tag = .set_t };
+                dv.stk[dv.sp - 1] = .{
+                    .tag = if (inst.op == .set_cap and inst.flags != 0) .bool_t else .set_t,
+                };
                 return true;
             },
             .check_set => return dv.sp > 0 and inst.flags == 0 and
@@ -3960,6 +3963,7 @@ const MaskInfo = struct {
     pure_total: bool = true,
     parallel_safe: bool = true,
     has_partial: bool = false,
+    has_arith: bool = false,
 };
 
 const MaskWorkKind = enum(u8) {
@@ -4709,7 +4713,17 @@ const MaskAnalyzer = struct {
             return;
         }
         if (is_partial_op(kind)) self.info.has_partial = true;
+        if (is_overflow_arith_op(kind)) self.info.has_arith = true;
         for (args) |arg| self.push(.{ .kind = .expr, .node = arg, .env = env, .primed = primed });
+    }
+
+    fn is_overflow_arith_op(kind: ast.OpKind) bool {
+        assert(@sizeOf(ast.OpKind) == 1);
+        assert(@backingInt(kind) <= 255);
+        return switch (kind) {
+            .add, .sub, .mul, .neg => true,
+            else => false,
+        };
     }
 
     fn is_partial_op(kind: ast.OpKind) bool {
@@ -5402,6 +5416,7 @@ const TaskKind = enum(u8) {
     set_empty_cmp,
     set_empty_cup,
     set_empty_cap,
+    in_bin_set,
     in_small_set_lit,
     pop_binds,
     pop_local,
@@ -5576,6 +5591,7 @@ const HoFoldCtx = struct {
     op_builtin: stdlib.Fn = .plus,
     op_node: NodeId = invalid,
     op_def: DefId = invalid,
+    op_scope: u32 = invalid,
     op_env: u32 = invalid,
     op_bl: u16 = 0,
     call_env: u32 = invalid,
@@ -8291,6 +8307,7 @@ const Compiler = struct {
                 .set_empty_cmp => try self.step_compile_set_empty_cmp(ti),
                 .set_empty_cup => try self.step_compile_set_empty_cup(ti),
                 .set_empty_cap => try self.step_compile_set_empty_cap(ti),
+                .in_bin_set => try self.step_compile_in_bin_set(ti),
                 .in_small_set_lit => try self.step_compile_in_small_set_lit(ti),
                 .expr => try self.step_compile_expr(ti),
                 .except_var => try self.step_compile_except_var(ti),
@@ -9203,7 +9220,7 @@ const Compiler = struct {
                 true,
                 bnames[0..nb],
             );
-            if (!mi.closed or !mi.pure_total or mi.has_partial) {
+            if (!mi.closed or !mi.pure_total or mi.has_partial or mi.has_arith) {
                 keys[i] = 255;
             } else if (mi.write == 0 and mi.read_nxt == 0 and
                 self.expr_is_pure_guard(a, t.env, t.bind_limit))
@@ -13017,6 +13034,7 @@ const Compiler = struct {
         kind: enum(u8) { lambda, def_ref },
         node: NodeId = invalid,
         def_id: DefId = invalid,
+        scope: u32 = invalid,
         env: u32 = invalid,
         bl: u16 = 0,
     };
@@ -13056,6 +13074,7 @@ const Compiler = struct {
                 return .{
                     .kind = .def_ref,
                     .def_id = d,
+                    .scope = res.scope,
                     .env = self.env.scopes.items[res.scope].root,
                     .bl = 0,
                 };
@@ -13364,31 +13383,29 @@ const Compiler = struct {
         return env.def_of(sym.id).body;
     }
 
-    fn is_memo_worthy_op(env: *const ModelEnv, d: DefId) bool {
+    fn quant_bound_is_param(env: *const ModelEnv, d: DefId, set_node: NodeId) bool {
         assert(d < env.store.defs.items.len);
         assert(env.frozen);
-        const def = env.def_of(d);
-        if (def.body == invalid or def.is_recursive or env.def_impure.items[d]) return false;
-        if (env.def_level.items[d] == 0 and env.def_params(d).len > 0) {
-            return switch (env.node(def.body)) {
-                .record_set, .fcn_def, .set_filter, .set_map, .let_in => true,
-                .op => |o| o.kind == .fcn_set or o.kind == .powerset or o.kind == .cross,
-                else => false,
-            };
+        if (set_node == invalid) return true;
+        var cur = set_node;
+        while (env.node(cur) == .label) cur = env.node(cur).label.body;
+        const id = switch (env.node(cur)) {
+            .ident => |i| i,
+            else => return false,
+        };
+        if (id.module_alias != invalid) return false;
+        for (env.def_params(d)) |p| {
+            if (p.name == id.name) return true;
         }
-        if (env.def_level.items[d] == 1 and env.def_params(d).len == 0 and
-            env.node(def.body) == .fcn_def)
-        {
-            return true;
-        }
-        // Keep set-valued aliases inlined so quantifier-filter fusion and tuple-proj folding fire.
-        switch (env.node(def.body)) {
-            .set_filter, .set_map, .fcn_def, .op => return false,
-            else => {},
-        }
+        return false;
+    }
+
+    fn has_memo_worthy_body(env: *const ModelEnv, d: DefId, body: NodeId) bool {
+        assert(d < env.store.defs.items.len and body != invalid);
+        assert(env.frozen);
         var stack: [32]NodeId = undefined;
         var sp: usize = 1;
-        stack[0] = def.body;
+        stack[0] = body;
         var steps: u32 = 0;
         var def_hops: u8 = 0;
         while (sp > 0 and steps < 48) : (steps += 1) {
@@ -13427,6 +13444,125 @@ const Compiler = struct {
                     }
                 },
                 else => {},
+            }
+        }
+        return false;
+    }
+
+    fn is_memo_worthy_op(env: *const ModelEnv, d: DefId) bool {
+        assert(d < env.store.defs.items.len);
+        assert(env.frozen);
+        const def = env.def_of(d);
+        if (def.body == invalid or def.is_recursive or env.def_impure.items[d]) return false;
+        if (env.def_level.items[d] == 0 and env.def_params(d).len > 0) {
+            return switch (env.node(def.body)) {
+                .record_set, .fcn_def, .set_filter, .set_map, .let_in => true,
+                .quant => |q| blk: {
+                    const bs = AstStore.get_slice(ast.Bound, &env.store.bounds, q.bounds);
+                    break :blk bs.len == 1 and !quant_bound_is_param(env, d, bs[0].set_node);
+                },
+                .if_expr, .apply, .case_expr => has_memo_worthy_body(env, d, def.body),
+                .op => |o| o.kind == .fcn_set or o.kind == .powerset or o.kind == .cross,
+                else => false,
+            };
+        }
+        if (env.def_level.items[d] == 1 and env.def_params(d).len == 0 and
+            env.node(def.body) == .fcn_def)
+        {
+            return true;
+        }
+        // Keep set-valued aliases inlined so quantifier-filter fusion and tuple-proj folding fire.
+        switch (env.node(def.body)) {
+            .set_filter, .set_map, .fcn_def, .op => return false,
+            else => {},
+        }
+        return has_memo_worthy_body(env, d, def.body);
+    }
+
+    /// True iff a 1-arg pure level-0 operator unconditionally evaluates its parameter before any
+    /// other potentially failing expression (so evaluating `arg0` eagerly preserves TLC order).
+    fn op_strict_in_first_param(env: *const ModelEnv, d: DefId) bool {
+        assert(d < env.store.defs.items.len);
+        assert(env.frozen);
+        const prms = env.def_params(d);
+        if (prms.len != 1 or prms[0].arity != 0) return false;
+        const pname = prms[0].name;
+        var cur = env.def_of(d).body;
+        var steps: u8 = 0;
+        while (cur != invalid and steps < 16) : (steps += 1) {
+            switch (env.node(cur)) {
+                .label => |lb| cur = lb.body,
+                .ident => |id| return id.module_alias == invalid and id.name == pname,
+                .field_access => |fa| cur = fa.rec,
+                .fcn_apply => |fa| cur = fa.fcn,
+                .if_expr => |i| cur = i.cond,
+                .quant => |q| {
+                    const bs = AstStore.get_slice(ast.Bound, &env.store.bounds, q.bounds);
+                    if (bs.len == 0 or bs[0].set_node == invalid) return false;
+                    cur = bs[0].set_node;
+                },
+                .set_filter => |sf| {
+                    if (sf.bound.set_node == invalid) return false;
+                    cur = sf.bound.set_node;
+                },
+                .op => |o| {
+                    switch (o.kind) {
+                        .dot_dot,
+                        .eq,
+                        .ne,
+                        .lt,
+                        .le,
+                        .gt,
+                        .ge,
+                        .add,
+                        .sub,
+                        .mul,
+                        .neg,
+                        .in_set,
+                        .not_in_set,
+                        .set_enum,
+                        .tuple,
+                        .domain,
+                        => {},
+                        else => return false,
+                    }
+                    var next: NodeId = invalid;
+                    for (env.node_ids(o.args)) |a| {
+                        switch (env.node(a)) {
+                            .bool_lit, .int_lit, .str_lit => continue,
+                            else => {
+                                next = a;
+                                break;
+                            },
+                        }
+                    }
+                    cur = next;
+                },
+                else => return false,
+            }
+        }
+        return false;
+    }
+
+    /// Safe to eagerly evaluate as the sole argument of a head-strict 1-arg level-0 op (allows
+    /// `fcn_apply` such as `msgs[p][i]` / `weight[p]`, while excluding lazy set comprehensions).
+    fn is_strict_value_arg(env: *const ModelEnv, node: NodeId) bool {
+        assert(node != invalid);
+        assert(env.frozen);
+        if (is_safe_eager_arg(env, node)) return true;
+        var cur = node;
+        var hops: u8 = 0;
+        while (hops < 8) : (hops += 1) {
+            switch (env.node(cur)) {
+                .label => |lb| cur = lb.body,
+                .fcn_apply => |fa| {
+                    const fa_args = env.node_ids(fa.args);
+                    if (fa_args.len != 1 or !is_safe_eager_arg(env, fa_args[0])) return false;
+                    cur = fa.fcn;
+                },
+                .field_access => |fa| cur = fa.rec,
+                .ident => return true,
+                else => return false,
             }
         }
         return false;
@@ -13520,8 +13656,14 @@ const Compiler = struct {
         if (prms.len != args.len or prms.len > 4) return false;
         for (prms) |p| if (p.arity != 0) return false;
         if (!is_memo_worthy_op(self.env, d)) return false;
+        const strict1 = args.len == 1 and self.env.def_level.items[d] == 0 and
+            op_strict_in_first_param(self.env, d);
         for (args) |a| {
-            if (!is_safe_eager_arg(self.env, a)) return false;
+            if (strict1) {
+                if (!is_strict_value_arg(self.env, a)) return false;
+            } else if (!is_safe_eager_arg(self.env, a)) {
+                return false;
+            }
         }
         const rec_id = (try self.get_or_register_rec_def(
             d,
@@ -14196,6 +14338,7 @@ const Compiler = struct {
         if (ro_opt) |ro| {
             ctx.op_node = ro.node;
             ctx.op_def = ro.def_id;
+            ctx.op_scope = ro.scope;
             ctx.op_env = ro.env;
             ctx.op_bl = ro.bl;
         }
@@ -14305,22 +14448,16 @@ const Compiler = struct {
             _ = try self.emit(.{ .op = .store_local, .a = ctx.elem_slot }, t.node);
         }
         if (ctx.op_kind == .builtin) {
-            _ = try self.emit(.{ .op = .load_local, .a = ctx.elem_slot }, t.node);
-            _ = try self.emit(.{ .op = .load_local, .a = ctx.acc_slot }, t.node);
-            _ = try self.emit(.{
-                .op = .call_builtin,
-                .a = @backingInt(ctx.op_builtin),
-                .b = 2,
-            }, t.node);
-            _ = try self.emit(.{ .op = .store_local, .a = ctx.acc_slot }, t.node);
-            _ = try self.emit(.{ .op = .iter_next, .a = loop_pc }, t.node);
-            self.code.items[ipc].b = self.rel_pc();
-            _ = try self.emit(.{ .op = .load_local, .a = ctx.acc_slot }, t.node);
-            self.release_locals(ctx.saved_local);
-            assert(ci + 1 == self.hf_ctxs.items.len);
-            _ = self.hf_ctxs.pop();
-            _ = self.tasks.pop();
-            return;
+            return self.finish_ho_fold_call(ctx, ipc, loop_pc, t.node, null);
+        }
+        if (ctx.op_kind == .def_ref and ctx.op_bl == 0 and !ctx.primed and
+            ctx.op_scope < self.env.scopes_frozen and
+            self.env.def_level.items[ctx.op_def] == 0 and
+            is_memo_worthy_op(self.env, ctx.op_def))
+        {
+            if (try self.get_or_register_rec_def(ctx.op_def, ctx.op_scope, 2, false)) |rid| {
+                return self.finish_ho_fold_call(ctx, ipc, loop_pc, t.node, rid);
+            }
         }
         const bbase: u32 = @intCast(self.binds.items.len);
         self.hf_ctxs.items[ci].ipc = ipc;
@@ -14357,6 +14494,36 @@ const Compiler = struct {
             .primed = ctx.primed,
             .bind_limit = head,
         });
+    }
+
+    fn finish_ho_fold_call(
+        self: *Compiler,
+        ctx: HoFoldCtx,
+        ipc: u32,
+        loop_pc: u16,
+        span: NodeId,
+        rec_id: ?u16,
+    ) error{OutOfMemory}!void {
+        assert(self.hf_ctxs.items.len > 0);
+        assert(ipc < self.code.items.len);
+        _ = try self.emit(.{ .op = .load_local, .a = ctx.elem_slot }, span);
+        _ = try self.emit(.{ .op = .load_local, .a = ctx.acc_slot }, span);
+        if (rec_id) |rid| {
+            _ = try self.emit(.{ .op = .call_def, .a = rid }, span);
+        } else {
+            _ = try self.emit(.{
+                .op = .call_builtin,
+                .a = @backingInt(ctx.op_builtin),
+                .b = 2,
+            }, span);
+        }
+        _ = try self.emit(.{ .op = .store_local, .a = ctx.acc_slot }, span);
+        _ = try self.emit(.{ .op = .iter_next, .a = loop_pc }, span);
+        self.code.items[ipc].b = self.rel_pc();
+        _ = try self.emit(.{ .op = .load_local, .a = ctx.acc_slot }, span);
+        self.release_locals(ctx.saved_local);
+        _ = self.hf_ctxs.pop();
+        _ = self.tasks.pop();
     }
 
     fn try_compile_fold_filter(
@@ -14820,6 +14987,30 @@ const Compiler = struct {
         };
     }
 
+    fn try_compile_expr_in_set(
+        self: *Compiler,
+        ti: usize,
+        args: []const NodeId,
+        is_not_in: bool,
+    ) error{OutOfMemory}!bool {
+        assert(ti < self.tasks.items.len);
+        assert(args.len == 2);
+        const t = self.tasks.items[ti];
+        if (self.resolve_in_filter(args[1], t.env, t.bind_limit)) |fl| {
+            try self.compile_in_filter(ti, args[0], fl, is_not_in);
+            return true;
+        }
+        if (t.step == 0 and try self.try_compile_in_apply_filter(ti, args[0], args[1], is_not_in)) {
+            return true;
+        }
+        if (t.step == 0 and !t.primed and self.try_compile_in_small_set_lit(
+            ti,
+            args[1],
+            is_not_in,
+        )) return true;
+        return t.step == 0 and !t.primed and self.try_compile_in_bin_set(ti, args[1], is_not_in);
+    }
+
     fn compile_expr_op(
         self: *Compiler,
         ti: usize,
@@ -14828,6 +15019,7 @@ const Compiler = struct {
     ) error{OutOfMemory}!void {
         assert(ti < self.tasks.items.len);
         const t = self.tasks.items[ti];
+        assert(t.node != invalid);
         switch (kind) {
             .and_op, .conj_list => return self.compile_short_circuit(ti, args, true),
             .or_op, .disj_list => return self.compile_short_circuit(ti, args, false),
@@ -14846,24 +15038,7 @@ const Compiler = struct {
             .angle_act => return self.compile_expr_sub_act(ti, args[0], args[1], false),
             .enabled => return self.compile_expr_enabled(ti, args),
             .in_set, .not_in_set => {
-                if (self.resolve_in_filter(args[1], t.env, t.bind_limit)) |fl| {
-                    return self.compile_in_filter(ti, args[0], fl, kind == .not_in_set);
-                }
-                if (t.step == 0 and try self.try_compile_in_apply_filter(
-                    ti,
-                    args[0],
-                    args[1],
-                    kind == .not_in_set,
-                )) {
-                    return;
-                }
-                if (t.step == 0 and !t.primed and self.try_compile_in_small_set_lit(
-                    ti,
-                    args[1],
-                    kind == .not_in_set,
-                )) {
-                    return;
-                }
+                if (try self.try_compile_expr_in_set(ti, args, kind == .not_in_set)) return;
             },
             .subseteq => {
                 if (try self.try_compile_set_enum_subseteq(ti, args[0], args[1])) return;
@@ -16067,13 +16242,14 @@ const Compiler = struct {
         assert(u.env < self.env.cells.items.len);
         const cargs = self.env.node_ids(args_r);
         if (cargs.len != 2) return false;
-        if (kind == .cap) {
+        if (kind == .cap or kind == .set_diff) {
+            const base_aux: u32 = if (kind == .cap) 0 else 2;
             self.tasks.items[ti] = .{
                 .kind = .set_empty_cap,
                 .node = u.node,
                 .env = u.env,
                 .bind_limit = u.bl,
-                .aux1 = @intFromBool(want_eq),
+                .aux1 = base_aux + @intFromBool(want_eq),
             };
             return true;
         }
@@ -16293,61 +16469,187 @@ const Compiler = struct {
         _ = self.tasks.pop();
     }
 
-    fn step_compile_set_empty_cap(self: *Compiler, ti: usize) error{OutOfMemory}!void {
+    /// Syntactically safe to pass `lazy = true` without ever triggering `set_filter`/`fcn_def`
+    /// compiler aborts.
+    fn is_safe_lazy_set_node(env: *const ModelEnv, n0: NodeId) bool {
+        assert(n0 != invalid);
+        assert(env.frozen);
+        var cur = n0;
+        var hops: u8 = 0;
+        while (hops < 4) : (hops += 1) {
+            switch (env.node(cur)) {
+                .label => |lb| cur = lb.body,
+                .record_set => return true,
+                .op => |o| return switch (o.kind) {
+                    .fcn_set, .powerset, .cross, .dot_dot => true,
+                    else => false,
+                },
+                else => return false,
+            }
+        }
+        return false;
+    }
+
+    fn try_compile_in_bin_set(
+        self: *Compiler,
+        ti: usize,
+        set_node: NodeId,
+        is_not_in: bool,
+    ) bool {
+        assert(ti < self.tasks.items.len and set_node != invalid);
+        const t = self.tasks.items[ti];
+        assert(t.step == 0 and !t.primed);
+        if (self.next_local + 3 > max_vm_locals) return false;
+        const u = self.unwrap_thunk_or_let(set_node, t.env, t.bind_limit) orelse return false;
+        const o = switch (self.env.node(u.node)) {
+            .op => |op| op,
+            else => return false,
+        };
+        if (o.kind != .cap and o.kind != .cup and o.kind != .set_diff) return false;
+        const cargs = self.env.node_ids(o.args);
+        if (cargs.len != 2) return false;
+        // Keep valid level-0 constant sets (e.g. `Procs \ {Leader}`) eligible for constant
+        // folding into `load_const`, unless folding fails (e.g. non-set operand `{1} \cap 5`).
+        if (self.allow_const_fold and u.bl == 0 and
+            self.env.cells.items.len == self.env.cells_frozen and
+            self.env.scopes.items.len == self.env.scopes_frozen)
+        {
+            const mi = MaskAnalyzer.analyze(self.env, u.node, u.env, false);
+            if (mi.parallel_safe and mi.closed and mi.read_cur == 0 and mi.read_nxt == 0) {
+                const mark = self.env.mark_scratch();
+                defer self.env.restore_scratch_env(mark);
+                if (self.env.eval_const_bounded(u.node, u.env, true, 16_384)) |v| {
+                    if (v != none and safe_to_promote_const(&self.env.pool, v, true)) return false;
+                } else |_| {
+                    self.env.pool.err_msg.clearRetainingCapacity();
+                }
+            }
+        }
+        self.tasks.items[ti] = .{
+            .kind = .in_bin_set,
+            .node = t.node,
+            .env = t.env,
+            .bind_limit = t.bind_limit,
+            .lazy = is_not_in,
+            .aux2 = u.env,
+            .aux3 = u.bl,
+            .aux4 = u.node,
+        };
+        return true;
+    }
+
+    /// Lowers `x \in (A \cap B)`, `x \in (A \cup B)`, `x \in (A \ B)` (and `\notin`) without
+    /// materializing the intermediate set: evaluates `x`, `A`, `B` in exact TLC order, checks
+    /// `.check_set` on BOTH `A` and `B`, then performs short-circuit pointwise membership.
+    fn step_compile_in_bin_set(self: *Compiler, ti: usize) error{OutOfMemory}!void {
         assert(ti < self.tasks.items.len);
         const t = self.tasks.items[ti];
-        assert(t.kind == .set_empty_cap and self.env.node(t.node) == .op);
-        const cargs = self.env.node_ids(self.env.node(t.node).op.args);
-        const want_eq = t.aux1 != 0;
+        assert(t.kind == .in_bin_set and self.env.node(t.aux4) == .op);
+        const o = self.env.node(t.aux4).op;
+        const cargs = self.env.node_ids(o.args);
+        const u_env = t.aux2;
+        const u_bl: u16 = @truncate(t.aux3);
         switch (t.step) {
             0 => {
                 const saved = self.next_local;
-                const base = self.alloc_locals(2) orelse return;
+                const base = self.alloc_locals(3) orelse return;
+                const args = self.env.node_ids(self.env.node(t.node).op.args);
                 self.tasks.items[ti].slot = base;
-                self.tasks.items[ti].aux2 = saved;
+                self.tasks.items[ti].aux3 = (@as(u32, saved) << 16) | u_bl;
                 self.tasks.items[ti].step = 1;
                 try self.push_task(.{
                     .kind = .expr,
-                    .node = cargs[0],
+                    .node = args[0],
                     .env = t.env,
                     .bind_limit = t.bind_limit,
                 });
             },
             1 => {
+                _ = try self.emit(.{ .op = .store_local, .a = t.slot }, t.node);
+                self.tasks.items[ti].step = 2;
+                try self.push_task(.{
+                    .kind = .expr,
+                    .node = cargs[0],
+                    .env = u_env,
+                    .lazy = is_safe_lazy_set_node(self.env, cargs[0]),
+                    .bind_limit = u_bl,
+                });
+            },
+            2 => {
+                _ = try self.emit(.{ .op = .store_local, .a = t.slot + 1 }, t.node);
+                self.tasks.items[ti].step = 3;
+                try self.push_task(.{
+                    .kind = .expr,
+                    .node = cargs[1],
+                    .env = u_env,
+                    .lazy = is_safe_lazy_set_node(self.env, cargs[1]),
+                    .bind_limit = u_bl,
+                });
+            },
+            else => {
+                const x_slot = t.slot;
+                const a_slot = t.slot + 1;
+                const b_slot = t.slot + 2;
+                _ = try self.emit(.{ .op = .store_local, .a = b_slot }, t.node);
+                _ = try self.emit(.{ .op = .load_local, .a = x_slot }, t.node);
+                _ = try self.emit(.{ .op = .load_local, .a = a_slot }, t.node);
                 _ = try self.emit(.{ .op = .check_set }, t.node);
+                _ = try self.emit(.{ .op = .load_local, .a = b_slot }, t.node);
+                _ = try self.emit(.{ .op = .check_set }, t.node);
+                _ = try self.emit(.{ .op = .pop }, t.node);
+                _ = try self.emit(.{ .op = .in_set, .a = 2 }, t.node);
+                const jop: Op = if (o.kind == .cup) .jmp_true_keep else .jmp_false_keep;
+                const jpc = try self.emit(.{ .op = jop }, t.node);
+                _ = try self.emit(.{ .op = .load_local, .a = x_slot }, t.node);
+                _ = try self.emit(.{ .op = .load_local, .a = b_slot }, t.node);
+                const bop: Op = if (o.kind == .set_diff) .not_in_set else .in_set;
+                _ = try self.emit(.{ .op = bop, .a = 2 }, t.node);
+                self.code.items[jpc].a = self.rel_pc();
+                if (t.lazy) _ = try self.emit(.{ .op = .not_op, .a = 1 }, t.node);
+                self.release_locals(@intCast(t.aux3 >> 16));
+                _ = self.tasks.pop();
+            },
+        }
+    }
+
+    fn step_compile_set_empty_cap(self: *Compiler, ti: usize) error{OutOfMemory}!void {
+        assert(ti < self.tasks.items.len);
+        const t = self.tasks.items[ti];
+        assert(t.kind == .set_empty_cap and self.env.node(t.node) == .op);
+        const cargs = self.env.node_ids(self.env.node(t.node).op.args);
+        switch (t.step) {
+            0 => {
+                self.tasks.items[ti].step = 1;
+                try self.push_task(.{
+                    .kind = .expr,
+                    .node = cargs[0],
+                    .env = t.env,
+                    .lazy = is_safe_lazy_set_node(self.env, cargs[0]),
+                    .bind_limit = t.bind_limit,
+                });
+            },
+            1 => {
                 self.tasks.items[ti].step = 2;
                 try self.push_task(.{
                     .kind = .expr,
                     .node = cargs[1],
                     .env = t.env,
+                    .lazy = is_safe_lazy_set_node(self.env, cargs[1]),
                     .bind_limit = t.bind_limit,
                 });
             },
             else => {
-                _ = try self.emit(.{ .op = .check_set }, t.node);
-                _ = try self.emit(.{ .op = .store_local, .a = t.slot }, t.node);
-                const x_slot = t.slot + 1;
-                const init_pc = try self.emit(.{
-                    .op = .quant_init,
-                    .flags = @intFromBool(want_eq),
-                    .a = x_slot,
-                }, t.node);
-                const body_rel = self.rel_pc();
-                _ = try self.emit(.{ .op = .load_local, .a = x_slot }, t.node);
-                _ = try self.emit(.{ .op = .load_local, .a = t.slot }, t.node);
-                _ = try self.emit(.{
-                    .op = if (want_eq) .not_in_set else .in_set,
-                    .a = 2,
-                }, t.node);
-                const next_pc = try self.emit(.{
-                    .op = .quant_next,
-                    .flags = @intFromBool(want_eq),
-                    .b = body_rel,
-                }, t.node);
-                const end_rel = self.rel_pc();
-                self.code.items[init_pc].b = end_rel;
-                self.code.items[next_pc].a = end_rel;
-                self.release_locals(@intCast(t.aux2));
+                const want_eq = (t.aux1 & 1) != 0;
+                if (t.aux1 < 2) {
+                    _ = try self.emit(.{
+                        .op = .set_cap,
+                        .flags = if (want_eq) 1 else 2,
+                        .a = 2,
+                    }, t.node);
+                } else {
+                    _ = try self.emit(.{ .op = .subseteq, .a = 2 }, t.node);
+                    if (!want_eq) _ = try self.emit(.{ .op = .not_op, .a = 1 }, t.node);
+                }
                 _ = self.tasks.pop();
             },
         }
@@ -17096,6 +17398,7 @@ const Compiler = struct {
     ) error{OutOfMemory}!void {
         assert(ti < self.tasks.items.len);
         const t = self.tasks.items[ti];
+        assert(t.node != invalid);
         if (t.step == 0) {
             if (args.len > 64) {
                 self.aborted = true;
@@ -17134,6 +17437,8 @@ const Compiler = struct {
                 const arg_lazy = (vm_op == .domain and k == 0) or
                     (vm_op == .mk_tuple and t.lazy) or
                     ((vm_op == .in_set or vm_op == .not_in_set) and k == 1) or
+                    ((vm_op == .fcn_set or vm_op == .powerset or vm_op == .cross) and t.lazy and
+                        is_safe_lazy_set_node(self.env, args[k])) or
                     (vm_op == .subseteq and k == 1 and
                         self.is_lazy_subseteq_rhs(args[k], t.env, t.bind_limit));
                 try self.push_task(.{
@@ -17308,7 +17613,7 @@ const Compiler = struct {
                         false,
                         out[0..count],
                     );
-                    if (!mi.closed or !mi.pure_total or mi.has_partial) return null;
+                    if (!mi.closed or !mi.pure_total or mi.has_partial or mi.has_arith) return null;
                 },
                 else => return null,
             }
@@ -17316,6 +17621,32 @@ const Compiler = struct {
             count += 1;
         }
         return count;
+    }
+
+    fn sort_short_circuit_seg(
+        out: *[8]NodeId,
+        costs: *[8]u8,
+        seg_s: usize,
+        seg_e: usize,
+    ) bool {
+        assert(seg_s <= seg_e and seg_e <= 8);
+        assert(out.len == costs.len);
+        if (seg_e - seg_s < 2) return false;
+        var changed = false;
+        var i = seg_s + 1;
+        while (i < seg_e) : (i += 1) {
+            const kv = out[i];
+            const kc = costs[i];
+            var j = i;
+            while (j > seg_s and costs[j - 1] > kc) : (j -= 1) {
+                out[j] = out[j - 1];
+                costs[j] = costs[j - 1];
+                changed = true;
+            }
+            out[j] = kv;
+            costs[j] = kc;
+        }
+        return changed;
     }
 
     fn order_short_circuit_args(
@@ -17333,7 +17664,6 @@ const Compiler = struct {
         else
             0;
         var costs: [8]u8 = undefined;
-        var needs_sort = false;
         for (args, 0..) |a, i| {
             const mi = MaskAnalyzer.analyze_with_bounds(
                 self.env,
@@ -17343,24 +17673,19 @@ const Compiler = struct {
                 bnames[0..nb],
             );
             if (!mi.closed or !mi.pure_total or mi.has_partial) return false;
-            costs[i] = short_circuit_arg_cost(self.env, a, t.env);
+            costs[i] = if (mi.has_arith) 255 else short_circuit_arg_cost(self.env, a, t.env);
             out[i] = a;
-            if (i > 0 and costs[i] < costs[i - 1]) needs_sort = true;
         }
-        if (!needs_sort) return false;
-        var i: usize = 1;
-        while (i < args.len) : (i += 1) {
-            const kv = out[i];
-            const kc = costs[i];
-            var j = i;
-            while (j > 0 and costs[j - 1] > kc) : (j -= 1) {
-                out[j] = out[j - 1];
-                costs[j] = costs[j - 1];
+        var changed = false;
+        var seg_s: usize = 0;
+        for (0..args.len) |i| {
+            if (costs[i] == 255) {
+                if (sort_short_circuit_seg(out, &costs, seg_s, i)) changed = true;
+                seg_s = i + 1;
             }
-            out[j] = kv;
-            costs[j] = kc;
         }
-        return true;
+        if (sort_short_circuit_seg(out, &costs, seg_s, args.len)) changed = true;
+        return changed;
     }
 
     fn compile_short_circuit(
@@ -28788,6 +29113,49 @@ pub const VmExec = struct {
         return .ok;
     }
 
+    inline fn cmp_deep_fast_vm(
+        pool: *ValuePool,
+        va: ValueId,
+        vb: ValueId,
+    ) value.Error!std.math.Order {
+        assert(va != none and vb != none);
+        assert(pool.empty_set != none);
+        if (va == vb) return .eq;
+        if (pool.try_cmp_shallow(va, vb)) |o| return o;
+        return pool.core_cmp_deep(va, vb);
+    }
+
+    fn subseteq_sorted_sets(pool: *ValuePool, a: ValueId, b: ValueId) value.Error!bool {
+        assert(pool.is_sorted_set(a) and pool.is_sorted_set(b));
+        assert(pool.get(a).deep and pool.get(b).deep);
+        if (a == b) return true;
+        const ka = pool.set_kids_slice(a);
+        const kb = pool.set_kids_slice(b);
+        if (ka.len == 0) return true;
+        if (kb.len == 0) return false;
+        const nb: u32 = @intCast(kb.len);
+        if (kb.len >= ka.len * 4 or ka.len <= 4) {
+            for (ka) |x| {
+                if (!try pool.bsearch_set_enum_deep(b, nb, x)) return false;
+            }
+            return true;
+        }
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < ka.len) {
+            if (j >= kb.len) return false;
+            switch (try cmp_deep_fast_vm(pool, ka[i], kb[j])) {
+                .eq => {
+                    i += 1;
+                    j += 1;
+                },
+                .lt => return false,
+                .gt => j += 1,
+            }
+        }
+        return true;
+    }
+
     noinline fn exec_subseteq(
         self: *VmExec,
         pool: *ValuePool,
@@ -28798,6 +29166,26 @@ pub const VmExec = struct {
         const b = self.stack[sp.* - 1];
         const a = self.stack[sp.* - 2];
         if (pool.tag(b) == .filter_set or pool.tag(a) == .filter_set) return .fallback;
+        if (pool.is_set(a) and pool.is_set(b)) {
+            if (a == b and pool.enumerable(a)) {
+                sp.* -= 1;
+                self.stack[sp.* - 1] = value.true_id;
+                return .ok;
+            }
+            if (pool.known_size(a) == 0) {
+                sp.* -= 1;
+                self.stack[sp.* - 1] = value.true_id;
+                return .ok;
+            }
+            if (pool.is_sorted_set(a) and pool.is_sorted_set(b) and
+                pool.get(a).deep and pool.get(b).deep)
+            {
+                const yes = subseteq_sorted_sets(pool, a, b) catch |err| return map_err(err);
+                sp.* -= 1;
+                self.stack[sp.* - 1] = pool.mk_bool(yes);
+                return .ok;
+            }
+        }
         const r = stdlib.subseteq(pool, a, b) catch |err| return map_err(err);
         sp.* -= 1;
         self.stack[sp.* - 1] = r;
@@ -29109,35 +29497,103 @@ pub const VmExec = struct {
         return self.exec_membership(want_in, pool, sp);
     }
 
-    inline fn try_inline_contains_scalar(pool: *const ValuePool, s: ValueId, v: ValueId) ?bool {
+    fn try_inline_contains_leaf(pool: *const ValuePool, s: ValueId, v: ValueId) ?bool {
         assert(s != none);
         assert(v != none);
         const es0 = pool.get(s);
-        if (es0.tag == .interval) {
-            const ev = pool.get(v);
-            if (ev.tag == .int_v) return ev.i >= es0.i and ev.i <= pool.interval_hi(s);
-            return null;
-        }
-        if (es0.tag == .set_enum) {
-            const set_id = if (es0.b == 0) s else blk: {
-                const c = pool.enum_slot(s);
-                break :blk if (c != none) c else s;
-            };
-            const es = pool.get(set_id);
-            if (es.n <= 8) {
-                for (pool.kids_slice(set_id)[0..es.n]) |k| {
-                    if (k == v or pool.try_cmp_scalar(k, v) == .eq) return true;
+        switch (es0.tag) {
+            .interval => {
+                const ev = pool.get(v);
+                if (ev.tag == .int_v) return ev.i >= es0.i and ev.i <= pool.interval_hi(s);
+                return null;
+            },
+            .inf_nat => {
+                const ev = pool.get(v);
+                if (ev.tag == .int_v) return ev.i >= 0;
+                return null;
+            },
+            .inf_int, .inf_real => {
+                if (pool.get(v).tag == .int_v) return true;
+                return null;
+            },
+            .inf_string => {
+                if (pool.get(v).tag == .str_v) return true;
+                return null;
+            },
+            .any_set => return true,
+            .set_enum => {
+                const set_id = if (es0.b == 0) s else blk: {
+                    const c = pool.enum_slot(s);
+                    break :blk if (c != none) c else s;
+                };
+                const es = pool.get(set_id);
+                if (es.n == 0 and es.b == 0 and es.deep and pool.get(v).deep) return false;
+                if (es.n <= 8) {
+                    var all_known = es.b == 0 and es.deep;
+                    for (pool.kids_slice(set_id)[0..es.n]) |k| {
+                        if (k == v) return true;
+                        if (pool.try_cmp_scalar(k, v)) |ord| {
+                            if (ord == .eq) return true;
+                        } else {
+                            all_known = false;
+                        }
+                    }
+                    if (all_known) return false;
                 }
-            }
+            },
+            else => {},
         }
         return null;
     }
 
-    pub inline fn try_inline_contains(pool: *const ValuePool, s: ValueId, v: ValueId) ?bool {
+    fn try_inline_contains_scalar(pool: *const ValuePool, s: ValueId, v: ValueId) ?bool {
+        assert(s != none);
+        assert(v != none);
+        if (try_inline_contains_leaf(pool, s, v)) |hit| return hit;
+        const es = pool.get(s);
+        return switch (es.tag) {
+            .cup => blk: {
+                const a_hit = try_inline_contains_leaf(pool, es.a, v) orelse break :blk null;
+                if (a_hit) break :blk true;
+                break :blk try_inline_contains_leaf(pool, es.b, v);
+            },
+            .cap => blk: {
+                const a_hit = try_inline_contains_leaf(pool, es.a, v) orelse break :blk null;
+                if (!a_hit) break :blk false;
+                break :blk try_inline_contains_leaf(pool, es.b, v);
+            },
+            .diff => blk: {
+                const b_hit = try_inline_contains_leaf(pool, es.b, v) orelse break :blk null;
+                if (b_hit) break :blk false;
+                break :blk try_inline_contains_leaf(pool, es.a, v);
+            },
+            else => null,
+        };
+    }
+
+    fn try_inline_contains_mid(pool: *const ValuePool, s: ValueId, v: ValueId) ?bool {
         assert(s != none);
         assert(v != none);
         if (try_inline_contains_scalar(pool, s, v)) |hit| return hit;
         const es = pool.get(s);
+        if (es.tag == .subset) {
+            const ev = pool.get(v);
+            if (ev.tag != .set_enum or ev.b != 0 or !ev.deep) return null;
+            for (pool.kids_slice(v)[0..ev.n]) |elem| {
+                const ok = try_inline_contains_scalar(pool, es.a, elem) orelse return null;
+                if (!ok) return false;
+            }
+            return true;
+        }
+        if (es.tag == .seq_set) {
+            const ev = pool.get(v);
+            if (ev.tag != .tuple or !ev.deep) return null;
+            for (pool.kids_slice(v)[0..ev.n]) |elem| {
+                const ok = try_inline_contains_scalar(pool, es.a, elem) orelse return null;
+                if (!ok) return false;
+            }
+            return true;
+        }
         if (es.tag == .rec_set and es.n <= 4) {
             const ev = pool.get(v);
             if (ev.tag != .record or ev.n != es.n) return false;
@@ -29151,6 +29607,82 @@ pub const VmExec = struct {
             return true;
         }
         return null;
+    }
+
+    fn try_inline_fcn_dom_match(pool: *const ValuePool, dom: ValueId, v: ValueId) ?bool {
+        assert(dom != none);
+        assert(v != none);
+        const ev = pool.get(v);
+        if (!ev.deep) return null;
+        if (ev.tag == .fcn) {
+            const ed = pool.get(dom);
+            if (ed.tag == .set_enum and ed.b == 0 and ed.deep) {
+                if (ev.n != ed.n) return false;
+                if (std.mem.eql(u32, pool.kids_slice(dom)[0..ed.n], pool.kids_slice(v)[0..ev.n])) {
+                    return true;
+                }
+            }
+            return null;
+        }
+        if (ev.tag == .tuple) {
+            const ed = pool.get(dom);
+            if (ed.tag == .interval) {
+                const hi = pool.interval_hi(dom);
+                if (ev.n == 0) return hi < ed.i;
+                return ed.i == 1 and hi == @as(i64, ev.n);
+            }
+            return null;
+        }
+        return null;
+    }
+
+    fn try_inline_contains_compound(pool: *const ValuePool, s: ValueId, v: ValueId) ?bool {
+        assert(s != none);
+        assert(v != none);
+        if (try_inline_contains_mid(pool, s, v)) |hit| return hit;
+        const es = pool.get(s);
+        if (es.tag == .fcn_set) {
+            const ev = pool.get(v);
+            if (!ev.deep) return null;
+            if (!pool.is_fcn_like(v)) return null;
+            const dom_ok = try_inline_fcn_dom_match(pool, es.a, v) orelse return null;
+            if (!dom_ok) return false;
+            const vals = if (ev.tag == .tuple)
+                pool.kids_slice(v)[0..ev.n]
+            else
+                pool.kids_slice(v)[ev.n .. ev.n * 2];
+            const ec = pool.get(es.b);
+            if (ec.tag == .fcn_set) {
+                for (vals) |fv| {
+                    const ef = pool.get(fv);
+                    if (!ef.deep) return null;
+                    if (!pool.is_fcn_like(fv)) return null;
+                    const d2 = try_inline_fcn_dom_match(pool, ec.a, fv) orelse return null;
+                    if (!d2) return false;
+                    const inner = if (ef.tag == .tuple)
+                        pool.kids_slice(fv)[0..ef.n]
+                    else
+                        pool.kids_slice(fv)[ef.n .. ef.n * 2];
+                    for (inner) |iv| {
+                        const ok = try_inline_contains_mid(pool, ec.b, iv) orelse return null;
+                        if (!ok) return false;
+                    }
+                }
+                return true;
+            }
+            for (vals) |fv| {
+                const ok = try_inline_contains_mid(pool, es.b, fv) orelse return null;
+                if (!ok) return false;
+            }
+            return true;
+        }
+        return null;
+    }
+
+    pub inline fn try_inline_contains(pool: *const ValuePool, s: ValueId, v: ValueId) ?bool {
+        assert(s != none);
+        assert(v != none);
+        return try_inline_contains_compound(pool, s, v);
     }
 
     inline fn exec_membership(
@@ -29339,6 +29871,136 @@ pub const VmExec = struct {
         return .ok;
     }
 
+    fn set_cap_overlaps_sorted(pool: *ValuePool, a: ValueId, b: ValueId) value.Error!bool {
+        assert(pool.is_sorted_set(a) and pool.is_sorted_set(b));
+        assert(pool.get(a).deep and pool.get(b).deep);
+        const ka = pool.set_kids_slice(a);
+        const kb = pool.set_kids_slice(b);
+        if (ka.len == 0 or kb.len == 0) return false;
+        if (a == b) return true;
+        const na: u32 = @intCast(ka.len);
+        const nb: u32 = @intCast(kb.len);
+        if (try cmp_deep_fast_vm(pool, ka[na - 1], kb[0]) == .lt) return false;
+        if (try cmp_deep_fast_vm(pool, kb[nb - 1], ka[0]) == .lt) return false;
+        if (na >= nb * 4 or nb <= 4) {
+            for (kb) |x| if (try pool.bsearch_set_enum_deep(a, na, x)) return true;
+            return false;
+        }
+        if (nb >= na * 4 or na <= 4) {
+            for (ka) |x| if (try pool.bsearch_set_enum_deep(b, nb, x)) return true;
+            return false;
+        }
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < ka.len and j < kb.len) {
+            switch (try cmp_deep_fast_vm(pool, ka[i], kb[j])) {
+                .eq => return true,
+                .lt => i += 1,
+                .gt => j += 1,
+            }
+        }
+        return false;
+    }
+
+    fn set_contains_vm(pool: *ValuePool, s: ValueId, x: ValueId) error{OutOfMemory}!union(enum) {
+        yes: bool,
+        fallback,
+        eval_failed,
+    } {
+        assert(s != none and x != none);
+        assert(pool.empty_set != none);
+        if (try_inline_contains(pool, s, x)) |hit| return .{ .yes = hit };
+        if (pool.try_fast_contains(s, x) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.EvalFailed => return .eval_failed,
+        }) |hit| return .{ .yes = hit };
+        const base = pool.mem_begin(s, x) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.EvalFailed => return .eval_failed,
+        };
+        const step = pool.mem_step(base, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.EvalFailed => return .eval_failed,
+        };
+        return switch (step) {
+            .done => |hit| .{ .yes = hit },
+            .filter => blk: {
+                value.truncate_list(&pool.mem_stack, base);
+                break :blk .fallback;
+            },
+        };
+    }
+
+    /// Evaluates `(a \cap b) = {}` (`want_empty = true`) or `(a \cap b) # {}` (`false`) without
+    /// allocating/materializing `a \cap b`, always verifying both operands are sets first.
+    noinline fn exec_set_cap_empty(
+        self: *VmExec,
+        pool: *ValuePool,
+        a: ValueId,
+        b: ValueId,
+        want_empty: bool,
+        sp: *usize,
+    ) error{OutOfMemory}!StepStatus {
+        assert(sp.* >= 2);
+        assert(pool.empty_set != none);
+        if (!pool.is_set(a) or !pool.is_set(b)) return .eval_failed;
+        if (pool.tag(a) == .filter_set or pool.tag(b) == .filter_set) return .fallback;
+        const sa = pool.known_size(a);
+        const sb = pool.known_size(b);
+        if (sa == 0 or sb == 0) {
+            sp.* -= 1;
+            self.stack[sp.* - 1] = pool.mk_bool(want_empty);
+            return .ok;
+        }
+        if (a == b and sa > 0) {
+            sp.* -= 1;
+            self.stack[sp.* - 1] = pool.mk_bool(!want_empty);
+            return .ok;
+        }
+        if (pool.tag(a) == .interval and pool.tag(b) == .interval) {
+            const disjoint = pool.interval_hi(a) < pool.get(b).i or
+                pool.interval_hi(b) < pool.get(a).i;
+            sp.* -= 1;
+            self.stack[sp.* - 1] = pool.mk_bool(disjoint == want_empty);
+            return .ok;
+        }
+        if (pool.is_sorted_set(a) and pool.is_sorted_set(b) and
+            pool.get(a).deep and pool.get(b).deep)
+        {
+            const hit = set_cap_overlaps_sorted(pool, a, b) catch |err| return map_err(err);
+            sp.* -= 1;
+            self.stack[sp.* - 1] = pool.mk_bool(hit != want_empty);
+            return .ok;
+        }
+        const ea = pool.enumerable(a);
+        const eb = pool.enumerable(b);
+        if (!ea and !eb) return .fallback;
+        const ta = pool.tag(a);
+        const tb = pool.tag(b);
+        const sym_swap = (ta == .set_enum or ta == .interval) and
+            (tb == .set_enum or tb == .interval);
+        const swap = !ea or (eb and sym_swap and sb >= 0 and (sa < 0 or sb < sa));
+        const small = if (swap) b else a;
+        const large = if (swap) a else b;
+        const c = pool.elems(small) catch |err| return map_err(err);
+        const n = pool.elem_count(c);
+        var k: u32 = 0;
+        while (k < n) : (k += 1) {
+            switch (try set_contains_vm(pool, large, pool.elem_at(c, k))) {
+                .yes => |hit| if (hit) {
+                    sp.* -= 1;
+                    self.stack[sp.* - 1] = pool.mk_bool(!want_empty);
+                    return .ok;
+                },
+                .fallback => return .fallback,
+                .eval_failed => return .eval_failed,
+            }
+        }
+        sp.* -= 1;
+        self.stack[sp.* - 1] = pool.mk_bool(want_empty);
+        return .ok;
+    }
+
     noinline fn exec_binary_stdlib(
         self: *VmExec,
         op: Op,
@@ -29349,9 +30011,12 @@ pub const VmExec = struct {
     ) error{OutOfMemory}!StepStatus {
         assert(sp.* >= 2);
         assert(pool.empty_set != none);
-        const is_elem = flags == 1;
         const b = self.stack[sp.* - 1];
         const a = self.stack[sp.* - 2];
+        if (op == .set_cap and flags != 0) {
+            return self.exec_set_cap_empty(pool, a, b, flags == 1, sp);
+        }
+        const is_elem = flags == 1;
         if ((op == .set_cup or op == .set_diff) and !ValuePool.is_scratch(a)) {
             if (rc.packed_ctx) |pctx| {
                 if (try self.exec_binary_set_cached(op, is_elem, pctx, pool, a, b, sp)) |st| {
@@ -31980,5 +32645,394 @@ test "wave30: eq_nxt_var_except1 (direct, @+k, @-k, OOD key) matches interp and 
             try vm_jit.eval_bool_packed(&env.compiled, pentry, &env, &pctx),
         );
         try testing.expect(ar);
+    }
+}
+
+test "track2: lazy set-membership fusion passing parity and non-set runtime errors" {
+    const tla =
+        \\---- MODULE LazySetMem ----
+        \\EXTENDS Integers
+        \\VARIABLES x, a, b
+        \\Init == x \in 0..4 /\ a = {1, 2} /\ b = {2, 3}
+        \\Next == x' = x /\ a' = a /\ b' = b
+        \\OkInv ==
+        \\  /\ (x \in (a \cap b)) <=> (x = 2)
+        \\  /\ (x \notin (a \cap b)) <=> (x # 2)
+        \\  /\ (x \in (a \cup b)) <=> (x \in {1, 2, 3})
+        \\  /\ (x \notin (a \cup b)) <=> (x \notin {1, 2, 3})
+        \\  /\ (x \in (a \ b)) <=> (x = 1)
+        \\  /\ (x \notin (a \ b)) <=> (x # 1)
+        \\ErrConstCap == x \in ({1} \cap 5)
+        \\ErrDynCap == x \in (a \cap 5)
+        \\ErrDynCup == x \in (a \cup 5)
+        \\ErrDynDiff == x \in (a \ 5)
+        \\====
+    ;
+    const cfg_txt =
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT OkInv
+        \\INVARIANT ErrConstCap
+        \\INVARIANT ErrDynCap
+        \\INVARIANT ErrDynCup
+        \\INVARIANT ErrDynDiff
+    ;
+    const gpa = testing.allocator;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var store: AstStore = undefined;
+    AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    var diag: parser.Diagnostic = .{};
+    const root = try parser.parse_module_diagnostic(gpa, &strings, &store, tla, &diag);
+    var cfg: ast.CfgSpec = undefined;
+    ast.CfgSpec.init_in_place(&cfg);
+    defer cfg.deinit(gpa);
+    try cfg_parser.parse(gpa, &strings, cfg_txt, &cfg);
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, root, &cfg);
+    defer env.deinit();
+
+    // Verify OkInv fused all 6 binary set memberships without materializing cap/cup/diff.
+    const ok_inv = env.compiled.invariants[0];
+    try testing.expect(ok_inv.entry != invalid_pc);
+    var saw_check_set: u32 = 0;
+    for (env.compiled.code[ok_inv.entry..][0..ok_inv.code_len]) |inst| {
+        try testing.expect(inst.op != .set_cap and inst.op != .set_cup and inst.op != .set_diff);
+        if (inst.op == .check_set) saw_check_set += 1;
+    }
+    try testing.expect(saw_check_set >= 12);
+
+    var inits: std.ArrayList(ValueId) = .empty;
+    defer inits.deinit(gpa);
+    try env.eval_init(&inits);
+    const n = env.var_count();
+    var vm_int: VmExec = .{ .disable_jit = true };
+    defer vm_int.deinit(gpa);
+    var vm_jit: VmExec = .{};
+    defer vm_jit.deinit(gpa);
+
+    var k: usize = 0;
+    while (k < inits.items.len) : (k += n) {
+        const row = inits.items[k .. k + n];
+        const oracle = try env.eval_pred(env.invariants.items[0], row, null);
+        try testing.expect(oracle);
+        try testing.expectEqual(
+            EvalBoolResult{ .ok = true },
+            try vm_int.eval_bool(&env.compiled, ok_inv.entry, &env, row, null),
+        );
+        try testing.expectEqual(
+            EvalBoolResult{ .ok = true },
+            try vm_jit.eval_bool(&env.compiled, ok_inv.entry, &env, row, null),
+        );
+        // Every non-set RHS must fail even when x \notin {1} or x \in {1}!
+        for (1..5) |inv_idx| {
+            const ci = env.compiled.invariants[inv_idx];
+            try testing.expect(ci.entry != invalid_pc);
+            try testing.expectEqual(
+                EvalBoolResult.eval_failed,
+                try vm_int.eval_bool(&env.compiled, ci.entry, &env, row, null),
+            );
+            try testing.expectEqual(
+                EvalBoolResult.eval_failed,
+                try vm_jit.eval_bool(&env.compiled, ci.entry, &env, row, null),
+            );
+        }
+    }
+}
+
+test "track2: set-emptiness cap/diff fusion, subseteq, and fcn_set membership parity" {
+    const tla =
+        \\---- MODULE SetEmptyCapDiff ----
+        \\EXTENDS Naturals
+        \\VARIABLES a, b, f, g
+        \\Init ==
+        \\  /\ a \in SUBSET {1, 2, 3}
+        \\  /\ b \in SUBSET {2, 3, 4}
+        \\  /\ f = [k \in {1, 2} |-> IF k = 1 THEN 0 ELSE 2]
+        \\  /\ g = [t \in {1} |-> f]
+        \\Next == UNCHANGED <<a, b, f, g>>
+        \\OkInv ==
+        \\  /\ ((a \cap b) = {}) <=> (\A x \in a : x \notin b)
+        \\  /\ ((a \cap b) # {}) <=> (\E x \in a : x \in b)
+        \\  /\ ((a \ b) = {}) <=> (a \subseteq b)
+        \\  /\ ((a \ b) # {}) <=> ~(a \subseteq b)
+        \\  /\ ((Nat \cap a) = {}) <=> (a = {})
+        \\  /\ f \in [{1, 2} -> ({0} \cup {1, 2})]
+        \\  /\ g \in [{1} -> [{1, 2} -> ({0} \cup {1, 2})]]
+        \\ErrNonSet == ({} \cap 5) = {}
+        \\====
+    ;
+    const gpa = testing.allocator;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var store: AstStore = undefined;
+    AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    var diag: parser.Diagnostic = .{};
+    const root = try parser.parse_module_diagnostic(gpa, &strings, &store, tla, &diag);
+    var cfg: ast.CfgSpec = undefined;
+    ast.CfgSpec.init_in_place(&cfg);
+    defer cfg.deinit(gpa);
+    try cfg_parser.parse(
+        gpa,
+        &strings,
+        "INIT Init\nNEXT Next\nINVARIANT OkInv\nINVARIANT ErrNonSet\n",
+        &cfg,
+    );
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, root, &cfg);
+    defer env.deinit();
+
+    const ok_inv = env.compiled.invariants[0];
+    try testing.expect(ok_inv.entry != invalid_pc);
+    var saw_cap_eq: u32 = 0;
+    var saw_cap_ne: u32 = 0;
+    for (env.compiled.code[ok_inv.entry..][0..ok_inv.code_len]) |inst| {
+        if (inst.op == .set_cap and inst.flags == 1) saw_cap_eq += 1;
+        if (inst.op == .set_cap and inst.flags == 2) saw_cap_ne += 1;
+    }
+    try testing.expect(saw_cap_eq >= 2 and saw_cap_ne >= 1);
+
+    var inits: std.ArrayList(ValueId) = .empty;
+    defer inits.deinit(gpa);
+    try env.eval_init(&inits);
+    const n = env.var_count();
+    var vm_int: VmExec = .{ .disable_jit = true };
+    defer vm_int.deinit(gpa);
+    var vm_jit: VmExec = .{};
+    defer vm_jit.deinit(gpa);
+
+    var k: usize = 0;
+    while (k < inits.items.len) : (k += n) {
+        const row = inits.items[k .. k + n];
+        try testing.expect(try env.eval_pred(env.invariants.items[0], row, null));
+        try testing.expectEqual(
+            EvalBoolResult{ .ok = true },
+            try vm_int.eval_bool(&env.compiled, ok_inv.entry, &env, row, null),
+        );
+        try testing.expectEqual(
+            EvalBoolResult{ .ok = true },
+            try vm_jit.eval_bool(&env.compiled, ok_inv.entry, &env, row, null),
+        );
+    }
+    const err_inv = env.compiled.invariants[1];
+    try testing.expect(err_inv.entry != invalid_pc);
+    try testing.expectEqual(
+        EvalBoolResult.eval_failed,
+        try vm_int.eval_bool(&env.compiled, err_inv.entry, &env, inits.items[0..n], null),
+    );
+    try testing.expectEqual(
+        EvalBoolResult.eval_failed,
+        try vm_jit.eval_bool(&env.compiled, err_inv.entry, &env, inits.items[0..n], null),
+    );
+}
+
+test "track2: conjunct sorting preserves arithmetic overflow error order" {
+    const tla =
+        \\---- MODULE ArithOrder ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 2147483647
+        \\Next == x' = x + 1 /\ x = 1
+        \\Inv == (x + 1 = 2) /\ (x = 1)
+        \\====
+    ;
+    const gpa = testing.allocator;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var store: AstStore = undefined;
+    AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    var diag: parser.Diagnostic = .{};
+    const root = try parser.parse_module_diagnostic(gpa, &strings, &store, tla, &diag);
+    var cfg: ast.CfgSpec = undefined;
+    ast.CfgSpec.init_in_place(&cfg);
+    defer cfg.deinit(gpa);
+    try cfg_parser.parse(gpa, &strings, "INIT Init\nNEXT Next\nINVARIANT Inv\n", &cfg);
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, root, &cfg);
+    defer env.deinit();
+
+    var inits: std.ArrayList(ValueId) = .empty;
+    defer inits.deinit(gpa);
+    try env.eval_init(&inits);
+    const row = inits.items[0..env.var_count()];
+    var vm: VmExec = .{ .disable_jit = true };
+    defer vm.deinit(gpa);
+
+    const act = env.compiled.actions[0];
+    try testing.expect(act.fast_body_entry != invalid_pc);
+    try testing.expectEqual(invalid_pc, act.guard_entry);
+    var succs: std.ArrayList(ValueId) = .empty;
+    defer succs.deinit(gpa);
+    var acts: std.ArrayList(u32) = .empty;
+    defer acts.deinit(gpa);
+    const act_res = try vm.exec_action(
+        &env.compiled,
+        act.fast_body_entry,
+        &env,
+        row,
+        env.var_count(),
+        &succs,
+        &acts,
+        0,
+    );
+    try testing.expectEqual(ActionResult.eval_failed, act_res);
+
+    const inv = env.compiled.invariants[0];
+    try testing.expect(inv.entry != invalid_pc);
+    try testing.expectEqual(
+        EvalBoolResult.eval_failed,
+        try vm.eval_bool(&env.compiled, inv.entry, &env, row, null),
+    );
+}
+
+test "track2: pure level-0 helpers memoize in FoldFunction and strict 1-arg calls" {
+    const tla =
+        \\---- MODULE MemoFoldStrict ----
+        \\EXTENDS Integers, Sequences, Functions
+        \\VARIABLES weight, msgs
+        \\Zero == [num |-> 0, den |-> 1]
+        \\IsDyadic(r) == \E i \in 0..r.den : 2^i = r.den
+        \\AddRat(p, q) ==
+        \\  IF p = Zero THEN q
+        \\  ELSE LET m == IF p.den >= q.den THEN p.den ELSE q.den
+        \\           d == {x \in 1..m : \E k \in 1..m : m = x * k}
+        \\       IN [num |-> p.num + q.num, den |-> IF 1 \in d THEN m ELSE m]
+        \\Init ==
+        \\  /\ weight = [p \in {1, 2} |-> [num |-> 1, den |-> 2]]
+        \\  /\ msgs = [p \in {1, 2} |-> <<[num |-> 1, den |-> 4]>>]
+        \\Next == UNCHANGED <<weight, msgs>>
+        \\TypeOK ==
+        \\  /\ \A p \in {1, 2} : IsDyadic(weight[p])
+        \\  /\ \A p \in {1, 2} : \A i \in 1..Len(msgs[p]) : IsDyadic(msgs[p][i])
+        \\  /\ FoldFunction(AddRat, Zero, weight) = [num |-> 2, den |-> 2]
+        \\====
+    ;
+    const gpa = testing.allocator;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var store: AstStore = undefined;
+    AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    var loaded: module_loader.Loaded = undefined;
+    var diag: parser.Diagnostic = .{};
+    try module_loader.load_source(gpa, testing.io, &strings, &store, tla, &loaded, &diag);
+    defer loaded.deinit(gpa);
+    var cfg: ast.CfgSpec = undefined;
+    ast.CfgSpec.init_in_place(&cfg);
+    defer cfg.deinit(gpa);
+    try cfg_parser.parse(gpa, &strings, "INIT Init\nNEXT Next\nINVARIANT TypeOK\n", &cfg);
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, loaded.root, &cfg);
+    defer env.deinit();
+
+    // Both IsDyadic (strict 1-arg quant) and AddRat (inside FoldFunction) compile to rec_defs.
+    try testing.expect(env.compiled.rec_defs.len >= 2);
+    for (env.compiled.rec_defs) |rd| try testing.expect(rd.entry != invalid_pc);
+    const inv = env.compiled.invariants[0];
+    try testing.expect(inv.entry != invalid_pc);
+    var inits: std.ArrayList(ValueId) = .empty;
+    defer inits.deinit(gpa);
+    try env.eval_init(&inits);
+    const row = inits.items[0..env.var_count()];
+    var vm_int: VmExec = .{ .disable_jit = true };
+    defer vm_int.deinit(gpa);
+    var vm_jit: VmExec = .{};
+    defer vm_jit.deinit(gpa);
+    try testing.expect(try env.eval_pred(env.invariants.items[0], row, null));
+    try testing.expectEqual(
+        EvalBoolResult{ .ok = true },
+        try vm_int.eval_bool(&env.compiled, inv.entry, &env, row, null),
+    );
+    try testing.expectEqual(
+        EvalBoolResult{ .ok = true },
+        try vm_jit.eval_bool(&env.compiled, inv.entry, &env, row, null),
+    );
+}
+
+test "wave2a: fcn_set non-function, thunk arith barrier, and asymmetric cap_empty match TLC" {
+    const gpa = testing.allocator;
+    const tla =
+        \\---- MODULE Wave2aSoundness ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Op(a) == (\E k \in {1, 2} : a = k) /\ (x = 1)
+        \\Init == x = 2147483647
+        \\Next == UNCHANGED x
+        \\InvNonFcnIn == 1 \in [1..2 -> {1, 2}]
+        \\InvNonFcnNotIn == 1 \notin [1..2 -> {1, 2}]
+        \\InvThunkOverflow == Op(x + 1)
+        \\InvCapAsymOk == ((1..5) \cap [a : {1}]) = {}
+        \\InvCapAsymErr == ([a : 1..6] \cap (1..2)) = {}
+        \\====
+    ;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var store: AstStore = undefined;
+    AstStore.init_in_place(&store);
+    defer store.deinit(gpa);
+    var loaded: module_loader.Loaded = undefined;
+    var diag: parser.Diagnostic = .{};
+    try module_loader.load_source(gpa, testing.io, &strings, &store, tla, &loaded, &diag);
+    defer loaded.deinit(gpa);
+    var cfg: ast.CfgSpec = undefined;
+    ast.CfgSpec.init_in_place(&cfg);
+    defer cfg.deinit(gpa);
+    const cfg_src =
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT InvNonFcnIn
+        \\INVARIANT InvNonFcnNotIn
+        \\INVARIANT InvThunkOverflow
+        \\INVARIANT InvCapAsymOk
+        \\INVARIANT InvCapAsymErr
+    ;
+    try cfg_parser.parse(gpa, &strings, cfg_src, &cfg);
+    var env: ModelEnv = undefined;
+    try ModelEnv.init_in_place(&env, gpa, &strings, &store, loaded.root, &cfg);
+    defer env.deinit();
+
+    var inits: std.ArrayList(ValueId) = .empty;
+    defer inits.deinit(gpa);
+    try env.eval_init(&inits);
+    const row = inits.items[0..env.var_count()];
+    var vm_int: VmExec = .{ .disable_jit = true };
+    defer vm_int.deinit(gpa);
+    var vm_jit: VmExec = .{};
+    defer vm_jit.deinit(gpa);
+    const expect_err = [_]bool{ true, true, true, false, true };
+    for (expect_err, 0..) |want_err, i| {
+        const entry = env.compiled.invariants[i].entry;
+        if (want_err) {
+            const pred = env.invariants.items[i];
+            try testing.expectError(error.EvalFailed, env.eval_pred(pred, row, null));
+            if (entry != invalid_pc) {
+                try testing.expectEqual(
+                    EvalBoolResult.eval_failed,
+                    try vm_int.eval_bool(&env.compiled, entry, &env, row, null),
+                );
+                try testing.expectEqual(
+                    EvalBoolResult.eval_failed,
+                    try vm_jit.eval_bool(&env.compiled, entry, &env, row, null),
+                );
+            }
+        } else {
+            try testing.expect(try env.eval_pred(env.invariants.items[i], row, null));
+            try testing.expectEqual(
+                EvalBoolResult{ .ok = true },
+                try vm_int.eval_bool(&env.compiled, entry, &env, row, null),
+            );
+            try testing.expectEqual(
+                EvalBoolResult{ .ok = true },
+                try vm_jit.eval_bool(&env.compiled, entry, &env, row, null),
+            );
+        }
     }
 }

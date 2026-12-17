@@ -18,7 +18,10 @@ const GpuProgram = gpu_ir.GpuProgram;
 const WordVal = gpu_ir.WordVal;
 
 pub const page_size: usize = std.heap.page_size_min;
-pub const supported: bool = builtin.target.cpu.arch == .x86_64 and builtin.target.os.tag == .linux;
+pub const supported: bool = (builtin.target.cpu.arch == .x86_64 and
+    builtin.target.os.tag == .linux) or
+    (builtin.target.cpu.arch == .aarch64 and
+        (builtin.target.os.tag == .macos or builtin.target.os.tag == .linux));
 
 const ring_cap: usize = 64;
 const ring_mask: usize = ring_cap - 1;
@@ -85,7 +88,11 @@ pub const JitProg = struct {
         assert(self.code_len % page_size == 0);
         if (comptime supported) {
             if (self.code_ptr) |ptr| {
-                _ = std.os.linux.munmap(ptr, self.code_len);
+                if (comptime builtin.target.os.tag == .macos) {
+                    _ = std.c.munmap(ptr, self.code_len);
+                } else {
+                    _ = std.os.linux.munmap(ptr, self.code_len);
+                }
             }
         }
         if (self.inv_fns.len > 0) gpa.free(self.inv_fns);
@@ -176,12 +183,39 @@ fn tab_insert_lanes(
     return tab_insert_atomic(L, sh, k, h);
 }
 
+inline fn call_pred_safe(
+    ctx: *ExecCtx,
+    f: PredFn,
+    cur: [*]const u64,
+    nx: ?[*]const u64,
+    out_ok: *u32,
+) c_int {
+    assert(ctx.jp.lanes >= 1 and ctx.jp.lanes <= 8);
+    assert(ctx.ath <= 1);
+    const save_lm = ctx.lm;
+    const save_ath = ctx.ath;
+    if (save_lm == 0 and save_ath == 0) {
+        const rc = f(ctx, cur, nx, out_ok);
+        ctx.lm = 0;
+        ctx.ath = 0;
+        return rc;
+    }
+    const save_locals = ctx.locals;
+    const save_atv = ctx.atv;
+    const rc = f(ctx, cur, nx, out_ok);
+    ctx.locals = save_locals;
+    ctx.lm = save_lm;
+    ctx.atv = save_atv;
+    ctx.ath = save_ath;
+    return rc;
+}
+
 /// Checks `dom_fn` on a table miss: 1=ok, -2=bail.
 fn check_miss_dom(comptime L: usize, ctx: *ExecCtx, k: *const [L]u64) c_int {
     assert((k[L - 1] & topk) == 0 and ctx.jp.lanes == L);
     assert(ctx.jp.dom_fn != null);
     var ok: u32 = 0;
-    if (ctx.jp.dom_fn.?(ctx, k, null, &ok) != 0 or ok == 0) return -2;
+    if (call_pred_safe(ctx, ctx.jp.dom_fn.?, k, null, &ok) != 0 or ok == 0) return -2;
     return 1;
 }
 
@@ -372,7 +406,7 @@ fn check_preds(
     out_bad.* = -1;
     for (fns, 0..) |f, i| {
         var ok: u32 = 0;
-        if (f(ctx, cur, nx, &ok) != 0) return emit.status_bail;
+        if (call_pred_safe(ctx, f, cur, nx, &ok) != 0) return emit.status_bail;
         if (ok == 0) {
             out_bad.* = @intCast(i);
             return 0;
@@ -396,7 +430,7 @@ fn check_invs_mask(ctx: *ExecCtx, st: [*]const u64, im: u64, out_bad: *i32) c_in
         m &= m - 1;
         if (ix >= invs.len) continue;
         var ok: u32 = 0;
-        if (invs[ix](ctx, st, null, &ok) != 0) return emit.status_bail;
+        if (call_pred_safe(ctx, invs[ix], st, null, &ok) != 0) return emit.status_bail;
         if (ok == 0) {
             out_bad.* = @intCast(ix);
             return 0;
@@ -430,6 +464,7 @@ fn drain_lanes(comptime L: usize, ctx: *ExecCtx, count: u32) c_int {
     const single = ctx.single_worker != 0;
     const defer_dom = jp.dom_fn != null and jp.cons_fn == null and jp.impl_fns.len == 0;
     const has_invs = jp.inv_fns.len > 0;
+    const has_impl = jp.impl_fns.len > 0;
     const pend_n = ctx.pend_tail -% ctx.pend_head;
     assert(count <= pend_n and pend_n <= ring_cap);
     var done: u32 = 0;
@@ -452,25 +487,35 @@ fn drain_lanes(comptime L: usize, ctx: *ExecCtx, count: u32) c_int {
             ctx.bail_slot = @intCast(sid);
             return emit.status_bail;
         }
-        if (r == 0) continue;
-        w.distinct += 1;
-        ctx.st_fresh[sid] += 1;
-        if (ctx.st_fresh[sid] > emit.max_fresh or w.out_len >= w.out_cap or w.budget == 0) {
-            ctx.bail_slot = @intCast(sid);
-            return emit.status_bail;
-        }
-        w.budget -= 1;
-        if (has_invs) {
-            var vi: i32 = -1;
-            if (check_invs_mask(ctx, k, ctx.pend_im[idx], &vi) != 0) {
+        if (r == 0 and !has_impl) continue;
+        if (r != 0) {
+            w.distinct += 1;
+            ctx.st_fresh[sid] += 1;
+            if (ctx.st_fresh[sid] > emit.max_fresh or w.out_len >= w.out_cap or w.budget == 0) {
                 ctx.bail_slot = @intCast(sid);
                 return emit.status_bail;
             }
-            if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, k);
+            w.budget -= 1;
+            if (has_invs) {
+                var vi: i32 = -1;
+                if (check_invs_mask(ctx, k, ctx.pend_im[idx], &vi) != 0) {
+                    ctx.bail_slot = @intCast(sid);
+                    return emit.status_bail;
+                }
+                if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, k);
+            }
+            const dst = w.out + w.out_len * L;
+            inline for (0..L) |i| dst[i] = k[i];
+            w.out_len += 1;
         }
-        const dst = w.out + w.out_len * L;
-        inline for (0..L) |i| dst[i] = k[i];
-        w.out_len += 1;
+        if (has_impl) {
+            var bad: i32 = -1;
+            if (check_preds(ctx, jp.impl_fns, ctx.st_cur[sid], k, &bad) != 0) {
+                ctx.bail_slot = @intCast(sid);
+                return emit.status_bail;
+            }
+            if (bad >= 0) return record_viol(L, ctx, emit.viol_implied, -1, k);
+        }
     }
     retire_states(ctx);
     return 0;
@@ -485,6 +530,43 @@ fn drain_all_lanes(comptime L: usize, ctx: *ExecCtx) c_int {
     }
     retire_states(ctx);
     assert(ctx.pend_head == ctx.pend_tail);
+    return 0;
+}
+
+/// Checks a constraint-filtered successor in exact TLC order: invariants first, then implied
+/// actions. Evaluates pure read-only predicates on `nx` before draining the prefetch ring, and
+/// drains earlier pending ring entries only on a bail or violation so constraint-heavy specs keep
+/// their full 64-entry prefetch pipeline intact.
+fn check_filtered_cand(comptime L: usize, ctx: *ExecCtx, nx: [*]const u64, im: u64) c_int {
+    const jp = ctx.jp;
+    assert(jp.lanes == L);
+    assert((nx[L - 1] & topk) == 0);
+    var vi: i32 = -1;
+    if (check_invs_mask(ctx, nx, im, &vi) != 0) {
+        const dr = drain_all_lanes(L, ctx);
+        if (dr != 0) return dr;
+        ctx.bail_slot = ctx.cur_st_slot;
+        return emit.status_bail;
+    }
+    if (vi >= 0) {
+        const dr = drain_all_lanes(L, ctx);
+        if (dr != 0) return dr;
+        return record_viol(L, ctx, emit.viol_invariant, vi, nx);
+    }
+    if (jp.impl_fns.len > 0) {
+        var bad: i32 = -1;
+        if (check_preds(ctx, jp.impl_fns, ctx.cur, nx, &bad) != 0) {
+            const dr = drain_all_lanes(L, ctx);
+            if (dr != 0) return dr;
+            ctx.bail_slot = ctx.cur_st_slot;
+            return emit.status_bail;
+        }
+        if (bad >= 0) {
+            const dr = drain_all_lanes(L, ctx);
+            if (dr != 0) return dr;
+            return record_viol(L, ctx, emit.viol_implied, -1, nx);
+        }
+    }
     return 0;
 }
 
@@ -510,35 +592,19 @@ fn cand_lanes(
     if (comptime !fast) {
         if (jp.dom_fn) |df| {
             var ok: u32 = 0;
-            if (df(ctx, nx, null, &ok) != 0 or ok == 0) {
+            if (call_pred_safe(ctx, df, nx, null, &ok) != 0 or ok == 0) {
                 ctx.bail_slot = ctx.cur_st_slot;
                 return emit.status_bail;
             }
         }
         var allowed: u32 = 1;
         if (jp.cons_fn) |cf| {
-            if (cf(ctx, nx, null, &allowed) != 0) {
+            if (call_pred_safe(ctx, cf, nx, null, &allowed) != 0) {
                 ctx.bail_slot = ctx.cur_st_slot;
                 return emit.status_bail;
             }
         }
-        if (jp.impl_fns.len > 0) {
-            var bad: i32 = -1;
-            if (check_preds(ctx, jp.impl_fns, ctx.cur, nx, &bad) != 0) {
-                ctx.bail_slot = ctx.cur_st_slot;
-                return emit.status_bail;
-            }
-            if (bad >= 0) return record_viol(L, ctx, emit.viol_implied, -1, nx);
-        }
-        if (allowed == 0) {
-            var vi: i32 = -1;
-            if (check_invs_mask(ctx, nx, im, &vi) != 0) {
-                ctx.bail_slot = ctx.cur_st_slot;
-                return emit.status_bail;
-            }
-            if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, nx);
-            return 0;
-        }
+        if (allowed == 0) return check_filtered_cand(L, ctx, nx, im);
     }
     const idx = ctx.pend_tail & ring_mask;
     ctx.pend_tail +%= 1;
@@ -551,7 +617,12 @@ fn cand_lanes(
     ctx.pend_sid[idx] = @intCast(sid);
     ctx.st_rem[sid] += 1;
     const slot_ptr = ctx.sh.tab + (h & ctx.sh.tab_mask) * L;
-    @prefetch(slot_ptr, .{ .rw = .read, .locality = 0, .cache = .data });
+    // Use non-temporal prefetch for >L3 tables (>= 8 MiB) so random probes don't evict hot lines.
+    if (ctx.sh.tab_mask >= (1 << 20)) {
+        @prefetch(slot_ptr, .{ .rw = .read, .locality = 0, .cache = .data });
+    } else {
+        @prefetch(slot_ptr, .{ .rw = .read, .locality = 1, .cache = .data });
+    }
     const pend_n = ctx.pend_tail -% ctx.pend_head;
     assert(pend_n <= ring_cap);
     if (pend_n == ring_cap) return drain_lanes(L, ctx, drain_step);
@@ -714,6 +785,7 @@ fn seed_lanes(
 fn cand_init_lanes(comptime L: usize, ctx: *ExecCtx, st: [*]const u64) c_int {
     const w = ctx.w;
     const jp = ctx.jp;
+    assert(jp.lanes == L);
     assert(w.out_len <= w.out_cap);
     w.generated += 1;
     if ((st[L - 1] & topk) != 0) return emit.status_bail;
@@ -725,31 +797,28 @@ fn cand_init_lanes(comptime L: usize, ctx: *ExecCtx, st: [*]const u64) c_int {
     if (jp.cons_fn) |cf| {
         if (cf(ctx, st, null, &allowed) != 0) return emit.status_bail;
     }
-    if (allowed == 0) {
-        var vi: i32 = -1;
-        if (check_invs_mask(ctx, st, gpu_ir.all_invariants, &vi) != 0) return emit.status_bail;
-        if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, st);
-        return 0;
+    if (allowed != 0) {
+        var k: [L]u64 = undefined;
+        inline for (0..L) |i| k[i] = st[i];
+        const r = tab_insert_lanes(L, ctx.sh, &k, hash_lanes(L, &k), true);
+        if (r < 0) return emit.status_bail;
+        if (r == 0) return 0;
+        w.distinct += 1;
+        if (w.out_len >= w.out_cap) return emit.status_bail;
     }
+    var vi: i32 = -1;
+    if (check_invs_mask(ctx, st, gpu_ir.all_invariants, &vi) != 0) return emit.status_bail;
+    if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, st);
     if (jp.impl_init_fns.len > 0) {
         var bad: i32 = -1;
         if (check_preds(ctx, jp.impl_init_fns, st, null, &bad) != 0) return emit.status_bail;
         if (bad >= 0) return record_viol(L, ctx, emit.viol_implied, -1, st);
     }
-    var k: [L]u64 = undefined;
-    inline for (0..L) |i| k[i] = st[i];
-    const h = hash_lanes(L, &k);
-    const r = tab_insert_lanes(L, ctx.sh, &k, h, true);
-    if (r < 0) return emit.status_bail;
-    if (r == 0) return 0;
-    w.distinct += 1;
-    if (w.out_len >= w.out_cap) return emit.status_bail;
-    var vi: i32 = -1;
-    if (check_invs_mask(ctx, st, gpu_ir.all_invariants, &vi) != 0) return emit.status_bail;
-    if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, st);
-    const dst = w.out + w.out_len * L;
-    inline for (0..L) |i| dst[i] = st[i];
-    w.out_len += 1;
+    if (allowed != 0) {
+        const dst = w.out + w.out_len * L;
+        inline for (0..L) |i| dst[i] = st[i];
+        w.out_len += 1;
+    }
     assert(w.out_len <= w.out_cap);
     return 0;
 }
@@ -1331,4 +1400,257 @@ test "gpu_jit_rt: tab_insert_atomic deduplicates repeated and concurrent inserti
         const got = tab_insert_lanes(2, &sh2, &k, hash_lanes(2, &k), false);
         try testing.expectEqual(@as(c_int, 0), got);
     }
+}
+
+test "gpu_jit_rt: TLC ordering for invariants, implied actions, visited, and filtered states" {
+    const testing = std.testing;
+    const Mock = struct {
+        var log: [16]u8 = @splat(0);
+        var log_len: usize = 0;
+        var inv_ok: u32 = 1;
+        var impl_ok: u32 = 1;
+        var cons_ok: u32 = 1;
+        var last_impl_cur: u64 = 0;
+        var last_impl_nx: u64 = 0;
+
+        fn reset(inv_v: u32, impl_v: u32, cons_v: u32) void {
+            assert(inv_v <= 1 and impl_v <= 1);
+            assert(cons_v <= 1);
+            log_len = 0;
+            inv_ok = inv_v;
+            impl_ok = impl_v;
+            cons_ok = cons_v;
+            last_impl_cur = 0;
+            last_impl_nx = 0;
+        }
+        fn push_tag(tag: u8) void {
+            assert(tag == 'I' or tag == 'A' or tag == 'C');
+            assert(log_len < log.len);
+            log[log_len] = tag;
+            log_len += 1;
+        }
+        fn inv_fn(
+            _: *ExecCtx,
+            st: [*]const u64,
+            nx: ?[*]const u64,
+            out_ok: *u32,
+        ) callconv(.c) c_int {
+            assert(nx == null);
+            assert(st[0] != 0);
+            push_tag('I');
+            out_ok.* = inv_ok;
+            return 0;
+        }
+        fn impl_fn(
+            _: *ExecCtx,
+            cur: [*]const u64,
+            nx: ?[*]const u64,
+            out_ok: *u32,
+        ) callconv(.c) c_int {
+            assert(cur[0] != 0);
+            assert(nx == null or nx.?[0] != 0);
+            push_tag('A');
+            last_impl_cur = cur[0];
+            last_impl_nx = if (nx) |p| p[0] else 0;
+            out_ok.* = impl_ok;
+            return 0;
+        }
+        fn cons_fn(
+            _: *ExecCtx,
+            st: [*]const u64,
+            nx: ?[*]const u64,
+            out_ok: *u32,
+        ) callconv(.c) c_int {
+            assert(nx == null);
+            assert(st[0] != 0);
+            push_tag('C');
+            out_ok.* = cons_ok;
+            return 0;
+        }
+        fn expand_fresh_both(ctx: *ExecCtx) callconv(.c) c_int {
+            assert(ctx.jp.lanes == 1);
+            assert(ctx.cur[0] != 0);
+            ctx.os[0] = ctx.cur[0] + 1;
+            return jit_emit_cand_1(ctx, 0, gpu_ir.all_invariants, 1);
+        }
+        fn expand_ring_then_filtered(ctx: *ExecCtx) callconv(.c) c_int {
+            assert(ctx.jp.lanes == 1);
+            assert(ctx.cur[0] != 0);
+            // Candidate 1: allowed, fresh, fails invariant (queued in ring).
+            cons_ok = 1;
+            ctx.os[0] = 50;
+            const r1 = jit_emit_cand_1(ctx, 0, gpu_ir.all_invariants, 1);
+            if (r1 != 0) return r1;
+            // Candidate 2: filtered out by constraint, fails implied action.
+            cons_ok = 0;
+            ctx.os[0] = 51;
+            return jit_emit_cand_1(ctx, 0, gpu_ir.all_invariants, 1);
+        }
+    };
+
+    const cap: usize = emit.max_fresh + 64;
+    var dummy_code: [page_size]u8 align(page_size) = @splat(0);
+    var tab: [64]u64 = @splat(0);
+    const out_buf = try testing.allocator.alloc(u64, cap);
+    defer testing.allocator.free(out_buf);
+    var front: [1]u64 = .{10};
+    var reserved: u64 = 0;
+    var stop: u32 = 0;
+    var cursor: u64 = 0;
+    const invs = [_]PredFn{Mock.inv_fn};
+    const impls = [_]PredFn{Mock.impl_fn};
+    var jp: JitProg = .{
+        .code_ptr = &dummy_code,
+        .code_len = page_size,
+        .prog = undefined,
+        .lanes = 1,
+        .expand_fn = Mock.expand_fresh_both,
+        .inv_fns = &invs,
+        .cons_fn = Mock.cons_fn,
+        .impl_fns = &impls,
+        .impl_init_fns = &impls,
+    };
+    var sh: aot.Shared = .{
+        .tab = &tab,
+        .tab_mask = 63,
+        .grow_at = cap * 4,
+        .reserved = &reserved,
+        .stop = &stop,
+        .front = &front,
+        .front_len = 1,
+        .cursor = &cursor,
+        .chunk = 1,
+        .jit_ctx = &jp,
+        .single_worker = 1,
+    };
+    var w: aot.Worker = std.mem.zeroes(aot.Worker);
+    w.sh = &sh;
+    w.out = out_buf.ptr;
+    w.out_cap = cap;
+    w.budget = cap;
+
+    // 1. Fresh successor violating BOTH invariant and implied action -> invariant wins first.
+    Mock.reset(0, 0, 1);
+    var ctx: ExecCtx = .{
+        .sh = &sh,
+        .w = &w,
+        .jp = &jp,
+        .cur = &front,
+        .single_worker = 1,
+    };
+    try testing.expectEqual(emit.status_violation, work_chunk(1, &ctx, 0, 1));
+    try testing.expectEqual(emit.viol_invariant, w.viol_kind);
+    try testing.expectEqualStrings("CI", Mock.log[0..Mock.log_len]);
+
+    // 2. Fresh successor passing inv but failing implied action -> [C, I, A] -> viol_implied.
+    @memset(&tab, 0);
+    w.out_len = 0;
+    w.budget = cap;
+    stop = 0;
+    Mock.reset(1, 0, 1);
+    ctx = .{ .sh = &sh, .w = &w, .jp = &jp, .cur = &front, .single_worker = 1 };
+    try testing.expectEqual(emit.status_violation, work_chunk(1, &ctx, 0, 1));
+    try testing.expectEqual(emit.viol_implied, w.viol_kind);
+    try testing.expectEqualStrings("CIA", Mock.log[0..Mock.log_len]);
+    try testing.expectEqual(@as(u64, 10), Mock.last_impl_cur);
+    try testing.expectEqual(@as(u64, 11), Mock.last_impl_nx);
+
+    // 3. Already-visited successor (11 in tab) failing implied action -> skips inv, catches impl.
+    w.out_len = 0;
+    w.budget = cap;
+    stop = 0;
+    Mock.reset(0, 0, 1);
+    ctx = .{ .sh = &sh, .w = &w, .jp = &jp, .cur = &front, .single_worker = 1 };
+    try testing.expectEqual(emit.status_violation, work_chunk(1, &ctx, 0, 1));
+    try testing.expectEqual(emit.viol_implied, w.viol_kind);
+    try testing.expectEqualStrings("CA", Mock.log[0..Mock.log_len]);
+    try testing.expectEqual(@as(u64, 10), Mock.last_impl_cur);
+    try testing.expectEqual(@as(u64, 11), Mock.last_impl_nx);
+
+    // 4. Constraint-filtered successor: invariant first, then implied action.
+    w.out_len = 0;
+    w.budget = cap;
+    stop = 0;
+    Mock.reset(0, 0, 0);
+    ctx = .{ .sh = &sh, .w = &w, .jp = &jp, .cur = &front, .single_worker = 1 };
+    try testing.expectEqual(emit.status_violation, work_chunk(1, &ctx, 0, 1));
+    try testing.expectEqual(emit.viol_invariant, w.viol_kind);
+    try testing.expectEqualStrings("CI", Mock.log[0..Mock.log_len]);
+
+    w.out_len = 0;
+    w.budget = cap;
+    stop = 0;
+    Mock.reset(1, 0, 0);
+    ctx = .{ .sh = &sh, .w = &w, .jp = &jp, .cur = &front, .single_worker = 1 };
+    try testing.expectEqual(emit.status_violation, work_chunk(1, &ctx, 0, 1));
+    try testing.expectEqual(emit.viol_implied, w.viol_kind);
+    try testing.expectEqualStrings("CIA", Mock.log[0..Mock.log_len]);
+
+    // 5. Ring ordering: earlier fresh inv violation beats later filtered implied violation.
+    @memset(&tab, 0);
+    w.out_len = 0;
+    w.budget = cap;
+    stop = 0;
+    jp.expand_fn = Mock.expand_ring_then_filtered;
+    Mock.reset(0, 0, 1);
+    ctx = .{ .sh = &sh, .w = &w, .jp = &jp, .cur = &front, .single_worker = 1 };
+    try testing.expectEqual(emit.status_violation, work_chunk(1, &ctx, 0, 1));
+    try testing.expectEqual(emit.viol_invariant, w.viol_kind);
+    try testing.expectEqual(@as(u64, 50), w.viol_state[0]);
+
+    // 6. Init: fresh checks inv before impl_init; filtered still checks impl_init; dup skips both.
+    @memset(&tab, 0);
+    w.out_len = 0;
+    stop = 0;
+    Mock.reset(0, 0, 1);
+    const s_init = [_]u64{77};
+    try testing.expectEqual(emit.status_violation, seed_lanes(1, &sh, &w, &jp, &s_init, 1));
+    try testing.expectEqual(emit.viol_invariant, w.viol_kind);
+    try testing.expectEqualStrings("CI", Mock.log[0..Mock.log_len]);
+
+    // Duplicate init state (77 already inserted) skips both inv and impl_init.
+    Mock.reset(0, 0, 1);
+    try testing.expectEqual(@as(c_int, 0), seed_lanes(1, &sh, &w, &jp, &s_init, 1));
+    try testing.expectEqualStrings("C", Mock.log[0..Mock.log_len]);
+
+    // Filtered init state (allowed == 0) passing inv must still catch impl_init violation.
+    Mock.reset(1, 0, 0);
+    const s_filt = [_]u64{88};
+    try testing.expectEqual(emit.status_violation, seed_lanes(1, &sh, &w, &jp, &s_filt, 1));
+    try testing.expectEqual(emit.viol_implied, w.viol_kind);
+    try testing.expectEqualStrings("CIA", Mock.log[0..Mock.log_len]);
+
+    // 7. Re-entrant predicate calls must preserve action locals/lm/atv/ath.
+    const Clobber = struct {
+        fn pred(c: *ExecCtx, _: [*]const u64, _: ?[*]const u64, out_ok: *u32) callconv(.c) c_int {
+            c.locals[0] = 0xDEAD;
+            c.locals[3] = 0xBEEF;
+            c.lm = 0x9;
+            c.atv = 0xCAFE;
+            c.ath = 1;
+            out_ok.* = 1;
+            return 0;
+        }
+    };
+    ctx = .{ .sh = &sh, .w = &w, .jp = &jp, .cur = &front, .single_worker = 1 };
+    ctx.locals[0] = 111;
+    ctx.locals[3] = 222;
+    ctx.lm = 0b1001;
+    ctx.atv = 333;
+    ctx.ath = 1;
+    var ok_re: u32 = 0;
+    const rc_re1 = call_pred_safe(&ctx, Clobber.pred, &front, null, &ok_re);
+    try testing.expectEqual(@as(c_int, 0), rc_re1);
+    try testing.expectEqual(@as(u32, 1), ok_re);
+    try testing.expectEqual(@as(u64, 111), ctx.locals[0]);
+    try testing.expectEqual(@as(u64, 222), ctx.locals[3]);
+    try testing.expectEqual(@as(u64, 0b1001), ctx.lm);
+    try testing.expectEqual(@as(u64, 333), ctx.atv);
+    try testing.expectEqual(@as(u32, 1), ctx.ath);
+    ctx.lm = 0;
+    ctx.ath = 0;
+    const rc_re2 = call_pred_safe(&ctx, Clobber.pred, &front, null, &ok_re);
+    try testing.expectEqual(@as(c_int, 0), rc_re2);
+    try testing.expectEqual(@as(u64, 0), ctx.lm);
+    try testing.expectEqual(@as(u32, 0), ctx.ath);
 }

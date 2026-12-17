@@ -48,6 +48,7 @@ const off_sh_host_eval: i32 = @intCast(@offsetOf(aot.Shared, "host_eval"));
 pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
     if (comptime !supported) return error.Unsupported;
     assert(prog.vars.len > 0);
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
     if (!program_supported(prog)) return error.Unsupported;
 
     const lanes = gpu_ir.kind_lanes(prog.word_kind);
@@ -55,6 +56,7 @@ pub fn compile(gpa: Allocator, prog: *const GpuProgram) Error!jrt.JitProg {
         .gpa = gpa,
         .prog = prog,
         .lanes = lanes,
+        .has_popcnt = host_has_popcnt(),
         .a = Asm.init(gpa),
     };
     defer c.deinit();
@@ -215,12 +217,16 @@ const TapeCtx = struct {
     pred_uses_at: bool = false,
     aid: u32 = 0,
     im: u64 = gpu_ir.all_invariants,
+    /// 2-register TOS cache (`r10`, `r11`): logical stack slot index per register, or `-1`.
+    cache_slot: [2]i32 = .{ -1, -1 },
     bail_patches: std.ArrayList(u32) = .empty,
     done_patches: std.ArrayList(u32) = .empty,
     jmp_patches: std.ArrayList(JumpPatch) = .empty,
 };
 
 const FieldEqGuard = struct { off: u16, width: u8, max_code: u64, imm: u64 };
+const ValCase = struct { val: u64, lo: usize, hi: usize };
+const max_jtab_span: u64 = 256;
 
 const LeadingGuard = union(enum) {
     none,
@@ -233,6 +239,7 @@ const Compiler = struct {
     gpa: Allocator,
     prog: *const GpuProgram,
     lanes: u8,
+    has_popcnt: bool = false,
     a: Asm,
 
     fn deinit(self: *Compiler) void {
@@ -255,16 +262,131 @@ const Compiler = struct {
         return @intCast(aligned);
     }
 
-    fn load_slot(self: *Compiler, dst: Reg, h: u32) Error!void {
+    fn cache_reg(idx: usize) Reg {
+        assert(idx <= 1);
+        assert(@backingInt(Reg.r10) == 10);
+        return if (idx == 0) .r10 else .r11;
+    }
+
+    fn discard_above(t: *TapeCtx, live_h: u32) void {
+        assert(live_h <= max_stack);
+        assert(t.cache_slot[0] == -1 or t.cache_slot[0] != t.cache_slot[1]);
+        const lim: i32 = @intCast(live_h);
+        if (t.cache_slot[0] >= lim) t.cache_slot[0] = -1;
+        if (t.cache_slot[1] >= lim) t.cache_slot[1] = -1;
+    }
+
+    fn flush_cache(self: *Compiler, t: *TapeCtx, live_h: u32) Error!void {
+        assert(live_h <= max_stack);
+        discard_above(t, live_h);
+        for (0..2) |k| {
+            const s = t.cache_slot[k];
+            if (s >= 0) {
+                try self.a.mov_mr64(.rsp, slot_disp(@intCast(s)), cache_reg(k));
+                t.cache_slot[k] = -1;
+            }
+        }
+        assert(t.cache_slot[0] == -1 and t.cache_slot[1] == -1);
+    }
+
+    fn alloc_cache_slot(self: *Compiler, t: *TapeCtx, h: u32) Error!Reg {
         assert(h < max_stack);
-        try self.a.mov_rm64(dst, .rsp, slot_disp(h));
+        discard_above(t, h + 1);
+        const hi: i32 = @intCast(h);
+        if (t.cache_slot[0] == hi) return .r10;
+        if (t.cache_slot[1] == hi) return .r11;
+        if (t.cache_slot[0] < 0) {
+            t.cache_slot[0] = hi;
+            return .r10;
+        }
+        if (t.cache_slot[1] < 0) {
+            t.cache_slot[1] = hi;
+            return .r11;
+        }
+        const ev: usize = if (t.cache_slot[0] < t.cache_slot[1]) 0 else 1;
+        const reg = cache_reg(ev);
+        try self.a.mov_mr64(.rsp, slot_disp(@intCast(t.cache_slot[ev])), reg);
+        t.cache_slot[ev] = hi;
+        assert(t.cache_slot[0] != t.cache_slot[1]);
+        return reg;
+    }
+
+    fn load_slot(self: *Compiler, t: *const TapeCtx, dst: Reg, h: u32) Error!void {
+        assert(h < max_stack);
+        assert(dst != .r10 and dst != .r11);
+        const hi: i32 = @intCast(h);
+        if (t.cache_slot[0] == hi) {
+            try self.a.mov_rr64(dst, .r10);
+        } else if (t.cache_slot[1] == hi) {
+            try self.a.mov_rr64(dst, .r11);
+        } else {
+            try self.a.mov_rm64(dst, .rsp, slot_disp(h));
+        }
+    }
+
+    fn store_slot(self: *Compiler, t: *TapeCtx, h: u32, src: Reg) Error!void {
+        assert(h < max_stack);
+        assert(src != .r10 and src != .r11);
+        const dst = try self.alloc_cache_slot(t, h);
+        try self.a.mov_rr64(dst, src);
+    }
+
+    fn store_imm_slot(self: *Compiler, t: *TapeCtx, h: u32, v: u64) Error!void {
+        assert(h < max_stack);
+        const dst = try self.alloc_cache_slot(t, h);
+        if (v == 0) {
+            try self.a.alu_rr32(.xor_op, dst, dst);
+        } else {
+            try self.a.mov_ri64(dst, v);
+        }
         assert(self.a.pos() > 0);
     }
 
-    fn store_slot(self: *Compiler, h: u32, src: Reg) Error!void {
-        assert(h < max_stack);
-        try self.a.mov_mr64(.rsp, slot_disp(h), src);
-        assert(self.a.pos() > 0);
+    /// Emits `lea dst, [rip + disp32]` and returns the patch position for `patch_rel32`.
+    fn emit_lea_rip(self: *Compiler, dst: Reg) Error!u32 {
+        assert(@backingInt(dst) <= 15);
+        const before = self.a.pos();
+        const rex: u8 = 0x48 | (@as(u8, dst.hi()) << 2);
+        const modrm: u8 = (@as(u8, dst.lo()) << 3) | 5;
+        try self.a.buf.appendSlice(self.a.gpa, &.{ rex, 0x8D, modrm, 0, 0, 0, 0 });
+        assert(self.a.pos() == before + 7);
+        return before + 3;
+    }
+
+    /// Emits native 64-bit `popcnt dst, src` (`F3 REX.W 0F B8 /r`).
+    fn emit_popcnt64(self: *Compiler, dst: Reg, src: Reg) Error!void {
+        assert(@backingInt(dst) <= 15 and @backingInt(src) <= 15);
+        const before = self.a.pos();
+        const rex: u8 = 0x48 | (@as(u8, dst.hi()) << 2) | @as(u8, src.hi());
+        const modrm: u8 = 0xC0 | (@as(u8, dst.lo()) << 3) | @as(u8, src.lo());
+        try self.a.buf.appendSlice(self.a.gpa, &.{ 0xF3, rex, 0x0F, 0xB8, modrm });
+        assert(self.a.pos() == before + 5);
+    }
+
+    /// Branchless baseline-x86_64 SWAR 64-bit popcount on `rax` (clobbers `rcx`, `rdx`).
+    fn emit_popcnt64_swar(self: *Compiler) Error!void {
+        const before = self.a.pos();
+        assert(before <= std.math.maxInt(u32) - 128);
+        try self.a.mov_rr64(.rcx, .rax);
+        try self.a.shift_ri64(.shr, .rcx, 1);
+        try self.a.mov_ri64(.rdx, 0x5555_5555_5555_5555);
+        try self.a.alu_rr64(.and_op, .rcx, .rdx);
+        try self.a.alu_rr64(.sub, .rax, .rcx);
+        try self.a.mov_ri64(.rdx, 0x3333_3333_3333_3333);
+        try self.a.mov_rr64(.rcx, .rax);
+        try self.a.shift_ri64(.shr, .rcx, 2);
+        try self.a.alu_rr64(.and_op, .rax, .rdx);
+        try self.a.alu_rr64(.and_op, .rcx, .rdx);
+        try self.a.alu_rr64(.add, .rax, .rcx);
+        try self.a.mov_rr64(.rcx, .rax);
+        try self.a.shift_ri64(.shr, .rcx, 4);
+        try self.a.alu_rr64(.add, .rax, .rcx);
+        try self.a.mov_ri64(.rdx, 0x0f0f_0f0f_0f0f_0f0f);
+        try self.a.alu_rr64(.and_op, .rax, .rdx);
+        try self.a.mov_ri64(.rdx, 0x0101_0101_0101_0101);
+        try self.a.imul_rr64(.rax, .rdx);
+        try self.a.shift_ri64(.shr, .rax, 56);
+        assert(self.a.pos() > before);
     }
 
     fn emit_bail_jcc(self: *Compiler, t: *TapeCtx, cc: x64.Cc) Error!void {
@@ -414,13 +536,7 @@ const Compiler = struct {
                     i += 1;
                 },
                 .guard_mask => |gm| {
-                    var skips: std.ArrayList(u32) = .empty;
-                    defer skips.deinit(self.gpa);
-                    try self.emit_mtest_fail(.r12, gm.mask, gm.val, &skips);
-                    try self.emit_expand_call(act_offs[i], fails);
-                    const np = self.a.pos();
-                    for (skips.items) |p| self.a.patch_rel32(p, np);
-                    i += 1;
+                    i = try self.emit_guard_mask_run(act_offs, act_guards, i, gm.mask, fails);
                 },
                 .bit_test => |bt| {
                     const ln: i32 = @intCast((bt.bit >> 6) * 8);
@@ -454,7 +570,7 @@ const Compiler = struct {
     }
 
     /// Emits a consecutive run of actions guarded by the same `(off, width, max_code)` field:
-    /// extracts the field once into `r13` and branches once per consecutive matching value.
+    /// extracts once into `r13`, then dispatches by jump table, binary search, or early-exit chain.
     fn emit_field_eq_run(
         self: *Compiler,
         act_offs: []const u32,
@@ -465,28 +581,244 @@ const Compiler = struct {
         bails: *std.ArrayList(u32),
     ) Error!usize {
         assert(start_i < act_offs.len and first.width > 0);
+        var cases: std.ArrayList(ValCase) = .empty;
+        defer cases.deinit(self.gpa);
+        var i = start_i;
+        while (i < act_offs.len and act_guards[i] == .field_eq) {
+            const g = act_guards[i].field_eq;
+            if (g.off != first.off or g.width != first.width or g.max_code != first.max_code) break;
+            if (cases_has_val(cases.items, g.imm)) break;
+            const lo = i;
+            while (i < act_offs.len and act_guards[i] == .field_eq) {
+                const g2 = act_guards[i].field_eq;
+                if (g2.off != first.off or g2.width != first.width or
+                    g2.max_code != first.max_code or g2.imm != g.imm) break;
+                i += 1;
+            }
+            try cases.append(self.gpa, .{ .val = g.imm, .lo = lo, .hi = i });
+        }
         try self.emit_gf(.r12, first.off, first.width, .r13, .rcx);
         if (first.max_code < ir.mask64(first.width)) {
             try self.emit_cmp_u64_imm(.r13, first.max_code);
             try bails.append(self.gpa, try self.a.jcc_rel32(.a));
         }
+        try self.emit_val_dispatch(act_offs, cases.items, fails);
+        assert(i > start_i);
+        return i;
+    }
+
+    /// Dispatches consecutive `.guard_mask` actions sharing a single-lane mask once via `r13`
+    /// (contiguous masks shift into a compact index for O(1) jump-table dispatch).
+    fn emit_guard_mask_run(
+        self: *Compiler,
+        act_offs: []const u32,
+        act_guards: []const LeadingGuard,
+        start_i: usize,
+        mask: WordVal,
+        fails: *std.ArrayList(u32),
+    ) Error!usize {
+        assert(start_i < act_offs.len and self.lanes >= 1);
+        const ln_opt = single_active_lane(self.lanes, mask);
+        if (ln_opt) |ln| {
+            const m = mask[ln];
+            const tz: u6 = @intCast(@ctz(m));
+            const wd: u8 = @intCast(@popCount(m));
+            const contig = (m >> tz) == ir.mask64(wd);
+            var cases: std.ArrayList(ValCase) = .empty;
+            defer cases.deinit(self.gpa);
+            const end_i = try self.collect_mask_cases(
+                act_guards,
+                start_i,
+                mask,
+                ln,
+                contig,
+                &cases,
+            );
+            if (cases.items.len >= 2) {
+                if (contig) {
+                    try self.emit_gf(.r12, @intCast(ln * 64 + tz), wd, .r13, .rcx);
+                } else {
+                    try self.a.mov_rm64(.r13, .r12, @intCast(ln * 8));
+                    if (m != std.math.maxInt(u64)) try self.emit_alu_u64_imm(.and_op, .r13, m);
+                }
+                try self.emit_val_dispatch(act_offs, cases.items, fails);
+                assert(end_i > start_i);
+                return end_i;
+            }
+        }
+        const gm = act_guards[start_i].guard_mask;
+        var skips: std.ArrayList(u32) = .empty;
+        defer skips.deinit(self.gpa);
+        try self.emit_mtest_fail(.r12, gm.mask, gm.val, &skips);
+        try self.emit_expand_call(act_offs[start_i], fails);
+        const np = self.a.pos();
+        for (skips.items) |p| self.a.patch_rel32(p, np);
+        return start_i + 1;
+    }
+
+    fn collect_mask_cases(
+        self: *Compiler,
+        act_guards: []const LeadingGuard,
+        start_i: usize,
+        mask: WordVal,
+        ln: usize,
+        contig: bool,
+        cases: *std.ArrayList(ValCase),
+    ) Error!usize {
+        assert(start_i < act_guards.len and ln < self.lanes);
+        const m = mask[ln];
+        const tz: u6 = @intCast(@ctz(m));
         var i = start_i;
-        while (i < act_offs.len and act_guards[i] == .field_eq) {
-            const g = act_guards[i].field_eq;
-            if (g.off != first.off or g.width != first.width or g.max_code != first.max_code) break;
-            try self.emit_cmp_u64_imm(.r13, g.imm);
-            const j_next = try self.a.jcc_rel32(.ne);
-            while (i < act_offs.len and act_guards[i] == .field_eq) {
-                const g2 = act_guards[i].field_eq;
-                if (g2.off != first.off or g2.width != first.width or
-                    g2.max_code != first.max_code or g2.imm != g.imm) break;
-                try self.emit_expand_call(act_offs[i], fails);
+        while (i < act_guards.len and act_guards[i] == .guard_mask) {
+            const g = act_guards[i].guard_mask;
+            if (!mask_words_eql(self.lanes, g.mask, mask)) break;
+            if (!mask_val_valid(self.lanes, g.val, ln, m)) break;
+            const key = if (contig) g.val[ln] >> tz else g.val[ln];
+            if (cases_has_val(cases.items, key)) break;
+            const lo = i;
+            while (i < act_guards.len and act_guards[i] == .guard_mask) {
+                const g2 = act_guards[i].guard_mask;
+                if (!mask_words_eql(self.lanes, g2.mask, mask)) break;
+                if (!mask_val_valid(self.lanes, g2.val, ln, m)) break;
+                const k2 = if (contig) g2.val[ln] >> tz else g2.val[ln];
+                if (k2 != key) break;
                 i += 1;
+            }
+            try cases.append(self.gpa, .{ .val = key, .lo = lo, .hi = i });
+        }
+        assert(i >= start_i);
+        return i;
+    }
+
+    fn emit_val_dispatch(
+        self: *Compiler,
+        act_offs: []const u32,
+        cases: []const ValCase,
+        fails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(cases.len >= 1);
+        assert(act_offs.len > 0);
+        if (cases.len < 12) return self.emit_val_linear(act_offs, cases, fails);
+        var min_v = cases[0].val;
+        var max_v = cases[0].val;
+        for (cases[1..]) |cs| {
+            if (cs.val < min_v) min_v = cs.val;
+            if (cs.val > max_v) max_v = cs.val;
+        }
+        const diff = max_v - min_v;
+        if (diff < max_jtab_span and diff + 1 <= cases.len * 2) {
+            return self.emit_val_jtab(act_offs, cases, min_v, diff + 1, fails);
+        }
+        return self.emit_val_bsearch(act_offs, cases, fails);
+    }
+
+    fn emit_val_linear(
+        self: *Compiler,
+        act_offs: []const u32,
+        cases: []const ValCase,
+        fails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(cases.len >= 1 and cases.len <= 16);
+        var done_jmps: [16]u32 = undefined;
+        var nd: usize = 0;
+        for (cases, 0..) |cs, ci| {
+            try self.emit_cmp_u64_imm(.r13, cs.val);
+            const j_next = try self.a.jcc_rel32(.ne);
+            for (cs.lo..cs.hi) |ai| try self.emit_expand_call(act_offs[ai], fails);
+            if (ci + 1 < cases.len) {
+                assert(nd < done_jmps.len);
+                done_jmps[nd] = try self.a.jmp_rel32();
+                nd += 1;
             }
             self.a.patch_rel32(j_next, self.a.pos());
         }
-        assert(i > start_i);
-        return i;
+        const done_pos = self.a.pos();
+        for (done_jmps[0..nd]) |p| self.a.patch_rel32(p, done_pos);
+        assert(done_pos > 0);
+    }
+
+    fn emit_val_jtab(
+        self: *Compiler,
+        act_offs: []const u32,
+        cases: []const ValCase,
+        min_v: u64,
+        span: u64,
+        fails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(cases.len >= 4 and span >= cases.len and span <= max_jtab_span);
+        assert(span <= std.math.maxInt(usize));
+        try self.a.mov_rr64(.rax, .r13);
+        if (min_v != 0) try self.emit_alu_u64_imm(.sub, .rax, min_v);
+        try self.emit_cmp_u64_imm(.rax, span);
+        const j_oob = try self.a.jcc_rel32(.ae);
+        const lea_patch = try self.emit_lea_rip(.rcx);
+        try self.a.mov_rm32_sib(.rax, .rcx, .rax, 2, 0);
+        try self.a.alu_rr64(.add, .rax, .rcx);
+        try self.a.jmp_r(.rax);
+        const tbl_pos = self.a.pos();
+        self.a.patch_rel32(lea_patch, tbl_pos);
+        const span_u: usize = @intCast(span);
+        try self.a.buf.appendNTimes(self.a.gpa, 0, span_u * 4);
+        var done_jmps: std.ArrayList(u32) = .empty;
+        defer done_jmps.deinit(self.gpa);
+        var filled: [max_jtab_span]bool = @splat(false);
+        for (cases, 0..) |cs, ci| {
+            const idx: usize = @intCast(cs.val - min_v);
+            assert(idx < span_u and !filled[idx]);
+            filled[idx] = true;
+            const off: u32 = self.a.pos() - tbl_pos;
+            const bytes: [4]u8 = @bitCast(std.mem.nativeToLittle(u32, off));
+            @memcpy(self.a.buf.items[tbl_pos + idx * 4 ..][0..4], &bytes);
+            for (cs.lo..cs.hi) |ai| try self.emit_expand_call(act_offs[ai], fails);
+            if (ci + 1 < cases.len) try done_jmps.append(self.gpa, try self.a.jmp_rel32());
+        }
+        const done_pos = self.a.pos();
+        self.a.patch_rel32(j_oob, done_pos);
+        for (done_jmps.items) |p| self.a.patch_rel32(p, done_pos);
+        const done_off: u32 = done_pos - tbl_pos;
+        const done_bytes: [4]u8 = @bitCast(std.mem.nativeToLittle(u32, done_off));
+        for (0..span_u) |idx| {
+            if (!filled[idx]) @memcpy(self.a.buf.items[tbl_pos + idx * 4 ..][0..4], &done_bytes);
+        }
+    }
+
+    fn emit_val_bsearch(
+        self: *Compiler,
+        act_offs: []const u32,
+        cases: []const ValCase,
+        fails: *std.ArrayList(u32),
+    ) Error!void {
+        assert(cases.len >= 4);
+        const sorted = try self.gpa.dupe(ValCase, cases);
+        defer self.gpa.free(sorted);
+        std.mem.sort(ValCase, sorted, {}, val_case_less);
+        const Node = struct { lo: usize, hi: usize, patch: ?u32 };
+        var stack: [64]Node = undefined;
+        var sp: usize = 1;
+        stack[0] = .{ .lo = 0, .hi = sorted.len, .patch = null };
+        var done_jmps: std.ArrayList(u32) = .empty;
+        defer done_jmps.deinit(self.gpa);
+        while (sp > 0) {
+            sp -= 1;
+            const nd = stack[sp];
+            if (nd.patch) |p| self.a.patch_rel32(p, self.a.pos());
+            if (nd.hi - nd.lo <= 3) {
+                try self.emit_val_linear(act_offs, sorted[nd.lo..nd.hi], fails);
+                if (sp > 0) try done_jmps.append(self.gpa, try self.a.jmp_rel32());
+                continue;
+            }
+            const mid = nd.lo + (nd.hi - nd.lo) / 2;
+            try self.emit_cmp_u64_imm(.r13, sorted[mid].val);
+            const j_right = try self.a.jcc_rel32(.ae);
+            assert(sp + 2 <= stack.len);
+            stack[sp] = .{ .lo = mid, .hi = nd.hi, .patch = j_right };
+            sp += 1;
+            stack[sp] = .{ .lo = nd.lo, .hi = mid, .patch = null };
+            sp += 1;
+        }
+        const done_pos = self.a.pos();
+        for (done_jmps.items) |p| self.a.patch_rel32(p, done_pos);
+        assert(done_pos > 0);
     }
 
     fn emit_expand_call(self: *Compiler, off: u32, fails: *std.ArrayList(u32)) Error!void {
@@ -528,9 +860,12 @@ const Compiler = struct {
         const fsz = frame_size(t.max_h);
         try self.emit_prologue(&t, fsz);
         try self.emit_tape_body(&t);
+        if (t.in_h[ops.len] >= 0 and t.is_target[ops.len]) {
+            try self.flush_cache(&t, @intCast(t.in_h[ops.len]));
+        }
         t.pc_pos[ops.len] = self.a.pos();
         if (t.in_h[ops.len] == 1) {
-            try self.load_slot(.rax, 0);
+            try self.load_slot(&t, .rax, 0);
             try self.emit_as_bool(&t, .rax);
             try self.a.mov_mr32(.r14, 0, .rax);
             try self.a.alu_rr32(.xor_op, .rax, .rax);
@@ -665,10 +1000,12 @@ const Compiler = struct {
         assert(t.ops.len > 0 and t.entry <= t.ops.len);
         var i: usize = t.entry;
         while (i < t.ops.len) {
+            const ih = t.in_h[i];
+            if (ih >= 0 and t.is_target[i]) try self.flush_cache(t, @intCast(ih));
             t.pc_pos[i] = self.a.pos();
             if (t.is_action and i == t.first_write_pc) try self.emit_zero_action_ctx();
-            const ih = t.in_h[i];
             if (ih < 0) {
+                t.cache_slot = .{ -1, -1 };
                 i += 1;
                 continue;
             }
@@ -693,36 +1030,50 @@ const Compiler = struct {
 
     fn try_emit_fused(self: *Compiler, t: *TapeCtx, i: usize, h: u32) Error!usize {
         assert(i < t.ops.len);
+        assert(h <= max_stack);
         if (!can_fuse(t, i + 1)) return 0;
         const op0 = t.ops[i];
         const op1 = t.ops[i + 1];
         switch (op0) {
             .read_field => |rf| {
-                if (try self.try_fuse_read_field_eq(t, i, rf)) return 4;
+                if (try self.try_fuse_read_field_eq(t, i, h, rf)) return 4;
             },
             .push => |v| return try self.try_fuse_push(t, i, h, v, op1),
             .read_bit => |bit| if (is_branch_op(op1)) {
-                try self.emit_fused_read_bit_br(t, bit, op1);
+                try self.emit_fused_read_bit_br(t, bit, op1, h);
+                return 2;
+            },
+            .bool_not => if (is_branch_op(op1)) {
+                try self.load_slot(t, .rax, h - 1);
+                try self.emit_as_bool(t, .rax);
+                discard_above(t, h - 1);
+                if (op1 != .guard_bail_if_false) try self.flush_cache(t, h - 1);
+                try self.a.test_rr32(.rax, .rax);
+                try self.emit_branch_cc(t, op1, .e);
                 return 2;
             },
             .eq => if (is_branch_op(op1)) {
-                try self.load_slot(.rax, h - 2);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rax, h - 2);
+                try self.load_slot(t, .rcx, h - 1);
+                discard_above(t, h - 2);
+                if (op1 != .guard_bail_if_false) try self.flush_cache(t, h - 2);
                 try self.a.alu_rr64(.cmp, .rax, .rcx);
                 try self.emit_branch_cc(t, op1, .e);
                 return 2;
             },
             .int_cmp => |cmp| if (is_branch_op(op1)) {
-                try self.load_slot(.rax, h - 2);
+                try self.load_slot(t, .rax, h - 2);
                 try self.emit_as_int(t, .rax, .rdx);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rcx, h - 1);
                 try self.emit_as_int(t, .rcx, .rdx);
+                discard_above(t, h - 2);
+                if (op1 != .guard_bail_if_false) try self.flush_cache(t, h - 2);
                 try self.a.alu_rr32(.cmp, .rax, .rcx);
                 try self.emit_branch_cc(t, op1, cmp_cc(cmp));
                 return 2;
             },
             .test_mask_any, .test_mask_none => if (is_branch_op(op1)) {
-                try self.emit_fused_mask_br(t, op0, op1);
+                try self.emit_fused_mask_br(t, op0, op1, h);
                 return 2;
             },
             else => {},
@@ -730,7 +1081,13 @@ const Compiler = struct {
         return 0;
     }
 
-    fn try_fuse_read_field_eq(self: *Compiler, t: *TapeCtx, i: usize, rf: ir.FieldRead) Error!bool {
+    fn try_fuse_read_field_eq(
+        self: *Compiler,
+        t: *TapeCtx,
+        i: usize,
+        h: u32,
+        rf: ir.FieldRead,
+    ) Error!bool {
         assert(i < t.ops.len);
         const f = rf.field;
         if (rf.source != .current or f.int_base != null or f.width == 0 or f.width > 64) {
@@ -746,8 +1103,10 @@ const Compiler = struct {
             try self.emit_cmp_u64_imm(.rax, f.max_code);
             try self.emit_bail_jcc(t, .a);
         }
+        const br = t.ops[i + 3];
+        if (br != .guard_bail_if_false) try self.flush_cache(t, h);
         try self.emit_cmp_u64_imm(.rax, t.ops[i + 1].push);
-        try self.emit_branch_cc(t, t.ops[i + 3], .e);
+        try self.emit_branch_cc(t, br, .e);
         assert(self.a.pos() > 0);
         return true;
     }
@@ -761,36 +1120,62 @@ const Compiler = struct {
         op1: GpuOp,
     ) Error!usize {
         assert(i + 1 < t.ops.len);
+        assert(h <= max_stack);
         switch (op1) {
             .seq_index => |r| {
                 if (try self.try_emit_const_seq_index(t, r, v, h)) return 2;
                 return 0;
             },
+            .store_local => |slot| {
+                try self.a.mov_ri64(.rax, v);
+                try self.a.mov_mr64(.rbx, off_locals + @as(i32, slot) * 8, .rax);
+                try self.a.mov_ri64(.rcx, @as(u64, 1) << slot);
+                try self.a.alu_mr64(.or_op, .rbx, off_lm, .rcx);
+                return 2;
+            },
+            .int_add, .int_sub => {
+                const sv: i64 = @bitCast(v);
+                const iv = std.math.cast(i32, sv) orelse return 0;
+                try self.load_slot(t, .rax, h - 1);
+                try self.emit_as_int(t, .rax, .rdx);
+                try self.a.alu_ri64(if (op1 == .int_add) .add else .sub, .rax, iv);
+                try self.emit_as_int(t, .rax, .rdx);
+                try self.store_slot(t, h - 1, .rax);
+                return 2;
+            },
             .eq => {
-                try self.load_slot(.rax, h - 1);
-                try self.emit_cmp_u64_imm(.rax, v);
+                try self.load_slot(t, .rax, h - 1);
                 if (can_fuse(t, i + 2) and is_branch_op(t.ops[i + 2])) {
-                    try self.emit_branch_cc(t, t.ops[i + 2], .e);
+                    const br = t.ops[i + 2];
+                    discard_above(t, h - 1);
+                    if (br != .guard_bail_if_false) try self.flush_cache(t, h - 1);
+                    try self.emit_cmp_u64_imm(.rax, v);
+                    try self.emit_branch_cc(t, br, .e);
                     return 3;
                 }
+                try self.emit_cmp_u64_imm(.rax, v);
                 try self.a.setcc(.e, .rax);
                 try self.a.movzx_r32_r8(.rax, .rax);
-                try self.store_slot(h - 1, .rax);
+                try self.store_slot(t, h - 1, .rax);
                 return 2;
             },
             .int_cmp => |cmp| {
                 const sv: i64 = @bitCast(v);
                 const iv = std.math.cast(i32, sv) orelse return 0;
-                try self.load_slot(.rax, h - 1);
+                try self.load_slot(t, .rax, h - 1);
                 try self.emit_as_int(t, .rax, .rdx);
-                try self.a.alu_ri32(.cmp, .rax, iv);
                 if (can_fuse(t, i + 2) and is_branch_op(t.ops[i + 2])) {
-                    try self.emit_branch_cc(t, t.ops[i + 2], cmp_cc(cmp));
+                    const br = t.ops[i + 2];
+                    discard_above(t, h - 1);
+                    if (br != .guard_bail_if_false) try self.flush_cache(t, h - 1);
+                    try self.a.alu_ri32(.cmp, .rax, iv);
+                    try self.emit_branch_cc(t, br, cmp_cc(cmp));
                     return 3;
                 }
+                try self.a.alu_ri32(.cmp, .rax, iv);
                 try self.a.setcc(cmp_cc(cmp), .rax);
                 try self.a.movzx_r32_r8(.rax, .rax);
-                try self.store_slot(h - 1, .rax);
+                try self.store_slot(t, h - 1, .rax);
                 return 2;
             },
             else => return 0,
@@ -817,12 +1202,10 @@ const Compiler = struct {
         var ef = seq.first;
         ef.offset = @intCast(off);
         try self.emit_read_field(t, .{ .field = seq.len, .source = r.source }, h);
-        try self.load_slot(.rax, h);
-        try self.a.mov_ri64(.rcx, seq.capacity);
-        try self.a.alu_rr64(.cmp, .rax, .rcx);
+        try self.load_slot(t, .rax, h);
+        try self.emit_cmp_u64_imm(.rax, seq.capacity);
         try self.emit_bail_jcc(t, .a);
-        try self.a.mov_ri64(.rcx, @intCast(iv));
-        try self.a.alu_rr64(.cmp, .rax, .rcx);
+        try self.emit_cmp_u64_imm(.rax, @intCast(iv));
         try self.emit_bail_jcc(t, .b);
         try self.emit_read_field(t, .{ .field = ef, .source = r.source }, h);
         assert(self.a.pos() > 0);
@@ -841,9 +1224,19 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn emit_fused_read_bit_br(self: *Compiler, t: *TapeCtx, bit: u16, br: GpuOp) Error!void {
+    fn emit_fused_read_bit_br(
+        self: *Compiler,
+        t: *TapeCtx,
+        bit: u16,
+        br: GpuOp,
+        h: u32,
+    ) Error!void {
         assert(is_branch_op(br));
-        if (bit >= self.prog.total_bits) return self.emit_bail_jmp(t);
+        if (bit >= self.prog.total_bits) {
+            t.cache_slot = .{ -1, -1 };
+            return self.emit_bail_jmp(t);
+        }
+        if (br != .guard_bail_if_false) try self.flush_cache(t, h);
         const ln: i32 = @intCast((bit >> 6) * 8);
         const sh: u6 = @truncate(bit);
         try self.a.mov_rm64(.rax, .r12, ln);
@@ -853,13 +1246,20 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn emit_fused_mask_br(self: *Compiler, t: *TapeCtx, op: GpuOp, br: GpuOp) Error!void {
+    fn emit_fused_mask_br(
+        self: *Compiler,
+        t: *TapeCtx,
+        op: GpuOp,
+        br: GpuOp,
+        h: u32,
+    ) Error!void {
         assert(is_branch_op(br));
         const m: WordVal = switch (op) {
             .test_mask_any => |w| w,
             .test_mask_none => |w| w,
             else => unreachable,
         };
+        if (br != .guard_bail_if_false) try self.flush_cache(t, h);
         try self.a.alu_rr32(.xor_op, .rax, .rax);
         for (0..self.lanes) |ln| {
             if (m[ln] == 0) continue;
@@ -910,13 +1310,13 @@ const Compiler = struct {
                 try self.emit_arith_op(t, op, h);
             },
             .set_union, .set_inter, .set_diff, .set_subseteq, .set_card => {
-                try self.emit_set_op(op, h);
+                try self.emit_set_op(t, op, h);
             },
             .set_bit_test, .set_add_int, .set_rem_int => |dom| {
                 try self.emit_set_elem_op(t, op, dom, h);
             },
             .read_bit, .read_next_bit, .read_field => try self.emit_read_op(t, op, h),
-            .test_mask_any, .test_mask_all, .test_mask_none => try self.emit_mask_test(op, h),
+            .test_mask_any, .test_mask_all, .test_mask_none => try self.emit_mask_test(t, op, h),
             .jump, .jump_if_false, .jump_if_true, .guard_bail_if_false, .bail => {
                 try self.emit_ctrl_op(t, op, h);
             },
@@ -953,14 +1353,11 @@ const Compiler = struct {
     fn emit_stack_op(self: *Compiler, t: *TapeCtx, op: GpuOp, h: u32) Error!void {
         assert(t.ops.len > 0);
         switch (op) {
-            .push => |v| {
-                try self.a.mov_ri64(.rax, v);
-                try self.store_slot(h, .rax);
-            },
-            .drop => {},
+            .push => |v| try self.store_imm_slot(t, h, v),
+            .drop => discard_above(t, h - 1),
             .dup => {
-                try self.load_slot(.rax, h - 1);
-                try self.store_slot(h, .rax);
+                try self.load_slot(t, .rax, h - 1);
+                try self.store_slot(t, h, .rax);
             },
             .load_local => |slot| {
                 try self.a.mov_rm64(.rax, .rbx, off_lm);
@@ -968,10 +1365,11 @@ const Compiler = struct {
                 try self.a.test_rr64(.rax, .rcx);
                 try self.emit_bail_jcc(t, .e);
                 try self.a.mov_rm64(.rax, .rbx, off_locals + @as(i32, slot) * 8);
-                try self.store_slot(h, .rax);
+                try self.store_slot(t, h, .rax);
             },
             .store_local => |slot| {
-                try self.load_slot(.rax, h - 1);
+                try self.load_slot(t, .rax, h - 1);
+                discard_above(t, h - 1);
                 try self.a.mov_mr64(.rbx, off_locals + @as(i32, slot) * 8, .rax);
                 try self.a.mov_ri64(.rcx, @as(u64, 1) << slot);
                 try self.a.alu_mr64(.or_op, .rbx, off_lm, .rcx);
@@ -980,10 +1378,11 @@ const Compiler = struct {
                 try self.a.cmp_mi8(.rbx, off_ath, 0);
                 try self.emit_bail_jcc(t, .e);
                 try self.a.mov_rm64(.rax, .rbx, off_atv);
-                try self.store_slot(h, .rax);
+                try self.store_slot(t, h, .rax);
             },
             .save_at => {
-                try self.load_slot(.rax, h - 1);
+                try self.load_slot(t, .rax, h - 1);
+                discard_above(t, h - 1);
                 try self.a.mov_mr64(.rbx, off_atv, .rax);
                 try self.a.mov_mi32(.rbx, off_ath, 1);
             },
@@ -996,39 +1395,31 @@ const Compiler = struct {
         assert(h >= 1);
         switch (op) {
             .eq => {
-                try self.load_slot(.rax, h - 2);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rax, h - 2);
+                try self.load_slot(t, .rcx, h - 1);
                 try self.a.alu_rr64(.cmp, .rax, .rcx);
                 try self.a.setcc(.e, .rax);
                 try self.a.movzx_r32_r8(.rax, .rax);
-                try self.store_slot(h - 2, .rax);
+                try self.store_slot(t, h - 2, .rax);
             },
             .bool_not => {
-                try self.load_slot(.rax, h - 1);
+                try self.load_slot(t, .rax, h - 1);
                 try self.emit_as_bool(t, .rax);
                 try self.a.alu_ri64(.xor_op, .rax, 1);
-                try self.store_slot(h - 1, .rax);
+                try self.store_slot(t, h - 1, .rax);
             },
             .int_cmp => |cmp| {
-                try self.load_slot(.rax, h - 2);
+                try self.load_slot(t, .rax, h - 2);
                 try self.emit_as_int(t, .rax, .rdx);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rcx, h - 1);
                 try self.emit_as_int(t, .rcx, .rdx);
                 try self.a.alu_rr32(.cmp, .rax, .rcx);
-                const cc: x64.Cc = switch (cmp) {
-                    .eq => .e,
-                    .ne => .ne,
-                    .lt => .l,
-                    .le => .le,
-                    .gt => .g,
-                    .ge => .ge,
-                };
-                try self.a.setcc(cc, .rax);
+                try self.a.setcc(cmp_cc(cmp), .rax);
                 try self.a.movzx_r32_r8(.rax, .rax);
-                try self.store_slot(h - 2, .rax);
+                try self.store_slot(t, h - 2, .rax);
             },
             .int_in_range => |r| {
-                try self.load_slot(.rax, h - 1);
+                try self.load_slot(t, .rax, h - 1);
                 try self.emit_as_int(t, .rax, .rdx);
                 try self.a.alu_ri32(.cmp, .rax, r.lo);
                 try self.a.setcc(.ge, .rcx);
@@ -1037,7 +1428,7 @@ const Compiler = struct {
                 try self.a.movzx_r32_r8(.rcx, .rcx);
                 try self.a.movzx_r32_r8(.rdx, .rdx);
                 try self.a.alu_rr32(.and_op, .rcx, .rdx);
-                try self.store_slot(h - 1, .rcx);
+                try self.store_slot(t, h - 1, .rcx);
             },
             .int_in_bit_mask => |m| try self.emit_int_in_bit_mask(t, m, h),
             .int_in_slice => |r| try self.emit_int_in_slice(t, r, h),
@@ -1048,7 +1439,7 @@ const Compiler = struct {
 
     fn emit_int_in_bit_mask(self: *Compiler, t: *TapeCtx, m: ir.IntMask, h: u32) Error!void {
         assert(h >= 1);
-        try self.load_slot(.rax, h - 1);
+        try self.load_slot(t, .rax, h - 1);
         try self.emit_as_int(t, .rax, .rdx);
         try self.a.mov_ri64(.rdx, @bitCast(@as(i64, m.base)));
         try self.a.alu_rr64(.sub, .rax, .rdx);
@@ -1062,22 +1453,28 @@ const Compiler = struct {
         self.a.patch_rel32(j_oob, self.a.pos());
         try self.a.alu_rr32(.xor_op, .rax, .rax);
         self.a.patch_rel32(j_end, self.a.pos());
-        try self.store_slot(h - 1, .rax);
+        try self.store_slot(t, h - 1, .rax);
         assert(self.a.pos() > 0);
     }
 
     fn emit_int_in_slice(self: *Compiler, t: *TapeCtx, r: ir.Range, h: u32) Error!void {
         assert(h >= 1);
         const vals = self.prog.values;
-        if (r.start > vals.len or r.len > vals.len - r.start) return self.emit_bail_jmp(t);
+        if (r.start > vals.len or r.len > vals.len - r.start) {
+            t.cache_slot = .{ -1, -1 };
+            return self.emit_bail_jmp(t);
+        }
         if (r.len <= 8) {
-            try self.load_slot(.rax, h - 1);
+            try self.load_slot(t, .rax, h - 1);
             try self.emit_as_int(t, .rax, .rdx);
             var hits: [8]u32 = undefined;
             var nh: usize = 0;
             for (vals[r.start..][0..r.len]) |code| {
                 const s: i64 = @bitCast(code);
-                const iv = std.math.cast(i32, s) orelse return self.emit_bail_jmp(t);
+                const iv = std.math.cast(i32, s) orelse {
+                    t.cache_slot = .{ -1, -1 };
+                    return self.emit_bail_jmp(t);
+                };
                 try self.a.alu_ri32(.cmp, .rax, iv);
                 hits[nh] = try self.a.jcc_rel32(.e);
                 nh += 1;
@@ -1088,13 +1485,14 @@ const Compiler = struct {
             for (hits[0..nh]) |p| self.a.patch_rel32(p, hit_pos);
             try self.a.mov_ri32(.rax, 1);
             self.a.patch_rel32(j_end, self.a.pos());
-            try self.store_slot(h - 1, .rax);
+            try self.store_slot(t, h - 1, .rax);
             return;
         }
+        try self.load_slot(t, .rcx, h - 1);
+        try self.flush_cache(t, h - 1);
         try self.a.mov_rr64(.rdi, .rbx);
         try self.a.mov_ri32(.rsi, r.start);
         try self.a.mov_ri32(.rdx, r.len);
-        try self.load_slot(.rcx, h - 1);
         try self.a.lea64(.r8, .rsp, slot_disp(h - 1));
         try self.a.call_abs(@intFromPtr(&jrt.jit_int_in_slice));
         try self.a.test_rr32(.rax, .rax);
@@ -1106,9 +1504,9 @@ const Compiler = struct {
         assert(h >= 1);
         switch (op) {
             .int_add, .int_sub, .int_mul => {
-                try self.load_slot(.rax, h - 2);
+                try self.load_slot(t, .rax, h - 2);
                 try self.emit_as_int(t, .rax, .rdx);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rcx, h - 1);
                 try self.emit_as_int(t, .rcx, .rdx);
                 switch (op) {
                     .int_add => try self.a.alu_rr64(.add, .rax, .rcx),
@@ -1117,18 +1515,19 @@ const Compiler = struct {
                     else => unreachable,
                 }
                 try self.emit_as_int(t, .rax, .rdx);
-                try self.store_slot(h - 2, .rax);
+                try self.store_slot(t, h - 2, .rax);
             },
             .int_neg => {
-                try self.load_slot(.rax, h - 1);
+                try self.load_slot(t, .rax, h - 1);
                 try self.emit_as_int(t, .rax, .rdx);
                 try self.a.neg_r64(.rax);
                 try self.emit_as_int(t, .rax, .rdx);
-                try self.store_slot(h - 1, .rax);
+                try self.store_slot(t, h - 1, .rax);
             },
             .int_div_floor, .int_mod => {
-                try self.load_slot(.rdi, h - 2);
-                try self.load_slot(.rsi, h - 1);
+                try self.load_slot(t, .rdi, h - 2);
+                try self.load_slot(t, .rsi, h - 1);
+                try self.flush_cache(t, h - 2);
                 try self.a.lea64(.rdx, .rsp, slot_disp(h - 2));
                 const fn_ptr = if (op == .int_div_floor)
                     @intFromPtr(&jrt.jit_int_div_floor)
@@ -1143,41 +1542,45 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn emit_set_op(self: *Compiler, op: GpuOp, h: u32) Error!void {
+    fn emit_set_op(self: *Compiler, t: *TapeCtx, op: GpuOp, h: u32) Error!void {
         assert(h >= 1);
         switch (op) {
             .set_union => {
-                try self.load_slot(.rax, h - 2);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rax, h - 2);
+                try self.load_slot(t, .rcx, h - 1);
                 try self.a.alu_rr64(.or_op, .rax, .rcx);
-                try self.store_slot(h - 2, .rax);
+                try self.store_slot(t, h - 2, .rax);
             },
             .set_inter => {
-                try self.load_slot(.rax, h - 2);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rax, h - 2);
+                try self.load_slot(t, .rcx, h - 1);
                 try self.a.alu_rr64(.and_op, .rax, .rcx);
-                try self.store_slot(h - 2, .rax);
+                try self.store_slot(t, h - 2, .rax);
             },
             .set_diff => {
-                try self.load_slot(.rax, h - 2);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rax, h - 2);
+                try self.load_slot(t, .rcx, h - 1);
                 try self.a.not_r64(.rcx);
                 try self.a.alu_rr64(.and_op, .rax, .rcx);
-                try self.store_slot(h - 2, .rax);
+                try self.store_slot(t, h - 2, .rax);
             },
             .set_subseteq => {
-                try self.load_slot(.rax, h - 2);
-                try self.load_slot(.rcx, h - 1);
+                try self.load_slot(t, .rax, h - 2);
+                try self.load_slot(t, .rcx, h - 1);
                 try self.a.not_r64(.rcx);
                 try self.a.test_rr64(.rax, .rcx);
                 try self.a.setcc(.e, .rax);
                 try self.a.movzx_r32_r8(.rax, .rax);
-                try self.store_slot(h - 2, .rax);
+                try self.store_slot(t, h - 2, .rax);
             },
             .set_card => {
-                try self.load_slot(.rdi, h - 1);
-                try self.a.call_abs(@intFromPtr(&jrt.jit_popcnt64));
-                try self.store_slot(h - 1, .rax);
+                try self.load_slot(t, .rax, h - 1);
+                if (self.has_popcnt) {
+                    try self.emit_popcnt64(.rax, .rax);
+                } else {
+                    try self.emit_popcnt64_swar();
+                }
+                try self.store_slot(t, h - 1, .rax);
             },
             else => unreachable,
         }
@@ -1192,7 +1595,7 @@ const Compiler = struct {
         h: u32,
     ) Error!void {
         assert(h >= 2);
-        try self.load_slot(.rax, h - 1);
+        try self.load_slot(t, .rax, h - 1);
         try self.emit_as_int(t, .rax, .rdx);
         if (op == .set_bit_test) {
             try self.a.mov_ri64(.rdx, @bitCast(@as(i64, dom.lo)));
@@ -1200,14 +1603,14 @@ const Compiler = struct {
             try self.a.alu_ri64(.cmp, .rax, 64);
             const j_oob = try self.a.jcc_rel32(.ae);
             try self.a.mov_rr64(.rcx, .rax);
-            try self.load_slot(.rax, h - 2);
+            try self.load_slot(t, .rax, h - 2);
             try self.a.shr_cl64(.rax);
             try self.a.alu_ri32(.and_op, .rax, 1);
             const j_end = try self.a.jmp_rel32();
             self.a.patch_rel32(j_oob, self.a.pos());
             try self.a.alu_rr32(.xor_op, .rax, .rax);
             self.a.patch_rel32(j_end, self.a.pos());
-            try self.store_slot(h - 2, .rax);
+            try self.store_slot(t, h - 2, .rax);
             return;
         }
         // `set_add_int` / `set_rem_int`: verify element in `dom.lo..dom.hi` (and width <= 64).
@@ -1222,14 +1625,14 @@ const Compiler = struct {
         try self.a.mov_rr64(.rcx, .rax);
         try self.a.mov_ri32(.rdx, 1);
         try self.a.shl_cl64(.rdx);
-        try self.load_slot(.rax, h - 2);
+        try self.load_slot(t, .rax, h - 2);
         if (op == .set_add_int) {
             try self.a.alu_rr64(.or_op, .rax, .rdx);
         } else {
             try self.a.not_r64(.rdx);
             try self.a.alu_rr64(.and_op, .rax, .rdx);
         }
-        try self.store_slot(h - 2, .rax);
+        try self.store_slot(t, h - 2, .rax);
         assert(self.a.pos() > 0);
     }
 
@@ -1237,16 +1640,22 @@ const Compiler = struct {
         assert(h < max_stack);
         switch (op) {
             .read_bit => |bit| {
-                if (bit >= self.prog.total_bits) return self.emit_bail_jmp(t);
+                if (bit >= self.prog.total_bits) {
+                    t.cache_slot = .{ -1, -1 };
+                    return self.emit_bail_jmp(t);
+                }
                 const ln: i32 = @intCast((bit >> 6) * 8);
                 const sh: u6 = @truncate(bit);
                 try self.a.mov_rm64(.rax, .r12, ln);
                 if (sh > 0) try self.a.shift_ri64(.shr, .rax, sh);
                 try self.a.alu_ri32(.and_op, .rax, 1);
-                try self.store_slot(h, .rax);
+                try self.store_slot(t, h, .rax);
             },
             .read_next_bit => |bit| {
-                if (bit >= self.prog.total_bits) return self.emit_bail_jmp(t);
+                if (bit >= self.prog.total_bits) {
+                    t.cache_slot = .{ -1, -1 };
+                    return self.emit_bail_jmp(t);
+                }
                 const ln: i32 = @intCast((bit >> 6) * 8);
                 const sh: u6 = @truncate(bit);
                 if (t.is_action) {
@@ -1262,7 +1671,7 @@ const Compiler = struct {
                 }
                 if (sh > 0) try self.a.shift_ri64(.shr, .rax, sh);
                 try self.a.alu_ri32(.and_op, .rax, 1);
-                try self.store_slot(h, .rax);
+                try self.store_slot(t, h, .rax);
             },
             .read_field => |r| try self.emit_read_field(t, r, h),
             else => unreachable,
@@ -1274,6 +1683,7 @@ const Compiler = struct {
         const f = r.field;
         assert(h < max_stack);
         if (@as(u32, f.offset) + f.width > self.prog.total_bits or f.width > 64) {
+            t.cache_slot = .{ -1, -1 };
             return self.emit_bail_jmp(t);
         }
         if (f.width == 0) {
@@ -1289,42 +1699,26 @@ const Compiler = struct {
                 try self.emit_bail_jcc(t, .e);
                 break :blk .r13;
             };
-            const ln: i32 = @intCast((f.offset >> 6) * 8);
-            const sh: u6 = @truncate(f.offset);
-            try self.a.mov_rm64(.rax, base_reg, ln);
-            if (sh > 0) try self.a.shift_ri64(.shr, .rax, sh);
-            if (@as(u32, sh) + f.width > 64) {
-                const rem: u6 = @intCast(64 - @as(u32, sh));
-                try self.a.mov_rm64(.rcx, base_reg, ln + 8);
-                try self.a.shift_ri64(.shl, .rcx, rem);
-                try self.a.alu_rr64(.or_op, .rax, .rcx);
-            }
-            if (f.width < 64) {
-                const m = ir.mask64(f.width);
-                if (m <= 0x7fff_ffff) {
-                    try self.a.alu_ri64(.and_op, .rax, @intCast(m));
-                } else {
-                    try self.a.mov_ri64(.rcx, m);
-                    try self.a.alu_rr64(.and_op, .rax, .rcx);
-                }
-            }
+            try self.emit_gf(base_reg, f.offset, f.width, .rax, .rcx);
         }
-        if (f.max_code < ir.mask64(f.width)) {
-            try self.a.mov_ri64(.rcx, f.max_code);
-            try self.a.alu_rr64(.cmp, .rax, .rcx);
+        const mask_w = ir.mask64(f.width);
+        if (f.max_code < mask_w) {
+            try self.emit_cmp_u64_imm(.rax, f.max_code);
             try self.emit_bail_jcc(t, .a);
         }
         if (f.int_base) |base| {
-            try self.a.mov_ri64(.rcx, 0xffff_ffff);
-            try self.a.alu_rr64(.cmp, .rax, .rcx);
-            try self.emit_bail_jcc(t, .a);
-            if (base != 0) {
-                try self.a.mov_ri64(.rcx, @bitCast(@as(i64, base)));
-                try self.a.alu_rr64(.add, .rax, .rcx);
+            const max_raw = @min(f.max_code, mask_w);
+            if (max_raw > std.math.maxInt(u32)) {
+                try self.a.mov_ri64(.rcx, 0xffff_ffff);
+                try self.a.alu_rr64(.cmp, .rax, .rcx);
+                try self.emit_bail_jcc(t, .a);
             }
-            try self.emit_as_int(t, .rax, .rdx);
+            if (base != 0) try self.a.alu_ri64(.add, .rax, base);
+            const hi_bound: i64 = @as(i64, base) +
+                @as(i64, @intCast(@min(max_raw, std.math.maxInt(u32))));
+            if (hi_bound > std.math.maxInt(i32)) try self.emit_as_int(t, .rax, .rdx);
         }
-        try self.store_slot(h, .rax);
+        try self.store_slot(t, h, .rax);
         assert(self.a.pos() > 0);
     }
 
@@ -1351,7 +1745,7 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn emit_mask_test(self: *Compiler, op: GpuOp, h: u32) Error!void {
+    fn emit_mask_test(self: *Compiler, t: *TapeCtx, op: GpuOp, h: u32) Error!void {
         assert(h < max_stack);
         const m: WordVal = switch (op) {
             .test_mask_any => |w| w,
@@ -1371,7 +1765,7 @@ const Compiler = struct {
             try self.a.test_rr64(.rax, .rax);
             try self.a.setcc(if (op == .test_mask_any) .ne else .e, .rax);
             try self.a.movzx_r32_r8(.rax, .rax);
-            try self.store_slot(h, .rax);
+            try self.store_slot(t, h, .rax);
             return;
         }
         // `test_mask_all`: `(cur[ln] & m[ln]) == m[ln]` for every non-zero lane.
@@ -1392,7 +1786,7 @@ const Compiler = struct {
         for (fails[0..nf]) |p| self.a.patch_rel32(p, fail_pos);
         try self.a.alu_rr32(.xor_op, .rax, .rax);
         self.a.patch_rel32(j_end, self.a.pos());
-        try self.store_slot(h, .rax);
+        try self.store_slot(t, h, .rax);
         assert(self.a.pos() > 0);
     }
 
@@ -1400,11 +1794,13 @@ const Compiler = struct {
         assert(t.ops.len > 0);
         switch (op) {
             .jump => |tgt| {
+                try self.flush_cache(t, h);
                 const p = try self.a.jmp_rel32();
                 try t.jmp_patches.append(self.gpa, .{ .patch_pos = p, .target_pc = tgt });
             },
             .jump_if_false, .jump_if_true => |tgt| {
-                try self.load_slot(.rax, h - 1);
+                try self.load_slot(t, .rax, h - 1);
+                try self.flush_cache(t, h - 1);
                 try self.emit_as_bool(t, .rax);
                 try self.a.test_rr32(.rax, .rax);
                 const cc: x64.Cc = if (op == .jump_if_false) .e else .ne;
@@ -1412,7 +1808,8 @@ const Compiler = struct {
                 try t.jmp_patches.append(self.gpa, .{ .patch_pos = p, .target_pc = tgt });
             },
             .guard_bail_if_false => {
-                try self.load_slot(.rax, h - 1);
+                try self.load_slot(t, .rax, h - 1);
+                discard_above(t, h - 1);
                 try self.emit_as_bool(t, .rax);
                 try self.a.test_rr32(.rax, .rax);
                 const j_ok = try self.a.jcc_rel32(.ne);
@@ -1420,7 +1817,10 @@ const Compiler = struct {
                 try self.emit_done_jmp(t);
                 self.a.patch_rel32(j_ok, self.a.pos());
             },
-            .bail => try self.emit_bail_jmp(t),
+            .bail => {
+                t.cache_slot = .{ -1, -1 };
+                try self.emit_bail_jmp(t);
+            },
             else => unreachable,
         }
         assert(self.a.pos() > 0);
@@ -1450,23 +1850,26 @@ const Compiler = struct {
                 try self.emit_seq_fcn_helper(t, op, h);
             },
             .except_update => |lay| {
+                try self.load_slot(t, .rdx, h - 2);
+                try self.load_slot(t, .rcx, h - 1);
+                try self.flush_cache(t, h - 2);
                 try self.a.mov_rr64(.rdi, .rbx);
                 try self.a.mov_ri32(.rsi, lay);
-                try self.load_slot(.rdx, h - 2);
-                try self.load_slot(.rcx, h - 1);
                 try self.a.call_abs(@intFromPtr(&jrt.jit_except_update));
             },
             .lut_lookup => |r| {
+                try self.load_slot(t, .rcx, h - 1);
+                try self.flush_cache(t, h - 1);
                 try self.a.mov_rr64(.rdi, .rbx);
                 try self.a.mov_ri32(.rsi, r.start);
                 try self.a.mov_ri32(.rdx, r.len);
-                try self.load_slot(.rcx, h - 1);
                 try self.a.lea64(.r8, .rsp, slot_disp(h - 1));
                 try self.a.call_abs(@intFromPtr(&jrt.jit_lut_lookup));
             },
             .patch_bit_set_dyn => {
+                try self.load_slot(t, .rsi, h - 1);
+                try self.flush_cache(t, h - 1);
                 try self.a.mov_rr64(.rdi, .rbx);
-                try self.load_slot(.rsi, h - 1);
                 try self.a.call_abs(@intFromPtr(&jrt.jit_patch_bit_set_dyn));
             },
             else => unreachable,
@@ -1476,40 +1879,46 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
+    fn emit_seq_len_head(
+        self: *Compiler,
+        t: *TapeCtx,
+        r: ir.SequenceRead,
+        h: u32,
+        is_head: bool,
+    ) Error!void {
+        assert(t.ops.len > 0);
+        assert(h < max_stack);
+        if (r.layout >= self.prog.sequences.len) {
+            t.cache_slot = .{ -1, -1 };
+            return self.emit_bail_jmp(t);
+        }
+        const seq = self.prog.sequences[r.layout];
+        try self.emit_read_field(t, .{ .field = seq.len, .source = r.source }, h);
+        try self.load_slot(t, .rax, h);
+        if (is_head) {
+            try self.a.test_rr64(.rax, .rax);
+            try self.emit_bail_jcc(t, .e);
+        }
+        try self.emit_cmp_u64_imm(.rax, seq.capacity);
+        try self.emit_bail_jcc(t, .a);
+        if (is_head) try self.emit_read_field(t, .{ .field = seq.first, .source = r.source }, h);
+        try self.a.alu_rr32(.xor_op, .rax, .rax);
+    }
+
     fn emit_seq_fcn_helper(self: *Compiler, t: *TapeCtx, op: GpuOp, h: u32) Error!void {
         assert(t.ops.len > 0);
         switch (op) {
-            .seq_len => |r| {
-                if (r.layout >= self.prog.sequences.len) return self.emit_bail_jmp(t);
-                const seq = self.prog.sequences[r.layout];
-                try self.emit_read_field(t, .{ .field = seq.len, .source = r.source }, h);
-                try self.load_slot(.rax, h);
-                try self.a.mov_ri64(.rcx, seq.capacity);
-                try self.a.alu_rr64(.cmp, .rax, .rcx);
-                try self.emit_bail_jcc(t, .a);
-                try self.a.alu_rr32(.xor_op, .rax, .rax);
-            },
-            .seq_head => |r| {
-                if (r.layout >= self.prog.sequences.len) return self.emit_bail_jmp(t);
-                const seq = self.prog.sequences[r.layout];
-                try self.emit_read_field(t, .{ .field = seq.len, .source = r.source }, h);
-                try self.load_slot(.rax, h);
-                try self.a.test_rr64(.rax, .rax);
-                try self.emit_bail_jcc(t, .e);
-                try self.a.mov_ri64(.rcx, seq.capacity);
-                try self.a.alu_rr64(.cmp, .rax, .rcx);
-                try self.emit_bail_jcc(t, .a);
-                try self.emit_read_field(t, .{ .field = seq.first, .source = r.source }, h);
-                try self.a.alu_rr32(.xor_op, .rax, .rax);
-            },
+            .seq_len => |r| try self.emit_seq_len_head(t, r, h, false),
+            .seq_head => |r| try self.emit_seq_len_head(t, r, h, true),
             .seq_index, .fcn_index => {
                 const src = if (op == .seq_index) op.seq_index.source else op.fcn_index.source;
                 const lay = if (op == .seq_index) op.seq_index.layout else op.fcn_index.layout;
                 const check_oa = try self.emit_src_ptr(t, src, .rsi);
+                try self.load_slot(t, .r8, h - 1);
+                try self.flush_cache(t, h - 1);
                 try self.a.mov_rr64(.rdi, .rbx);
                 try self.a.mov_ri32(.rdx, lay);
                 try self.a.mov_ri32(.rcx, check_oa);
-                try self.load_slot(.r8, h - 1);
                 try self.a.lea64(.r9, .rsp, slot_disp(h - 1));
                 const fp = if (op == .seq_index)
                     @intFromPtr(&jrt.jit_seq_index)
@@ -1519,6 +1928,7 @@ const Compiler = struct {
             },
             .seq_tail, .seq_copy => |sw| {
                 const check_oa = try self.emit_src_ptr(t, sw.from.source, .rsi);
+                try self.flush_cache(t, h);
                 try self.a.mov_rr64(.rdi, .rbx);
                 try self.a.mov_ri32(.rdx, sw.from.layout);
                 try self.a.mov_ri32(.rcx, sw.to);
@@ -1532,10 +1942,11 @@ const Compiler = struct {
             },
             .seq_append => |sw| {
                 const check_oa = try self.emit_src_ptr(t, sw.from.source, .rsi);
+                try self.load_slot(t, .r8, h - 1);
+                try self.flush_cache(t, h - 1);
                 try self.a.mov_rr64(.rdi, .rbx);
                 try self.a.mov_ri32(.rdx, sw.from.layout);
                 try self.a.mov_ri32(.rcx, sw.to);
-                try self.load_slot(.r8, h - 1);
                 const flags: u32 = check_oa | (@as(u32, @intFromBool(sw.patch)) << 1);
                 try self.a.mov_ri32(.r9, flags);
                 try self.a.call_abs(@intFromPtr(&jrt.jit_seq_append));
@@ -1565,10 +1976,10 @@ const Compiler = struct {
                 try self.a.alu_mr64(.or_op, .rbx, off_lg, .rcx);
             },
             .write_zero_mask => |m| try self.emit_write_zero_mask(t, m),
-            .emit_state => try self.emit_emit_state(t, null),
-            .emit_state_mult => try self.emit_emit_state(t, h - 1),
-            .host_eval_scalar => |rid| try self.emit_host_call(t, rid, h),
-            .host_write_place => |rid| try self.emit_host_call(t, rid, null),
+            .emit_state => try self.emit_emit_state(t, null, h),
+            .emit_state_mult => try self.emit_emit_state(t, h - 1, h - 1),
+            .host_eval_scalar => |rid| try self.emit_host_call(t, rid, h, h),
+            .host_write_place => |rid| try self.emit_host_call(t, rid, null, h),
             else => unreachable,
         }
         assert(self.a.pos() > 0);
@@ -1577,22 +1988,22 @@ const Compiler = struct {
     fn emit_write_field(self: *Compiler, t: *TapeCtx, f: ir.Field, h: u32, patch: bool) Error!void {
         assert(h >= 1);
         if (@as(u32, f.offset) + f.width > self.prog.total_bits or f.width > 64) {
+            t.cache_slot = .{ -1, -1 };
             return self.emit_bail_jmp(t);
         }
-        try self.load_slot(.rax, h - 1);
+        try self.load_slot(t, .rax, h - 1);
+        discard_above(t, h - 1);
+        const limit = @min(f.max_code, ir.mask64(f.width));
         if (f.int_base) |base| {
             try self.emit_as_int(t, .rax, .rdx);
-            if (base != 0) {
-                try self.a.mov_ri64(.rcx, @bitCast(@as(i64, base)));
-                try self.a.alu_rr64(.sub, .rax, .rcx);
+            if (base != 0) try self.a.alu_ri64(.sub, .rax, base);
+            if (limit >= 0x8000_0000_0000_0000) {
+                try self.a.test_rr64(.rax, .rax);
+                try self.emit_bail_jcc(t, .l);
             }
-            try self.a.test_rr64(.rax, .rax);
-            try self.emit_bail_jcc(t, .l);
         }
-        const limit = @min(f.max_code, ir.mask64(f.width));
         if (limit < std.math.maxInt(u64)) {
-            try self.a.mov_ri64(.rcx, limit);
-            try self.a.alu_rr64(.cmp, .rax, .rcx);
+            try self.emit_cmp_u64_imm(.rax, limit);
             try self.emit_bail_jcc(t, .a);
         }
         if (f.width > 0) {
@@ -1600,14 +2011,20 @@ const Compiler = struct {
             const sh: u6 = @truncate(f.offset);
             const m = ir.mask64(f.width);
             const lo_m = m << sh;
-            if ((lo_m & ~self.prog.state_mask[ln]) != 0) return self.emit_bail_jmp(t);
+            if ((lo_m & ~self.prog.state_mask[ln]) != 0) {
+                t.cache_slot = .{ -1, -1 };
+                return self.emit_bail_jmp(t);
+            }
             try self.a.mov_rr64(.rsi, .rax);
             if (sh > 0) try self.a.shift_ri64(.shl, .rsi, sh);
             try self.emit_write_lane(t, ln, lo_m, .rsi, patch);
             if (@as(u32, sh) + f.width > 64) {
                 const rem: u6 = @intCast(64 - @as(u32, sh));
                 const hi_m = m >> rem;
-                if ((hi_m & ~self.prog.state_mask[ln + 1]) != 0) return self.emit_bail_jmp(t);
+                if ((hi_m & ~self.prog.state_mask[ln + 1]) != 0) {
+                    t.cache_slot = .{ -1, -1 };
+                    return self.emit_bail_jmp(t);
+                }
                 try self.a.mov_rr64(.rsi, .rax);
                 try self.a.shift_ri64(.shr, .rsi, rem);
                 try self.emit_write_lane(t, ln + 1, hi_m, .rsi, patch);
@@ -1691,12 +2108,11 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn emit_emit_state(self: *Compiler, t: *TapeCtx, mult_slot: ?u32) Error!void {
+    fn emit_emit_state(self: *Compiler, t: *TapeCtx, mult_slot: ?u32, live_h: u32) Error!void {
         assert(t.is_action);
         for (0..self.lanes) |ln| {
             try self.a.mov_rm64(.rax, .rbx, off_oa + @as(i32, @intCast(ln * 8)));
-            try self.a.mov_ri64(.rcx, self.prog.state_mask[ln]);
-            try self.a.alu_rr64(.cmp, .rax, .rcx);
+            try self.emit_cmp_u64_imm(.rax, self.prog.state_mask[ln]);
             try self.emit_bail_jcc(t, .ne);
         }
         if (self.prog.required_assignments != 0) {
@@ -1706,14 +2122,15 @@ const Compiler = struct {
             try self.a.alu_rr64(.cmp, .rax, .rcx);
             try self.emit_bail_jcc(t, .ne);
         }
-        try self.a.mov_rr64(.rdi, .rbx);
-        try self.a.mov_ri32(.rsi, t.aid);
-        try self.a.mov_ri64(.rdx, t.im);
         if (mult_slot) |ms| {
-            try self.load_slot(.rcx, ms);
+            try self.load_slot(t, .rcx, ms);
         } else {
             try self.a.mov_ri32(.rcx, 1);
         }
+        try self.flush_cache(t, live_h);
+        try self.a.mov_rr64(.rdi, .rbx);
+        try self.a.mov_ri32(.rsi, t.aid);
+        try self.a.mov_ri64(.rdx, t.im);
         try self.a.call_abs(self.cand_fn_addr());
         try self.a.test_rr32(.rax, .rax);
         const j_ok = try self.a.jcc_rel32(.e);
@@ -1723,8 +2140,15 @@ const Compiler = struct {
         assert(self.a.pos() > 0);
     }
 
-    fn emit_host_call(self: *Compiler, t: *TapeCtx, rid: u16, out_slot: ?u32) Error!void {
+    fn emit_host_call(
+        self: *Compiler,
+        t: *TapeCtx,
+        rid: u16,
+        out_slot: ?u32,
+        live_h: u32,
+    ) Error!void {
         assert(rid < self.prog.host_regions.len);
+        try self.flush_cache(t, live_h);
         try self.a.mov_rm64(.r10, .rbx, off_sh);
         try self.a.mov_rm64(.r11, .r10, off_sh_host_eval);
         try self.a.test_rr64(.r11, .r11);
@@ -2453,6 +2877,69 @@ const Compiler = struct {
     }
 };
 
+fn host_has_popcnt() bool {
+    assert(supported);
+    if (comptime builtin.target.cpu.arch != .x86_64) return false;
+    if (comptime builtin.cpu.has(.x86, .popcnt)) return true;
+    var ecx: u32 = undefined;
+    asm volatile ("cpuid"
+        : [_] "={ecx}" (ecx),
+        : [_] "{eax}" (@as(u32, 1)),
+        : .{ .eax = true, .ebx = true, .edx = true });
+    const has = (ecx & (@as(u32, 1) << 23)) != 0;
+    assert(@intFromBool(has) <= 1);
+    return has;
+}
+
+fn cases_has_val(cases: []const ValCase, val: u64) bool {
+    assert(cases.len <= 1 << 20);
+    for (cases) |cs| {
+        if (cs.val == val) return true;
+    }
+    assert(cases.len == 0 or cases[0].val != val);
+    return false;
+}
+
+fn val_case_less(_: void, a: ValCase, b: ValCase) bool {
+    assert(a.lo < a.hi and b.lo < b.hi);
+    assert(a.val != b.val or a.lo == b.lo);
+    return a.val < b.val;
+}
+
+fn single_active_lane(lanes: u8, mask: WordVal) ?usize {
+    assert(lanes >= 1 and lanes <= 8);
+    var found: ?usize = null;
+    for (0..lanes) |ln| {
+        if (mask[ln] == 0) continue;
+        if (found != null) return null;
+        found = ln;
+    }
+    assert(found == null or found.? < lanes);
+    return found;
+}
+
+fn mask_words_eql(lanes: u8, a: WordVal, b: WordVal) bool {
+    assert(lanes >= 1 and lanes <= 8);
+    for (0..lanes) |ln| {
+        if (a[ln] != b[ln]) return false;
+    }
+    assert(a[0] == b[0]);
+    return true;
+}
+
+fn mask_val_valid(lanes: u8, val: WordVal, active_ln: usize, active_mask: u64) bool {
+    assert(lanes >= 1 and lanes <= 8);
+    assert(active_ln < lanes and active_mask != 0);
+    for (0..lanes) |ln| {
+        if (ln == active_ln) {
+            if ((val[ln] & ~active_mask) != 0) return false;
+        } else if (val[ln] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn invert_cc(cc: x64.Cc) x64.Cc {
     const raw: u4 = @backingInt(cc);
     assert(raw != 0xA and raw != 0xB);
@@ -2824,4 +3311,246 @@ test "gpu_jit_x64: StateConstraint filtering parity" {
     ;
     const cfg = "INIT Init\nNEXT Next\nCONSTRAINT Cons\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
     try check_parity(tla, cfg, .ok);
+}
+
+test "gpu_jit_x64: inline popcnt, lea-rip, jump table, bsearch, and 2-reg TOS cache encodings" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const dummy_vars = [_]gpu_ir.VarInfo{.{
+        .name = "x",
+        .offset = 0,
+        .width = 8,
+    }};
+    const ops = [_]GpuOp{
+        .{ .push = 10 },
+        .{ .push = 20 },
+        .int_add,
+        .set_card,
+    };
+    const prog: GpuProgram = .{
+        .spec_name = "Test",
+        .word_kind = .w64,
+        .total_bits = 8,
+        .state_mask = .{ 0xff, 0, 0, 0, 0, 0, 0, 0 },
+        .required_assignments = 0,
+        .check_deadlock = false,
+        .trusted_domains = true,
+        .hash_layout = gpu_ir.HashLayout.for_word_kind(.w64),
+        .vars = &dummy_vars,
+        .init_states = &.{},
+        .bit_rules = &.{},
+        .delta_rules = &.{},
+        .actions = &.{},
+        .ops = &ops,
+        .compact_guards = &.{},
+        .rule_guards = &.{},
+        .rule_updates = &.{},
+        .pred_ops = &.{},
+        .pattern_masks = &.{},
+        .pattern_values = &.{},
+        .reject_bits = &.{},
+        .pop_grid_cells = &.{},
+        .sequences = &.{},
+        .functions = &.{},
+        .values = &.{},
+        .invariants = &.{},
+        .except_invs = &.{},
+        .action_inv_indices = &.{},
+        .inv_indices = &.{},
+        .constraints = null,
+        .constraints_fast = null,
+        .implied_inits = &.{},
+        .implied_actions = &.{},
+        .state_fields = &.{},
+        .state_sequences = &.{},
+        .state_domain = null,
+        .view = null,
+        .symmetry = null,
+        .lowered_from_bitpack = true,
+        .arena = undefined,
+    };
+
+    var c: Compiler = .{
+        .gpa = gpa,
+        .prog = &prog,
+        .lanes = 1,
+        .has_popcnt = true,
+        .a = Asm.init(gpa),
+    };
+    defer c.deinit();
+
+    // 1. Hardware popcnt exact encodings.
+    try c.emit_popcnt64(.rax, .rax);
+    try testing.expectEqualSlices(u8, &.{ 0xF3, 0x48, 0x0F, 0xB8, 0xC0 }, c.a.buf.items);
+    c.a.buf.clearRetainingCapacity();
+    try c.emit_popcnt64(.r10, .r11);
+    try testing.expectEqualSlices(u8, &.{ 0xF3, 0x4D, 0x0F, 0xB8, 0xD3 }, c.a.buf.items);
+
+    // 2. RIP-relative LEA encoding + patching.
+    c.a.buf.clearRetainingCapacity();
+    const lp = try c.emit_lea_rip(.rcx);
+    try c.a.mov_rm32_sib(.rax, .rcx, .rax, 2, 0);
+    try c.a.alu_rr64(.add, .rax, .rcx);
+    try c.a.jmp_r(.rax);
+    c.a.patch_rel32(lp, c.a.pos());
+    const want_lea = [_]u8{ 0x48, 0x8D, 0x0D, 0x08, 0x00, 0x00, 0x00 };
+    try testing.expectEqualSlices(u8, &want_lea, c.a.buf.items[0..7]);
+
+    // 3. Inline set_card with hardware popcnt emits 0xF3 0x48 0x0F 0xB8 0xC0 and no call.
+    c.a.buf.clearRetainingCapacity();
+    var in_h = [_]i32{ 0, 1, 2, 1, 1 };
+    var pc_pos = [_]u32{ 0, 0, 0, 0, 0 };
+    const is_tgt = [_]bool{ false, false, false, false, false };
+    var t: TapeCtx = .{
+        .ops = &ops,
+        .in_h = &in_h,
+        .pc_pos = &pc_pos,
+        .is_target = &is_tgt,
+        .is_action = false,
+    };
+    defer t.bail_patches.deinit(gpa);
+    defer t.done_patches.deinit(gpa);
+    defer t.jmp_patches.deinit(gpa);
+    try c.emit_tape_body(&t);
+    const popcnt_seq = [_]u8{ 0xF3, 0x48, 0x0F, 0xB8, 0xC0 };
+    try testing.expect(std.mem.indexOf(u8, c.a.buf.items, &popcnt_seq) != null);
+    // Final slot 0 remains cached in r10/r11 (zero stack spills across push+push+add+set_card).
+    try testing.expect(t.cache_slot[0] == 0 or t.cache_slot[1] == 0);
+
+    // 4. SWAR fallback emits non-empty inline sequence (no indirect call `ff d3`).
+    c.a.buf.clearRetainingCapacity();
+    c.has_popcnt = false;
+    t.cache_slot = .{ -1, -1 };
+    try c.emit_op(&t, .set_card, 1);
+    try testing.expect(c.a.buf.items.len > 30);
+    try testing.expect(std.mem.indexOf(u8, c.a.buf.items, &.{ 0xFF, 0xD3 }) == null);
+
+    // 5. Dense jump table vs sparse binary search dispatch.
+    c.a.buf.clearRetainingCapacity();
+    try c.a.ret(); // dummy target at offset 0
+    const act_offs = [_]u32{ 0, 0, 0, 0, 0 };
+    var fails: std.ArrayList(u32) = .empty;
+    defer fails.deinit(gpa);
+    const dense = [_]ValCase{
+        .{ .val = 2, .lo = 0, .hi = 1 },
+        .{ .val = 3, .lo = 1, .hi = 2 },
+        .{ .val = 4, .lo = 2, .hi = 3 },
+        .{ .val = 5, .lo = 3, .hi = 4 },
+        .{ .val = 6, .lo = 0, .hi = 1 },
+        .{ .val = 7, .lo = 1, .hi = 2 },
+        .{ .val = 8, .lo = 2, .hi = 3 },
+        .{ .val = 9, .lo = 3, .hi = 4 },
+        .{ .val = 10, .lo = 0, .hi = 1 },
+        .{ .val = 11, .lo = 1, .hi = 2 },
+        .{ .val = 12, .lo = 2, .hi = 3 },
+        .{ .val = 13, .lo = 3, .hi = 4 },
+    };
+    const before_jt = c.a.pos();
+    try c.emit_val_dispatch(&act_offs, &dense, &fails);
+    // Dense jump table emits `lea rcx, [rip + disp32]` (`48 8d 0d`) + `jmp rax` (`ff e0`).
+    const jt_code = c.a.buf.items[before_jt..];
+    try testing.expect(std.mem.indexOf(u8, jt_code, &.{ 0x48, 0x8D, 0x0D }) != null);
+    try testing.expect(std.mem.indexOf(u8, jt_code, &.{ 0xFF, 0xE0 }) != null);
+
+    const sparse = [_]ValCase{
+        .{ .val = 1, .lo = 0, .hi = 1 },
+        .{ .val = 1000, .lo = 1, .hi = 2 },
+        .{ .val = 2000, .lo = 2, .hi = 3 },
+        .{ .val = 3000, .lo = 3, .hi = 4 },
+        .{ .val = 4000, .lo = 4, .hi = 5 },
+        .{ .val = 5000, .lo = 0, .hi = 1 },
+        .{ .val = 6000, .lo = 1, .hi = 2 },
+        .{ .val = 7000, .lo = 2, .hi = 3 },
+        .{ .val = 8000, .lo = 3, .hi = 4 },
+        .{ .val = 9000, .lo = 4, .hi = 5 },
+        .{ .val = 10000, .lo = 0, .hi = 1 },
+        .{ .val = 11000, .lo = 1, .hi = 2 },
+    };
+    const before_bs = c.a.pos();
+    try c.emit_val_dispatch(&act_offs, &sparse, &fails);
+    // Sparse binary search uses `jae` (`0f 83`) and no jump table (`ff e0`).
+    try testing.expect(std.mem.indexOf(u8, c.a.buf.items[before_bs..], &.{ 0x0F, 0x83 }) != null);
+    try testing.expect(std.mem.indexOf(u8, c.a.buf.items[before_bs..], &.{ 0xFF, 0xE0 }) == null);
+
+    // 6. Exercise full compile_pred, compile_action, and guard_mask/field_eq dispatch runs.
+    const act_ops = [_]GpuOp{
+        .{ .read_field = .{
+            .field = .{ .offset = 0, .width = 4, .max_code = 10, .int_base = 0 },
+            .source = .current,
+        } },
+        .{ .push = 1 },
+        .int_add,
+        .{ .push = 2 },
+        .int_sub,
+        .{ .push = 0 },
+        .{ .int_cmp = .ge },
+        .bool_not,
+        .{ .jump_if_true = 13 },
+        .{ .push = 3 },
+        .{ .store_local = 0 },
+        .{ .load_local = 0 },
+        .{ .assign_field = .{ .offset = 0, .width = 4, .max_code = 10, .int_base = 0 } },
+        .emit_state,
+    };
+    var prog2 = prog;
+    prog2.ops = &act_ops;
+    var c2: Compiler = .{
+        .gpa = gpa,
+        .prog = &prog2,
+        .lanes = 1,
+        .has_popcnt = true,
+        .a = Asm.init(gpa),
+    };
+    defer c2.deinit();
+    const a_off = try c2.compile_action(.{
+        .ops = .{ .start = 0, .len = act_ops.len },
+        .action_id = 0,
+    }, .none);
+    const gm_offs = [_]u32{
+        a_off, a_off, a_off, a_off, a_off, a_off,
+        a_off, a_off, a_off, a_off, a_off, a_off,
+    };
+    const m_hi: WordVal = .{ 0xF0, 0, 0, 0, 0, 0, 0, 0 };
+    const gm_guards = [_]LeadingGuard{
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x00, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x10, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x20, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x30, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x40, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x50, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x60, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x70, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x80, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0x90, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0xA0, 0, 0, 0, 0, 0, 0, 0 } } },
+        .{ .guard_mask = .{ .mask = m_hi, .val = .{ 0xB0, 0, 0, 0, 0, 0, 0, 0 } } },
+    };
+    const exp_off = try c2.compile_expand_all(null, &.{}, &gm_offs, &gm_guards);
+    try testing.expect(exp_off > a_off);
+    // Single-lane contiguous guard_mask run of 12 values compiles to an O(1) jump table.
+    const exp_code = c2.a.buf.items[exp_off..];
+    try testing.expect(std.mem.indexOf(u8, exp_code, &.{ 0x48, 0x8D, 0x0D }) != null);
+    try testing.expect(std.mem.indexOf(u8, exp_code, &.{ 0xFF, 0xE0 }) != null);
+    if (comptime supported) {
+        _ = host_has_popcnt();
+        _ = &compile;
+    }
+
+    // 7. Verify SWAR formula bit-for-bit against `@popCount`.
+    const samples = [_]u64{
+        0,
+        1,
+        0x8000_0000_0000_0000,
+        0x5555_5555_5555_5555,
+        0xAAAA_AAAA_AAAA_AAAA,
+        0x0123_4567_89AB_CDEF,
+        std.math.maxInt(u64),
+    };
+    for (samples) |v0| {
+        var v = v0 -% ((v0 >> 1) & 0x5555_5555_5555_5555);
+        v = (v & 0x3333_3333_3333_3333) +% ((v >> 2) & 0x3333_3333_3333_3333);
+        v = (v +% (v >> 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+        const swar = (v *% 0x0101_0101_0101_0101) >> 56;
+        try testing.expectEqual(@as(u64, @popCount(v0)), swar);
+    }
 }

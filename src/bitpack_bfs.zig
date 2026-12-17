@@ -13,7 +13,7 @@ const is_wasm = builtin.target.cpu.arch == .wasm32;
 pub const batch_capacity: u32 = 128;
 pub const prefetch_distance: u32 = 16;
 pub const direct_bits_max: u32 = 22;
-pub const workers_max: u32 = 8;
+pub const workers_max: u32 = 32;
 const parallel_level_min_default: u32 = 512;
 const parallel_spawn_min_default: u32 = 2048;
 const parallel_direct_level_min: u32 = 2048;
@@ -397,6 +397,30 @@ pub noinline fn AtomicWordSet(comptime Word: type) type {
             });
         }
 
+        pub inline fn contains_at(
+            self: *const Self,
+            key: Word,
+            packed_slot: u32,
+            comptime parallel: bool,
+        ) bool {
+            const sid: usize = packed_slot >> 29;
+            var slot: u32 = packed_slot & shard_slot_mask;
+            assert(key != Ops.empty);
+            assert(sid < num_shards and slot <= self.mask);
+            const keys = self.shards[sid];
+            var probes: u32 = 0;
+            while (probes <= self.mask) : (probes += 1) {
+                const cur = if (comptime !is_wasm and parallel)
+                    @atomicLoad(Word, &keys[slot], .monotonic)
+                else
+                    keys[slot];
+                if (cur == key) return true;
+                if (cur == Ops.empty) return false;
+                slot = (slot + 1) & self.mask;
+            }
+            return false;
+        }
+
         pub inline fn insert_at(
             self: *Self,
             key: Word,
@@ -592,10 +616,8 @@ pub noinline fn StaticHashSet(comptime Word: type) type {
                 if (self.count >= state_capacity_max or self.keys.len > state_capacity_max) {
                     return error.Bail;
                 }
-                if (lock) |mutex| {
-                    while (!mutex.tryLock()) std.atomic.spinLoopHint();
-                }
-                defer if (lock) |mutex| mutex.unlock();
+                spin_lock(lock);
+                defer spin_unlock(lock);
                 try self.grow(gpa);
             }
             return self.insert(key, hash);
@@ -912,10 +934,17 @@ pub fn worker_count(check: types.CheckOptions) !u32 {
     const available = @min(try cpu_count(), workers_max);
     if (available == 0) return error.Bail;
     const requested = if (check.auto_workers) available else @min(check.workers, available);
-    const count = std.math.floorPowerOfTwo(u32, @intCast(requested));
-    assert(std.math.isPowerOfTwo(count));
+    const count: u32 = @intCast(requested);
+    assert(count >= 1);
     assert(count <= workers_max);
     return count;
+}
+
+fn shard_index(hash: u32, count: u32) u32 {
+    assert(count >= 1 and count <= workers_max);
+    const idx: u32 = @intCast((@as(u64, hash) * count) >> 32);
+    assert(idx < count);
+    return idx;
 }
 
 fn cpu_count() !usize {
@@ -1266,6 +1295,7 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
                 assert((slot & AtomicSet.shard_slot_mask) <= set.mask);
                 if (parallel) {
                     if (self.chunk.fresh.items.len >= self.chunk.hard_limit) {
+                        if (set.contains_at(key, slot, true)) return false;
                         self.chunk.table_full = true;
                         return error.Bail;
                     }
@@ -1277,6 +1307,7 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
                     return status == .fresh;
                 }
                 if (engine.total_distinct() >= set.threshold) {
+                    if (set.contains_at(key, slot, false)) return false;
                     try engine.grow_atomic();
                     self.rehash_atomic_ring();
                     const new_slot = engine.atomic_set.?.slot_for(key);
@@ -1506,9 +1537,11 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
         check_deadlock: bool,
         rolling_frontier: bool,
         states: []Word,
+        next_states: []Word = &.{},
         outdegree: []u32 = &.{},
         outdegree_acc: OutdegreeAcc = .{},
         state_count: u32 = 0,
+        next_count: u32 = 0,
         discarded_states: u32 = 0,
         serial_outdeg_cursor: u32 = 0,
         serial_outdeg_cur: u32 = 0,
@@ -1541,6 +1574,7 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
 
         pub fn run(gpa: Allocator, model: *const Model, options: Options) !Result(Word) {
             try ir.validate_model(Word, model);
+            try validate_quotient(model);
             var engine: Self = undefined;
             try engine.init(gpa, model, &options);
             var completed = false;
@@ -1674,9 +1708,12 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
                 options.edge_capacity;
             if (edge_cap > edge_capacity_max) return error.Bail;
             const indexed = options.check.record_graph;
+            const rolling = !indexed and !options.keep_states;
             const estimate = @min(state_cap, if (indexed) @as(u32, 4096) else 16384);
             const states = try gpa.alloc(Word, estimate);
             errdefer gpa.free(states);
+            const next_states: []Word = if (rolling) try gpa.alloc(Word, estimate) else &.{};
+            errdefer if (rolling) gpa.free(next_states);
             self.* = .{
                 .gpa = gpa,
                 .model = model,
@@ -1689,8 +1726,9 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
                 .parallel_level_min = limits.level_min,
                 .parallel_spawn_min = limits.spawn_min,
                 .check_deadlock = options.check.check_deadlock,
-                .rolling_frontier = !indexed and !options.keep_states,
+                .rolling_frontier = rolling,
                 .states = states,
+                .next_states = next_states,
                 .start = SpinBarrier.init(workers),
                 .expanded = SpinBarrier.init(workers),
                 .merged = SpinBarrier.init(workers),
@@ -1753,7 +1791,7 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
             for (old.keys, 0..) |key, i| {
                 if (Ops.eql(key, Ops.empty)) continue;
                 const hash = ir.hash_word(Word, key);
-                const id = (hash >> 29) & (self.workers - 1);
+                const id = shard_index(hash, self.workers);
                 const probe_ = try built[id].insert_growing(self.gpa, key, hash, null);
                 assert(probe_.fresh);
                 if (indexed) built[id].ids[probe_.slot] = old.ids[i];
@@ -1785,7 +1823,8 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
         inline fn total_distinct(self: *const Self) u32 {
             assert(self.discarded_states <= self.state_cap);
             assert(self.state_count <= self.state_cap - self.discarded_states);
-            return self.discarded_states + self.state_count;
+            assert(self.next_count <= self.state_cap - self.discarded_states - self.state_count);
+            return self.discarded_states + self.state_count + self.next_count;
         }
 
         fn record_serial_outdeg(self: *Self, source: u32) Allocator.Error!void {
@@ -1819,10 +1858,32 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
             return self.model.view != null or self.model.symmetry != null;
         }
 
+        fn validate_quotient(model: *const Model) Bail!void {
+            assert(model.total_bits < Ops.bits);
+            const sym = model.symmetry orelse return;
+            const vw = model.view orelse return;
+            assert(model.symmetry != null and model.view != null);
+            // Only symmetry-invariant mask views satisfy view(canon(s)) == min_g view(g(s)).
+            // General SYMMETRY + VIEW compositions bail cleanly to general BFS.
+            switch (vw) {
+                .mask => |m| {
+                    if (!Ops.eql(Ops.bit_and(m, sym.invariant_mask), m)) return error.Bail;
+                },
+                .parts => return error.Bail,
+            }
+        }
+
         fn state_key(self: *const Self, state: Word) Bail!Word {
             assert(self.model.total_bits < Ops.bits);
             assert(!Ops.eql(state, Ops.empty));
             if (!self.has_quotient()) return state;
+            if (self.model.view != null and self.model.symmetry != null) {
+                const vw = self.model.view.?;
+                assert(vw == .mask);
+                const viewed = try ir.eval_view(Word, self.model, state);
+                assert(Ops.eql(Ops.bit_and(viewed, self.model.symmetry.?.invariant_mask), viewed));
+                return viewed;
+            }
             const canon = try ir.canonicalize_word(Word, self.model, state);
             return ir.eval_view(Word, self.model, canon);
         }
@@ -1880,6 +1941,7 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
             gpa.free(self.radix);
             gpa.free(self.candidates);
             gpa.free(self.outdegree);
+            gpa.free(self.next_states);
             gpa.free(self.states);
             assert(self.thread_count == 0);
         }
@@ -1918,16 +1980,11 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
                 self.depth += 1;
                 try self.search_level(level_start, level_end);
                 if (self.rolling_frontier) {
-                    const next_len = self.state_count - level_end;
-                    if (next_len != 0) {
-                        std.mem.copyForwards(
-                            Word,
-                            self.states[0..next_len],
-                            self.states[level_end..self.state_count],
-                        );
-                    }
+                    assert(self.state_count == level_end);
+                    std.mem.swap([]Word, &self.states, &self.next_states);
                     self.discarded_states += level_end;
-                    self.state_count = next_len;
+                    self.state_count = self.next_count;
+                    self.next_count = 0;
                     level_start = 0;
                 } else {
                     level_start = level_end;
@@ -2369,7 +2426,15 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
                         @intCast(chunk.fresh.items.len),
                     ) catch return error.Bail;
                 }
-                try self.ensure_states(self.state_count + total_fresh);
+                if (self.rolling_frontier) {
+                    const need = std.math.add(u32, self.next_count, total_fresh) catch
+                        return error.Bail;
+                    try self.ensure_next_states(need);
+                } else {
+                    const need = std.math.add(u32, self.state_count, total_fresh) catch
+                        return error.Bail;
+                    try self.ensure_states(need);
+                }
                 for (self.chunks[0..self.workers]) |*chunk| try self.commit_fresh(chunk);
             } else {
                 for (self.chunks[0..self.workers]) |*chunk| try self.commit(chunk);
@@ -2383,8 +2448,8 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
             if (self.total_distinct() + fresh.items.len >= self.state_cap) return error.Bail;
             if (fresh.items.len == fresh.capacity) {
                 const capacity = @min(self.state_cap, @max(64, 2 * fresh.capacity));
-                while (!self.alloc_lock.tryLock()) std.atomic.spinLoopHint();
-                defer self.alloc_lock.unlock();
+                spin_lock(&self.alloc_lock);
+                defer spin_unlock(&self.alloc_lock);
                 try fresh.ensureTotalCapacityPrecise(self.gpa, capacity);
             }
             fresh.appendAssumeCapacity(state);
@@ -2393,10 +2458,18 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
         fn commit_fresh(self: *Self, chunk: *const Chunk) !void {
             assert(self.atomic_seen());
             assert(chunk.source_end <= self.state_count);
-            const end = self.state_count + @as(u32, @intCast(chunk.fresh.items.len));
-            try self.ensure_states(end);
-            @memcpy(self.states[self.state_count..end], chunk.fresh.items);
-            self.state_count = end;
+            const added: u32 = @intCast(chunk.fresh.items.len);
+            if (self.rolling_frontier) {
+                const end = self.next_count + added;
+                try self.ensure_next_states(end);
+                @memcpy(self.next_states[self.next_count..end], chunk.fresh.items);
+                self.next_count = end;
+            } else {
+                const end = self.state_count + added;
+                try self.ensure_states(end);
+                @memcpy(self.states[self.state_count..end], chunk.fresh.items);
+                self.state_count = end;
+            }
             self.generated = std.math.add(u64, self.generated, chunk.generated) catch
                 return error.Bail;
         }
@@ -2577,10 +2650,10 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
         }
 
         fn shard_for(self: *const Self, hash: u32) u32 {
-            assert(std.math.isPowerOfTwo(self.workers) and self.workers <= workers_max);
+            assert(self.workers >= 1 and self.workers <= workers_max);
             if (self.shard_count == 1) return 0;
             assert(self.shard_count == 0 or self.shard_count == self.workers);
-            return (hash >> 29) & (self.workers - 1);
+            return shard_index(hash, self.workers);
         }
 
         fn partition(self: *const Self, chunk: *Chunk) void {
@@ -2677,11 +2750,21 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
             if (initial or transition.inv_mask != 0) {
                 try self.check_candidate(transition, initial);
             }
-            const id = self.state_count;
-            if (id >= self.state_cap - self.discarded_states) return error.Bail;
-            if (id == self.states.len) try self.ensure_states(id + 1);
-            self.states[id] = transition.state;
-            self.state_count = id + 1;
+            if (self.rolling_frontier and !initial) {
+                const id = self.next_count;
+                if (id >= self.state_cap - self.discarded_states - self.state_count) {
+                    return error.Bail;
+                }
+                if (id == self.next_states.len) try self.ensure_next_states(id + 1);
+                self.next_states[id] = transition.state;
+                self.next_count = id + 1;
+            } else {
+                const id = self.state_count;
+                if (id >= self.state_cap - self.discarded_states) return error.Bail;
+                if (id == self.states.len) try self.ensure_states(id + 1);
+                self.states[id] = transition.state;
+                self.state_count = id + 1;
+            }
             if (initial) {
                 self.init_count += 1;
             } else if (self.use_outdegree_acc()) {
@@ -2748,7 +2831,7 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
             var cursor: u32 = 0;
             var source = chunk.source_start;
             while (source < chunk.source_end) : (source += 1) {
-                const before = self.state_count;
+                const before = self.total_distinct();
                 while (cursor < chunk.len and chunk.candidates[cursor].source == source) {
                     const key = if (quotient)
                         chunk.keys[cursor]
@@ -2757,11 +2840,12 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
                     try self.record_candidate(&chunk.candidates[cursor], key, false, false);
                     cursor += 1;
                 }
-                assert(self.state_count >= before);
+                const after = self.total_distinct();
+                assert(after >= before);
                 if (self.use_outdegree_acc()) {
-                    try self.outdegree_acc.record(self.gpa, null, self.state_count - before);
+                    try self.outdegree_acc.record(self.gpa, null, after - before);
                 } else {
-                    self.outdegree[source] = self.state_count - before;
+                    self.outdegree[source] = after - before;
                 }
                 if (self.graph) |*graph| graph.offsets[source + 1] = graph.edge_count;
             }
@@ -2782,6 +2866,16 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
             if (self.graph) |*graph| try graph.grow_states(self.gpa, cap);
         }
 
+        fn ensure_next_states(self: *Self, needed: u32) !void {
+            assert(self.rolling_frontier and self.graph == null);
+            assert(needed >= self.next_count);
+            const rem = self.state_cap - self.discarded_states - self.state_count;
+            if (needed > rem) return error.Bail;
+            if (needed <= self.next_states.len) return;
+            const cap = @min(rem, @max(needed, 2 * @as(u32, @intCast(self.next_states.len))));
+            self.next_states = try self.gpa.realloc(self.next_states, cap);
+        }
+
         fn commit_state(
             self: *Self,
             candidate: *const Candidate,
@@ -2791,6 +2885,14 @@ pub noinline fn ShardedBfs(comptime Word: type) type {
         ) !u32 {
             assert(candidate.probe.fresh);
             assert(initial == (candidate.source == invalid_id));
+            if (self.rolling_frontier and !initial) {
+                assert(self.graph == null);
+                const id = self.next_count;
+                try self.ensure_next_states(id + 1);
+                self.next_states[id] = candidate.transition.state;
+                self.next_count += 1;
+                return id;
+            }
             const id = self.state_count;
             try self.ensure_states(id + 1);
             assert(id < uncommitted);
@@ -3416,4 +3518,203 @@ test "wave30: rolling frontier matches keep_states outdegree and enforces state_
         error.Bail,
         run(u64, gpa, &model, .{ .state_capacity = 2, .check = no_dl }),
     );
+}
+
+test "AtomicWordSet duplicate-at-threshold avoids spurious grow and Bail" {
+    const gpa = std.testing.allocator;
+    var set = try AtomicWordSet(u64).init(gpa, 256);
+    defer set.deinit(gpa);
+    try std.testing.expectEqual(@as(u32, 320), set.threshold);
+    for (0..set.threshold) |i| {
+        const key: u64 = (@as(u64, 1) << 39) | @as(u64, @intCast(i));
+        const slot = set.slot_for(key);
+        try std.testing.expect(!set.contains_at(key, slot, false));
+        try std.testing.expectEqual(InsertStatus.fresh, set.insert_at(key, slot, false));
+        try std.testing.expect(set.contains_at(key, slot, false));
+    }
+    try std.testing.expectEqual(@as(u32, 0), set.grows);
+
+    // Model with exactly 320 distinct states (= initial AtomicWordSet threshold for state_cap=320):
+    // every transition produces duplicates once all 320 states are reached.
+    var inits: [320]u64 = undefined;
+    for (&inits, 0..) |*s, i| s.* = (@as(u64, 1) << 39) | @as(u64, @intCast(i));
+    const model: ir.CompiledModel(u64) = .{
+        .total_bits = 40,
+        .trusted_domains = true,
+        .init_states = &inits,
+        .bit_rules = .{
+            .len = 2,
+            .guard_masks = &.{ 0, 0, 0, 0 },
+            .guard_vals = &.{ 0, 0, 0, 0 },
+            .write_keeps = &.{ 0, 0, 0, 0 },
+            .write_sets = &.{ inits[0], inits[319], 0, 0 },
+            .action_ids = &.{ 0, 1, 0, 0 },
+            .inv_masks = &.{ 0, 0, 0, 0 },
+        },
+    };
+    var res = try run(u64, gpa, &model, .{
+        .check = .{ .workers = 1, .check_deadlock = false },
+        .state_capacity = 320,
+    });
+    defer res.deinit(gpa);
+    try std.testing.expectEqual(@as(u64, 320), res.stats.distinct);
+    try std.testing.expectEqual(types.SubTier.bitpack_atomic, res.stats.perf.subtier);
+    try std.testing.expectEqual(@as(u32, 0), res.stats.perf.table_grows);
+}
+
+test "SYMMETRY + VIEW bails on non-invariant or parts view and allows invariant mask view" {
+    const gpa = std.testing.allocator;
+    // Bit 0..1: symmetric 2-element field {0, 1}; bit 2..3: symmetry-invariant counter {0..3}.
+    const sym_ops = [_]ir.SymOp{
+        .{ .enum_field = .{
+            .field = .{ .offset = 0, .width = 2, .max_code = 1 },
+            .table_start = 0,
+            .domain_len = 2,
+        } },
+    };
+    const sym_maps = [_]u16{ 1, 0 };
+    const sym: ir.SymmetrySpec(u32) = .{
+        .invariant_mask = 0b1100,
+        .perm_count = 1,
+        .ops = &sym_ops,
+        .maps = &sym_maps,
+    };
+    const base_model: ir.CompiledModel(u32) = .{
+        .total_bits = 4,
+        .trusted_domains = true,
+        .init_states = &.{ 0b0000, 0b0001, 0b0100, 0b0101 },
+        .symmetry = sym,
+        .bit_rules = .{
+            .len = 1,
+            .guard_masks = &.{ 0, 0, 0, 0 },
+            .guard_vals = &.{ 0, 0, 0, 0 },
+            .write_keeps = &.{ 0b1111, 0, 0, 0 },
+            .write_sets = &.{ 0, 0, 0, 0 },
+            .action_ids = &.{ 0, 0, 0, 0 },
+            .inv_masks = &.{ 0, 0, 0, 0 },
+        },
+    };
+    // 1. Invariant mask view (bits 2..3 only) is sound: 4 states collapse to 2 distinct keys.
+    var inv_view = base_model;
+    inv_view.view = .{ .mask = 0b1100 };
+    var ok_res = try run(u32, gpa, &inv_view, .{ .check = .{ .check_deadlock = false } });
+    defer ok_res.deinit(gpa);
+    try std.testing.expectEqual(@as(u64, 2), ok_res.stats.distinct);
+
+    // 2. Non-invariant mask view (touches symmetric bits 0..1) bails cleanly to general BFS.
+    var non_inv = base_model;
+    non_inv.view = .{ .mask = 0b0011 };
+    try std.testing.expectError(
+        error.Bail,
+        run(u32, gpa, &non_inv, .{ .check = .{ .check_deadlock = false } }),
+    );
+
+    // 3. Composite `.parts` view with SYMMETRY bails cleanly to general BFS.
+    const view_ops = [_]ir.BytecodeOp(u32){.{ .push = 0 }};
+    const parts = [_]ir.ViewPart{.{
+        .ops = .{ .start = 0, .len = 1 },
+        .field = .{ .offset = 0, .width = 2, .max_code = 3 },
+    }};
+    var parts_view = base_model;
+    parts_view.ops = &view_ops;
+    parts_view.view = .{ .parts = &parts };
+    try std.testing.expectError(
+        error.Bail,
+        run(u32, gpa, &parts_view, .{ .check = .{ .check_deadlock = false } }),
+    );
+}
+
+test "non-power-of-two workers (3 and 12) match serial across sharded, atomic, and rolling" {
+    const gpa = std.testing.allocator;
+    if (comptime !is_wasm) {
+        const cpus = try cpu_count();
+        if (cpus >= 3) {
+            try std.testing.expectEqual(@as(u32, 3), try worker_count(.{ .workers = 3 }));
+        }
+        if (cpus >= 12) {
+            try std.testing.expectEqual(@as(u32, 12), try worker_count(.{ .workers = 12 }));
+        }
+    }
+
+    // 1. Atomic u64 (40 bits, multi-level ping-pong rolling vs keep_states) with w=3 and w=12.
+    var inits64: [600]u64 = undefined;
+    for (&inits64, 0..) |*s, i| s.* = @as(u64, i) | (@as(u64, 1) << 39);
+    const model64: ir.CompiledModel(u64) = .{
+        .total_bits = 40,
+        .trusted_domains = true,
+        .init_states = &inits64,
+        .bit_rules = .{
+            .len = 2,
+            .guard_masks = &.{ 1 << 10, 1 << 11, 0, 0 },
+            .guard_vals = &.{ 0, 0, 0, 0 },
+            .write_keeps = &.{ (@as(u64, 1) << 40) - 1, (@as(u64, 1) << 40) - 1, 0, 0 },
+            .write_sets = &.{ 1 << 10, 1 << 11, 0, 0 },
+            .action_ids = &.{ 0, 1, 0, 0 },
+            .inv_masks = &.{ 0, 0, 0, 0 },
+        },
+    };
+    var s64 = try run(u64, gpa, &model64, .{
+        .check = .{ .workers = 1, .check_deadlock = false },
+        .state_capacity = 4096,
+        .keep_states = true,
+    });
+    defer s64.deinit(gpa);
+    for ([_]u32{ 3, 12 }) |w| {
+        var p64 = try run(u64, gpa, &model64, .{
+            .check = .{ .workers = w, .check_deadlock = false },
+            .state_capacity = 4096,
+            .parallel_frontier_min = 512,
+        });
+        defer p64.deinit(gpa);
+        try expect_stats_equal(s64.stats, p64.stats);
+        try std.testing.expectEqual(@as(usize, 0), p64.all_states.len);
+    }
+
+    // 2. Sharded StaticHashSet with record_graph=true (deterministic graph) & u128 rolling mode.
+    var inits128: [600]u128 = undefined;
+    for (&inits128, 0..) |*s, i| s.* = @as(u128, i) | (@as(u128, 1) << 80);
+    const mask128: u128 = (@as(u128, 1) << 81) - 1;
+    const model128: ir.CompiledModel(u128) = .{
+        .total_bits = 81,
+        .trusted_domains = true,
+        .init_states = &inits128,
+        .bit_rules = .{
+            .len = 2,
+            .guard_masks = &.{ 1 << 10, 1 << 11, 0, 0 },
+            .guard_vals = &.{ 0, 0, 0, 0 },
+            .write_keeps = &.{ mask128, mask128, 0, 0 },
+            .write_sets = &.{ 1 << 10, 1 << 11, 0, 0 },
+            .action_ids = &.{ 0, 1, 0, 0 },
+            .inv_masks = &.{ 0, 0, 0, 0 },
+        },
+    };
+    var sg = try run(u128, gpa, &model128, .{
+        .check = .{ .workers = 1, .record_graph = true, .check_deadlock = false },
+        .state_capacity = 4096,
+        .scatter_capacity = 256,
+        .parallel_frontier_min = 512,
+    });
+    defer sg.deinit(gpa);
+    for ([_]u32{ 3, 12 }) |w| {
+        var pg = try run(u128, gpa, &model128, .{
+            .check = .{ .workers = w, .record_graph = true, .check_deadlock = false },
+            .state_capacity = 4096,
+            .scatter_capacity = 256,
+            .parallel_frontier_min = 512,
+        });
+        defer pg.deinit(gpa);
+        try expect_stats_equal(sg.stats, pg.stats);
+        try std.testing.expectEqualDeep(sg.all_states, pg.all_states);
+        try std.testing.expectEqualDeep(sg.graph.?, pg.graph.?);
+
+        var pr = try run(u128, gpa, &model128, .{
+            .check = .{ .workers = w, .check_deadlock = false },
+            .state_capacity = 4096,
+            .scatter_capacity = 256,
+            .parallel_frontier_min = 512,
+        });
+        defer pr.deinit(gpa);
+        try expect_stats_equal(sg.stats, pr.stats);
+        try std.testing.expectEqual(@as(usize, 0), pr.all_states.len);
+    }
 }

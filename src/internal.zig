@@ -38,6 +38,7 @@ pub const aot = @import("aot.zig");
 pub const gpu_host_rt = @import("gpu_host_rt.zig");
 pub const gpu_jit_rt = @import("gpu_jit_rt.zig");
 pub const gpu_jit_x64 = @import("gpu_jit_x64.zig");
+pub const gpu_jit_a64 = @import("gpu_jit_a64.zig");
 pub const liveness = @import("liveness.zig");
 pub const simulate = @import("simulate.zig");
 pub const conform = @import("conform.zig");
@@ -93,6 +94,7 @@ test {
     _ = gpu_host_rt;
     _ = gpu_jit_rt;
     _ = gpu_jit_x64;
+    _ = gpu_jit_a64;
     _ = a64_asm;
     _ = jit_rt;
     _ = jit_x64;

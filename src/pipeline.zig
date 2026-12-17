@@ -1508,6 +1508,7 @@ fn postcondition_failure(gpa: Allocator, env: *eval.ModelEnv) OomError!?types.Ch
 fn assumption_failure(gpa: Allocator, env: *eval.ModelEnv) OomError!?types.CheckResult {
     assert(env.frozen);
     assert(env.frames.items.len == 0);
+    if (env.assumptions_checked) return null;
     const got = env.check_assumptions() catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         return try failure(gpa, .assumption, "Evaluating the assumptions failed.\n{s}", .{
@@ -1528,6 +1529,60 @@ fn assumption_failure(gpa: Allocator, env: *eval.ModelEnv) OomError!?types.Check
 
 // ==================================================================== tiers
 
+/// Returns true only when a JIT decline reason proves `bitpack_infer` already ran and declined
+/// inside `gpu_ir.lower_env` (falling through to `gpu_lower`) or `env` is structurally ineligible
+/// for `bitpack_infer`. Conservative: any unrecognized reason returns false so bitpack still runs.
+fn jit_decline_proves_bitpack_ineligible(why: ?[]const u8) bool {
+    const reason = why orelse return false;
+    assert(reason.len > 0);
+    assert(reason.len < 512);
+    const known = [_][]const u8{
+        "extended domain inference could not bound every variable",
+        "could not infer finite GPU bit-packed domain for every state variable",
+        "specification uses unbounded domains or non-GPU TLA+ constructs",
+        "packed state bit width exceeds 511-bit GPU word limit",
+        "initial states did not pack into inferred domain",
+        "an action expression did not lower to GPU IR",
+        "an invariant expression did not lower to GPU IR",
+        "an implied init predicate did not lower to GPU IR",
+        "an implied action did not lower to GPU IR",
+        "a CONSTRAINT predicate did not lower to GPU IR",
+        "more than 64 state variables exceeds GPU bit-packed limit",
+        "action constraints or postconditions require CPU evaluator",
+        "extended GPU lowerer does not yet lower composite symmetry/view",
+        "bit-packed lowering has non-exact generated state count",
+        "specification declares zero state variables",
+        "shadowed standard-library operators need default engine",
+        "constant-only models need the default engine",
+        "a spec without variables needs the default engine",
+        "ACTION_CONSTRAINT/POSTCONDITION need the default engine",
+    };
+    for (known) |tag| {
+        if (std.mem.eql(u8, reason, tag)) return true;
+    }
+    return false;
+}
+
+/// Initializes `low` in place when `run` has temporal properties and checks for tautologies.
+/// Returns a terminal pre-search result on lowering error or tautology, or null on success.
+fn prepare_lowered(
+    run: Run,
+    low: *Lowered,
+    has_low: *bool,
+) OomError!?types.CheckResult {
+    assert(run.env.frozen);
+    assert(!has_low.*);
+    if (run.env.live_props.items.len == 0) return null;
+    var pre: types.CheckResult = .{ .status = .ok };
+    if (!try low.init_in_place(run, &pre, true)) return pre;
+    has_low.* = true;
+    if (low.is_tautology()) {
+        try set_failure(run.gpa, &pre, .tautology, "The temporal property is a tautology.", .{});
+        return pre;
+    }
+    return null;
+}
+
 const Run = struct {
     gpa: Allocator,
     io: std.Io,
@@ -1535,6 +1590,8 @@ const Run = struct {
     enabled: *const EnabledMap,
     opts: types.CheckOptions,
     stage2_out: ?*?cache.Stage2Entry = null,
+    assumptions_verified: bool = false,
+    pre_low: ?*Lowered = null,
 
     fn search(run: Run) OomError!Outcome {
         assert(run.env.frozen);
@@ -1542,40 +1599,7 @@ const Run = struct {
             (run.env.live_props.items.len > 0 or run.opts.wants_exact_graph()));
         switch (run.opts.tier_mode) {
             .force_general => return .{ .result = try run.general() },
-            .auto => {
-                if (run.opts.max_states > 0 or run.opts.cancel_flag != null) {
-                    return .{ .result = try run.general() };
-                }
-                if (run.opts.por) return .{ .result = try run.search_auto_por() };
-                var jit_decline: ?[]const u8 = null;
-                if (comptime allow_jit) {
-                    if (run.stage2_out != null) {
-                        jit_decline = "stage2 cache needs the default engine";
-                    } else if (run.env.live_props.items.len > 0) {
-                        jit_decline = "temporal properties need the default engine";
-                    } else if (run.opts.record_graph) {
-                        jit_decline = "state-graph recording needs the default engine";
-                    } else {
-                        if (try assumption_failure(run.gpa, run.env)) |af| return .{ .result = af };
-                        switch (try aot.try_run_jit(run.gpa, run.env, run.opts)) {
-                            .checked => |r| {
-                                var res = r;
-                                res.used_jit = true;
-                                return .{ .result = res };
-                            },
-                            .declined => |why| jit_decline = why,
-                        }
-                    }
-                }
-                if (try BitpackTier.run(run)) |r| {
-                    var res = r;
-                    res.jit_decline_reason = jit_decline;
-                    return .{ .result = res };
-                }
-                var res = try run.general();
-                res.jit_decline_reason = jit_decline;
-                return .{ .result = res };
-            },
+            .auto => return .{ .result = try run.search_auto() },
             .force_bitpack => {
                 if (try BitpackTier.run(run)) |r| {
                     var res = r;
@@ -1593,6 +1617,55 @@ const Run = struct {
         }
     }
 
+    fn search_auto(run: Run) OomError!types.CheckResult {
+        assert(run.opts.tier_mode == .auto);
+        assert(run.env.frozen);
+        if (run.opts.max_states > 0 or run.opts.cancel_flag != null) return run.general();
+        if (run.opts.por) return run.search_auto_por();
+        var cur = run;
+        var jit_decline: ?[]const u8 = null;
+        if (comptime allow_jit) {
+            if (cur.stage2_out != null) {
+                jit_decline = "stage2 cache needs the default engine";
+            } else if (cur.env.live_props.items.len > 0) {
+                jit_decline = "temporal properties need the default engine";
+            } else if (cur.opts.record_graph) {
+                jit_decline = "state-graph recording needs the default engine";
+            } else {
+                if (!cur.assumptions_verified) {
+                    if (try assumption_failure(cur.gpa, cur.env)) |af| return af;
+                    cur.assumptions_verified = true;
+                }
+                switch (try aot.try_run_jit(cur.gpa, cur.env, cur.opts)) {
+                    .checked => |r| {
+                        var res = r;
+                        res.used_jit = true;
+                        return res;
+                    },
+                    .declined => |why| jit_decline = why,
+                }
+            }
+        }
+        var low: Lowered = undefined;
+        var has_low = false;
+        defer if (has_low and !cur.opts.skip_teardown) low.deinit(cur.gpa);
+        if (cur.pre_low == null and cur.env.live_props.items.len > 0) {
+            if (try prepare_lowered(cur, &low, &has_low)) |pre| return pre;
+            cur.pre_low = &low;
+        }
+        if (!jit_decline_proves_bitpack_ineligible(jit_decline)) {
+            if (try BitpackTier.run(cur)) |r| {
+                var res = r;
+                res.jit_decline_reason = jit_decline;
+                return res;
+            }
+            if (cur.env.assumptions_checked) cur.assumptions_verified = true;
+        }
+        var res = try cur.general();
+        res.jit_decline_reason = jit_decline;
+        return res;
+    }
+
     fn search_auto_por(run: Run) OomError!types.CheckResult {
         assert(run.opts.por);
         assert(run.opts.tier_mode == .auto);
@@ -1603,6 +1676,13 @@ const Run = struct {
         if (eligible) return run.general();
         var fallback_run = run;
         fallback_run.opts.por = false;
+        var low: Lowered = undefined;
+        var has_low = false;
+        defer if (has_low and !fallback_run.opts.skip_teardown) low.deinit(fallback_run.gpa);
+        if (fallback_run.pre_low == null and fallback_run.env.live_props.items.len > 0) {
+            if (try prepare_lowered(fallback_run, &low, &has_low)) |pre| return pre;
+            fallback_run.pre_low = &low;
+        }
         var res = (try BitpackTier.run(fallback_run)) orelse try fallback_run.general();
         res.por_fallback_reason = reason;
         return res;
@@ -1613,24 +1693,15 @@ const Run = struct {
     fn general(run: Run) OomError!types.CheckResult {
         assert(run.env.frozen);
         assert(run.opts.workers >= 1);
-        var low: Lowered = undefined;
-        var has_low = false;
-        defer if (has_low and !run.opts.skip_teardown) low.deinit(run.gpa);
-        if (run.env.live_props.items.len > 0) {
-            var pre: types.CheckResult = .{ .status = .ok };
-            if (!try low.init_in_place(run, &pre, true)) return pre;
-            has_low = true;
-            if (low.is_tautology()) {
-                try set_failure(
-                    run.gpa,
-                    &pre,
-                    .tautology,
-                    "The temporal property is a tautology.",
-                    .{},
-                );
-                return pre;
-            }
-            if (try run.try_init_pruned_general(&low)) |pruned| return pruned;
+        var owned_low: Lowered = undefined;
+        var has_owned_low = false;
+        defer if (has_owned_low and !run.opts.skip_teardown) owned_low.deinit(run.gpa);
+        const low_ptr: ?*Lowered = if (run.pre_low) |p| p else blk: {
+            if (try prepare_lowered(run, &owned_low, &has_owned_low)) |pre| return pre;
+            break :blk if (has_owned_low) &owned_low else null;
+        };
+        if (low_ptr) |lp| {
+            if (try run.try_init_pruned_general(lp)) |pruned| return pruned;
         }
         var graph = types.CsrGraph.init_empty();
         defer if (!run.opts.skip_teardown) graph.deinit(run.gpa);
@@ -1638,9 +1709,9 @@ const Run = struct {
         defer if (!run.opts.skip_teardown) rows.deinit(run.gpa);
         var packed_graph: general_bfs.PackedGraph = .empty;
         defer if (!run.opts.skip_teardown) packed_graph.deinit(run.gpa);
-        var hooks_ctx: LiveHooksCtx = .{ .run = run, .low = &low };
+        var hooks_ctx: LiveHooksCtx = .{ .run = run, .low = low_ptr orelse &owned_low };
         defer if (!run.opts.skip_teardown) hooks_ctx.deinit();
-        const hooks: ?general_bfs.TemporalHooks = if (has_low) hooks_ctx.hooks() else null;
+        const hooks: ?general_bfs.TemporalHooks = if (low_ptr != null) hooks_ctx.hooks() else null;
         const want_packed = run.opts.record_graph and !run.opts.wants_exact_graph();
         var r = try run.general_search_packed(
             &graph,
@@ -1666,16 +1737,21 @@ const Run = struct {
             if (r.status == .runtime_error) reset_err_for_safety_hit(run.gpa, &r);
             try report_safety_hit(run, rows.items, pg_opt, run.env.var_count(), hit, &r);
         }
-        if (r.status == .runtime_error and has_low and
-            low.safety_mon != null and !use_online_safety_mon(run, &low))
-        {
-            try check_deferred_safety_on_err(run, &low, &graph, rows.items, pg_opt, &r);
+        if (r.status == .runtime_error) {
+            if (low_ptr) |lp| {
+                if (lp.safety_mon != null and !use_online_safety_mon(run, lp)) {
+                    try check_deferred_safety_on_err(run, lp, &graph, rows.items, pg_opt, &r);
+                }
+            }
         }
-        if (r.status == .ok and has_low and
-            ((low.safety_mon != null and !use_online_safety_mon(run, &low)) or
-                low.norm.branch_count() > 0))
-        {
-            try check_temporal_graph(run, &low, &graph, rows.items, pg_opt, &r);
+        if (r.status == .ok) {
+            if (low_ptr) |lp| {
+                if ((lp.safety_mon != null and !use_online_safety_mon(run, lp)) or
+                    lp.norm.branch_count() > 0)
+                {
+                    try check_temporal_graph(run, lp, &graph, rows.items, pg_opt, &r);
+                }
+            }
         }
         return run.finish_general_post(&graph, rows.items, r);
     }
@@ -2272,6 +2348,7 @@ const Run = struct {
         var packed_run = run;
         packed_run.opts.record_graph = false;
         packed_run.opts.skip_teardown = false;
+        packed_run.assumptions_verified = run.env.assumptions_checked;
         if (try BitpackTier.run(packed_run)) |p| {
             var packed_result = p;
             defer packed_result.deinit(run.gpa);
@@ -2321,26 +2398,21 @@ const BitpackTier = if (has_bitpack) struct {
         assert(r.opts.workers >= 1);
         if (r.opts.dfid_depth > 0 or r.opts.store_dir != null or r.opts.recover_dir != null or
             r.opts.checkpoint_mins > 0 or r.opts.checkpoint_levels > 0) return null;
-        var low: Lowered = undefined;
-        var has_low = false;
+        var owned_low: Lowered = undefined;
+        var has_owned_low = false;
         var accepted_final = false;
-        defer if (has_low and (!r.opts.skip_teardown or !accepted_final)) low.deinit(r.gpa);
-        if (r.env.live_props.items.len > 0) {
-            var pre: types.CheckResult = .{ .status = .ok };
-            if (!try low.init_in_place(r, &pre, true)) return pre;
-            has_low = true;
-            if (low.is_tautology()) {
-                try set_failure(
-                    r.gpa,
-                    &pre,
-                    .tautology,
-                    "The temporal property is a tautology.",
-                    .{},
-                );
-                return pre;
-            }
+        defer if (has_owned_low and (!r.opts.skip_teardown or !accepted_final)) {
+            owned_low.deinit(r.gpa);
+        };
+        const need_low = r.env.live_props.items.len > 0 and
+            (r.opts.record_graph or r.opts.tier_mode != .compare_tiers);
+        const low_ptr: ?*Lowered = if (r.pre_low) |p| p else if (need_low) blk: {
+            if (try prepare_lowered(r, &owned_low, &has_owned_low)) |pre| return pre;
+            break :blk if (has_owned_low) &owned_low else null;
+        } else null;
+        if (!r.assumptions_verified) {
+            if (try assumption_failure(r.gpa, r.env)) |af| return af;
         }
-        if (try assumption_failure(r.gpa, r.env)) |af| return af;
         if (r.stage2_out != null and !r.opts.record_graph) return try run_with_states(r);
         var result: types.CheckResult = undefined;
         var packed_graph: PackedGraphData = undefined;
@@ -2358,7 +2430,9 @@ const BitpackTier = if (has_bitpack) struct {
         if (want == null) return result;
         defer if (!r.opts.skip_teardown) packed_graph.deinit(r.gpa);
         errdefer result.deinit(r.gpa);
-        if (result.status == .ok and has_low) try packed_live(r, &packed_graph, &low, &result);
+        if (result.status == .ok) {
+            if (low_ptr) |lp| try packed_live(r, &packed_graph, lp, &result);
+        }
         return result;
     }
 
@@ -10335,4 +10409,46 @@ test "v0123: corpus109 ttla-013..016, QuantHoist, SymFault, grammar, and E0 tele
     try testing.expectEqual(types.CheckStatus.ok, re0.status);
     try testing.expect(!re0.used_jit);
     try testing.expect(re0.jit_decline_reason != null);
+}
+
+test "track2: jit decline bitpack skip guard and single ASSUME/Lowered pass" {
+    const gpa = testing.allocator;
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(null));
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(
+        "temporal properties need the default engine",
+    ));
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(
+        "x86_64 JIT is not supported on this target",
+    ));
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(
+        "SYMMETRY/VIEW need the default engine",
+    ));
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(
+        "state bit width exceeds GPU word capacity",
+    ));
+    try testing.expect(jit_decline_proves_bitpack_ineligible(
+        "extended domain inference could not bound every variable",
+    ));
+    try testing.expect(jit_decline_proves_bitpack_ineligible(
+        "bit-packed lowering has non-exact generated state count",
+    ));
+
+    // Verify ASSUME + Lowered reuse across tier fallthrough on a non-JIT temporal model.
+    const tla =
+        \\---- MODULE SingleAssume ----
+        \\EXTENDS Integers, FiniteSets, TLC
+        \\VARIABLE s
+        \\ASSUME TLCSet(1, 7) /\ TLCGet(1) = 7
+        \\Init == s = {} /\ TLCGet(1) = 7
+        \\Next == s' = IF Cardinality(s) < 2 THEN s \cup {Cardinality(s)} ELSE s
+        \\Spec == Init /\ [][Next]_s /\ WF_s(Next)
+        \\Prop == <>(s = {0, 1})
+        \\====
+    ;
+    const cfg = "SPECIFICATION Spec\nPROPERTY Prop\n";
+    var r = check_text(tla, cfg, .{ .workers = 1, .check_deadlock = false });
+    defer r.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.ok, r.status);
+    try testing.expectEqual(@as(u64, 3), r.distinct);
+    try testing.expect(r.jit_decline_reason != null);
 }

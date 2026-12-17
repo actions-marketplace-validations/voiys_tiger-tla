@@ -1550,18 +1550,56 @@ pub const LiveGraph = struct {
     edge_act: []i32,
     edge_csr: []u32,
 
-    fn has_parallel_edge(
-        tos: []const u32,
-        acts: []const i32,
-        dst: u32,
+    const EdgeMark = struct {
+        src: u32,
         act: i32,
-    ) bool {
-        assert(tos.len == acts.len);
+    };
+    const multi_act_sentinel: i32 = std.math.minInt(i32);
+
+    fn edge_pair_key(dst: u32, act: i32) u64 {
         assert(dst < invalid_id);
-        for (tos, acts) |t, a| {
-            if (t == dst and a == act) return true;
+        assert(act > multi_act_sentinel);
+        return (@as(u64, dst) << 32) | @as(u32, @bitCast(act));
+    }
+
+    fn has_multi_out_edge(csr: *const types.CsrGraph) bool {
+        assert(csr.offsets.len == @as(usize, csr.state_count) + 1);
+        assert(csr.state_count < invalid_id);
+        var s: u32 = 0;
+        while (s < csr.state_count) : (s += 1) {
+            if (csr.offsets[s + 1] - csr.offsets[s] > 1) return true;
         }
         return false;
+    }
+
+    /// O(1) amortized dedup of `(s, dst, edge_act)`: single-action targets stay in `mark`,
+    /// upgrading to `multi_seen` only when distinct actions target the same `(s, dst)`.
+    fn is_dup_edge(
+        gpa: std.mem.Allocator,
+        mark: []EdgeMark,
+        multi_seen: *std.AutoHashMapUnmanaged(u64, void),
+        used_multi: *bool,
+        s: u32,
+        dst: u32,
+        edge_act: i32,
+    ) Error!bool {
+        assert(dst < mark.len);
+        assert(edge_act > multi_act_sentinel);
+        const slot = &mark[dst];
+        if (slot.src != s) {
+            slot.* = .{ .src = s, .act = edge_act };
+            return false;
+        }
+        if (slot.act == edge_act) return true;
+        if (slot.act != multi_act_sentinel) {
+            try multi_seen.put(gpa, edge_pair_key(dst, slot.act), {});
+            try multi_seen.put(gpa, edge_pair_key(dst, edge_act), {});
+            slot.act = multi_act_sentinel;
+            used_multi.* = true;
+            return false;
+        }
+        const gop = try multi_seen.getOrPut(gpa, edge_pair_key(dst, edge_act));
+        return gop.found_existing;
     }
 
     pub fn build(gpa: std.mem.Allocator, csr: *const types.CsrGraph) Error!LiveGraph {
@@ -1569,9 +1607,12 @@ pub const LiveGraph = struct {
         const n = csr.state_count;
         assert(n < invalid_id);
         const keep_parallel = csr.sym_succ_rows.len > 0;
-        const mark = try gpa.alloc(u32, n);
-        defer gpa.free(mark);
-        @memset(mark, invalid_id);
+        const needs_dedup = !keep_parallel and has_multi_out_edge(csr);
+        const mark: []EdgeMark = if (needs_dedup) try gpa.alloc(EdgeMark, n) else &.{};
+        defer if (mark.len > 0) gpa.free(mark);
+        if (mark.len > 0) @memset(mark, .{ .src = invalid_id, .act = 0 });
+        var multi_seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer multi_seen.deinit(gpa);
         const edge_start = try gpa.alloc(u32, @as(usize, n) + 1);
         errdefer gpa.free(edge_start);
         var to: std.ArrayList(u32) = .empty;
@@ -1586,26 +1627,29 @@ pub const LiveGraph = struct {
         var s: u32 = 0;
         while (s < n) : (s += 1) {
             edge_start[s] = @intCast(to.items.len);
-            var e: u32 = csr.offsets[s];
-            while (e < csr.offsets[s + 1]) : (e += 1) {
+            const start = csr.offsets[s];
+            const end = csr.offsets[s + 1];
+            const dedup_s = needs_dedup and (end - start > 1);
+            var used_multi = false;
+            var e: u32 = start;
+            while (e < end) : (e += 1) {
                 const t = csr.edges[e];
                 const edge_act = csr.edge_acts[e];
                 assert(t < n);
-                if (!keep_parallel and mark[t] == s and
-                    has_parallel_edge(
-                        to.items[edge_start[s]..],
-                        act.items[edge_start[s]..],
-                        t,
-                        edge_act,
-                    ))
-                {
-                    continue;
-                }
-                mark[t] = s;
+                if (dedup_s and try is_dup_edge(
+                    gpa,
+                    mark,
+                    &multi_seen,
+                    &used_multi,
+                    s,
+                    t,
+                    edge_act,
+                )) continue;
                 to.appendAssumeCapacity(t);
                 act.appendAssumeCapacity(edge_act);
                 if (keep_parallel) csr_ids.appendAssumeCapacity(e);
             }
+            if (used_multi) multi_seen.clearRetainingCapacity();
             to.appendAssumeCapacity(s);
             act.appendAssumeCapacity(-1);
             if (keep_parallel) csr_ids.appendAssumeCapacity(invalid_id);
@@ -2520,6 +2564,180 @@ const SubTarjan = struct {
     }
 };
 
+inline fn mask_words_len(count: usize) usize {
+    assert(count <= invalid_id);
+    const words = (count + 63) >> 6;
+    assert(words * 64 >= count);
+    return words;
+}
+
+inline fn mask_set(words: []u64, idx: usize) void {
+    const wi = idx >> 6;
+    assert(wi < words.len);
+    assert((idx & 63) < 64);
+    words[wi] |= @as(u64, 1) << @intCast(idx & 63);
+}
+
+inline fn mask_clear(words: []u64, idx: usize) void {
+    const wi = idx >> 6;
+    assert(wi < words.len);
+    assert((idx & 63) < 64);
+    words[wi] &= ~(@as(u64, 1) << @intCast(idx & 63));
+}
+
+inline fn mask_test(words: []const u64, idx: usize) bool {
+    const wi = idx >> 6;
+    assert(wi < words.len);
+    assert((idx & 63) < 64);
+    return (words[wi] & (@as(u64, 1) << @intCast(idx & 63))) != 0;
+}
+
+fn fill_mask_bits(words: []u64, count: usize) void {
+    assert(words.len == mask_words_len(count));
+    assert(count <= invalid_id);
+    if (words.len == 0) return;
+    @memset(words, std.math.maxInt(u64));
+    const rem: u6 = @intCast(count & 63);
+    if (rem != 0) words[words.len - 1] = (@as(u64, 1) << rem) - 1;
+}
+
+/// Reusable witness-mask buffers for single-pass SCC promise, AE, and Streett verification.
+const SccMasks = struct {
+    prom_rem: std.ArrayList(u64) = .empty,
+    prom_wit: std.ArrayList(u32) = .empty,
+    class_ae_s: std.ArrayList(TempId) = .empty,
+    class_ae_a: std.ArrayList(TempId) = .empty,
+    pem_ae_s_idx: std.ArrayList(u32) = .empty,
+    pem_ae_s_range: std.ArrayList(Range) = .empty,
+    pem_ae_a_idx: std.ArrayList(u32) = .empty,
+    pem_ae_a_range: std.ArrayList(Range) = .empty,
+    done_s: std.ArrayList(u64) = .empty,
+    sat_s: std.ArrayList(u64) = .empty,
+    todo_s: std.ArrayList(u64) = .empty,
+    wit_s: std.ArrayList(u32) = .empty,
+    done_a: std.ArrayList(u64) = .empty,
+    sat_a: std.ArrayList(u64) = .empty,
+    todo_a: std.ArrayList(u64) = .empty,
+    wit_a: std.ArrayList(Target) = .empty,
+    sp_ea_s: std.ArrayList(u64) = .empty,
+    sp_ae_s: std.ArrayList(u64) = .empty,
+    sp_ea_a: std.ArrayList(u64) = .empty,
+    sp_ae_a: std.ArrayList(u64) = .empty,
+    sp_has_wit: std.ArrayList(u64) = .empty,
+    sp_wit: std.ArrayList(Target) = .empty,
+
+    fn deinit(self: *SccMasks, gpa: std.mem.Allocator) void {
+        assert(self.pem_ae_s_range.items.len == self.pem_ae_a_range.items.len);
+        assert(self.done_s.items.len == self.sat_s.items.len);
+        self.prom_rem.deinit(gpa);
+        self.prom_wit.deinit(gpa);
+        self.class_ae_s.deinit(gpa);
+        self.class_ae_a.deinit(gpa);
+        self.pem_ae_s_idx.deinit(gpa);
+        self.pem_ae_s_range.deinit(gpa);
+        self.pem_ae_a_idx.deinit(gpa);
+        self.pem_ae_a_range.deinit(gpa);
+        self.done_s.deinit(gpa);
+        self.sat_s.deinit(gpa);
+        self.todo_s.deinit(gpa);
+        self.wit_s.deinit(gpa);
+        self.done_a.deinit(gpa);
+        self.sat_a.deinit(gpa);
+        self.todo_a.deinit(gpa);
+        self.wit_a.deinit(gpa);
+        self.sp_ea_s.deinit(gpa);
+        self.sp_ae_s.deinit(gpa);
+        self.sp_ea_a.deinit(gpa);
+        self.sp_ae_a.deinit(gpa);
+        self.sp_has_wit.deinit(gpa);
+        self.sp_wit.deinit(gpa);
+    }
+
+    fn intern_lit(gpa: std.mem.Allocator, list: *std.ArrayList(TempId), id: TempId) Error!u32 {
+        assert(id < invalid_id);
+        assert(list.items.len < invalid_id);
+        for (list.items, 0..) |cur, i| {
+            if (cur == id) return @intCast(i);
+        }
+        const idx: u32 = @intCast(list.items.len);
+        try list.append(gpa, id);
+        return idx;
+    }
+
+    fn build_class_tables(
+        self: *SccMasks,
+        gpa: std.mem.Allocator,
+        norm: *const Normalized,
+        class: []const u32,
+    ) Error!void {
+        assert(class.len > 0);
+        assert(class.len <= norm.pems.items.len);
+        self.class_ae_s.clearRetainingCapacity();
+        self.class_ae_a.clearRetainingCapacity();
+        self.pem_ae_s_idx.clearRetainingCapacity();
+        self.pem_ae_s_range.clearRetainingCapacity();
+        self.pem_ae_a_idx.clearRetainingCapacity();
+        self.pem_ae_a_range.clearRetainingCapacity();
+        for (class) |pi| {
+            const pem = norm.pems.items[pi];
+            const s_start: u32 = @intCast(self.pem_ae_s_idx.items.len);
+            for (norm.range_lits(pem.ae_state)) |x| {
+                const u = try intern_lit(gpa, &self.class_ae_s, x);
+                try self.pem_ae_s_idx.append(gpa, u);
+            }
+            try self.pem_ae_s_range.append(gpa, .{
+                .start = s_start,
+                .len = @intCast(self.pem_ae_s_idx.items.len - s_start),
+            });
+            const a_start: u32 = @intCast(self.pem_ae_a_idx.items.len);
+            for (norm.range_lits(pem.ae_action)) |x| {
+                const u = try intern_lit(gpa, &self.class_ae_a, x);
+                try self.pem_ae_a_idx.append(gpa, u);
+            }
+            try self.pem_ae_a_range.append(gpa, .{
+                .start = a_start,
+                .len = @intCast(self.pem_ae_a_idx.items.len - a_start),
+            });
+        }
+        const sw = mask_words_len(self.class_ae_s.items.len);
+        try self.done_s.resize(gpa, sw);
+        try self.sat_s.resize(gpa, sw);
+        try self.todo_s.resize(gpa, sw);
+        try self.wit_s.resize(gpa, self.class_ae_s.items.len);
+        const aw = mask_words_len(self.class_ae_a.items.len);
+        try self.done_a.resize(gpa, aw);
+        try self.sat_a.resize(gpa, aw);
+        try self.todo_a.resize(gpa, aw);
+        try self.wit_a.resize(gpa, self.class_ae_a.items.len);
+    }
+
+    fn reset_scc(self: *SccMasks) void {
+        assert(self.done_s.items.len == self.sat_s.items.len);
+        assert(self.done_a.items.len == self.sat_a.items.len);
+        @memset(self.done_s.items, 0);
+        @memset(self.sat_s.items, 0);
+        @memset(self.done_a.items, 0);
+        @memset(self.sat_a.items, 0);
+    }
+
+    fn ensure_streett(self: *SccMasks, gpa: std.mem.Allocator, count: usize) Error!void {
+        assert(count > 0);
+        assert(count < invalid_id);
+        const w = mask_words_len(count);
+        try self.sp_ea_s.resize(gpa, w);
+        try self.sp_ae_s.resize(gpa, w);
+        try self.sp_ea_a.resize(gpa, w);
+        try self.sp_ae_a.resize(gpa, w);
+        try self.sp_has_wit.resize(gpa, w);
+        try self.sp_wit.resize(gpa, count);
+        @memset(self.sp_ea_s.items, 0);
+        @memset(self.sp_ae_s.items, 0);
+        @memset(self.sp_ea_a.items, 0);
+        @memset(self.sp_ae_a.items, 0);
+        @memset(self.sp_has_wit.items, 0);
+    }
+};
+
 /// Iterative Tarjan SCC over the product graph restricted to edges satisfying the `ea` class,
 /// fair-component filtering, and lasso reconstruction.
 const Search = struct {
@@ -2539,6 +2757,7 @@ const Search = struct {
     active_comp: []const u32,
     active_ea_a: []const TempId = &.{},
     sub: SubTarjan = .{},
+    masks: SccMasks = .{},
     on_stack: []bool,
     prev: []i64 = &.{},
     prev_e: []u32 = &.{},
@@ -2626,6 +2845,7 @@ const Search = struct {
         self.call_n.clearRetainingCapacity();
         self.call_j.clearRetainingCapacity();
         self.targets.clearRetainingCapacity();
+        try self.masks.build_class_tables(gpa, self.norm, class);
     }
 
     fn deinit(self: *Search) void {
@@ -2643,6 +2863,7 @@ const Search = struct {
         self.ea_state.deinit(gpa);
         self.ea_action.deinit(gpa);
         self.sub.deinit(gpa);
+        self.masks.deinit(gpa);
         self.stack.deinit(gpa);
         self.call_n.deinit(gpa);
         self.call_j.deinit(gpa);
@@ -2830,9 +3051,46 @@ const Search = struct {
         assert(members.len > 0);
         assert(self.tab.form_ids.items.len > 0);
         self.targets.clearRetainingCapacity();
-        for (self.tab.promises.items) |promise| {
-            const m = self.find_promise(members, promise) orelse return false;
-            try self.targets.append(self.chk.gpa, .{ .node = m, .adj = invalid_id });
+        const promises = self.tab.promises.items;
+        if (promises.len == 0) return true;
+        if (self.prod.live_view) {
+            const p = self.prod.loop_part;
+            for (promises) |promise| {
+                if (self.tab.has_form(p, promise[0]) and !self.tab.has_form(p, promise[1])) {
+                    return false;
+                }
+                try self.targets.append(self.chk.gpa, .{ .node = members[0], .adj = invalid_id });
+            }
+            return true;
+        }
+        const gpa = self.chk.gpa;
+        const n_words = mask_words_len(promises.len);
+        try self.masks.prom_rem.resize(gpa, n_words);
+        try self.masks.prom_wit.resize(gpa, promises.len);
+        const rem = self.masks.prom_rem.items;
+        fill_mask_bits(rem, promises.len);
+        var left = promises.len;
+        for (members) |m| {
+            const p = self.prod.part_of(m);
+            for (rem, 0..) |*word_ptr, wi| {
+                var w = word_ptr.*;
+                while (w != 0) {
+                    const bit: usize = @ctz(w);
+                    w &= w - 1;
+                    const k = (wi << 6) + bit;
+                    const pr = promises[k];
+                    if (!self.tab.has_form(p, pr[0]) or self.tab.has_form(p, pr[1])) {
+                        self.masks.prom_wit.items[k] = m;
+                        mask_clear(rem, k);
+                        left -= 1;
+                    }
+                }
+            }
+            if (left == 0) break;
+        }
+        if (left != 0) return false;
+        for (self.masks.prom_wit.items) |m| {
+            try self.targets.append(gpa, .{ .node = m, .adj = invalid_id });
         }
         return true;
     }
@@ -2840,13 +3098,14 @@ const Search = struct {
     fn check_component(self: *Search, members: []const u32, cid: u32) Error!?Counterexample {
         assert(members.len > 0);
         assert(self.comp[members[0]] == cid);
-        if (try self.find_edge(members, cid, null) == null) return null;
+        if (members.len == 1 and try self.find_edge(members, cid, null) == null) return null;
         if (!try self.fill_promises(members)) return null;
         const base = self.targets.items.len;
-        for (self.class) |pi| {
+        self.masks.reset_scc();
+        for (self.class, 0..) |pi, ci| {
             const pem = self.norm.pems.items[pi];
             self.targets.shrinkRetainingCapacity(base);
-            if (!try self.collect_pem_targets(members, cid, pem)) continue;
+            if (!try self.collect_class_pem_targets(members, cid, ci)) continue;
             if (pem.streett.len == 0) return try self.counterexample(cid);
             if (try self.check_streett_pairs(members, cid, pem)) {
                 return try self.counterexample(cid);
@@ -2857,57 +3116,271 @@ const Search = struct {
         return null;
     }
 
-    fn all_nodes_sat(self: *Search, members: []const u32, pred: TempId) Error!bool {
+    fn eval_class_ae_state(self: *Search, members: []const u32, ci: usize) Error!bool {
         assert(members.len > 0);
-        assert(self.chk.pool.level(pred) <= level_state);
-        for (members) |m| {
-            if (!try self.chk.eval_pred(pred, self.prod.state_of(m), null)) return false;
-        }
-        return true;
-    }
-
-    fn all_edges_sat(self: *Search, members: []const u32, cid: u32, pred: TempId) Error!bool {
-        assert(members.len > 0);
-        assert(self.chk.pool.level(pred) <= level_action);
-        for (members) |m| {
-            var j = self.prod.adj_begin(m);
-            while (j < self.prod.adj_begin(m + 1)) : (j += 1) {
-                if (!try self.internal(m, j, cid)) continue;
-                const s = self.prod.state_of(m);
-                if (!try self.chk.eval_pred(pred, s, self.prod.adj_edge_of(j))) return false;
+        assert(ci < self.masks.pem_ae_s_range.items.len);
+        const r = self.masks.pem_ae_s_range.items[ci];
+        if (r.len == 0) return true;
+        const idxs = self.masks.pem_ae_s_idx.items[r.start..][0..r.len];
+        const done = self.masks.done_s.items;
+        const sat = self.masks.sat_s.items;
+        const todo = self.masks.todo_s.items;
+        @memset(todo, 0);
+        var left: usize = 0;
+        for (idxs) |u| {
+            if (mask_test(done, u)) {
+                if (!mask_test(sat, u)) return false;
+            } else if (!mask_test(todo, u)) {
+                mask_set(todo, u);
+                left += 1;
             }
         }
-        return true;
-    }
-
-    fn find_ae_witness(self: *Search, members: []const u32, cid: u32, pred: TempId) Error!?Target {
-        assert(members.len > 0);
-        assert(self.chk.pool.level(pred) <= level_action);
-        if (self.chk.pool.level(pred) <= level_state) {
-            for (members) |m| {
-                if (try self.chk.eval_pred(pred, self.prod.state_of(m), null)) {
-                    return .{ .node = m, .adj = invalid_id };
+        if (left == 0) return true;
+        const lits = self.masks.class_ae_s.items;
+        for (members) |m| {
+            const s = self.prod.state_of(m);
+            for (todo, 0..) |*word_ptr, wi| {
+                var w = word_ptr.*;
+                while (w != 0) {
+                    const bit: usize = @ctz(w);
+                    w &= w - 1;
+                    const u = (wi << 6) + bit;
+                    if (try self.chk.eval_pred(lits[u], s, null)) {
+                        self.masks.wit_s.items[u] = m;
+                        mask_set(sat, u);
+                        mask_set(done, u);
+                        mask_clear(todo, u);
+                        left -= 1;
+                    }
                 }
             }
-            return null;
+            if (left == 0) return true;
         }
-        return self.find_edge(members, cid, pred);
+        for (done, todo) |*d, t| d.* |= t;
+        return false;
+    }
+
+    fn eval_class_ae_action(self: *Search, members: []const u32, cid: u32, ci: usize) Error!bool {
+        assert(members.len > 0);
+        assert(ci < self.masks.pem_ae_a_range.items.len);
+        const r = self.masks.pem_ae_a_range.items[ci];
+        if (r.len == 0) return true;
+        const idxs = self.masks.pem_ae_a_idx.items[r.start..][0..r.len];
+        const done = self.masks.done_a.items;
+        const sat = self.masks.sat_a.items;
+        const todo = self.masks.todo_a.items;
+        @memset(todo, 0);
+        var left: usize = 0;
+        for (idxs) |u| {
+            if (mask_test(done, u)) {
+                if (!mask_test(sat, u)) return false;
+            } else if (!mask_test(todo, u)) {
+                mask_set(todo, u);
+                left += 1;
+            }
+        }
+        if (left == 0) return true;
+        const lits = self.masks.class_ae_a.items;
+        for (members) |m| {
+            const s = self.prod.state_of(m);
+            var j = self.prod.adj_begin(m);
+            const end = self.prod.adj_begin(m + 1);
+            while (j < end) : (j += 1) {
+                if (!try self.internal(m, j, cid)) continue;
+                const e = self.prod.adj_edge_of(j);
+                for (todo, 0..) |*word_ptr, wi| {
+                    var w = word_ptr.*;
+                    while (w != 0) {
+                        const bit: usize = @ctz(w);
+                        w &= w - 1;
+                        const u = (wi << 6) + bit;
+                        if (try self.chk.eval_pred(lits[u], s, e)) {
+                            self.masks.wit_a.items[u] = .{ .node = m, .adj = j };
+                            mask_set(sat, u);
+                            mask_set(done, u);
+                            mask_clear(todo, u);
+                            left -= 1;
+                        }
+                    }
+                }
+                if (left == 0) return true;
+            }
+        }
+        for (done, todo) |*d, t| d.* |= t;
+        return false;
+    }
+
+    fn collect_class_pem_targets(
+        self: *Search,
+        members: []const u32,
+        cid: u32,
+        ci: usize,
+    ) Error!bool {
+        assert(members.len > 0);
+        assert(ci < self.class.len);
+        if (!try self.eval_class_ae_state(members, ci)) return false;
+        if (!try self.eval_class_ae_action(members, cid, ci)) return false;
+        const gpa = self.chk.gpa;
+        const sr = self.masks.pem_ae_s_range.items[ci];
+        for (self.masks.pem_ae_s_idx.items[sr.start..][0..sr.len]) |u| {
+            try self.targets.append(gpa, .{ .node = self.masks.wit_s.items[u], .adj = invalid_id });
+        }
+        const ar = self.masks.pem_ae_a_range.items[ci];
+        for (self.masks.pem_ae_a_idx.items[ar.start..][0..ar.len]) |u| {
+            try self.targets.append(gpa, self.masks.wit_a.items[u]);
+        }
+        return true;
+    }
+
+    fn streett_node_pass(
+        self: *Search,
+        members: []const u32,
+        pairs: []const StreettPair,
+        ea_s_left: *usize,
+        ae_s_left: *usize,
+    ) Error!void {
+        assert(members.len > 0 and pairs.len > 0);
+        assert(self.masks.sp_ea_s.items.len == mask_words_len(pairs.len));
+        const ea_s = self.masks.sp_ea_s.items;
+        const ae_s = self.masks.sp_ae_s.items;
+        const has_wit = self.masks.sp_has_wit.items;
+        for (members) |m| {
+            if (ea_s_left.* == 0 and ae_s_left.* == 0) break;
+            const s = self.prod.state_of(m);
+            for (ea_s, 0..) |*word_ptr, wi| {
+                var w = word_ptr.*;
+                while (w != 0) {
+                    const bit: usize = @ctz(w);
+                    w &= w - 1;
+                    const k = (wi << 6) + bit;
+                    if (!try self.chk.eval_pred(pairs[k].ea_body, s, null)) {
+                        mask_clear(ea_s, k);
+                        ea_s_left.* -= 1;
+                    }
+                }
+            }
+            for (ae_s, 0..) |*word_ptr, wi| {
+                var w = word_ptr.*;
+                while (w != 0) {
+                    const bit: usize = @ctz(w);
+                    w &= w - 1;
+                    const k = (wi << 6) + bit;
+                    if (try self.chk.eval_pred(pairs[k].ae_body, s, null)) {
+                        self.masks.sp_wit.items[k] = .{ .node = m, .adj = invalid_id };
+                        mask_set(has_wit, k);
+                        mask_clear(ae_s, k);
+                        ae_s_left.* -= 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn streett_edge_pass(
+        self: *Search,
+        members: []const u32,
+        cid: u32,
+        pairs: []const StreettPair,
+        ae_a_left: *usize,
+        ea_a_left: *usize,
+    ) Error!void {
+        assert(members.len > 0 and pairs.len > 0);
+        assert(self.masks.sp_ae_a.items.len == mask_words_len(pairs.len));
+        const ae_a = self.masks.sp_ae_a.items;
+        const ea_a = self.masks.sp_ea_a.items;
+        const has_wit = self.masks.sp_has_wit.items;
+        for (members) |m| {
+            if (ae_a_left.* == 0 and ea_a_left.* == 0) break;
+            const s = self.prod.state_of(m);
+            var j = self.prod.adj_begin(m);
+            const end = self.prod.adj_begin(m + 1);
+            while (j < end) : (j += 1) {
+                if (!try self.internal(m, j, cid)) continue;
+                const e = self.prod.adj_edge_of(j);
+                for (ae_a, 0..) |*word_ptr, wi| {
+                    var w = word_ptr.*;
+                    while (w != 0) {
+                        const bit: usize = @ctz(w);
+                        w &= w - 1;
+                        const k = (wi << 6) + bit;
+                        if (try self.chk.eval_pred(pairs[k].ae_body, s, e)) {
+                            self.masks.sp_wit.items[k] = .{ .node = m, .adj = j };
+                            mask_set(has_wit, k);
+                            mask_clear(ae_a, k);
+                            ae_a_left.* -= 1;
+                            if (mask_test(ea_a, k)) {
+                                mask_clear(ea_a, k);
+                                ea_a_left.* -= 1;
+                            }
+                        }
+                    }
+                }
+                for (ea_a, 0..) |*word_ptr, wi| {
+                    var w = word_ptr.*;
+                    while (w != 0) {
+                        const bit: usize = @ctz(w);
+                        w &= w - 1;
+                        const k = (wi << 6) + bit;
+                        if (!try self.chk.eval_pred(pairs[k].ea_body, s, e)) {
+                            mask_clear(ea_a, k);
+                            ea_a_left.* -= 1;
+                        }
+                    }
+                }
+                if (ae_a_left.* == 0 and ea_a_left.* == 0) break;
+            }
+        }
     }
 
     fn check_streett_pairs(self: *Search, members: []const u32, cid: u32, pem: Pem) Error!bool {
         assert(members.len > 0 and pem.streett.len > 0);
         assert(pem.group < self.norm.groups.items.len);
         const gpa = self.chk.gpa;
+        const pairs = self.norm.range_streett(pem.streett);
         self.sub.viol_s.clearRetainingCapacity();
         self.sub.viol_a.clearRetainingCapacity();
-        for (self.norm.range_streett(pem.streett)) |sp| {
+        try self.masks.ensure_streett(gpa, pairs.len);
+        var ea_s_left: usize = 0;
+        var ae_s_left: usize = 0;
+        for (pairs, 0..) |sp, k| {
+            if (self.chk.pool.level(sp.ea_body) <= level_state) {
+                mask_set(self.masks.sp_ea_s.items, k);
+                ea_s_left += 1;
+            }
+            if (self.chk.pool.level(sp.ae_body) <= level_state) {
+                mask_set(self.masks.sp_ae_s.items, k);
+                ae_s_left += 1;
+            }
+        }
+        if (ea_s_left > 0 or ae_s_left > 0) {
+            try self.streett_node_pass(members, pairs, &ea_s_left, &ae_s_left);
+        }
+        var ae_a_left: usize = 0;
+        var ea_a_left: usize = 0;
+        for (pairs, 0..) |sp, k| {
             const ea_is_state = self.chk.pool.level(sp.ea_body) <= level_state;
-            if (ea_is_state and try self.all_nodes_sat(members, sp.ea_body)) continue;
-            if (try self.find_ae_witness(members, cid, sp.ae_body)) |t| {
-                try self.targets.append(gpa, t);
+            if (ea_is_state and mask_test(self.masks.sp_ea_s.items, k)) continue;
+            if (mask_test(self.masks.sp_has_wit.items, k)) continue;
+            if (self.chk.pool.level(sp.ae_body) > level_state) {
+                mask_set(self.masks.sp_ae_a.items, k);
+                ae_a_left += 1;
+            }
+            if (!ea_is_state) {
+                mask_set(self.masks.sp_ea_a.items, k);
+                ea_a_left += 1;
+            }
+        }
+        if (ae_a_left > 0 or ea_a_left > 0) {
+            try self.streett_edge_pass(members, cid, pairs, &ae_a_left, &ea_a_left);
+        }
+        for (pairs, 0..) |sp, k| {
+            const ea_is_state = self.chk.pool.level(sp.ea_body) <= level_state;
+            if (ea_is_state and mask_test(self.masks.sp_ea_s.items, k)) continue;
+            if (mask_test(self.masks.sp_has_wit.items, k)) {
+                try self.targets.append(gpa, self.masks.sp_wit.items[k]);
                 continue;
             }
-            if (!ea_is_state and try self.all_edges_sat(members, cid, sp.ea_body)) continue;
+            if (!ea_is_state and mask_test(self.masks.sp_ea_a.items, k)) continue;
             if (ea_is_state) {
                 try self.sub.viol_s.append(gpa, sp.ea_body);
             } else {
@@ -2977,7 +3450,7 @@ const Search = struct {
             try self.run_sub_tarjan(nodes);
             for (self.sub.scc_ranges.items, self.sub.scc_cids.items) |sr, scid| {
                 const sm = self.sub.scc_nodes.items[sr.start..][0..sr.len];
-                if (try self.find_edge(sm, scid, null) == null) continue;
+                if (sm.len == 1 and try self.find_edge(sm, scid, null) == null) continue;
                 if (!try self.fill_promises(sm)) continue;
                 if (!try self.collect_pem_targets(sm, scid, pem)) continue;
                 if (try self.check_streett_pairs(sm, scid, pem)) {
@@ -3117,17 +3590,6 @@ const Search = struct {
         sub.stack.shrinkRetainingCapacity(start);
     }
 
-    fn find_promise(self: *const Search, members: []const u32, promise: [2]u32) ?u32 {
-        assert(promise[0] < self.tab.form_ids.items.len);
-        assert(self.tab.form_kinds.items[promise[0]] == .eventually);
-        for (members) |m| {
-            const p = self.prod.part_of(m);
-            if (!self.tab.has_form(p, promise[0])) return m;
-            if (self.tab.has_form(p, promise[1])) return m;
-        }
-        return null;
-    }
-
     /// Finds an internal edge (optionally satisfying action formula `action`) in the component.
     fn find_edge(self: *Search, members: []const u32, cid: u32, action: ?TempId) Error!?Target {
         assert(members.len > 0);
@@ -3146,25 +3608,89 @@ const Search = struct {
         return null;
     }
 
+    fn collect_pem_ae_state(self: *Search, members: []const u32, lits: []const TempId) Error!bool {
+        assert(members.len > 0);
+        assert(lits.len <= invalid_id);
+        if (lits.len == 0) return true;
+        const gpa = self.chk.gpa;
+        try self.masks.sp_ae_s.resize(gpa, mask_words_len(lits.len));
+        try self.masks.sp_wit.resize(gpa, lits.len);
+        const rem = self.masks.sp_ae_s.items;
+        fill_mask_bits(rem, lits.len);
+        var left = lits.len;
+        for (members) |m| {
+            const s = self.prod.state_of(m);
+            for (rem, 0..) |*word_ptr, wi| {
+                var w = word_ptr.*;
+                while (w != 0) {
+                    const bit: usize = @ctz(w);
+                    w &= w - 1;
+                    const k = (wi << 6) + bit;
+                    if (try self.chk.eval_pred(lits[k], s, null)) {
+                        self.masks.sp_wit.items[k] = .{ .node = m, .adj = invalid_id };
+                        mask_clear(rem, k);
+                        left -= 1;
+                    }
+                }
+            }
+            if (left == 0) break;
+        }
+        if (left != 0) return false;
+        try self.targets.appendSlice(gpa, self.masks.sp_wit.items[0..lits.len]);
+        return true;
+    }
+
+    fn collect_pem_ae_action(
+        self: *Search,
+        members: []const u32,
+        cid: u32,
+        lits: []const TempId,
+    ) Error!bool {
+        assert(members.len > 0);
+        assert(lits.len <= invalid_id);
+        if (lits.len == 0) return true;
+        const gpa = self.chk.gpa;
+        try self.masks.sp_ae_a.resize(gpa, mask_words_len(lits.len));
+        try self.masks.sp_wit.resize(gpa, lits.len);
+        const rem = self.masks.sp_ae_a.items;
+        fill_mask_bits(rem, lits.len);
+        var left = lits.len;
+        for (members) |m| {
+            const s = self.prod.state_of(m);
+            var j = self.prod.adj_begin(m);
+            const end = self.prod.adj_begin(m + 1);
+            while (j < end) : (j += 1) {
+                if (!try self.internal(m, j, cid)) continue;
+                const e = self.prod.adj_edge_of(j);
+                for (rem, 0..) |*word_ptr, wi| {
+                    var w = word_ptr.*;
+                    while (w != 0) {
+                        const bit: usize = @ctz(w);
+                        w &= w - 1;
+                        const k = (wi << 6) + bit;
+                        if (try self.chk.eval_pred(lits[k], s, e)) {
+                            self.masks.sp_wit.items[k] = .{ .node = m, .adj = j };
+                            mask_clear(rem, k);
+                            left -= 1;
+                        }
+                    }
+                }
+                if (left == 0) break;
+            }
+            if (left == 0) break;
+        }
+        if (left != 0) return false;
+        try self.targets.appendSlice(gpa, self.masks.sp_wit.items[0..lits.len]);
+        return true;
+    }
+
     fn collect_pem_targets(self: *Search, members: []const u32, cid: u32, pem: Pem) Error!bool {
         assert(members.len > 0);
         assert(pem.group < self.norm.groups.items.len);
-        for (self.norm.range_lits(pem.ae_state)) |x| {
-            var found: ?u32 = null;
-            for (members) |m| {
-                if (try self.chk.eval_pred(x, self.prod.state_of(m), null)) {
-                    found = m;
-                    break;
-                }
-            }
-            const m = found orelse return false;
-            try self.targets.append(self.chk.gpa, .{ .node = m, .adj = invalid_id });
+        if (!try self.collect_pem_ae_state(members, self.norm.range_lits(pem.ae_state))) {
+            return false;
         }
-        for (self.norm.range_lits(pem.ae_action)) |x| {
-            const t = try self.find_edge(members, cid, x) orelse return false;
-            try self.targets.append(self.chk.gpa, t);
-        }
-        return true;
+        return self.collect_pem_ae_action(members, cid, self.norm.range_lits(pem.ae_action));
     }
 
     fn goal_reached(self: *const Search, goal: Goal, n: u32) bool {
@@ -4659,4 +5185,102 @@ test "symmetry quotient self-loops under WF preserve alternating steps without s
     );
     defer cx.deinit(gpa);
     try testing.expectEqual(@as(i64, -1), cx.loop_to);
+}
+
+test "track2: LiveGraph O(1) edge dedup preserves distinct actions and drops exact duplicates" {
+    const gpa = testing.allocator;
+    // State 0 has duplicate (0->1, act=0), multiple distinct actions to 1 (acts 0, 1, 2, 3)
+    // interleaved with duplicates, plus edge (0->2, act=0) duplicated.
+    var graph = try test_graph(gpa, 3, &.{0}, &.{
+        .{ .src = 0, .dst = 1, .act = 0 },
+        .{ .src = 0, .dst = 1, .act = 0 },
+        .{ .src = 0, .dst = 1, .act = 1 },
+        .{ .src = 0, .dst = 1, .act = 0 },
+        .{ .src = 0, .dst = 1, .act = 2 },
+        .{ .src = 0, .dst = 1, .act = 1 },
+        .{ .src = 0, .dst = 1, .act = 3 },
+        .{ .src = 0, .dst = 1, .act = 2 },
+        .{ .src = 0, .dst = 2, .act = 0 },
+        .{ .src = 0, .dst = 2, .act = 0 },
+        .{ .src = 1, .dst = 2, .act = 0 },
+        .{ .src = 2, .dst = 0, .act = 0 },
+    });
+    defer graph.deinit(gpa);
+
+    var live = try LiveGraph.build(gpa, &graph);
+    defer live.deinit(gpa);
+    // State 0: 4 distinct actions to 1 + 1 to 2 + 1 stutter self-loop = 6 edges.
+    try testing.expectEqual(@as(u32, 6), live.edge_start[1] - live.edge_start[0]);
+    try testing.expectEqualSlices(u32, &.{ 1, 1, 1, 1, 2, 0 }, live.edge_to[0..6]);
+    try testing.expectEqualSlices(i32, &.{ 0, 1, 2, 3, 0, -1 }, live.edge_act[0..6]);
+    // States 1 and 2 have degree 1 + stutter = 2 edges each.
+    try testing.expectEqual(@as(u32, 2), live.edge_start[2] - live.edge_start[1]);
+    try testing.expectEqual(@as(u32, 2), live.edge_start[3] - live.edge_start[2]);
+}
+
+test "track2: SCC witness-mask aggregation matches multi-WF and multi-SF semantics" {
+    const gpa = testing.allocator;
+    // 4-state cycle 0 -> 1 -> 2 -> 3 -> 0 with 4 distinct actions (acts 0..3) and a shortcut
+    // 0 -> 2 (act 4) creating an unfair sub-SCC {0, 2, 3} that omits act 0 & act 1.
+    // Under WF(act 0..2) + SF(act 3) and property []<>(state 1):
+    // - Full SCC {0,1,2,3} visits state 1 (so []<>s1 holds there).
+    // - With []<>(~s1), sub-SCC {0,2,3} has act 0 enabled at 0 (not taken), so WF(act 0) rejects it
+    //   and property <>s1 holds!
+    var pool = try TempExprPool.init(gpa);
+    defer pool.deinit(gpa);
+    const s1 = try pool.add_atom(gpa, .state_pred, 0);
+    const s3 = try pool.add_atom(gpa, .state_pred, 1);
+    const en0 = try pool.add_atom(gpa, .enabled_angle, 0);
+    const en1 = try pool.add_atom(gpa, .enabled_angle, 1);
+    const en2 = try pool.add_atom(gpa, .enabled_angle, 2);
+    const en3 = try pool.add_atom(gpa, .enabled_angle, 3);
+    const a0 = try pool.add_atom(gpa, .action_pred, 0);
+    const a1 = try pool.add_atom(gpa, .action_pred, 1);
+    const a2 = try pool.add_atom(gpa, .action_pred, 2);
+    const a3 = try pool.add_atom(gpa, .action_pred, 3);
+    const wf0 = try pool.weak_fair(gpa, en0, a0);
+    const wf1 = try pool.weak_fair(gpa, en1, a1);
+    const sf2 = try pool.strong_fair(gpa, en2, a2);
+    const sf3 = try pool.strong_fair(gpa, en3, a3);
+
+    var graph = try test_graph(gpa, 4, &.{0}, &.{
+        .{ .src = 0, .dst = 1, .act = 0 },
+        .{ .src = 1, .dst = 2, .act = 1 },
+        .{ .src = 2, .dst = 3, .act = 2 },
+        .{ .src = 3, .dst = 0, .act = 3 },
+        .{ .src = 0, .dst = 2, .act = 4 },
+        .{ .src = 0, .dst = 0, .act = 5 },
+    });
+    defer graph.deinit(gpa);
+
+    const model: TestModel = .{
+        .state_truth = &.{ 0b0010, 0b1000 },
+        .enabled_truth = &.{ 0b0001, 0b0010, 0b0100, 0b1000 },
+        .angle_act = &.{ 0, 1, 2, 3 },
+    };
+
+    // Case 1: Under SF(a0) + WF(a1) + SF(a2) + SF(a3), []<>(s1) AND []<>(s3) BOTH hold.
+    const sf0 = try pool.strong_fair(gpa, en0, a0);
+    const prop_ok = try pool.conj2(
+        gpa,
+        try pool.always(gpa, try pool.eventually(gpa, s1)),
+        try pool.always(gpa, try pool.eventually(gpa, s3)),
+    );
+    var norm_ok = try normalize_temporal(gpa, &pool, &.{ sf0, wf1, sf2, sf3 }, &.{prop_ok});
+    defer norm_ok.deinit(gpa);
+    try testing.expect(
+        try check_liveness(gpa, &pool, &norm_ok, &graph, model.evaluator()) == .satisfied,
+    );
+
+    // Case 2: Under WF(a0) (weak, NOT strong!), the cycle 0 -> 2 -> 3 -> 0 disables a0 at 2,3
+    // and never visits state 1, so []<>(s1) is VIOLATED via a valid lasso over {0, 2, 3}!
+    const prop_bad = try pool.always(gpa, try pool.eventually(gpa, s1));
+    var norm_bad = try normalize_temporal(gpa, &pool, &.{ wf0, wf1, sf2, sf3 }, &.{prop_bad});
+    defer norm_bad.deinit(gpa);
+    var cx = try expect_violation(
+        try check_liveness(gpa, &pool, &norm_bad, &graph, model.evaluator()),
+    );
+    defer cx.deinit(gpa);
+    try testing.expect(cx.loop_to >= 0);
+    for (cx.states) |st| try testing.expect(st != 1);
 }
