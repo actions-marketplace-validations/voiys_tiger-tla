@@ -107,7 +107,7 @@ pc = [w1 |-> "done", w2 |-> "done"]
 ### GitHub Actions
 
 ```yaml
-- uses: voiys/tiger-tla@v0.13.0
+- uses: voiys/tiger-tla@v0.14.0
   with:
     spec: specs/MyProtocol.tla
     args: -workers auto --diff-trace
