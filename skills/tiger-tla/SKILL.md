@@ -2,7 +2,7 @@
 name: tiger-tla
 description: Use ttla to find races, stale-state bugs, and broken transitions in real code or to write, optimize, check, prove, mutate, and trace-validate TLA+ and PlusCal specs without Java.
 metadata:
-  version: "0.12.2"
+  version: "0.13.0"
 ---
 
 # tiger-tla
