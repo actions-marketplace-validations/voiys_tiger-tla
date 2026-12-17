@@ -383,6 +383,7 @@ const LoadedSpec = struct {
     cfg_src: ?[]u8 = null,
     spec_path: ?[]const u8 = null,
     cfg_path: ?[]const u8 = null,
+    has_sibling_cfg: bool = false,
     inferred_cfg: bool = false,
     unicode_changed: bool = false,
     use_file_pipeline: bool = false,
@@ -504,7 +505,7 @@ fn load_spec_inputs(
     }
     loaded.use_file_pipeline = allow_os_io and loaded.spec_path != null and
         !loaded.unicode_changed and !loaded.inferred_cfg and
-        (loaded.cfg_path != null or loaded.cfg_src == null);
+        (loaded.cfg_path != null or loaded.has_sibling_cfg or loaded.cfg_src == null);
     return .{ .ok = loaded };
 }
 
@@ -572,6 +573,7 @@ fn resolve_cfg_input(
                 .found => |bytes| {
                     loaded.cfg_src = bytes;
                     loaded.cfg_path = null;
+                    loaded.has_sibling_cfg = true;
                     return null;
                 },
                 .err => |err_out| return err_out,
@@ -1109,13 +1111,6 @@ fn run_tlc_check(gpa: std.mem.Allocator, io: std.Io, args: ?std.json.Value) !Too
     };
     defer spec.deinit(gpa);
 
-    const do_prove = get_bool(args, "prove") orelse false;
-    const triage_depth = clamp_u32(get_int(args, "triage_depth"), 8, 1, 1024);
-    const diff_trace = get_bool(args, "diff_trace") orelse true;
-    if (do_prove) {
-        return try run_tlc_prove(gpa, io, &spec, triage_depth, diff_trace);
-    }
-
     var lib_dirs: std.ArrayList([]const u8) = .empty;
     defer lib_dirs.deinit(gpa);
     if (get_arr_field(args, "library_dirs")) |items| {
@@ -1124,6 +1119,13 @@ fn run_tlc_check(gpa: std.mem.Allocator, io: std.Io, args: ?std.json.Value) !Too
                 try lib_dirs.append(gpa, it.string);
             }
         }
+    }
+
+    const do_prove = get_bool(args, "prove") orelse false;
+    const triage_depth = clamp_u32(get_int(args, "triage_depth"), 8, 1, 1024);
+    const diff_trace = get_bool(args, "diff_trace") orelse true;
+    if (do_prove) {
+        return try run_tlc_prove(gpa, io, &spec, triage_depth, diff_trace, lib_dirs.items);
     }
     var opts: types.CheckOptions = .{
         .workers = clamp_u32(get_int(args, "workers"), 1, 1, max_workers),
@@ -1159,12 +1161,34 @@ fn run_pipeline_for_spec(
     return pipeline.check_buffers(gpa, io, spec.tla_src, spec.cfg_src, opts.*);
 }
 
+fn format_prove_outcome(
+    gpa: std.mem.Allocator,
+    pr: *const symbolic.ProveResult,
+    spec: *const LoadedSpec,
+) !ToolOutcome {
+    assert(spec.tla_src.len > 0);
+    assert(pr.triage != .proved or (pr.initiation_proved and pr.consecution_proved));
+    const base = try pr.format_json(gpa);
+    if (!spec.inferred_cfg) return .{ .payload = base, .is_error = false };
+    defer gpa.free(base);
+    assert(base.len >= 2 and base[base.len - 1] == '}');
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll(base[0 .. base.len - 1]);
+    try w.writeAll(",\"inferred_cfg\":true,\"inferred_cfg_text\":");
+    try error_codes.write_json_string(w, spec.cfg_src orelse "");
+    try w.writeByte('}');
+    return .{ .payload = try aw.toOwnedSlice(), .is_error = false };
+}
+
 fn run_tlc_prove(
     gpa: std.mem.Allocator,
     io: std.Io,
     spec: *const LoadedSpec,
     triage_depth: u32,
     diff_trace: bool,
+    library_dirs: []const []const u8,
 ) !ToolOutcome {
     assert(spec.tla_src.len > 0);
     assert(triage_depth <= 1024);
@@ -1173,9 +1197,10 @@ fn run_tlc_prove(
             var pr = try pipeline.prove_file(gpa, io, sp, spec.cfg_path, .{
                 .triage_depth = triage_depth,
                 .diff_trace = diff_trace,
+                .library_dirs = library_dirs,
             });
             defer pr.deinit(gpa);
-            return .{ .payload = try pr.format_json(gpa), .is_error = false };
+            return try format_prove_outcome(gpa, &pr, spec);
         }
     }
     return try prove_inline_buffers(gpa, io, spec, triage_depth, diff_trace);
@@ -1243,7 +1268,7 @@ fn prove_inline_buffers(
         .diff_trace = diff_trace,
     });
     defer pr.deinit(gpa);
-    return .{ .payload = try pr.format_json(gpa), .is_error = false };
+    return try format_prove_outcome(gpa, &pr, spec);
 }
 
 fn format_check_result_json(
@@ -2106,4 +2131,70 @@ test "mcp P0: conform JSON exposes ignored, ambiguous, notes; unreadable cfg ret
     try testing.expect(std.mem.indexOf(u8, resp, "\"isError\":true") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "\"E2001\"") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "\"inferred_cfg\"") == null);
+}
+
+test "mcp P1: sibling cfg keeps file pipeline for local EXTENDS and prove reports inferred_cfg" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "Helper.tla", .data =
+        \\---- MODULE Helper ----
+        \\HelperZero == 0
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "MainSib.tla", .data =
+        \\---- MODULE MainSib ----
+        \\EXTENDS Helper
+        \\VARIABLE x
+        \\Init == x = HelperZero
+        \\Next == x' = x
+        \\Inv == x = 0
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "MainSib.cfg",
+        .data = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+    });
+    const base = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer gpa.free(base);
+    const spec_p = try std.fs.path.join(gpa, &.{ base, "MainSib.tla" });
+    defer gpa.free(spec_p);
+
+    var srv = Server.init(gpa, io);
+    const req_chk = try std.fmt.allocPrint(
+        gpa,
+        "{{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"tools/call\",\"params\":{{" ++
+            "\"name\":\"tlc_check\",\"arguments\":{{\"file\":{f}}}}}}}",
+        .{std.json.fmt(spec_p, .{})},
+    );
+    defer gpa.free(req_chk);
+    const resp_chk = try call_rpc(&srv, req_chk);
+    defer gpa.free(resp_chk);
+    try testing.expect(std.mem.indexOf(u8, resp_chk, "\"status\":\"ok\"") != null);
+    try testing.expect(std.mem.indexOf(u8, resp_chk, "\"inferred_cfg\"") == null);
+
+    const req_prv = try std.fmt.allocPrint(
+        gpa,
+        "{{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{{" ++
+            "\"name\":\"tlc_check\",\"arguments\":{{\"file\":{f},\"prove\":true}}}}}}",
+        .{std.json.fmt(spec_p, .{})},
+    );
+    defer gpa.free(req_prv);
+    const resp_prv = try call_rpc(&srv, req_prv);
+    defer gpa.free(resp_prv);
+    try testing.expect(std.mem.indexOf(u8, resp_prv, "\"proved\":true") != null);
+    try testing.expect(std.mem.indexOf(u8, resp_prv, "\"inferred_cfg\"") == null);
+
+    // Inline prove without cfg reports inferred_cfg: true.
+    const r_inf = try call_rpc(
+        &srv,
+        "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{" ++
+            "\"name\":\"tlc_check\",\"arguments\":{\"prove\":true,\"tla\":" ++
+            "\"---- MODULE PrvInf ----\\nEXTENDS Integers\\nVARIABLE x\\n" ++
+            "Init == x = 0\\nNext == x' = x + 1\\nInv == x >= 0\\n====\\n\"}}}",
+    );
+    defer gpa.free(r_inf);
+    try testing.expect(std.mem.indexOf(u8, r_inf, "\"proved\":true") != null);
+    try testing.expect(std.mem.indexOf(u8, r_inf, "\"inferred_cfg\":true") != null);
 }

@@ -97,6 +97,7 @@ pub const SuiteCase = struct {
     vacuity_gate: bool = false,
     observations: std.ArrayList([]u8) = .empty,
     min_mutation_score: ?f64 = null,
+    oracle_only: bool = false,
     max_mutants: u32 = 64,
     timeout_ms: u64 = 0,
     min_distinct: ?u64 = null,
@@ -159,6 +160,7 @@ pub const CaseResult = struct {
     violated_name: ?[]u8 = null,
     vacuity_issues: u32 = 0,
     mutation_score: ?f64 = null,
+    oracle_mutation_score: ?f64 = null,
     failure_reason: ?[]u8 = null,
     elapsed_ms: u64 = 0,
 
@@ -462,6 +464,9 @@ fn parse_json_case_gates(
     if (try parse_json_opt_bool(gpa, doc, obj_id, "strict", err_buf)) |b| c.strict = b;
     if (try parse_json_opt_bool(gpa, doc, obj_id, "stutter", err_buf)) |b| c.stutter = b;
     if (try parse_json_opt_bool(gpa, doc, obj_id, "vacuity", err_buf)) |b| c.vacuity_gate = b;
+    if (try parse_json_opt_bool(gpa, doc, obj_id, "oracle_only", err_buf)) |b| {
+        c.oracle_only = b;
+    }
     if (try parse_json_opt_uint(gpa, doc, obj_id, "workers", 1, workers_max, err_buf)) |v| {
         c.workers = @intCast(v);
     }
@@ -679,6 +684,8 @@ fn apply_toml_case_kv(
         c.stutter = try parse_toml_bool(gpa, key, s, err_buf);
     } else if (std.mem.eql(u8, key, "vacuity")) {
         c.vacuity_gate = try parse_toml_bool(gpa, key, s, err_buf);
+    } else if (std.mem.eql(u8, key, "oracle_only")) {
+        c.oracle_only = try parse_toml_bool(gpa, key, s, err_buf);
     } else if (std.mem.eql(u8, key, "min_mutation_score")) {
         const f = std.fmt.parseFloat(f64, s) catch return error.InvalidManifest;
         if (!std.math.isFinite(f) or f < 0.0 or f > 100.0) return error.InvalidManifest;
@@ -1302,10 +1309,12 @@ fn run_case_mutation_gate(
         .workers = workers,
         .check_deadlock = c.check_deadlock,
         .min_score = min_score,
+        .oracle_only = c.oracle_only,
         .library_dirs = library_dirs,
     });
     defer mres.deinit(gpa);
     cr.mutation_score = mres.score_pct;
+    cr.oracle_mutation_score = mres.oracle_score_pct;
     if (mres.status != .ok) {
         cr.passed = false;
         cr.outcome = switch (mres.status) {
@@ -1313,13 +1322,17 @@ fn run_case_mutation_gate(
             else => .failed,
         };
         if (mres.status == .below_threshold) {
+            const score = if (c.oracle_only) mres.oracle_score_pct else mres.score_pct;
+            const killed = if (c.oracle_only) mres.killed_oracle else mres.killed;
+            const label = if (c.oracle_only) "Oracle mutation score" else "Mutation score";
             cr.failure_reason = try std.fmt.allocPrint(
                 gpa,
-                "Mutation score {d:.1}% < {d:.1}% ({d}/{d} killed, {d} errored, {d} timed_out)",
+                "{s} {d:.1}% < {d:.1}% ({d}/{d} killed, {d} errored, {d} timed_out)",
                 .{
-                    mres.score_pct,
+                    label,
+                    score,
                     min_score,
-                    mres.killed,
+                    killed,
                     mres.total_tested(),
                     mres.errored,
                     mres.timed_out,
@@ -1466,6 +1479,9 @@ fn write_case_json(w: *std.Io.Writer, cr: *const CaseResult) std.Io.Writer.Error
         cr.distinct, cr.generated, cr.vacuity_issues,
     });
     if (cr.mutation_score) |ms| try w.print(",\"mutation_score\":{d:.2}", .{ms});
+    if (cr.oracle_mutation_score) |oms| {
+        try w.print(",\"oracle_mutation_score\":{d:.2}", .{oms});
+    }
     if (cr.violated_name) |v| {
         try w.writeAll(",\"violated_name\":");
         try mutate.write_json_string(w, v);
@@ -1867,4 +1883,39 @@ test "suite fails closed on empty-match filter, malformed observations, and trac
     try testing.expectEqual(SuiteStatus.fail, tg.status);
     try testing.expectEqual(@as(u32, 1), tg.failed);
     try testing.expect(!tg.results.items[0].passed);
+
+    // 4. oracle_only rejects deadlock-only kills under min_mutation_score.
+    try tmp.dir.writeFile(io, .{ .sub_path = "Taut.tla", .data =
+        \\---- MODULE Taut ----
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0 /\ x' = 1) \/ (x = 1 /\ x' = 0)
+        \\TrueInv == x = x
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "Taut.cfg",
+        .data = "INIT Init\nNEXT Next\nINVARIANT TrueInv\nCHECK_DEADLOCK TRUE\n",
+    });
+    const oo_manifest =
+        \\{
+        \\  "cases": [{
+        \\    "name": "oracle-gate",
+        \\    "spec": "Taut.tla",
+        \\    "expect": "ok",
+        \\    "min_mutation_score": 50,
+        \\    "oracle_only": true
+        \\  }]
+        \\}
+    ;
+    var oo = try run_manifest_source(gpa, io, oo_manifest, base, "oo.json", .{});
+    defer oo.deinit(gpa);
+    try testing.expectEqual(SuiteStatus.fail, oo.status);
+    try testing.expectEqual(@as(u32, 1), oo.failed);
+    try testing.expect(!oo.results.items[0].passed);
+    try testing.expect(std.mem.indexOf(
+        u8,
+        oo.results.items[0].failure_reason.?,
+        "Oracle mutation score",
+    ) != null);
 }

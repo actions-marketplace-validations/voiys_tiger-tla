@@ -1507,13 +1507,14 @@ pub fn write_json_string(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!v
 pub fn write_json(w: *std.Io.Writer, res: *const types.CheckResult) std.Io.Writer.Error!void {
     assert(res.outdegree.min <= res.outdegree.max);
     assert(res.distinct <= res.generated or res.generated == 0);
-    return write_json_opts(w, res, false);
+    return write_json_opts(w, res, false, res.elapsed_ms);
 }
 
 fn write_json_opts(
     w: *std.Io.Writer,
     res: *const types.CheckResult,
     include_perf: bool,
+    elapsed_ms: u64,
 ) std.Io.Writer.Error!void {
     assert(res.outdegree.min <= res.outdegree.max);
     assert(res.distinct <= res.generated or res.generated == 0);
@@ -1569,13 +1570,23 @@ fn write_json_opts(
         try write_json_string(w, why);
     }
     try tiger_tla.error_codes.write_check_json_fields(w, res);
-    if (include_perf) try write_json_perf(w, res);
+    if (include_perf) try write_json_perf(w, res, elapsed_ms);
     try w.writeAll("}\n");
 }
 
-fn write_json_perf(w: *std.Io.Writer, res: *const types.CheckResult) std.Io.Writer.Error!void {
+fn write_json_perf(
+    w: *std.Io.Writer,
+    res: *const types.CheckResult,
+    elapsed_ms: u64,
+) std.Io.Writer.Error!void {
     assert(res.distinct <= res.generated or res.generated == 0);
     const p = res.perf;
+    const eff_ms: u64 = if (elapsed_ms > 0) elapsed_ms else res.elapsed_ms;
+    const non_init_gen = res.generated -| res.init_generated;
+    const fanout: f64 = if (res.distinct > 0)
+        @as(f64, @floatFromInt(non_init_gen)) / @as(f64, @floatFromInt(res.distinct))
+    else
+        0.0;
     const subtier: types.SubTier = if (p.subtier != .unknown)
         p.subtier
     else if (res.symbolic_active) .symbolic else if (res.simulated) .simulate else .unknown;
@@ -1596,11 +1607,13 @@ fn write_json_perf(w: *std.Io.Writer, res: *const types.CheckResult) std.Io.Writ
     assert(tier.len > 0);
     try w.print(
         ",\"perf\":{{\"build_mode\":\"{s}\",\"target\":\"{s}-{s}\"," ++
-            "\"tier\":\"{s}\",\"subtier\":\"{s}\",\"jit_decline\":",
+            "\"tier\":\"{s}\",\"subtier\":\"{s}\",\"elapsed_ms\":{d}," ++
+            "\"candidate_fanout\":{d:.2},\"jit_decline\":",
         .{
             @tagName(builtin.mode),          @tagName(builtin.target.cpu.arch),
             @tagName(builtin.target.os.tag), tier,
-            subtier.label(),
+            subtier.label(),                 eff_ms,
+            fanout,
         },
     );
     if (res.jit_decline_reason) |why| try write_json_string(w, why) else try w.writeAll("null");
@@ -1993,7 +2006,7 @@ fn emit_gpu_check_result(
     assert(result.distinct <= result.generated or result.generated == 0);
     assert(env.cpu_count >= 1);
     if (opts.json) {
-        try write_json_opts(w, result, opts.perf_report);
+        try write_json_opts(w, result, opts.perf_report, elapsed_since(env.io, start));
         return result.exit_code();
     }
     const rep: Reporter = .{ .w = w, .tool = opts.tool };
@@ -2349,7 +2362,7 @@ fn emit_check_result(
     assert(opts.workers >= 1);
     assert(result.distinct <= result.generated or result.generated == 0);
     if (opts.json) {
-        try write_json_opts(w, result, opts.perf_report);
+        try write_json_opts(w, result, opts.perf_report, elapsed_since(env.io, start));
         return result.exit_code();
     }
     const ts = now_timestamp(env, ts_buf);
@@ -3030,7 +3043,7 @@ fn run_check(
     }
     try export_trace_viz(gpa, env.io, opts, paths, library_dirs, &result);
     if (opts.json) {
-        try write_json_opts(w, &result, opts.perf_report);
+        try write_json_opts(w, &result, opts.perf_report, elapsed_since(env.io, start));
         return result.exit_code();
     }
     const ts = now_timestamp(env, &ts_buf);
@@ -3081,7 +3094,11 @@ fn write_perf_report(
         "bitpack"
     else
         "general";
-    const sps: u64 = if (elapsed_ms > 0) (res.generated * 1000) / elapsed_ms else res.generated;
+    var sps_buf: [32]u8 = undefined;
+    const sps_text: []const u8 = if (elapsed_ms > 0)
+        std.fmt.bufPrint(&sps_buf, "{d}", .{(res.generated * 1000) / elapsed_ms}) catch "0"
+    else
+        "n/a (<1ms)";
     const jit_fb = res.jit_decline_reason orelse "none";
     const por_fb = res.por_fallback_reason orelse "none";
     const sym_fb = res.auto_sym_fallback_reason orelse "none";
@@ -3094,7 +3111,7 @@ fn write_perf_report(
         "version: ttla {s} ({s}-{s}, {s})\n" ++
             "engine: tier={s} workers={d}/{d} status={s}\n" ++
             "throughput: generated={d} distinct={d} depth={d} " ++
-            "elapsed_ms={d} states_per_sec={d}\n" ++
+            "elapsed_ms={d} states_per_sec={s}\n" ++
             "outdegree: min={d} avg={d} p95={d} max={d}\n" ++
             "fallbacks: jit={s} por={s} auto_sym={s}\n" ++
             "\n(0 telemetry; paste minimal reproducer below if shareable)\n",
@@ -3102,7 +3119,7 @@ fn write_perf_report(
             version,           arch,              os,                opt,
             tier,              opts.workers,      env.cpu_count,     res.status.label(),
             res.generated,     res.distinct,      res.depth,         elapsed_ms,
-            sps,               res.outdegree.min, res.outdegree.avg, res.outdegree.p95,
+            sps_text,          res.outdegree.min, res.outdegree.avg, res.outdegree.p95,
             res.outdegree.max, jit_fb,            por_fb,            sym_fb,
         },
     ) catch {};
@@ -4823,6 +4840,23 @@ test "parse_args: --aot, --aot-cache-dir, and --no-aot-cache" {
     const issue_prefix = "https://github.com/voiys/tiger-tla/issues/new?labels=performance";
     try testing.expect(has(out, issue_prefix));
     try testing.expect(!has(out, "Spec"));
+
+    aw.clearRetainingCapacity();
+    try write_perf_report(&aw.writer, pr, test_env(testing.io), &sample, 0);
+    try testing.expect(has(aw.written(), "states_per_sec=n/a (<1ms)"));
+
+    aw.clearRetainingCapacity();
+    const fan_sample: types.CheckResult = .{
+        .status = .ok,
+        .generated = 5010,
+        .init_generated = 10,
+        .distinct = 1000,
+        .depth = 5,
+        .used_bitpack = true,
+    };
+    try write_json_opts(&aw.writer, &fan_sample, true, 42);
+    try testing.expect(has(aw.written(), "\"elapsed_ms\":42"));
+    try testing.expect(has(aw.written(), "\"candidate_fanout\":5.00"));
 }
 
 test "cli P0: conflicting exclusive modes exit 151 while compatible modes pass" {

@@ -245,7 +245,9 @@ pub const Session = struct {
         s.eng = Engine.init(gpa, env, &s.doc, opts);
         errdefer s.eng.deinit();
         try s.eng.field_seen.appendNTimes(gpa, false, s.eng.n);
+        try s.eng.field_omitted.appendNTimes(gpa, false, s.eng.n);
         assert(s.eng.field_seen.items.len == s.eng.n);
+        assert(s.eng.field_omitted.items.len == s.eng.n);
         return s;
     }
 
@@ -1677,6 +1679,7 @@ const Engine = struct {
     obs: std.ArrayList(Observation) = .empty,
     obs_vals: std.ArrayList(u32) = .empty,
     field_seen: std.ArrayList(bool) = .empty,
+    field_omitted: std.ArrayList(bool) = .empty,
     rows: std.ArrayList(ValueId) = .empty,
     nodes: std.ArrayList(StepNode) = .empty,
     frontier: std.ArrayList(u32) = .empty,
@@ -1710,6 +1713,7 @@ const Engine = struct {
         self.obs.deinit(self.gpa);
         self.obs_vals.deinit(self.gpa);
         self.field_seen.deinit(self.gpa);
+        self.field_omitted.deinit(self.gpa);
         self.rows.deinit(self.gpa);
         self.nodes.deinit(self.gpa);
         self.frontier.deinit(self.gpa);
@@ -1731,6 +1735,7 @@ const Engine = struct {
         self.obs.clearRetainingCapacity();
         self.obs_vals.clearRetainingCapacity();
         @memset(self.field_seen.items, false);
+        @memset(self.field_omitted.items, false);
         self.rows.clearRetainingCapacity();
         self.nodes.clearRetainingCapacity();
         self.frontier.clearRetainingCapacity();
@@ -1762,6 +1767,7 @@ const Engine = struct {
         assert(self.obs.items.len == 0);
         assert(self.nodes.items.len == 0);
         try self.field_seen.appendNTimes(self.gpa, false, self.n);
+        try self.field_omitted.appendNTimes(self.gpa, false, self.n);
         if (try self.parse_all_lines(src)) |err_res| return err_res;
         if (self.obs.items.len == 0) {
             return make_error(
@@ -1979,6 +1985,12 @@ const Engine = struct {
             };
             self.obs_vals.items[base + vi] = val_id;
             self.field_seen.items[vi] = true;
+        }
+        var vi: usize = 0;
+        while (vi < self.n) : (vi += 1) {
+            if (self.obs_vals.items[base + vi] == none_u32) {
+                self.field_omitted.items[vi] = true;
+            }
         }
         return null;
     }
@@ -2944,7 +2956,8 @@ const Engine = struct {
             res.exit_code = exit_coverage_failed;
             res.message = try std.fmt.allocPrint(
                 self.gpa,
-                "Field coverage gate failed: {d} spec variable(s) never observed (e.g. '{s}').",
+                "Field coverage gate failed: {d} spec variable(s) omitted on at least one row " ++
+                    "(e.g. '{s}').",
                 .{ res.missing_fields.len, res.missing_fields[0] },
             );
             return;
@@ -3004,6 +3017,7 @@ const Engine = struct {
 
     fn populate_field_coverage(self: *const Engine, res: *TraceResult) Error!void {
         assert(self.field_seen.items.len == self.n);
+        assert(self.field_omitted.items.len == self.n);
         assert(res.covered_fields.len == 0);
         var cov: std.ArrayList([]const u8) = .empty;
         errdefer free_list(self.gpa, &cov);
@@ -3011,7 +3025,11 @@ const Engine = struct {
         errdefer free_list(self.gpa, &miss);
         for (self.env.vars.items, 0..) |v, k| {
             const dup = try self.gpa.dupe(u8, self.env.name_text(v));
-            if (self.field_seen.items[k]) {
+            const is_cov = if (self.opts.require_all_fields)
+                self.field_seen.items[k] and !self.field_omitted.items[k]
+            else
+                self.field_seen.items[k];
+            if (is_cov) {
                 try cov.append(self.gpa, dup);
             } else {
                 try miss.append(self.gpa, dup);
@@ -3477,6 +3495,24 @@ test "trace: coverage gates (require_all_actions, require_all_fields, max_stutte
     try testing.expectEqual(TraceStatus.coverage_failed, fld_fail.status);
     try testing.expectEqual(@as(usize, 1), fld_fail.missing_fields.len);
     try testing.expectEqualStrings("y", fld_fail.missing_fields[0]);
+
+    // Alternating omissions across rows must still fail --require-all-fields.
+    const alt_trace =
+        \\{"x": 0}
+        \\{"y": 0}
+    ;
+    var alt_fail = validate_ndjson(
+        gpa,
+        .failing,
+        counter_tla,
+        counter_cfg,
+        alt_trace,
+        .{ .require_all_fields = true },
+    );
+    defer alt_fail.deinit(gpa);
+    try testing.expectEqual(TraceStatus.coverage_failed, alt_fail.status);
+    try testing.expectEqual(@as(usize, 2), alt_fail.missing_fields.len);
+    try testing.expectEqual(@as(usize, 0), alt_fail.covered_fields.len);
 
     const stutter_trace =
         \\{"x": 0, "y": 0}
