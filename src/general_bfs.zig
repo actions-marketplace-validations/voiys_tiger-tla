@@ -12042,6 +12042,7 @@ const Checker = struct {
     perm_candidate: std.ArrayList(ValueId) = .empty,
     possible_hits: std.ArrayList(u64) = .empty,
     hooks: ?TemporalHooks = null,
+    skip_step_hooks: bool = false,
     next_live_check: u64 = 16384,
     next_live_gen: u64 = 262144,
     cached_level: u32 = 0,
@@ -19306,6 +19307,8 @@ const Checker = struct {
         };
         if (deferred_err != null and self.opts.continue_on_error) return deferred_err.?;
         self.generated += self.env.cdot_extra_generated;
+        self.skip_step_hooks = deferred_err != null;
+        defer self.skip_step_hooks = false;
         var fresh: u32 = 0;
         var k: usize = 0;
         while (k < self.acts.items.len) : (k += 1) {
@@ -19671,6 +19674,7 @@ const Checker = struct {
     fn check_step_hooks(self: *Checker, x: Succ, id: u32) BfsError!?Failure {
         assert(x.sid < self.count());
         assert(id == no_parent or id < self.count());
+        if (self.skip_step_hooks) return null;
         const h = self.hooks orelse return null;
         const cb = h.on_step_fn orelse return null;
         if (try cb(h.ctx, x.sid, id, x.t, x.ai, self.states.items, self.n)) |hit| {

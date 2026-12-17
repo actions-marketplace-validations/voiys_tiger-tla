@@ -7258,7 +7258,6 @@ pub const ModelEnv = struct {
 
     /// Collects child expressions propagating `f.lazy` (matching TLC's `EvalControl.KeepLazy`),
     /// then forces any result that still holds a lazy function when required by the consumer.
-    /// Zero extra work when `!f.lazy`.
     fn collect_lazy_force(
         self: *ModelEnv,
         f: Frame,
@@ -7271,10 +7270,6 @@ pub const ModelEnv = struct {
             self.top().step = f.step + 1;
             try self.push_eval(kids[f.step], f.env, f.lazy);
             return false;
-        }
-        if (!f.lazy) {
-            assert(self.vstack.items.len == f.vbase + kids.len);
-            return true;
         }
         var start_k: usize = 0;
         if (f.step > kids.len) {
@@ -7810,6 +7805,17 @@ pub const ModelEnv = struct {
         }
     }
 
+    fn is_let_fcn_node(self: *const ModelEnv, cur: StrictFrame, n: NodeId) bool {
+        assert(n != invalid);
+        assert(cur.n_lets <= cur.lnames.len);
+        const e = self.node(n);
+        if (e != .ident or e.ident.module_alias != invalid) return false;
+        for (0..cur.n_lets) |k| {
+            if (cur.lnames[k] == e.ident.name) return self.node(cur.lnodes[k]) == .fcn_def;
+        }
+        return false;
+    }
+
     fn strict_step_node(
         self: *ModelEnv,
         stk: *[48]StrictFrame,
@@ -7833,9 +7839,8 @@ pub const ModelEnv = struct {
             },
             .label => |lb| strict_push_node(stk, sp, cur, lb.body),
             .if_expr => |ie| strict_push_node(stk, sp, cur, ie.cond),
-            .field_access => |fa| strict_push_node(stk, sp, cur, fa.rec),
-            .fcn_apply => |fa| {
-                strict_push_node(stk, sp, cur, fa.fcn);
+            .field_access => {},
+            .fcn_apply => |fa| if (!self.is_let_fcn_node(cur, fa.fcn)) {
                 for (self.node_ids(fa.args)) |a| strict_push_node(stk, sp, cur, a);
             },
             .op => |o| {
@@ -8640,7 +8645,7 @@ pub const ModelEnv = struct {
                 if (f.step < 2) {
                     if (!try self.collect_lazy(f, args, f.lazy)) return;
                     const s = self.args_slice(f)[0];
-                    if (f.lazy and self.pool.is_raw_set(s) and self.pool.has_lazy(s)) {
+                    if (self.pool.is_raw_set(s) and self.pool.has_lazy(s)) {
                         _ = self.take();
                         self.top().step = 2;
                         return self.push_op(.force, false, s, 0);
@@ -8997,7 +9002,12 @@ pub const ModelEnv = struct {
                 self.top().step = 1;
                 return self.push_eval_mode(args[0], f.env, f.lazy, true);
             }
-            return self.finish(try stdlib.big_union(&self.pool, self.take()));
+            const v = self.take();
+            if (f.step == 1 and self.pool.has_lazy(v)) {
+                self.top().step = 2;
+                return self.push_op(.force, false, v, 0);
+            }
+            return self.finish(try stdlib.big_union(&self.pool, v));
         }
         if (!try self.collect_lazy_force(f, args, .deep)) return;
         return self.finish(try stdlib.big_union(&self.pool, self.args_slice(f)[0]));
@@ -9220,15 +9230,13 @@ pub const ModelEnv = struct {
             return self.push_op(.force, false, s, 0);
         }
         const forced_bits = self.top().d;
-        if (f.lazy and (forced_bits & 1) == 0 and self.pool.tag(s) != .fcn_set and
+        if ((forced_bits & 1) == 0 and self.pool.tag(s) != .fcn_set and
             self.pool.has_lazy(x))
         {
             self.top().step = 5;
             return self.push_op(.force, false, x, 0);
         }
-        if (f.lazy and (forced_bits & 2) == 0 and self.pool.is_raw_set(s) and
-            self.pool.has_lazy(s))
-        {
+        if ((forced_bits & 2) == 0 and self.pool.tag(s) == .set_enum and self.pool.has_lazy(s)) {
             self.top().step = 6;
             return self.push_op(.force, false, s, 0);
         }
@@ -9591,8 +9599,11 @@ pub const ModelEnv = struct {
         }
         if (f.step == 100) return self.finish(self.take());
         if (f.step != 101 and f.step <= args.len) {
+            const fv0 = self.args_slice(f)[0];
+            const rec_fcn = self.pool.tag(fv0) == .lazy_fcn and
+                self.lazy_parts(fv0).rec != invalid;
             self.top().step = f.step + 1;
-            return self.push_eval(args[f.step - 1], f.env, f.lazy);
+            return self.push_eval(args[f.step - 1], f.env, f.lazy or rec_fcn);
         }
         const xs = self.args_slice(f);
         const fv = xs[0];
@@ -9602,9 +9613,7 @@ pub const ModelEnv = struct {
             xs[1]
         else
             try self.pool.mk_tuple(try self.copy_vals(xs[1..]));
-        if (f.step != 101 and f.lazy and self.pool.tag(fv) != .lazy_fcn and
-            self.pool.has_lazy(arg))
-        {
+        if (f.step != 101 and self.pool.has_lazy(arg)) {
             self.top().step = 101;
             return self.push_op(.force, false, arg, 0);
         }
@@ -9722,6 +9731,21 @@ pub const ModelEnv = struct {
             self.top().step = f.step + 1;
             return self.push_eval(fields[f.step].node, f.env, f.lazy);
         }
+        var start_k: usize = 0;
+        if (f.step > fields.len) {
+            self.vstack.items[f.vbase + f.c] = self.take();
+            start_k = f.c + 1;
+        }
+        var fk: usize = start_k;
+        while (fk < fields.len) : (fk += 1) {
+            const sv = self.vstack.items[f.vbase + fk];
+            if (self.pool.has_lazy(sv)) {
+                const t = self.top();
+                t.c = @intCast(fk);
+                t.step = @intCast(fields.len + 1);
+                return self.push_op(.force, false, sv, 0);
+            }
+        }
         const xs = self.args_slice(f);
         var order: std.ArrayList(u32) = .empty;
         defer order.deinit(self.gpa);
@@ -9752,8 +9776,8 @@ pub const ModelEnv = struct {
         assert(f.vbase <= self.vstack.items.len);
         if (f.c > 0) {
             const s = self.take();
-            if (f.lazy and !lazy_ok and f.y != f.c and self.pool.is_raw_set(s) and
-                self.pool.has_lazy(s))
+            if (f.y != f.c and self.pool.is_raw_set(s) and self.pool.has_lazy(s) and
+                (!lazy_ok or self.pool.enumerable(s)))
             {
                 self.top().y = f.c;
                 try self.push_op(.force, false, s, 0);
@@ -10806,7 +10830,7 @@ pub const ModelEnv = struct {
     ) Error!bool {
         assert(self.frames.items.len > 0);
         const s = self.take();
-        if (f.step == 1 and f.lazy and self.pool.is_raw_set(s) and self.pool.has_lazy(s)) {
+        if (f.step == 1 and self.pool.is_raw_set(s) and self.pool.has_lazy(s)) {
             self.top().step = 10;
             try self.push_op(.force, false, s, 0);
             return true;
@@ -10858,7 +10882,7 @@ pub const ModelEnv = struct {
         }
         if (f.step == 1 or f.step == 10) {
             const s = self.take();
-            if (f.step == 1 and f.lazy and self.pool.is_raw_set(s) and self.pool.has_lazy(s)) {
+            if (f.step == 1 and self.pool.is_raw_set(s) and self.pool.has_lazy(s)) {
                 self.top().step = 10;
                 return self.push_op(.force, false, s, 0);
             }
@@ -11049,7 +11073,7 @@ pub const ModelEnv = struct {
             try self.finish(try self.pool.mk_filter_set(s, try self.lazy_handle(f.node, f.env)));
             return true;
         }
-        if (f.step == 1 and f.lazy and self.pool.is_raw_set(s) and self.pool.has_lazy(s)) {
+        if (f.step == 1 and self.pool.is_raw_set(s) and self.pool.has_lazy(s)) {
             self.top().step = 10;
             try self.push_op(.force, false, s, 0);
             return true;
@@ -11335,7 +11359,7 @@ pub const ModelEnv = struct {
             ups[f.b].path,
         );
         assert(path.len > 0);
-        if (f.lazy and f.c > 0) {
+        if (f.c > 0) {
             const fkey: u64 = (@as(u64, f.b) << 32) | f.c;
             const prev = self.vstack.items[f.vbase + f.c - 1];
             if (f.x != fkey and self.pool.has_lazy(prev)) {
@@ -11563,9 +11587,9 @@ pub const ModelEnv = struct {
 
     fn step_force_compound(self: *ModelEnv, f: Frame) Error!void {
         const e = self.pool.get(f.a);
-        assert(e.tag == .tuple or e.tag == .record or e.tag == .set_enum);
+        assert(e.tag == .tuple or e.tag == .record or e.tag == .fcn or e.tag == .set_enum);
         assert(f.vbase <= self.vstack.items.len);
-        const base: u32 = if (e.tag == .record) e.n else 0;
+        const base: u32 = if (e.tag == .record or e.tag == .fcn) e.n else 0;
         const t = self.top();
         while (t.d < e.n) {
             const child = self.pool.kid(f.a, base + t.d);
@@ -11579,10 +11603,13 @@ pub const ModelEnv = struct {
         assert(vals.len == e.n);
         if (e.tag == .tuple) return self.finish(try self.pool.mk_tuple(vals));
         if (e.tag == .set_enum) return self.finish(try self.pool.mk_set_raw(vals));
-        var names: std.ArrayList(StrId) = .empty;
-        defer names.deinit(self.gpa);
-        for (0..e.n) |k| try names.append(self.gpa, self.pool.kid(f.a, @intCast(k)));
-        return self.finish(try self.pool.mk_record_sorted(.scratch, names.items, vals));
+        var keys: std.ArrayList(ValueId) = .empty;
+        defer keys.deinit(self.gpa);
+        for (0..e.n) |k| try keys.append(self.gpa, self.pool.kid(f.a, @intCast(k)));
+        if (e.tag == .fcn) {
+            return self.finish(try self.pool.mk_fcn_sorted(.scratch, keys.items, vals));
+        }
+        return self.finish(try self.pool.mk_record_sorted(.scratch, keys.items, vals));
     }
 
     fn step_force_filter(self: *ModelEnv, f: Frame) Error!void {

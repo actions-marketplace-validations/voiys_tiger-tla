@@ -1727,11 +1727,10 @@ const Run = struct {
             null;
         if (run.opts.dump_path) |path| try run.write_dump(path, &graph, rows.items, &r);
         if (r.hit_state_limit or r.cancelled) return r;
-        const init_inv_err = r.status == .runtime_error and r.depth <= 1 and
-            r.eval_code == types.eval_code_invariant;
-        if ((r.status == .ok or (r.status == .runtime_error and !init_inv_err)) and
-            hooks_ctx.pending_hit != null)
-        {
+        const completed_states: u64 = (r.distinct -| r.queue) -| 1;
+        const pending_ok = r.status == .ok or
+            (r.status == .runtime_error and hooks_ctx.pending_state < completed_states);
+        if (pending_ok and hooks_ctx.pending_hit != null) {
             const hit = hooks_ctx.pending_hit.?;
             hooks_ctx.pending_hit = null;
             if (r.status == .runtime_error) reset_err_for_safety_hit(run.gpa, &r);
@@ -1767,6 +1766,8 @@ const Run = struct {
         assert(r.status == .runtime_error);
         assert(low.safety_mon != null);
         if (graph.state_count == 0) return;
+        const completed_states: u64 = (r.distinct -| r.queue) -| 1;
+        if (completed_states == 0) return;
         if (r.depth <= 1 and r.eval_code == types.eval_code_invariant) return;
         var probe: types.CheckResult = .{};
         try check_safety_graph_ext(run, low, graph, rows, pg_opt, &.{}, &probe);
@@ -9786,6 +9787,23 @@ test "corpus105: ttla-006, ttla-008, ttla-010 and deep recursion overflow regres
         "Inv == (IF \\E q \\in { [n \\in Nat |-> n], [n \\in Nat |-> n + 1] } : FALSE" ++
         " THEN <<\"a\">> ELSE <<\"b\">>)[1] = \"b\"\n====\n";
     try expect_fuzztla_status(gpa, io, kl_inf_err, kl_cfg, .runtime_error);
+    // corpus109 (b004f887, da5494c2, 9daa5caf): lazy arg passed to lazy/recursive fcn must force
+    // before domain lookup/comparison; constant FALSE invariant still reports config_error (151).
+    const kl_const_false = kl_head ++
+        "Inv == VariantGetUnsafe(\"Tag0\", [y \\in {Variant(\"Tag1\", TRUE)," ++
+        " Variant(\"Tag1\", FALSE)} |-> Variant(\"Tag0\", FALSE)]" ++
+        "[Variant(\"Tag1\", FALSE)])\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_const_false, kl_cfg, .config_error);
+    // corpus109 (e9487c04): recursive fcn application evaluates domain/arg under KeepLazy (TLC
+    // OPCODE_fa + OPCODE_rfs), whereas bare DOMAIN with !KeepLazy evaluates eagerly (ed8c8f1c).
+    const kl_dom_eager = kl_head ++
+        "Inv == DOMAIN (lbl :: [a \\in {1, 2} |-> CHOOSE z \\in {1} : FALSE]) = {1, 2}\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_dom_eager, kl_cfg, .runtime_error);
+    const kl_dom_rec = kl_head ++
+        "RecWrap(S) == LET p[T \\in SUBSET S] == IF T = {} THEN {{}} ELSE {{T}} IN p[S]\n" ++
+        "Inv == RecWrap(DOMAIN (lbl :: [a \\in {1, 2} |-> CHOOSE z \\in {1} : FALSE]))" ++
+        " # {}\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_dom_rec, kl_cfg, .ok);
 
     // ttla-008: bounded \A property over empty set -> tautology (77); over const FALSE -> 151.
     const t008_head =
@@ -10325,6 +10343,23 @@ test "v0123: corpus109 ttla-013..016, QuantHoist, SymFault, grammar, and E0 tele
         var r = check_text(t014, t013_cfg, .{ .workers = w, .check_deadlock = false });
         defer r.deinit(gpa);
         try testing.expectEqual(@as(u8, 12), r.exit_code());
+    }
+    // corpus109 (0dc0252e, ede71204): when Next(state 0) itself errors before completing, TLC
+    // exits 75 in getNextStates before doNextCheckLiveness runs (do not override with [][]P).
+    const t014_err0 =
+        \\---- MODULE T014Err0 ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (\E p \in {CHOOSE z \in {1} : FALSE} : x' = 1) \/ UNCHANGED x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [][](x > 1)
+        \\====
+    ;
+    for ([_]u32{ 1, 4 }) |w| {
+        var r = check_text(t014_err0, t013_cfg, .{ .workers = w, .check_deadlock = false });
+        defer r.deinit(gpa);
+        try testing.expectEqual(@as(u8, 75), r.exit_code());
     }
 
     // ttla-015: lazy fcn_def inside primed record/tuple under ENABLED and Next.
