@@ -63,7 +63,7 @@ typedef enum ttla_metal_cache_status {
 
 /*
  * Compiles MSL 3.1 source at runtime and creates a compute pipeline for `kernel_name`
- * (plus the optional `commit_claim`/`commit_finalize`/`rehash_table` kernels when present).
+ * (plus the optional indirect BFS, wide commit, and `rehash_table` kernels when present).
  * `archive_path` (nullable) names an MTLBinaryArchive file used to skip GPU backend
  * compilation on a hit; on a miss it is serialized via temp file + rename(2).
  */
@@ -109,7 +109,7 @@ typedef struct ttla_metal_commit_params {
     uint32_t _pad0;
 } ttla_metal_commit_params_t;
 
-/* Matches the 12 Metal bindings `[[buffer(0)]]..[[buffer(11)]]` of commit_claim/commit_finalize. */
+/* Matches the 12 Metal bindings `[[buffer(0)]]..[[buffer(11)]]` of commit_claim_indirect/commit_finalize_indirect. */
 typedef struct ttla_metal_commit_args {
     ttla_metal_commit_params_t params;
     ttla_metal_buf_t *cand;            /* buffer(1) */
@@ -160,10 +160,49 @@ int ttla_metal_rehash(
     const ttla_metal_rehash_args_t *args
 );
 
-/* Encodes commit_claim + encoder memory barrier + commit_finalize in one command buffer. */
-int ttla_metal_commit_round(
+/* Matches `struct CommitIndirectState` emitted by `src/gpu_msl.zig` (32 bytes). */
+typedef struct ttla_metal_commit_indirect_state {
+    uint32_t tg_x;
+    uint32_t tg_y;
+    uint32_t tg_z;
+    uint32_t active_len;
+    uint32_t use_active;
+    uint32_t rounds_done;
+    uint32_t tg_size;
+    uint32_t _pad0;
+} ttla_metal_commit_indirect_state_t;
+
+/* Batches up to `max_rounds` claim/finalize/step rounds into one command buffer. */
+int ttla_metal_commit_batch(
     ttla_metal_ctx_t *ctx,
-    const ttla_metal_commit_args_t *args
+    const ttla_metal_commit_args_t *args,
+    ttla_metal_buf_t *indirect_buf,
+    uint32_t max_rounds
+);
+
+/* Matches `struct BfsIndirectState` emitted by `src/gpu_msl.zig` (48 bytes). */
+typedef struct ttla_metal_bfs_indirect_state {
+    uint32_t tg_x;
+    uint32_t tg_y;
+    uint32_t tg_z;
+    uint32_t frontier_in_len;
+    uint32_t waves_done;
+    uint32_t peak_frontier;
+    uint32_t tg_size;
+    uint32_t grow_thresh;
+    uint32_t table_grow_lo;
+    uint32_t table_grow_hi;
+    uint32_t distinct_lo;
+    uint32_t distinct_hi;
+} ttla_metal_bfs_indirect_state_t;
+
+/* Batches up to `max_waves` non-wide BFS waves (ping-ponging frontier_in/frontier_out)
+ * inside one command buffer with GPU indirect dispatch and zero per-wave CPU sync. */
+int ttla_metal_bfs_batch(
+    ttla_metal_ctx_t *ctx,
+    const ttla_metal_wave_args_t *args,
+    ttla_metal_buf_t *indirect_buf,
+    uint32_t max_waves
 );
 
 #ifdef __cplusplus
