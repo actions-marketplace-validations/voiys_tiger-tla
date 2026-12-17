@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & interactive course
+    url: https://tiger-tla.dev/docs
+    about: Guides, CLI reference, PlusCal, and interactive TLA+ lessons
+  - name: Browser WASM playground
+    url: https://tiger-tla.dev/playground
+    about: Try TLA+ specs directly in your browser without installing anything
+  - name: Benchmarks
+    url: https://tiger-tla.dev/docs/explanation/benchmarks
+    about: Independent TLA+ Arena results and controlled methodology
