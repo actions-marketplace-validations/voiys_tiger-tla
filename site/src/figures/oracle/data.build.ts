@@ -25,7 +25,7 @@ function fieldsOf(line: number, state: unknown): LoggedFields {
 
 function lineOf(line: number, text: string, step: StepResult): CheckedLine {
   const parsed = JSON.parse(text) as { action?: unknown; args?: unknown; state?: unknown };
-  if ("args" in parsed) throw new Error(`line ${line}: "args" hints are not used (the native CLI panics on them for this spec)`);
+  if ("args" in parsed) throw new Error(`line ${line}: "args" hints are not used in this fixture`);
   if (parsed.action !== undefined && typeof parsed.action !== "string") throw new Error(`line ${line}: action must be a string`);
   if (step.step !== line) throw new Error(`line ${line}: the session reports step ${step.step}`);
   return {

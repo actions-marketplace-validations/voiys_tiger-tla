@@ -116,6 +116,186 @@ const specFiles = (): ReadonlyArray<GeneratedFile> =>
 const GRAPH_SOURCE_DIR = "docs/graph";
 const GRAPH_DEST_DIR = "graph";
 
+const SKILL_SOURCE_DIR = "skills/tiger-tla";
+const SKILL_DEST_DIR = "skills";
+const SKILL_GEN_REL = "src/content/agent/skill.gen.ts";
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let j = 0; j < 8; j += 1) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+const crc32 = (bytes: Uint8Array): number => {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    c = (CRC32_TABLE[(c ^ (bytes[i] ?? 0)) & 0xff] ?? 0) ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+};
+
+/** Stored-entry deterministic ZIP archive (fixed DOS timestamp 1980-01-01 00:00:00, sorted entries). */
+const buildDeterministicZip = (entries: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>): Uint8Array => {
+  const encoder = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const cdParts: Uint8Array[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name);
+    const data = entry.bytes;
+    const crc = crc32(data);
+    const lfh = new Uint8Array(30 + nameBytes.byteLength);
+    const lv = new DataView(lfh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x0021, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.byteLength, true);
+    lv.setUint32(22, data.byteLength, true);
+    lv.setUint16(26, nameBytes.byteLength, true);
+    lv.setUint16(28, 0, true);
+    lfh.set(nameBytes, 30);
+    localParts.push(lfh, data);
+
+    const cdh = new Uint8Array(46 + nameBytes.byteLength);
+    const cv = new DataView(cdh.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0x0021, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.byteLength, true);
+    cv.setUint32(24, data.byteLength, true);
+    cv.setUint16(28, nameBytes.byteLength, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0o100644 << 16, true);
+    cv.setUint32(42, offset, true);
+    cdh.set(nameBytes, 46);
+    cdParts.push(cdh);
+    offset += lfh.byteLength + data.byteLength;
+  }
+  const cdSize = cdParts.reduce((sum, part) => sum + part.byteLength, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const total = offset + cdSize + eocd.byteLength;
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const part of [...localParts, ...cdParts, eocd]) {
+    out.set(part, pos);
+    pos += part.byteLength;
+  }
+  return out;
+};
+
+const frontMatterField = (skillMd: string, field: "name" | "description"): string => {
+  const block = /^---\n([\s\S]*?)\n---\n/.exec(skillMd)?.[1];
+  const value = block === undefined ? undefined : new RegExp(`^${field}: (.+)$`, "m").exec(block)?.[1]?.trim();
+  if (value === undefined || value === "") return fail(`${SKILL_SOURCE_DIR}/SKILL.md front matter has no \`${field}:\` line`);
+  return value;
+};
+
+interface SkillBundle {
+  readonly archiveDest: string;
+  readonly archiveBytes: Uint8Array;
+  readonly genSource: string;
+  readonly refCount: number;
+}
+
+const buildSkillBundle = async (): Promise<SkillBundle> => {
+  const skillDir = path.join(REPO_DIR, SKILL_SOURCE_DIR);
+  const rootPath = path.join(skillDir, "SKILL.md");
+  if (!existsSync(rootPath)) fail(`missing ${SKILL_SOURCE_DIR}/SKILL.md`);
+  const skillMd = await readFile(rootPath, "utf8");
+  const skillName = frontMatterField(skillMd, "name");
+  const skillDescription = frontMatterField(skillMd, "description");
+
+  const refsDir = path.join(skillDir, "references");
+  if (!existsSync(refsDir)) fail(`missing ${SKILL_SOURCE_DIR}/references/`);
+  const refNames = (await readdir(refsDir)).filter((name) => name.endsWith(".md")).sort();
+  if (refNames.length === 0) fail(`${SKILL_SOURCE_DIR}/references/ has no .md guides`);
+
+  const encoder = new TextEncoder();
+  const refs: Record<string, string> = {};
+  const zipEntries: Array<{ readonly name: string; readonly bytes: Uint8Array }> = [
+    { name: "SKILL.md", bytes: encoder.encode(skillMd) },
+  ];
+  for (const name of refNames) {
+    const content = await readFile(path.join(refsDir, name), "utf8");
+    refs[name] = content;
+    zipEntries.push({ name: `references/${name}`, bytes: encoder.encode(content) });
+  }
+
+  const archiveBytes = buildDeterministicZip(zipEntries);
+  const archiveHash = sha256(archiveBytes);
+  const archiveFile = `tiger-tla-${archiveHash.slice(0, 8)}.zip`;
+  const archiveDest = `${SKILL_DEST_DIR}/${archiveFile}`;
+  const archivePath = `/${archiveDest}`;
+  const archiveDigest = `sha256:${archiveHash}`;
+
+  const refLines = refNames.map((name) => `  ${JSON.stringify(name)}: ${JSON.stringify(refs[name])},`).join("\n");
+  const genSource = [
+    "// Generated by site/scripts/sync-assets.ts from skills/tiger-tla/. Do not edit by hand.",
+    `export const SKILL_NAME = ${JSON.stringify(skillName)};`,
+    `export const SKILL_DESCRIPTION = ${JSON.stringify(skillDescription)};`,
+    `export const SKILL_MD = ${JSON.stringify(skillMd)};`,
+    `export const SKILL_ARCHIVE_PATH = ${JSON.stringify(archivePath)};`,
+    `export const SKILL_ARCHIVE_DIGEST = ${JSON.stringify(archiveDigest)};`,
+    "export const SKILL_REFERENCES: Readonly<Record<string, string>> = {",
+    refLines,
+    "};",
+    "",
+  ].join("\n");
+
+  return { archiveDest, archiveBytes, genSource, refCount: refNames.length };
+};
+
+const removeStaleSkillArchives = async (keepDest: string): Promise<ReadonlyArray<string>> => {
+  const destDir = path.join(PUBLIC_DIR, SKILL_DEST_DIR);
+  if (!existsSync(destDir)) return [];
+  const keep = path.basename(keepDest);
+  const stale = (await readdir(destDir)).filter((name) => name !== keep);
+  if (!CHECK_ONLY) {
+    await Promise.all(stale.map((name) => rm(path.join(destDir, name), { force: true })));
+  }
+  return stale.map((name) => `${SKILL_DEST_DIR}/${name}`);
+};
+
+const writeSiteFileIfChanged = async (rel: string, source: string, bytes: Uint8Array): Promise<SyncResult> => {
+  const destPath = path.join(SITE_DIR, rel);
+  const existing = existsSync(destPath) ? new Uint8Array(await readFile(destPath)) : null;
+  if (existing !== null && sha256(existing) === sha256(bytes)) {
+    return { dest: rel, source, bytes: bytes.byteLength, status: "unchanged" };
+  }
+  if (CHECK_ONLY) {
+    return { dest: rel, source, bytes: bytes.byteLength, status: "out-of-sync" };
+  }
+  await mkdir(path.dirname(destPath), { recursive: true });
+  await writeFile(destPath, bytes);
+  return { dest: rel, source, bytes: bytes.byteLength, status: "written" };
+};
+
 const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 const applyPatches = (text: string, patches: ReadonlyArray<Patch>, source: string): string => {
@@ -247,7 +427,14 @@ const main = async (): Promise<void> => {
     if (TRACKED_PUBLIC_FILES.has(file.dest)) fail(`refusing to generate tracked file public/${file.dest}`);
     results.push(await writeIfChanged(file.dest, file.source, new TextEncoder().encode(file.text)));
   }
-  const stale = [...(await removeStaleGraphModules(graph)), ...(await removeStaleGenerated(specs))];
+  const skill = await buildSkillBundle();
+  results.push(await writeIfChanged(skill.archiveDest, SKILL_SOURCE_DIR, skill.archiveBytes));
+  results.push(await writeSiteFileIfChanged(SKILL_GEN_REL, SKILL_SOURCE_DIR, new TextEncoder().encode(skill.genSource)));
+  const stale = [
+    ...(await removeStaleGraphModules(graph)),
+    ...(await removeStaleGenerated(specs)),
+    ...(await removeStaleSkillArchives(skill.archiveDest)),
+  ];
 
   for (const tracked of TRACKED_PUBLIC_FILES) {
     if (!existsSync(path.join(PUBLIC_DIR, tracked))) fail(`tracked file public/${tracked} is missing`);
@@ -256,9 +443,10 @@ const main = async (): Promise<void> => {
   const wasm = results.find((result) => result.dest === "tiger-tla.wasm");
   const wasmBytes = (await stat(path.join(PUBLIC_DIR, "tiger-tla.wasm")).catch(() => null))?.size ?? 0;
 
-  const width = Math.max(...results.map((result) => result.dest.length));
+  const labelOf = (dest: string): string => (dest.startsWith("src/") ? dest : `public/${dest}`);
+  const width = Math.max(...results.map((result) => labelOf(result.dest).length));
   for (const result of results) {
-    console.log(`${result.status.padEnd(11)} public/${result.dest.padEnd(width)}  ${String(result.bytes).padStart(9)} B  <- ${result.source}`);
+    console.log(`${result.status.padEnd(11)} ${labelOf(result.dest).padEnd(width)}  ${String(result.bytes).padStart(9)} B  <- ${result.source}`);
   }
   for (const name of stale) console.log(`${CHECK_ONLY ? "stale" : "removed"}     public/${name}`);
 
@@ -276,7 +464,7 @@ const main = async (): Promise<void> => {
   if (!CHECK_ONLY) {
     if (wasmBytes === 0) fail("public/tiger-tla.wasm is missing or empty after sync");
     const presets = await countPresets();
-    console.log(`ok: public/tiger-tla.wasm ${wasmBytes} B, ${presets} presets, ${graph.length} graph modules, ${specs.length} spec files`);
+    console.log(`ok: public/tiger-tla.wasm ${wasmBytes} B, ${presets} presets, ${graph.length} graph modules, ${specs.length} spec files, 1+${skill.refCount} skill bundle`);
   }
 };
 

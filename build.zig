@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const SdkProfile = enum { portable, native };
-const pkg_version = "0.12.1";
+const pkg_version: []const u8 = @import("build.zig.zon").version;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -104,6 +104,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    attach_cli_skill_imports(b, exe.root_module);
     const install_exe = b.addInstallArtifact(exe, .{});
     b.getInstallStep().dependOn(&install_exe.step);
 
@@ -188,6 +189,7 @@ fn make_engine_mod(
 ) *std.Build.Module {
     std.debug.assert(b.graph.host.result.os.tag != .freestanding);
     const opts = b.addOptions();
+    opts.addOption([]const u8, "version", pkg_version);
     opts.addOption(bool, "enable_metal", enable_metal);
     opts.addOption(bool, "enable_threads", enable_threads);
     opts.addOption(bool, "enable_jit", enable_jit);
@@ -260,6 +262,7 @@ fn add_tests(
             },
         }),
     });
+    attach_cli_skill_imports(b, exe_tests.root_module);
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
     const c_tests = b.addTest(.{ .root_module = c_lib.root_module });
@@ -586,4 +589,28 @@ fn attach_metal_bridge(
     });
     mod.linkFramework("Metal", .{});
     mod.linkFramework("Foundation", .{});
+}
+
+fn attach_cli_skill_imports(b: *std.Build, mod: *std.Build.Module) void {
+    std.debug.assert(pkg_version.len > 0);
+    std.debug.assert(b.graph.host.result.os.tag != .freestanding);
+    const opts = b.addOptions();
+    opts.addOption([]const u8, "version", pkg_version);
+    mod.addOptions("build_options", opts);
+    mod.addAnonymousImport("skill_root", .{
+        .root_source_file = b.path("skills/tiger-tla/SKILL.md"),
+    });
+    const guides = [_]struct { name: []const u8, path: []const u8 }{
+        .{ .name = "skill_guide_model", .path = "skills/tiger-tla/references/model.md" },
+        .{ .name = "skill_guide_evidence", .path = "skills/tiger-tla/references/evidence.md" },
+        .{ .name = "skill_guide_diagnose", .path = "skills/tiger-tla/references/diagnose.md" },
+        .{ .name = "skill_guide_rewrite", .path = "skills/tiger-tla/references/rewrite.md" },
+        .{ .name = "skill_guide_reduce", .path = "skills/tiger-tla/references/reduce.md" },
+        .{ .name = "skill_guide_prove", .path = "skills/tiger-tla/references/prove.md" },
+        .{ .name = "skill_guide_progress", .path = "skills/tiger-tla/references/progress.md" },
+        .{ .name = "skill_guide_trace", .path = "skills/tiger-tla/references/trace.md" },
+    };
+    for (guides) |g| {
+        mod.addAnonymousImport(g.name, .{ .root_source_file = b.path(g.path) });
+    }
 }

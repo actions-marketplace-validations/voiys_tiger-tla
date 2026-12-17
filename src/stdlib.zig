@@ -765,13 +765,22 @@ pub const Ctx = struct {
 
 const ord_names = [_][]const u8{ "first", "second", "third", "fourth", "fifth" };
 
+fn indefinite_article(what: []const u8) []const u8 {
+    assert(what.len > 0);
+    assert(what[0] != 0);
+    return switch (what[0]) {
+        'a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U' => "an",
+        else => "a",
+    };
+}
+
 pub fn arg_err(p: *ValuePool, i: u32, op: []const u8, what: []const u8, v: ValueId) Error {
     assert(i < ord_names.len);
     assert(v != none);
     p.msg_reset();
     try p.msg_print(
-        "The {s} argument of {s} should be a {s}, but instead it is:\n",
-        .{ ord_names[i], op, what },
+        "The {s} argument of {s} should be {s} {s}, but instead it is:\n",
+        .{ ord_names[i], op, indefinite_article(what), what },
     );
     try p.msg_val(v);
     return error.EvalFailed;
@@ -781,7 +790,10 @@ pub fn one_arg_err(p: *ValuePool, op: []const u8, what: []const u8, v: ValueId) 
     assert(op.len > 0);
     assert(v != none);
     p.msg_reset();
-    try p.msg_print("The argument of {s} should be a {s}, but instead it is:\n", .{ op, what });
+    try p.msg_print(
+        "The argument of {s} should be {s} {s}, but instead it is:\n",
+        .{ op, indefinite_article(what), what },
+    );
     try p.msg_val(v);
     return error.EvalFailed;
 }
@@ -2283,10 +2295,27 @@ fn bag_arg(p: *ValuePool, b: ValueId, op: []const u8) Error!void {
     );
 }
 
-fn bag_count(p: *const ValuePool, v: ValueId) i64 {
+fn bag_int_val(p: *ValuePool, v: ValueId, op: []const u8) Error!i64 {
     assert(p.consistent());
     assert(v != none);
-    return if (p.tag(v) == .int_v) p.int_of(v) else 0;
+    if (p.tag(v) != .int_v) return p.fail_value(
+        "The argument of " ++ "{s}" ++ " should be a bag, but has non-integer count:\n",
+        v,
+        op,
+    );
+    return p.int_of(v);
+}
+
+fn bag_pos_val(p: *ValuePool, v: ValueId, op: []const u8) Error!i64 {
+    assert(p.consistent());
+    assert(op.len > 0);
+    const c = try bag_int_val(p, v, op);
+    if (c <= 0) return p.fail_value(
+        "The argument of a bag operator should be a bag, but has non-positive count:\n",
+        v,
+        "",
+    );
+    return c;
 }
 
 /// A bag from (element, count) pairs; elements with a count of zero or less are dropped and
@@ -2329,13 +2358,19 @@ fn bag_pairs(
     b: ValueId,
     keys: *std.ArrayList(ValueId),
     counts: *std.ArrayList(i64),
+    require_pos: bool,
+    op: []const u8,
 ) Error!void {
     assert(p.consistent());
-    try bag_arg(p, b, "bag");
+    try bag_arg(p, b, op);
     var k: u32 = 0;
     while (k < p.fcn_len(b)) : (k += 1) {
         try keys.append(p.gpa, try p.fcn_dom_at(b, k));
-        try counts.append(p.gpa, bag_count(p, p.fcn_val_at(b, k)));
+        const c = if (require_pos)
+            try bag_pos_val(p, p.fcn_val_at(b, k), op)
+        else
+            try bag_int_val(p, p.fcn_val_at(b, k), op);
+        try counts.append(p.gpa, c);
     }
     assert(keys.items.len == counts.items.len);
 }
@@ -2353,7 +2388,9 @@ fn call_bags(ctx: *Ctx, id: Fn, args: []const ValueId) Error!ValueId {
         .set_to_bag => set_to_bag(p, args[0]),
         .bag_in => blk: {
             try bag_arg(p, args[1], "BagIn");
-            break :blk p.mk_bool((try p.fcn_find(args[1], args[0])) != null);
+            const k = try p.fcn_find(args[1], args[0]) orelse break :blk p.mk_bool(false);
+            const c = try bag_int_val(p, p.fcn_val_at(args[1], k), "BagIn");
+            break :blk p.mk_bool(c > 0);
         },
         .bag_plus, .bag_minus => bag_arith(p, args[0], args[1], id == .bag_plus),
         .bag_union => bag_union(p, args[0]),
@@ -2362,8 +2399,10 @@ fn call_bags(ctx: *Ctx, id: Fn, args: []const ValueId) Error!ValueId {
         .bag_cardinality => bag_cardinality(p, args[0]),
         .copies_in => blk: {
             try bag_arg(p, args[1], "CopiesIn");
-            const k = try p.fcn_find(args[1], args[0]);
-            break :blk if (k) |i| p.fcn_val_at(args[1], i) else p.mk_int(0);
+            const k = try p.fcn_find(args[1], args[0]) orelse break :blk p.mk_int(0);
+            const v = p.fcn_val_at(args[1], k);
+            _ = try bag_int_val(p, v, "CopiesIn");
+            break :blk v;
         },
         else => call_ext(ctx, id, args),
     };
@@ -2395,22 +2434,26 @@ fn set_to_bag(p: *ValuePool, s: ValueId) Error!ValueId {
 
 fn bag_arith(p: *ValuePool, a: ValueId, b: ValueId, plus: bool) Error!ValueId {
     assert(p.consistent());
+    const op = if (plus) "(+)" else "(-)";
     var ka: std.ArrayList(ValueId) = .empty;
     defer ka.deinit(p.gpa);
     var ca: std.ArrayList(i64) = .empty;
     defer ca.deinit(p.gpa);
-    try bag_pairs(p, a, &ka, &ca);
+    try bag_pairs(p, a, &ka, &ca, plus, op);
+    if (!plus) {
+        try bag_arg(p, b, op);
+        for (ka.items, 0..) |k, i| {
+            if (try p.fcn_find(b, k)) |j| {
+                ca.items[i] -= try bag_int_val(p, p.fcn_val_at(b, j), op);
+            }
+        }
+        return mk_bag(p, ka.items, ca.items);
+    }
     var kb: std.ArrayList(ValueId) = .empty;
     defer kb.deinit(p.gpa);
     var cb: std.ArrayList(i64) = .empty;
     defer cb.deinit(p.gpa);
-    try bag_pairs(p, b, &kb, &cb);
-    if (!plus) {
-        for (ka.items, 0..) |k, i| {
-            if (try p.fcn_find(b, k)) |j| ca.items[i] -= cb.items[j];
-        }
-        return mk_bag(p, ka.items, ca.items);
-    }
+    try bag_pairs(p, b, &kb, &cb, true, op);
     try ka.appendSlice(p.gpa, kb.items);
     try ca.appendSlice(p.gpa, cb.items);
     assert(ka.items.len == ca.items.len);
@@ -2422,13 +2465,39 @@ fn bag_union(p: *ValuePool, s: ValueId) Error!ValueId {
     var bags: std.ArrayList(ValueId) = .empty;
     defer bags.deinit(p.gpa);
     try set_elems(p, try set_arg(p, s, "BagUnion", 0), &bags);
-    var keys: std.ArrayList(ValueId) = .empty;
-    defer keys.deinit(p.gpa);
-    var counts: std.ArrayList(i64) = .empty;
-    defer counts.deinit(p.gpa);
-    for (bags.items) |b| try bag_pairs(p, b, &keys, &counts);
-    assert(keys.items.len == counts.items.len);
-    return mk_bag(p, keys.items, counts.items);
+    if (bags.items.len == 0) return p.empty_tuple;
+    if (bags.items.len == 1) return bags.items[0];
+    var ks: std.ArrayList(ValueId) = .empty;
+    defer ks.deinit(p.gpa);
+    var vs: std.ArrayList(ValueId) = .empty;
+    defer vs.deinit(p.gpa);
+    for (bags.items) |b| {
+        try bag_arg(p, b, "BagUnion");
+        var k: u32 = 0;
+        while (k < p.fcn_len(b)) : (k += 1) {
+            const key = try p.fcn_dom_at(b, k);
+            const val = p.fcn_val_at(b, k);
+            var matched = false;
+            for (ks.items, 0..) |x, i| {
+                if (!try p.value_eq(x, key)) continue;
+                const a_c = try bag_int_val(p, vs.items[i], "BagUnion");
+                const b_c = try bag_int_val(p, val, "BagUnion");
+                const sum = a_c + b_c;
+                if (sum > value.tlc_int_max or sum < value.tlc_int_min) {
+                    return p.fail("Overflow when computing {d}+{d}", .{ a_c, b_c });
+                }
+                vs.items[i] = try p.mk_int(sum);
+                matched = true;
+                break;
+            }
+            if (!matched) {
+                try ks.append(p.gpa, key);
+                try vs.append(p.gpa, val);
+            }
+        }
+    }
+    assert(ks.items.len == vs.items.len);
+    return p.mk_fcn_pairs(ks.items, vs.items);
 }
 
 fn sq_subseteq(p: *ValuePool, a: ValueId, b: ValueId) Error!ValueId {
@@ -2439,11 +2508,11 @@ fn sq_subseteq(p: *ValuePool, a: ValueId, b: ValueId) Error!ValueId {
     var k: u32 = 0;
     while (k < p.fcn_len(a)) : (k += 1) {
         const key = try p.fcn_dom_at(a, k);
-        const j = try p.fcn_find(b, key) orelse return p.mk_bool(false);
-        if (bag_count(
-            p,
-            p.fcn_val_at(a, k),
-        ) > bag_count(p, p.fcn_val_at(b, j))) return p.mk_bool(false);
+        var rem = try bag_int_val(p, p.fcn_val_at(a, k), "\\sqsubseteq");
+        if (try p.fcn_find(b, key)) |j| {
+            rem -= try bag_int_val(p, p.fcn_val_at(b, j), "\\sqsubseteq");
+        }
+        if (rem > 0) return p.mk_bool(false);
     }
     return p.mk_bool(true);
 }
@@ -2455,7 +2524,7 @@ fn sub_bag(p: *ValuePool, b: ValueId) Error!ValueId {
     defer keys.deinit(p.gpa);
     var counts: std.ArrayList(i64) = .empty;
     defer counts.deinit(p.gpa);
-    try bag_pairs(p, b, &keys, &counts);
+    try bag_pairs(p, b, &keys, &counts, false, "SubBag");
     var cur: std.ArrayList(i64) = .empty;
     defer cur.deinit(p.gpa);
     try cur.resize(p.gpa, keys.items.len);
@@ -2487,7 +2556,7 @@ fn bag_cardinality(p: *ValuePool, b: ValueId) Error!ValueId {
     var total: i64 = 0;
     var k: u32 = 0;
     while (k < p.fcn_len(b)) : (k += 1) {
-        const add = bag_count(p, p.fcn_val_at(b, k));
+        const add = try bag_pos_val(p, p.fcn_val_at(b, k), "BagCardinality");
         const next = total + add;
         if (next > value.tlc_int_max) {
             return p.fail("Overflow when computing {d}+{d}", .{ total, add });
@@ -3492,11 +3561,33 @@ fn ho_map_finish(p: *ValuePool, st: *HoState, args: []const ValueId) Error!Value
 fn bag_of_all_finish(p: *ValuePool, st: *HoState, args: []const ValueId) Error!ValueId {
     assert(args.len == 2);
     assert(st.results.items.len == st.n);
-    var counts: std.ArrayList(i64) = .empty;
-    defer counts.deinit(p.gpa);
+    var ks: std.ArrayList(ValueId) = .empty;
+    defer ks.deinit(p.gpa);
+    var vs: std.ArrayList(ValueId) = .empty;
+    defer vs.deinit(p.gpa);
     var k: u32 = 0;
-    while (k < st.n) : (k += 1) try counts.append(p.gpa, bag_count(p, p.fcn_val_at(st.items, k)));
-    return mk_bag(p, st.results.items, counts.items);
+    while (k < st.n) : (k += 1) {
+        const key = st.results.items[k];
+        const val = p.fcn_val_at(st.items, k);
+        var matched = false;
+        for (ks.items, 0..) |x, i| {
+            if (!try p.value_eq(x, key)) continue;
+            const a_c = try bag_int_val(p, vs.items[i], "BagOfAll");
+            const b_c = try bag_int_val(p, val, "BagOfAll");
+            const sum = a_c + b_c;
+            if (sum > value.tlc_int_max or sum < value.tlc_int_min) {
+                return p.fail("Overflow when computing {d}+{d}", .{ a_c, b_c });
+            }
+            vs.items[i] = try p.mk_int(sum);
+            matched = true;
+            break;
+        }
+        if (!matched) {
+            try ks.append(p.gpa, key);
+            try vs.append(p.gpa, val);
+        }
+    }
+    return p.mk_fcn_pairs(ks.items, vs.items);
 }
 
 /// SortSeq / SetToSortSeq: ask for Op(x, y) on every ordered pair, then sort with that table.

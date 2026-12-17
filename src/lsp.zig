@@ -2,6 +2,7 @@
 //! zero-import WASM (`wasm_lsp_handle`).
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const assert = std.debug.assert;
 const lsp_an = @import("lsp_analyze.zig");
 const lsp_cat = @import("lsp_catalog.zig");
@@ -12,7 +13,7 @@ const Position = lsp_text.Position;
 const Range = lsp_text.Range;
 const DocView = lsp_feat.DocView;
 
-pub const server_version = "0.12.1";
+pub const server_version = build_options.version;
 const max_rpc_bytes: usize = 16 * 1024 * 1024;
 
 pub const Document = struct {

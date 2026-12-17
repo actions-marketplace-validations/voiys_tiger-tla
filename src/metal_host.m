@@ -33,6 +33,9 @@ struct ttla_metal_ctx {
     void *pipeline;
     void *claim_pipeline;
     void *finalize_pipeline;
+    void *claim_indirect_pipeline;
+    void *finalize_indirect_pipeline;
+    void *step_indirect_pipeline;
     void *rehash_pipeline;
     uint32_t max_threads_per_tg;
     int cache_status;
@@ -268,15 +271,29 @@ int ttla_metal_create(
         }
         id<MTLComputePipelineState> claim_pso = nil;
         id<MTLComputePipelineState> fin_pso = nil;
+        id<MTLComputePipelineState> claim_ind_pso = nil;
+        id<MTLComputePipelineState> fin_ind_pso = nil;
+        id<MTLComputePipelineState> step_ind_pso = nil;
         id<MTLComputePipelineState> rehash_pso = nil;
         if (!build_optional_pso(dev, lib, @"commit_claim", archive, &tally, &claim_pso, &err) ||
             !build_optional_pso(dev, lib, @"commit_finalize", archive, &tally, &fin_pso, &err) ||
+            !build_optional_pso(
+                dev, lib, @"commit_claim_indirect", archive, &tally, &claim_ind_pso, &err) ||
+            !build_optional_pso(
+                dev, lib, @"commit_finalize_indirect", archive, &tally, &fin_ind_pso, &err) ||
+            !build_optional_pso(
+                dev, lib, @"commit_step_indirect", archive, &tally, &step_ind_pso, &err) ||
             !build_optional_pso(dev, lib, @"rehash_table", archive, &tally, &rehash_pso, &err)) {
             copy_err_str(err_buf, err_cap, err ? [err localizedDescription] : @"aux PSO failed");
             return TTLA_METAL_ERR_PIPELINE;
         }
         if ((claim_pso == nil) != (fin_pso == nil)) {
             copy_err_str(err_buf, err_cap, @"commit_claim/commit_finalize must come as a pair");
+            return TTLA_METAL_ERR_PIPELINE;
+        }
+        if ((claim_ind_pso == nil) != (fin_ind_pso == nil) ||
+            (claim_ind_pso == nil) != (step_ind_pso == nil)) {
+            copy_err_str(err_buf, err_cap, @"indirect commit kernels must come as a triple");
             return TTLA_METAL_ERR_PIPELINE;
         }
         id<MTLCommandQueue> queue = [dev newCommandQueue];
@@ -292,6 +309,9 @@ int ttla_metal_create(
         ctx->pipeline = TTLA_BRIDGE_RETAIN(pso);
         ctx->claim_pipeline = claim_pso ? TTLA_BRIDGE_RETAIN(claim_pso) : NULL;
         ctx->finalize_pipeline = fin_pso ? TTLA_BRIDGE_RETAIN(fin_pso) : NULL;
+        ctx->claim_indirect_pipeline = claim_ind_pso ? TTLA_BRIDGE_RETAIN(claim_ind_pso) : NULL;
+        ctx->finalize_indirect_pipeline = fin_ind_pso ? TTLA_BRIDGE_RETAIN(fin_ind_pso) : NULL;
+        ctx->step_indirect_pipeline = step_ind_pso ? TTLA_BRIDGE_RETAIN(step_ind_pso) : NULL;
         ctx->rehash_pipeline = rehash_pso ? TTLA_BRIDGE_RETAIN(rehash_pso) : NULL;
         NSUInteger max_tg = [pso maxTotalThreadsPerThreadgroup];
         if (claim_pso && [claim_pso maxTotalThreadsPerThreadgroup] < max_tg) {
@@ -299,6 +319,12 @@ int ttla_metal_create(
         }
         if (fin_pso && [fin_pso maxTotalThreadsPerThreadgroup] < max_tg) {
             max_tg = [fin_pso maxTotalThreadsPerThreadgroup];
+        }
+        if (claim_ind_pso && [claim_ind_pso maxTotalThreadsPerThreadgroup] < max_tg) {
+            max_tg = [claim_ind_pso maxTotalThreadsPerThreadgroup];
+        }
+        if (fin_ind_pso && [fin_ind_pso maxTotalThreadsPerThreadgroup] < max_tg) {
+            max_tg = [fin_ind_pso maxTotalThreadsPerThreadgroup];
         }
         if (rehash_pso && [rehash_pso maxTotalThreadsPerThreadgroup] < max_tg) {
             max_tg = [rehash_pso maxTotalThreadsPerThreadgroup];
@@ -318,6 +344,9 @@ void ttla_metal_destroy(ttla_metal_ctx_t *ctx) {
     if (!ctx) return;
     @autoreleasepool {
         if (ctx->rehash_pipeline) TTLA_BRIDGE_RELEASE(ctx->rehash_pipeline);
+        if (ctx->step_indirect_pipeline) TTLA_BRIDGE_RELEASE(ctx->step_indirect_pipeline);
+        if (ctx->finalize_indirect_pipeline) TTLA_BRIDGE_RELEASE(ctx->finalize_indirect_pipeline);
+        if (ctx->claim_indirect_pipeline) TTLA_BRIDGE_RELEASE(ctx->claim_indirect_pipeline);
         if (ctx->finalize_pipeline) TTLA_BRIDGE_RELEASE(ctx->finalize_pipeline);
         if (ctx->claim_pipeline) TTLA_BRIDGE_RELEASE(ctx->claim_pipeline);
         if (ctx->pipeline) TTLA_BRIDGE_RELEASE(ctx->pipeline);
@@ -420,15 +449,17 @@ int ttla_metal_dispatch_wave(
     }
 }
 
-static void bind_commit_buffers(
+static void bind_commit_buffers_ex(
     id<MTLComputeCommandEncoder> enc,
-    const ttla_metal_commit_args_t *args
+    const ttla_metal_commit_args_t *args,
+    const ttla_metal_buf_t *active_in,
+    const ttla_metal_buf_t *active_out
 ) {
     [enc setBytes:&args->params length:sizeof(args->params) atIndex:0];
     [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->cand->buffer) offset:0 atIndex:1];
     [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->cand_slot->buffer) offset:0 atIndex:2];
-    [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->active_in->buffer) offset:0 atIndex:3];
-    [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->active_out->buffer) offset:0 atIndex:4];
+    [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, active_in->buffer) offset:0 atIndex:3];
+    [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, active_out->buffer) offset:0 atIndex:4];
     [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->residual_count->buffer) offset:0 atIndex:5];
     [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->frontier_out->buffer) offset:0 atIndex:6];
     [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->out_count->buffer) offset:0 atIndex:7];
@@ -436,6 +467,13 @@ static void bind_commit_buffers(
     [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->violation_out->buffer) offset:0 atIndex:9];
     [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->visited_primary->buffer) offset:0 atIndex:10];
     [enc setBuffer:TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->visited_slots->buffer) offset:0 atIndex:11];
+}
+
+static void bind_commit_buffers(
+    id<MTLComputeCommandEncoder> enc,
+    const ttla_metal_commit_args_t *args
+) {
+    bind_commit_buffers_ex(enc, args, args->active_in, args->active_out);
 }
 
 int ttla_metal_commit_round(
@@ -499,6 +537,120 @@ static uint32_t clamp_tg(const ttla_metal_ctx_t *ctx, uint32_t requested) {
     if (tg > ctx->max_threads_per_tg) tg = ctx->max_threads_per_tg;
     if (tg > 256u) tg = 256u;
     return tg ? tg : 1u;
+}
+
+/* Matches `struct CommitIndirectState` emitted by `src/gpu_msl.zig` (32 bytes). */
+typedef struct ttla_metal_commit_indirect_state {
+    uint32_t tg_x;
+    uint32_t tg_y;
+    uint32_t tg_z;
+    uint32_t active_len;
+    uint32_t use_active;
+    uint32_t rounds_done;
+    uint32_t tg_size;
+    uint32_t _pad0;
+} ttla_metal_commit_indirect_state_t;
+
+int ttla_metal_commit_batch(
+    ttla_metal_ctx_t *ctx,
+    const ttla_metal_commit_args_t *args,
+    ttla_metal_buf_t *indirect_buf,
+    uint32_t max_rounds
+);
+
+/* Batches up to `max_rounds` claim/finalize/step rounds into one command buffer using
+ * GPU indirect dispatch (tg_x == 0 skips remaining rounds on-device with zero CPU sync). */
+int ttla_metal_commit_batch(
+    ttla_metal_ctx_t *ctx,
+    const ttla_metal_commit_args_t *args,
+    ttla_metal_buf_t *indirect_buf,
+    uint32_t max_rounds
+) {
+    if (!ctx || !ctx->claim_indirect_pipeline || !ctx->finalize_indirect_pipeline ||
+        !ctx->step_indirect_pipeline || !args || !indirect_buf ||
+        !args->cand || !args->cand_slot || !args->active_in || !args->active_out ||
+        !args->residual_count || !args->frontier_out || !args->out_count ||
+        !args->violation_flag || !args->violation_out ||
+        !args->visited_primary || !args->visited_slots ||
+        indirect_buf->length < sizeof(ttla_metal_commit_indirect_state_t) ||
+        args->residual_count->length < sizeof(uint32_t)) {
+        return TTLA_METAL_ERR_INVALID;
+    }
+    if (args->params.active_len == 0u || max_rounds == 0u) return TTLA_METAL_OK;
+
+    @autoreleasepool {
+        id<MTLCommandQueue> queue = TTLA_BRIDGE_OBJ(id<MTLCommandQueue>, ctx->queue);
+        id<MTLComputePipelineState> claim_pso =
+            TTLA_BRIDGE_OBJ(id<MTLComputePipelineState>, ctx->claim_indirect_pipeline);
+        id<MTLComputePipelineState> fin_pso =
+            TTLA_BRIDGE_OBJ(id<MTLComputePipelineState>, ctx->finalize_indirect_pipeline);
+        id<MTLComputePipelineState> step_pso =
+            TTLA_BRIDGE_OBJ(id<MTLComputePipelineState>, ctx->step_indirect_pipeline);
+        id<MTLBuffer> ind_mtl = TTLA_BRIDGE_OBJ(id<MTLBuffer>, indirect_buf->buffer);
+        id<MTLBuffer> res_mtl = TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->residual_count->buffer);
+        id<MTLBuffer> vflag_mtl = TTLA_BRIDGE_OBJ(id<MTLBuffer>, args->violation_flag->buffer);
+
+        uint32_t tg = clamp_tg(ctx, args->threadgroup_size);
+        uint32_t n = args->params.active_len;
+        ttla_metal_commit_indirect_state_t *ind =
+            (ttla_metal_commit_indirect_state_t *)indirect_buf->contents;
+        ind->tg_x = (n - 1u) / tg + 1u;
+        ind->tg_y = 1u;
+        ind->tg_z = 1u;
+        ind->active_len = n;
+        ind->use_active = args->params.use_active;
+        ind->rounds_done = 0u;
+        ind->tg_size = tg;
+        ind->_pad0 = 0u;
+        *(uint32_t *)args->residual_count->contents = 0u;
+
+        id<MTLCommandBuffer> cmd = [queue commandBuffer];
+        if (!cmd) return TTLA_METAL_ERR_DISPATCH;
+        MTLSize tg_sz = MTLSizeMake(tg, 1, 1);
+        MTLSize one_sz = MTLSizeMake(1, 1, 1);
+
+        for (uint32_t r = 0u; r < max_rounds; ++r) {
+            const ttla_metal_buf_t *in_b = (r & 1u) ? args->active_out : args->active_in;
+            const ttla_metal_buf_t *out_b = (r & 1u) ? args->active_in : args->active_out;
+
+            id<MTLComputeCommandEncoder> enc1 = [cmd computeCommandEncoder];
+            if (!enc1) return TTLA_METAL_ERR_DISPATCH;
+            [enc1 setComputePipelineState:claim_pso];
+            bind_commit_buffers_ex(enc1, args, in_b, out_b);
+            [enc1 setBuffer:ind_mtl offset:0 atIndex:12];
+            [enc1 dispatchThreadgroupsWithIndirectBuffer:ind_mtl
+                                    indirectBufferOffset:0
+                                   threadsPerThreadgroup:tg_sz];
+            [enc1 endEncoding];
+
+            id<MTLComputeCommandEncoder> enc2 = [cmd computeCommandEncoder];
+            if (!enc2) return TTLA_METAL_ERR_DISPATCH;
+            [enc2 setComputePipelineState:fin_pso];
+            bind_commit_buffers_ex(enc2, args, in_b, out_b);
+            [enc2 setBuffer:ind_mtl offset:0 atIndex:12];
+            [enc2 dispatchThreadgroupsWithIndirectBuffer:ind_mtl
+                                    indirectBufferOffset:0
+                                   threadsPerThreadgroup:tg_sz];
+            [enc2 endEncoding];
+
+            id<MTLComputeCommandEncoder> enc3 = [cmd computeCommandEncoder];
+            if (!enc3) return TTLA_METAL_ERR_DISPATCH;
+            [enc3 setComputePipelineState:step_pso];
+            [enc3 setBuffer:ind_mtl offset:0 atIndex:0];
+            [enc3 setBuffer:res_mtl offset:0 atIndex:1];
+            [enc3 setBuffer:vflag_mtl offset:0 atIndex:2];
+            [enc3 dispatchThreads:one_sz threadsPerThreadgroup:one_sz];
+            [enc3 endEncoding];
+        }
+
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if ([cmd status] != MTLCommandBufferStatusCompleted) {
+            log_cmd_error("commit_batch", cmd);
+            return TTLA_METAL_ERR_DISPATCH;
+        }
+        return TTLA_METAL_OK;
+    }
 }
 
 int ttla_metal_fill(ttla_metal_ctx_t *ctx, ttla_metal_buf_t *buf, uint32_t byte) {

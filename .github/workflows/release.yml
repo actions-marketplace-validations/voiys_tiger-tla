@@ -76,6 +76,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Verify version and skill sync before building
+        run: python3 packaging/check_version_sync.py
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
@@ -88,10 +90,10 @@ jobs:
         if: matrix.archive != 'wasm' && matrix.archive != 'sdk-tar.gz' && matrix.shared
         run: zig build sdk-shared -Dtarget=${{ matrix.target }} -Doptimize=safe --prefix stage
 
-      - name: Build Linux glibc SDK (static + shared)
+      - name: Build Linux glibc CLI + SDK (static CLI + static/shared SDK)
         if: matrix.archive == 'sdk-tar.gz'
         run: |
-          zig build sdk sdk-shared -Dtarget=${{ matrix.target }} -Doptimize=safe --prefix stage
+          zig build dist sdk-shared -Dtarget=${{ matrix.target }} -Doptimize=safe --prefix stage
 
       - name: Build wasm32-freestanding artifacts (playground + core)
         if: matrix.archive == 'wasm'
@@ -153,6 +155,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          ./stage/bin/ttla --version
           EXPORTS=$(nm -D --defined-only stage/lib/libtiger_tla.so.1.0.0 | awk '$2 == "T" { print $3 }')
           echo "$EXPORTS"
           echo "$EXPORTS" | grep -v '^tiger_tla_' && { echo "Unexpected exported symbol"; exit 1; } || true
@@ -232,10 +235,6 @@ jobs:
           mkdir -p out "pkg/${{ matrix.asset }}"
           if [ "${{ matrix.archive }}" = "wasm" ]; then
             cp stage/bin/tiger-tla.wasm stage/bin/tiger-tla-core.wasm stage/bin/tiger-tla-core.mjs stage/bin/tiger-tla-core.d.ts "pkg/${{ matrix.asset }}/"
-          elif [ "${{ matrix.archive }}" = "sdk-tar.gz" ]; then
-            mkdir -p "pkg/${{ matrix.asset }}/lib" "pkg/${{ matrix.asset }}/include"
-            cp -a stage/lib/* "pkg/${{ matrix.asset }}/lib/"
-            cp -a stage/include/* "pkg/${{ matrix.asset }}/include/"
           else
             cp stage/bin/ttla "pkg/${{ matrix.asset }}/"
             mkdir -p "pkg/${{ matrix.asset }}/lib" "pkg/${{ matrix.asset }}/include"
@@ -351,21 +350,39 @@ jobs:
             echo "No packaging or playground updates needed."
           fi
 
-      - name: Sync Formula to voiys/homebrew-tap (optional token)
+      - name: Sync Formula to voiys/homebrew-tap
         if: github.ref == 'refs/heads/main'
         env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           TAG_NAME: ${{ inputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
-            echo "HOMEBREW_TAP_TOKEN not set; skipping voiys/homebrew-tap sync."
-            exit 0
+          if [ -z "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
+            echo "::error::HOMEBREW_TAP_DEPLOY_KEY secret is not set; cannot sync Formula/tiger-tla.rb to voiys/homebrew-tap." >&2
+            exit 1
           fi
           TAP_DIR=$(mktemp -d)
-          trap 'rm -rf "$TAP_DIR"' EXIT
-          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/voiys/homebrew-tap.git" "$TAP_DIR"
+          SSH_DIR=$(mktemp -d)
+          trap 'rm -rf "$TAP_DIR" "$SSH_DIR"' EXIT
+          chmod 700 "$SSH_DIR"
+          printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$SSH_DIR/id_ed25519"
+          chmod 600 "$SSH_DIR/id_ed25519"
+          # Pinned official GitHub ssh-ed25519 host key (SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU)
+          printf 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n' > "$SSH_DIR/known_hosts"
+          chmod 600 "$SSH_DIR/known_hosts"
+          PQ_KEX=""
+          for k in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
+            if ssh -Q kex | grep -qx "$k"; then
+              PQ_KEX="${PQ_KEX:+$PQ_KEX,}$k"
+            fi
+          done
+          if [ -z "$PQ_KEX" ]; then
+            echo "::error::Runner OpenSSH supports no post-quantum hybrid KEX algorithm." >&2
+            exit 1
+          fi
+          export GIT_SSH_COMMAND="ssh -i $SSH_DIR/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts -o HostKeyAlgorithms=ssh-ed25519 -o KexAlgorithms=$PQ_KEX"
+          git clone --depth 1 git@github.com:voiys/homebrew-tap.git "$TAP_DIR"
           mkdir -p "$TAP_DIR/Formula"
           cp Formula/tiger-tla.rb "$TAP_DIR/Formula/tiger-tla.rb"
           cd "$TAP_DIR"
@@ -390,8 +407,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          registry-url: 'https://registry.npmjs.org'
+          node-version: '24'
 
       - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
         run: npm install -g npm@latest && npm --version
@@ -413,6 +429,9 @@ jobs:
           python3 packaging/gen_homebrew_formula.py "$TAG_NAME" checksums/SHA256SUMS.txt
           tar -xzf wasm-dist/tiger-tla-wasm32.tar.gz -C wasm-dist
           cp wasm-dist/tiger-tla-wasm32/tiger-tla-core.wasm sdk/js/tiger-tla-core.wasm
+          rm -rf packaging/npm/skills
+          mkdir -p packaging/npm/skills
+          cp -R skills/tiger-tla packaging/npm/skills/tiger-tla
           node sdk/js/smoke_test.mjs
 
       - name: Publish @tiger-tla/core

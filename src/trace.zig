@@ -245,7 +245,9 @@ pub const Session = struct {
         s.eng = Engine.init(gpa, env, &s.doc, opts);
         errdefer s.eng.deinit();
         try s.eng.field_seen.appendNTimes(gpa, false, s.eng.n);
+        try s.eng.field_omitted.appendNTimes(gpa, false, s.eng.n);
         assert(s.eng.field_seen.items.len == s.eng.n);
+        assert(s.eng.field_omitted.items.len == s.eng.n);
         return s;
     }
 
@@ -1677,6 +1679,7 @@ const Engine = struct {
     obs: std.ArrayList(Observation) = .empty,
     obs_vals: std.ArrayList(u32) = .empty,
     field_seen: std.ArrayList(bool) = .empty,
+    field_omitted: std.ArrayList(bool) = .empty,
     rows: std.ArrayList(ValueId) = .empty,
     nodes: std.ArrayList(StepNode) = .empty,
     frontier: std.ArrayList(u32) = .empty,
@@ -1710,6 +1713,7 @@ const Engine = struct {
         self.obs.deinit(self.gpa);
         self.obs_vals.deinit(self.gpa);
         self.field_seen.deinit(self.gpa);
+        self.field_omitted.deinit(self.gpa);
         self.rows.deinit(self.gpa);
         self.nodes.deinit(self.gpa);
         self.frontier.deinit(self.gpa);
@@ -1731,6 +1735,7 @@ const Engine = struct {
         self.obs.clearRetainingCapacity();
         self.obs_vals.clearRetainingCapacity();
         @memset(self.field_seen.items, false);
+        @memset(self.field_omitted.items, false);
         self.rows.clearRetainingCapacity();
         self.nodes.clearRetainingCapacity();
         self.frontier.clearRetainingCapacity();
@@ -1762,6 +1767,7 @@ const Engine = struct {
         assert(self.obs.items.len == 0);
         assert(self.nodes.items.len == 0);
         try self.field_seen.appendNTimes(self.gpa, false, self.n);
+        try self.field_omitted.appendNTimes(self.gpa, false, self.n);
         if (try self.parse_all_lines(src)) |err_res| return err_res;
         if (self.obs.items.len == 0) {
             return make_error(
@@ -1980,6 +1986,12 @@ const Engine = struct {
             self.obs_vals.items[base + vi] = val_id;
             self.field_seen.items[vi] = true;
         }
+        var vi: usize = 0;
+        while (vi < self.n) : (vi += 1) {
+            if (self.obs_vals.items[base + vi] == none_u32) {
+                self.field_omitted.items[vi] = true;
+            }
+        }
         return null;
     }
 
@@ -2034,15 +2046,17 @@ const Engine = struct {
         unreachable;
     }
 
-    fn find_visited_key(self: *Engine, t: []const ValueId) value.Error!u64 {
+    fn find_visited_key(self: *Engine, t: []const ValueId, clean: bool) value.Error!u64 {
         assert(t.len == self.n);
         assert(self.visited.count() <= self.nodes.items.len);
         var key = try self.row_fp(t);
+        if (!clean) key = ValuePool.mix_finish(key ^ 0x9E37_79B9_7F4A_7C15);
         const cap = self.visited.count() + 1;
         var probe: usize = 0;
         while (probe < cap) : (probe += 1) {
             const nid = self.visited.get(key) orelse return key;
-            if (try self.same_row(self.row(nid), t)) return key;
+            const nid_clean = self.nodes.items[nid].violated_inv == none_u32;
+            if (nid_clean == clean and try self.same_row(self.row(nid), t)) return key;
             key = ValuePool.mix_finish(key +% 1);
         }
         unreachable;
@@ -2142,8 +2156,8 @@ const Engine = struct {
     fn collect_action_params(self: *Engine, a: eval.Action) value.Error!void {
         assert(a.env < self.env.cells.items.len);
         self.params_buf.clearRetainingCapacity();
-        if (try self.env.resolve_def_in_env(self.env.root_env(), invalid, a.name)) |resolved| {
-            const ps = self.env.def_params(resolved.def);
+        if (self.root_def_id(a.name)) |def_id| {
+            const ps = self.env.def_params(def_id);
             if (ps.len > 0) {
                 for (ps) |prm| {
                     if (try self.eval_cell_binding(a.env, prm.name)) |v| {
@@ -2167,6 +2181,17 @@ const Engine = struct {
             c = cell.next;
         }
         std.mem.reverse(ParamBinding, self.params_buf.items);
+    }
+
+    /// Looks up a root-module operator definition without calling `begin_persistent`
+    /// (which would reset scratch and invalidate live `succ_rows` during expansion).
+    fn root_def_id(self: *const Engine, name: StrId) ?ast.DefId {
+        assert(self.env.frozen);
+        if (name == invalid) return null;
+        const sym = self.env.lookup_sym_with_parent(self.env.root_module, name) orelse return null;
+        if (sym.kind != .def) return null;
+        if (self.env.def_of(sym.id).inst_id != invalid) return null;
+        return sym.id;
     }
 
     fn eval_cell_binding(self: *Engine, env_id: u32, name: StrId) value.Error!?ValueId {
@@ -2520,7 +2545,8 @@ const Engine = struct {
         self.layer_b.clearRetainingCapacity();
         self.visited.clearRetainingCapacity();
         for (self.frontier.items) |fid| {
-            const k = self.find_visited_key(self.row(fid)) catch |err| {
+            const clean = self.nodes.items[fid].violated_inv == none_u32;
+            const k = self.find_visited_key(self.row(fid), clean) catch |err| {
                 return try self.eval_error(err, o.line, "Hidden BFS fingerprint error: ");
             };
             if (!self.visited.contains(k)) {
@@ -2595,7 +2621,23 @@ const Engine = struct {
             return try self.eval_error(err, line, "Hidden constraint check failed: ");
         };
         if (!allowed) return null;
-        const vkey = self.find_visited_key(t) catch |err| {
+        const pnode = self.nodes.items[uid];
+        var inv = pnode.violated_inv;
+        var inv_line = pnode.violated_line;
+        if (inv == none_u32) {
+            inv = self.first_violated_inv(t) catch |err| {
+                return try self.eval_error(err, line, "Hidden invariant check failed: ");
+            };
+            if (inv != none_u32) inv_line = line;
+        }
+        const clean = inv == none_u32;
+        if (!clean) {
+            const ckey = self.find_visited_key(t, true) catch |err| {
+                return try self.eval_error(err, line, "Hidden visited fingerprint failed: ");
+            };
+            if (self.visited.contains(ckey)) return null;
+        }
+        const vkey = self.find_visited_key(t, clean) catch |err| {
             return try self.eval_error(err, line, "Hidden visited fingerprint failed: ");
         };
         if (self.visited.contains(vkey)) return null;
@@ -2608,15 +2650,6 @@ const Engine = struct {
                 "Hidden-step BFS exceeded hidden_state_limit ({d}) at line {d}.",
                 .{ self.opts.hidden_state_limit, line },
             );
-        }
-        const pnode = self.nodes.items[uid];
-        var inv = pnode.violated_inv;
-        var inv_line = pnode.violated_line;
-        if (inv == none_u32) {
-            inv = self.first_violated_inv(t) catch |err| {
-                return try self.eval_error(err, line, "Hidden invariant check failed: ");
-            };
-            if (inv != none_u32) inv_line = line;
         }
         const is_stut = self.same_row(s, t) catch |err| {
             return try self.eval_error(err, line, "Hidden stutter comparison failed: ");
@@ -2923,7 +2956,8 @@ const Engine = struct {
             res.exit_code = exit_coverage_failed;
             res.message = try std.fmt.allocPrint(
                 self.gpa,
-                "Field coverage gate failed: {d} spec variable(s) never observed (e.g. '{s}').",
+                "Field coverage gate failed: {d} spec variable(s) omitted on at least one row " ++
+                    "(e.g. '{s}').",
                 .{ res.missing_fields.len, res.missing_fields[0] },
             );
             return;
@@ -2983,6 +3017,7 @@ const Engine = struct {
 
     fn populate_field_coverage(self: *const Engine, res: *TraceResult) Error!void {
         assert(self.field_seen.items.len == self.n);
+        assert(self.field_omitted.items.len == self.n);
         assert(res.covered_fields.len == 0);
         var cov: std.ArrayList([]const u8) = .empty;
         errdefer free_list(self.gpa, &cov);
@@ -2990,7 +3025,11 @@ const Engine = struct {
         errdefer free_list(self.gpa, &miss);
         for (self.env.vars.items, 0..) |v, k| {
             const dup = try self.gpa.dupe(u8, self.env.name_text(v));
-            if (self.field_seen.items[k]) {
+            const is_cov = if (self.opts.require_all_fields)
+                self.field_seen.items[k] and !self.field_omitted.items[k]
+            else
+                self.field_seen.items[k];
+            if (is_cov) {
                 try cov.append(self.gpa, dup);
             } else {
                 try miss.append(self.gpa, dup);
@@ -3457,6 +3496,24 @@ test "trace: coverage gates (require_all_actions, require_all_fields, max_stutte
     try testing.expectEqual(@as(usize, 1), fld_fail.missing_fields.len);
     try testing.expectEqualStrings("y", fld_fail.missing_fields[0]);
 
+    // Alternating omissions across rows must still fail --require-all-fields.
+    const alt_trace =
+        \\{"x": 0}
+        \\{"y": 0}
+    ;
+    var alt_fail = validate_ndjson(
+        gpa,
+        .failing,
+        counter_tla,
+        counter_cfg,
+        alt_trace,
+        .{ .require_all_fields = true },
+    );
+    defer alt_fail.deinit(gpa);
+    try testing.expectEqual(TraceStatus.coverage_failed, alt_fail.status);
+    try testing.expectEqual(@as(usize, 2), alt_fail.missing_fields.len);
+    try testing.expectEqual(@as(usize, 0), alt_fail.covered_fields.len);
+
     const stutter_trace =
         \\{"x": 0, "y": 0}
         \\{"x": 0, "y": 0}
@@ -3661,4 +3718,58 @@ test "trace: hidden-step matching is monotone under observation field deletion (
     , .{ .max_hidden_steps = 1 });
     defer gap.deinit(gpa);
     try testing.expectEqual(TraceStatus.diverged, gap.status);
+}
+
+test "trace: v0123 args hints (#38) and hidden-step clean-path dedup" {
+    const gpa = testing.allocator;
+    const arg_tla =
+        \\---- MODULE ArgHint ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Bump(d) == x < 4 /\ x' = x + d
+        \\Next == \E d \in {1, 2} : Bump(d)
+        \\====
+    ;
+    const arg_cfg = "INIT Init\nNEXT Next\n";
+    var r1 = validate_ndjson(gpa, .failing, arg_tla, arg_cfg,
+        \\{"state":{"x":0}}
+        \\{"action":"Bump","args":[2],"state":{"x":2}}
+        \\{"action":"Bump","args":{"d":1},"state":{"x":3}}
+    , .{});
+    defer r1.deinit(gpa);
+    try testing.expectEqual(TraceStatus.ok, r1.status);
+    try testing.expectEqual(@as(u8, 0), r1.exit_code);
+
+    const hid_cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    const hid_trace =
+        \\{"state":{"x":0}}
+        \\{"state":{"x":4}}
+    ;
+    const hid_a =
+        \\---- MODULE HidA ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0 /\ x' = 1) \/ (x = 0 /\ x' = 2)
+        \\  \/ ((x = 1 \/ x = 2) /\ x' = 3) \/ (x = 3 /\ x' = 4)
+        \\Inv == x # 1
+        \\====
+    ;
+    const hid_b =
+        \\---- MODULE HidB ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0 /\ x' = 2) \/ (x = 0 /\ x' = 1)
+        \\  \/ ((x = 1 \/ x = 2) /\ x' = 3) \/ (x = 3 /\ x' = 4)
+        \\Inv == x # 1
+        \\====
+    ;
+    var ra = validate_ndjson(gpa, .failing, hid_a, hid_cfg, hid_trace, .{ .max_hidden_steps = 2 });
+    defer ra.deinit(gpa);
+    try testing.expectEqual(TraceStatus.ok, ra.status);
+    var rb = validate_ndjson(gpa, .failing, hid_b, hid_cfg, hid_trace, .{ .max_hidden_steps = 2 });
+    defer rb.deinit(gpa);
+    try testing.expectEqual(TraceStatus.ok, rb.status);
 }

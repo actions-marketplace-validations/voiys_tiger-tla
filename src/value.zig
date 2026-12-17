@@ -2294,8 +2294,15 @@ pub const ValuePool = struct {
             for (dom) |d| try names.append(self.gpa, self.get(d).a);
             return self.mk_record_sorted(where, names.items, vals);
         }
-        const deep = self.all_deep(dom) and self.all_deep(vals);
-        const e: Entry = .{ .tag = .fcn, .n = @intCast(dom.len), .deep = deep, .prep = true };
+        const hl = @intFromBool(self.any_has_lazy(vals));
+        const deep = hl == 0 and self.all_deep(dom) and self.all_deep(vals);
+        const e: Entry = .{
+            .tag = .fcn,
+            .n = @intCast(dom.len),
+            .i = hl,
+            .deep = deep,
+            .prep = true,
+        };
         return self.alloc_pair(where, e, dom, vals);
     }
 
@@ -2429,9 +2436,11 @@ pub const ValuePool = struct {
         assert(items.len <= std.math.maxInt(u32));
         if (items.len == 0) return self.empty_set;
         const raw: u32 = if (items.len > 1) 1 else 0;
-        const deep = raw == 0 and self.all_deep(items);
+        const hl: i64 = @intFromBool(self.any_has_lazy(items));
+        const deep = raw == 0 and hl == 0 and self.all_deep(items);
         const e: Entry = .{
             .tag = .set_enum,
+            .i = hl,
             .n = @intCast(items.len),
             .b = raw,
             .deep = deep,
@@ -3372,10 +3381,13 @@ pub const ValuePool = struct {
         dst[at] = v;
         ar.ids.items.len = dst_start + total;
         const r = value_kid_range(e);
+        const hl = self.has_lazy_one(v) or (e.i != 0 and self.any_has_lazy(dst[r[0]..r[1]]));
         var copy = e;
         copy.a = dst_start;
+        copy.i = @intFromBool(hl);
         copy.prep = true;
-        copy.deep = if (e.deep and self.get(v).deep) true else self.all_deep(dst[r[0]..r[1]]);
+        const kids_deep = if (e.deep and self.get(v).deep) true else self.all_deep(dst[r[0]..r[1]]);
+        copy.deep = !hl and kids_deep;
         const slot_idx: u32 = @intCast(total_entries);
         ar.entries.appendAssumeCapacity(copy);
         ar.fps.appendAssumeCapacity(.zero);
@@ -5673,7 +5685,8 @@ pub const ValuePool = struct {
         const e = self.get(v);
         return e.tag == .lazy_fcn or
             (e.tag == .filter_set and self.is_enumerable_filter_set(v)) or
-            ((e.tag == .tuple or e.tag == .record) and e.i != 0);
+            ((e.tag == .tuple or e.tag == .record or e.tag == .fcn or e.tag == .set_enum) and
+                e.i != 0);
     }
 
     inline fn any_has_lazy(self: *const ValuePool, items: []const ValueId) bool {
@@ -8262,7 +8275,7 @@ pub const ValuePool = struct {
             else => {},
         }
         const kids = self.kid_buf.items[kbase..];
-        if (e.tag == .tuple or e.tag == .record) {
+        if (e.tag == .tuple or e.tag == .record or e.tag == .fcn or e.tag == .set_enum) {
             const r = value_kid_range(e);
             e.i = @intFromBool(self.any_has_lazy(kids[r[0]..r[1]]));
         }

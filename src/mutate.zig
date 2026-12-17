@@ -152,6 +152,25 @@ pub const LineIndex = struct {
         assert(s <= e);
         return .{ .start = s, .end = e };
     }
+
+    pub fn line_col_of(self: *const LineIndex, byte_offset: u32) struct { line: u32, col: u32 } {
+        assert(self.line_starts.items.len >= 1);
+        assert(byte_offset <= self.source.len);
+        var lo: usize = 0;
+        var hi: usize = self.line_starts.items.len;
+        while (lo + 1 < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (self.line_starts.items[mid] <= byte_offset) lo = mid else hi = mid;
+        }
+        const line: u32 = @intCast(lo + 1);
+        var pos = self.line_starts.items[lo];
+        var col: u32 = 1;
+        while (pos < byte_offset) {
+            step_char(self.source, byte_offset, &pos, &col);
+        }
+        assert(line >= 1 and col >= 1);
+        return .{ .line = line, .col = col };
+    }
 };
 
 fn step_char(src: []const u8, limit: u32, pos: *u32, col: *u32) void {
@@ -1099,6 +1118,7 @@ pub const MutateOptions = struct {
     workers: u32 = 1,
     check_deadlock: bool = true,
     min_score: ?f64 = null,
+    oracle_only: bool = false,
     json_output: bool = false,
     library_dirs: []const []const u8 = &.{},
 };
@@ -1126,6 +1146,7 @@ pub const MutateResult = struct {
     score_pct: f64 = 0.0,
     oracle_score_pct: f64 = 0.0,
     min_score: ?f64 = null,
+    oracle_only: bool = false,
     elapsed_ms: u64 = 0,
     reports: std.ArrayList(MutantReport) = .empty,
 
@@ -1563,14 +1584,13 @@ fn emit_binary_op_swap(
     const rel_e = op_span.end - expr_span.start;
     const after_raw = try splice_source(ctx.gpa, before_raw, rel_s, rel_e, pair[1]);
     defer ctx.gpa.free(after_raw);
-    const line_col_tok_line = ctx.spec.store.loc_of(lhs).line_end;
-    const line_col_tok_col = ctx.spec.store.loc_of(lhs).col_end + 1;
+    const pos = idx.line_col_of(op_span.start);
     try ctx.add_site(
         kind,
         mod_idx,
         def_name,
-        line_col_tok_line,
-        line_col_tok_col,
+        pos.line,
+        pos.col,
         op_span,
         pair[1],
         before_raw,
@@ -1611,13 +1631,13 @@ fn emit_bool_binary(ctx: *GenCtx, op: anytype, mod_idx: u32, def_name: []const u
             pair[0],
         );
         if (op_span) |sp| {
-            const loc = ctx.spec.store.loc_of(args[0]);
+            const pos = idx.line_col_of(sp.start);
             try ctx.add_site(
                 .boolean_flip,
                 mod_idx,
                 def_name,
-                loc.line_end,
-                loc.col_end + 1,
+                pos.line,
+                pos.col,
                 sp,
                 pair[1],
                 pair[0],
@@ -1827,6 +1847,7 @@ fn run_loaded(
         .invariants_count = @intCast(spec.cfg.invariants.items.len),
         .properties_count = @intCast(spec.cfg.properties.items.len),
         .min_score = opts.min_score,
+        .oracle_only = opts.oracle_only,
     };
     errdefer res.deinit(gpa);
     if (res.invariants_count == 0 and res.properties_count == 0) {
@@ -2022,8 +2043,9 @@ fn finalize_score(gpa: Allocator, res: *MutateResult, elapsed_ms: u64) !void {
         (@as(f64, @floatFromInt(res.killed_oracle)) * 100.0) / @as(f64, @floatFromInt(total))
     else
         0.0;
+    const gate_score = if (res.oracle_only) res.oracle_score_pct else res.score_pct;
     if (res.min_score) |min_s| {
-        if (total == 0 or res.valid_mutants() == 0 or res.score_pct + 1e-9 < min_s) {
+        if (total == 0 or res.valid_mutants() == 0 or gate_score + 1e-9 < min_s) {
             res.status = .below_threshold;
             if (res.valid_mutants() == 0 and res.message == null) {
                 res.message = try std.fmt.allocPrint(
@@ -2085,7 +2107,7 @@ pub fn write_text(w: *std.Io.Writer, res: *const MutateResult) std.Io.Writer.Err
             res.elapsed_ms,
         },
     );
-    if (res.killed_deadlock > 0 or res.killed_assumption > 0) {
+    if (res.oracle_only or res.killed_deadlock > 0 or res.killed_assumption > 0) {
         try w.print(
             "Oracle-only score: {d:.1}% ({d}/{d} killed by invariant/property/assert)\n",
             .{ res.oracle_score_pct, res.killed_oracle, res.total_tested() },
@@ -2094,25 +2116,34 @@ pub fn write_text(w: *std.Io.Writer, res: *const MutateResult) std.Io.Writer.Err
     if (res.status == .inconclusive) {
         try w.print("\nInconclusive: {s}\n", .{res.message orelse "0 valid mutants evaluated"});
     }
-    if (res.survived > 0) {
-        try w.writeAll("\nSurviving mutants (weak invariants or dead actions):\n");
-        for (res.reports.items) |*r| {
-            if (r.outcome != .survived) continue;
-            try w.print("  {s}:{d}:{d} [{s}] in {s}: {s} -> {s}\n", .{
-                r.site.file_name,
-                r.site.line,
-                r.site.col,
-                r.site.kind.label(),
-                r.site.def_name,
-                r.site.before_snippet,
-                r.site.after_snippet,
-            });
-        }
-    }
+    if (res.survived > 0) try write_surviving_mutants(w, res.reports.items);
     if (res.min_score) |min_s| {
         const tag = if (res.status == .ok) "PASS" else "FAIL";
-        try w.print("\nThreshold gate ({s}): {d:.1}% vs --min-score {d:.1}%\n", .{
-            tag, res.score_pct, min_s,
+        const shown = if (res.oracle_only) res.oracle_score_pct else res.score_pct;
+        const mode = if (res.oracle_only) ", oracle-only" else "";
+        try w.print("\nThreshold gate ({s}{s}): {d:.1}% vs --min-score {d:.1}%\n", .{
+            tag, mode, shown, min_s,
+        });
+    }
+}
+
+fn write_surviving_mutants(
+    w: *std.Io.Writer,
+    reports: []const MutantReport,
+) std.Io.Writer.Error!void {
+    assert(reports.len > 0);
+    assert(reports.len <= mutants_hard_cap);
+    try w.writeAll("\nSurviving mutants (weak invariants or dead actions):\n");
+    for (reports) |*r| {
+        if (r.outcome != .survived) continue;
+        try w.print("  {s}:{d}:{d} [{s}] in {s}: {s} -> {s}\n", .{
+            r.site.file_name,
+            r.site.line,
+            r.site.col,
+            r.site.kind.label(),
+            r.site.def_name,
+            r.site.before_snippet,
+            r.site.after_snippet,
         });
     }
 }
@@ -2160,6 +2191,7 @@ pub fn write_json(w: *std.Io.Writer, res: *const MutateResult) std.Io.Writer.Err
         },
     );
     if (res.min_score) |ms| try w.print(",\"min_score\":{d:.2}", .{ms});
+    if (res.oracle_only) try w.writeAll(",\"oracle_only\":true");
     try w.print(",\"elapsed_ms\":{d},\"mutants\":[", .{res.elapsed_ms});
     for (res.reports.items, 0..) |*r, i| {
         if (i > 0) try w.writeByte(',');
@@ -2206,6 +2238,7 @@ const mutate_usage =
     \\  --depth-limit D       BFS depth cap per mutant (default: auto = baseline + 4)
     \\  --workers W           worker threads (or -workers N|auto, default: 1)
     \\  --min-score P         fail with exit 24 if mutation score < P (0..100)
+    \\  --oracle-only         gate --min-score on invariant/property/assert kills only
     \\  -deadlock             disable deadlock checking
     \\  -DTLA-Library=DIRS    additional EXTENDS/INSTANCE module search directories
     \\  -json, --json         emit structured JSON report
@@ -2281,6 +2314,10 @@ fn parse_cli_args(
             return true;
         } else if (std.mem.eql(u8, arg, "-json") or std.mem.eql(u8, arg, "--json")) {
             out.opts.json_output = true;
+        } else if (std.mem.eql(u8, arg, "--oracle-only") or
+            std.mem.eql(u8, arg, "-oracle-only"))
+        {
+            out.opts.oracle_only = true;
         } else if (std.mem.eql(u8, arg, "-deadlock")) {
             out.opts.check_deadlock = false;
         } else if (std.mem.startsWith(u8, arg, "-DTLA-Library=")) {
@@ -2664,4 +2701,38 @@ test "mutate counts errored and timed_out mutants in denominator and distinguish
     try write_json(&aw.writer, &dl_res);
     try testing.expect(std.mem.indexOf(u8, aw.written(), "\"killed_deadlock\":") != null);
     try testing.expect(std.mem.indexOf(u8, aw.written(), "\"killed_oracle\":0") != null);
+
+    // 4. --oracle-only rejects deadlock-only kills under --min-score.
+    var oo_res = try run_buffers(gpa, io, dl_tla, dl_cfg, .{
+        .max_mutants = 32,
+        .min_score = 50.0,
+        .oracle_only = true,
+    });
+    defer oo_res.deinit(gpa);
+    try testing.expect(oo_res.killed_deadlock > 0);
+    try testing.expectEqual(@as(u32, 0), oo_res.killed_oracle);
+    try testing.expectEqual(MutateStatus.below_threshold, oo_res.status);
+    try testing.expectEqual(exit_gate_failed, oo_res.exit_code());
+
+    // 5. Boolean/relational operator mutation sites report exact operator (line, col).
+    const pos_tla =
+        \\---- MODULE PosCol ----
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0   /\ x = 0) /\ x' = 1
+        \\Inv == x \in {0, 1}
+        \\====
+    ;
+    const pos_cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+    var pos_res = try run_buffers(gpa, io, pos_tla, pos_cfg, .{ .max_mutants = 32 });
+    defer pos_res.deinit(gpa);
+    var saw_bool = false;
+    for (pos_res.reports.items) |*r| {
+        if (r.site.kind == .boolean_flip) {
+            saw_bool = true;
+            try testing.expectEqual(@as(u32, 4), r.site.line);
+            try testing.expectEqual(@as(u32, 18), r.site.col);
+        }
+    }
+    try testing.expect(saw_bool);
 }

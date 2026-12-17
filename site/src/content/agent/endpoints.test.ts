@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { EXIT_CODES } from "../docs/cli.ts";
-import { buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt, SKILL_MD } from "./index.ts";
+import { buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt, SKILL_ARCHIVE_PATH, SKILL_MD } from "./index.ts";
 import { CLI_SUBCOMMANDS, EXIT_STATUS } from "./facts.ts";
 import { docsIndexPage, homePage, learnIndexMarkdown, playgroundMarkdown } from "./pages.ts";
 import { parsePresetCatalog } from "./presets.ts";
@@ -31,11 +31,14 @@ const partOf = (full: string, path: string): string | undefined => {
 
 describe("finding 1: one description for the skill", () => {
   test("the discovery index carries the sentence written in skill.md's front matter, and nothing restates it", async () => {
-    const index = JSON.parse(await buildAgentSkillsIndex(ORIGIN)) as { skills: ReadonlyArray<{ name: string; description: string; url: string }> };
+    const index = JSON.parse(await buildAgentSkillsIndex(ORIGIN)) as {
+      skills: ReadonlyArray<{ name: string; type: string; description: string; url: string }>;
+    };
     expect(index.skills).toHaveLength(1);
     expect(index.skills[0]?.description).toBe(frontMatter("description"));
     expect(index.skills[0]?.name).toBe(frontMatter("name"));
-    expect(index.skills[0]?.url).toBe(`${ORIGIN}/skill.md`);
+    expect(index.skills[0]?.type).toBe("archive");
+    expect(index.skills[0]?.url).toBe(`${ORIGIN}${SKILL_ARCHIVE_PATH}`);
     // No second copy of the sentence (or a literal name/description) in the index builder's own source.
     const source = await Bun.file(new URL("./index.ts", import.meta.url)).text();
     expect(source).not.toContain(frontMatter("description") ?? "<missing>");

@@ -20,10 +20,20 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Build ReleaseSafe binary and DST demo
+      - name: Build ReleaseSafe binary, WASM core, and DST demo
         run: |
           zig build -Doptimize=safe
+          zig build wasm-core
           zig build dst-demo -Doptimize=safe
+
+      - name: Run 0%-jitter structural anti-regression canary & WASM byte budget
+        run: |
+          ./zig-out/bin/ttla suite bench/holdout/holdout.json
+          python3 tools/perf_gate.py \
+            --tier canary \
+            --holdout-only \
+            --structural-only \
+            --wasm zig-out/bin/tiger-tla-core.wasm
 
       - name: Run DST online oracle benchmark (3 trials) and enforce throughput floor
         id: bench

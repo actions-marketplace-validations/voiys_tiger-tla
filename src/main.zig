@@ -7,12 +7,15 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const assert = std.debug.assert;
 const tiger_tla = @import("tiger_tla_internal");
 const localtime = @import("localtime.zig");
+const mcp = @import("mcp.zig");
+const skill = @import("skill.zig");
 const types = tiger_tla.types;
 
-pub const version = "0.12.2";
+pub const version = build_options.version;
 
 /// Exit code for command-line usage errors (TLC and fasttlc use 1).
 pub const exit_usage: u8 = 1;
@@ -53,6 +56,7 @@ pub const CliOptions = struct {
     metadir: ?[]const u8 = null,
     workers: u32 = 1,
     auto_workers: bool = false,
+    workers_explicit: bool = false,
     check_deadlock: bool = true,
     json: bool = false,
     cleanup: bool = false,
@@ -247,8 +251,8 @@ const usage =
     \\
     \\Usage: ttla [options] SPEC[.tla]
     \\       ttla mcp
-    \\       ttla skill [--json]
-    \\       ttla explain <CODE|EXIT|--list> [-json]
+    \\       ttla skill [--list | --guide <slug>] [--json]
+    \\       ttla explain <CODE|EXIT|SLUG|--list> [-json]
     \\       ttla fix [--write] [--auto-cfg] [-json] SPEC[.tla]
     \\       ttla pcal [-nocfg] [-fair] [-noFair] [-stdout] FILE[.tla]
     \\       ttla conform [options] SPEC[.tla] TRACE
@@ -350,6 +354,7 @@ fn parse_workers(value: []const u8, cpu_count: u32, opts: *CliOptions) ParseErro
     if (std.mem.eql(u8, value, "auto")) {
         opts.workers = @min(cpu_count, workers_max);
         opts.auto_workers = true;
+        opts.workers_explicit = true;
         return;
     }
     const n = std.fmt.parseUnsigned(u32, value, 10) catch return error.BadWorkers;
@@ -357,6 +362,7 @@ fn parse_workers(value: []const u8, cpu_count: u32, opts: *CliOptions) ParseErro
     if (n > workers_max) return error.BadWorkers;
     opts.workers = n;
     opts.auto_workers = false;
+    opts.workers_explicit = true;
 }
 
 fn parse_tier(value: []const u8) ParseError!types.TierMode {
@@ -450,6 +456,11 @@ fn apply_aot_flag(arg: []const u8, opts: *CliOptions) bool {
         return true;
     }
     if (std.mem.eql(u8, arg, "--perf-report") or std.mem.eql(u8, arg, "-perf-report")) {
+        opts.perf_report = true;
+        return true;
+    }
+    if (std.mem.eql(u8, arg, "--perf-json") or std.mem.eql(u8, arg, "-perf-json")) {
+        opts.json = true;
         opts.perf_report = true;
         return true;
     }
@@ -1499,6 +1510,17 @@ pub fn write_json_string(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!v
 pub fn write_json(w: *std.Io.Writer, res: *const types.CheckResult) std.Io.Writer.Error!void {
     assert(res.outdegree.min <= res.outdegree.max);
     assert(res.distinct <= res.generated or res.generated == 0);
+    return write_json_opts(w, res, false, res.elapsed_ms);
+}
+
+fn write_json_opts(
+    w: *std.Io.Writer,
+    res: *const types.CheckResult,
+    include_perf: bool,
+    elapsed_ms: u64,
+) std.Io.Writer.Error!void {
+    assert(res.outdegree.min <= res.outdegree.max);
+    assert(res.distinct <= res.generated or res.generated == 0);
     try w.writeAll("{\"status\":");
     try write_json_string(w, res.status.label());
     if (res.violated_name) |n| {
@@ -1551,7 +1573,74 @@ pub fn write_json(w: *std.Io.Writer, res: *const types.CheckResult) std.Io.Write
         try write_json_string(w, why);
     }
     try tiger_tla.error_codes.write_check_json_fields(w, res);
+    if (include_perf) try write_json_perf(w, res, elapsed_ms);
     try w.writeAll("}\n");
+}
+
+fn write_json_perf(
+    w: *std.Io.Writer,
+    res: *const types.CheckResult,
+    elapsed_ms: u64,
+) std.Io.Writer.Error!void {
+    assert(res.distinct <= res.generated or res.generated == 0);
+    const p = res.perf;
+    const eff_ms: u64 = if (elapsed_ms > 0) elapsed_ms else res.elapsed_ms;
+    const non_init_gen = res.generated -| res.init_generated;
+    const fanout: f64 = if (res.distinct > 0)
+        @as(f64, @floatFromInt(non_init_gen)) / @as(f64, @floatFromInt(res.distinct))
+    else
+        0.0;
+    const subtier: types.SubTier = if (p.subtier != .unknown)
+        p.subtier
+    else if (res.symbolic_active) .symbolic else if (res.simulated) .simulate else .unknown;
+    const is_gpu = subtier == .gpu_metal_dense or subtier == .gpu_metal_hash or
+        subtier == .gpu_sim;
+    const tier: []const u8 = if (is_gpu)
+        "gpu"
+    else if (res.used_jit)
+        "jit"
+    else if (res.used_bitpack)
+        "bitpack"
+    else if (res.symbolic_active)
+        "symbolic"
+    else if (res.simulated)
+        "simulate"
+    else
+        "general";
+    assert(tier.len > 0);
+    try w.print(
+        ",\"perf\":{{\"build_mode\":\"{s}\",\"target\":\"{s}-{s}\"," ++
+            "\"tier\":\"{s}\",\"subtier\":\"{s}\",\"elapsed_ms\":{d}," ++
+            "\"candidate_fanout\":{d:.2},\"jit_decline\":",
+        .{
+            @tagName(builtin.mode),          @tagName(builtin.target.cpu.arch),
+            @tagName(builtin.target.os.tag), tier,
+            subtier.label(),                 eff_ms,
+            fanout,
+        },
+    );
+    if (res.jit_decline_reason) |why| try write_json_string(w, why) else try w.writeAll("null");
+    const b_view: []const u8 = if (p.ir_view_compiled) "true" else "false";
+    const b_jit: []const u8 = if (p.packed_jit_active) "true" else "false";
+    const b_par: []const u8 = if (p.parallel_safe) "true" else "false";
+    try w.print(
+        ",\"ir_actions_compiled\":{d},\"ir_actions_total\":{d}," ++
+            "\"ir_guards_compiled\":{d},\"ir_preds_compiled\":{d}," ++
+            "\"ir_preds_total\":{d},\"ir_view_compiled\":{s}," ++
+            "\"packed_jit_active\":{s},\"parallel_safe\":{s}," ++
+            "\"direct_sym_mode\":\"{s}\",\"eval_fallbacks\":{d}," ++
+            "\"vm_interp_steps\":{d},\"table_grows\":{d}," ++
+            "\"peak_table_bytes\":{d},\"metal_compile_ms\":{d}," ++
+            "\"metal_exec_ms\":{d},\"metal_cache_status\":{d}}}",
+        .{
+            p.ir_actions_compiled, p.ir_actions_total, p.ir_guards_compiled,
+            p.ir_preds_compiled,   p.ir_preds_total,   b_view,
+            b_jit,                 b_par,              p.direct_sym_mode.label(),
+            p.eval_fallbacks,      p.vm_interp_steps,  p.table_grows,
+            p.peak_table_bytes,    p.metal_compile_ms, p.metal_exec_ms,
+            p.metal_cache_status,
+        },
+    );
 }
 
 // ---- driver ----
@@ -1603,9 +1692,9 @@ fn dispatch_subcommand(
     if (std.mem.eql(u8, cmd, "typecheck")) return try run_typecheck_cli(gpa, env, argv[1..], w);
     if (std.mem.eql(u8, cmd, "lsp")) return try run_lsp_cli(gpa, env.io, argv[1..], w);
     if (std.mem.eql(u8, cmd, "mcp")) {
-        return try tiger_tla.mcp.run_mcp_cli(gpa, env.io, argv[1..], w);
+        return try mcp.run_mcp_cli(gpa, env.io, argv[1..], w);
     }
-    if (std.mem.eql(u8, cmd, "skill")) return try tiger_tla.skill.run_skill_cli(argv[1..], w);
+    if (std.mem.eql(u8, cmd, "skill")) return try skill.run_skill_cli(argv[1..], w);
     if (std.mem.eql(u8, cmd, "explain")) {
         return try tiger_tla.error_codes.run_explain_cli(argv[1..], w);
     }
@@ -1864,6 +1953,33 @@ fn check_gpu_assumptions(
     };
 }
 
+fn gpu_fallback_opts(opts: *const CliOptions, cpu_count: u32) CliOptions {
+    assert(opts.workers >= 1);
+    assert(cpu_count >= 1);
+    var out = opts.*;
+    if (!opts.workers_explicit and opts.gpu and !opts.gpu_sim) {
+        out.workers = @min(cpu_count, workers_max);
+        out.auto_workers = true;
+    }
+    assert(out.workers >= 1 and out.workers <= workers_max);
+    return out;
+}
+
+fn run_gpu_cpu_fallback(
+    gpa: std.mem.Allocator,
+    env: RunEnv,
+    opts: *const CliOptions,
+    paths: *const SpecPaths,
+    library_dirs: []const []const u8,
+    runner: EngineRunner,
+    w: *std.Io.Writer,
+) !u8 {
+    assert(opts.gpu or opts.gpu_sim);
+    assert(paths.spec_path.len > 0);
+    const fb = gpu_fallback_opts(opts, env.cpu_count);
+    return run_check(gpa, env, &fb, paths, library_dirs, runner, w);
+}
+
 fn fallback_gpu_liveness(
     gpa: std.mem.Allocator,
     env: RunEnv,
@@ -1879,7 +1995,7 @@ fn fallback_gpu_liveness(
         const flag = if (opts.gpu_sim) "--gpu-sim" else "--gpu";
         try w.print("GPU ({s}): spec has liveness properties; using CPU.\n", .{flag});
     }
-    return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+    return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
 }
 
 fn emit_gpu_check_result(
@@ -1893,7 +2009,7 @@ fn emit_gpu_check_result(
     assert(result.distinct <= result.generated or result.generated == 0);
     assert(env.cpu_count >= 1);
     if (opts.json) {
-        try write_json(w, result);
+        try write_json_opts(w, result, opts.perf_report, elapsed_since(env.io, start));
         return result.exit_code();
     }
     const rep: Reporter = .{ .w = w, .tool = opts.tool };
@@ -1924,12 +2040,12 @@ fn run_gpu_cli(
         if (!opts.json and !opts.terse) {
             try w.writeAll("GPU (--gpu): Metal unavailable on this host; falling back to CPU.\n");
         }
-        return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+        return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
     }
     var loaded: tiger_tla.gpu_ir.LoadedEnv = undefined;
     loaded.load_file(gpa, env.io, paths.spec_path, paths.config_path, library_dirs) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
-        return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+        return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
     };
     defer if (!env.skip_teardown) loaded.deinit(gpa);
     loaded.env.ctx.echo = !opts.json and !opts.terse;
@@ -1955,7 +2071,7 @@ fn run_gpu_cli(
                 if (!opts.json and !opts.terse) {
                     try w.print("GPU (--gpu): falling back to CPU ({s}).\n", .{diag.reason});
                 }
-                return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+                return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
             }
             try w.print("Error: --gpu-sim lowering declined: {s}\n", .{diag.reason});
             return types.CheckStatus.runtime_error.exit_code();
@@ -2002,7 +2118,7 @@ fn execute_gpu_prog(
                         .{@errorName(err)},
                     );
                 }
-                return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+                return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
             },
         };
     if (!opts.gpu_sim and gpu_res.status == .runtime_error) {
@@ -2012,7 +2128,7 @@ fn execute_gpu_prog(
                 .{@tagName(gpu_res.violation)},
             );
         }
-        return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+        return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
     }
     var result = try gpu_res.to_check_result(gpa);
     defer if (!env.skip_teardown) result.deinit(gpa);
@@ -2249,7 +2365,7 @@ fn emit_check_result(
     assert(opts.workers >= 1);
     assert(result.distinct <= result.generated or result.generated == 0);
     if (opts.json) {
-        try write_json(w, result);
+        try write_json_opts(w, result, opts.perf_report, elapsed_since(env.io, start));
         return result.exit_code();
     }
     const ts = now_timestamp(env, ts_buf);
@@ -2930,7 +3046,7 @@ fn run_check(
     }
     try export_trace_viz(gpa, env.io, opts, paths, library_dirs, &result);
     if (opts.json) {
-        try write_json(w, &result);
+        try write_json_opts(w, &result, opts.perf_report, elapsed_since(env.io, start));
         return result.exit_code();
     }
     const ts = now_timestamp(env, &ts_buf);
@@ -2975,8 +3091,18 @@ fn write_perf_report(
 ) std.Io.Writer.Error!void {
     assert(env.cpu_count >= 1);
     assert(res.distinct <= res.generated or res.generated == 0);
-    const tier: []const u8 = if (res.used_bitpack) "bitpack" else "general";
-    const sps: u64 = if (elapsed_ms > 0) (res.generated * 1000) / elapsed_ms else res.generated;
+    const tier: []const u8 = if (res.used_jit)
+        "jit"
+    else if (res.used_bitpack)
+        "bitpack"
+    else
+        "general";
+    var sps_buf: [32]u8 = undefined;
+    const sps_text: []const u8 = if (elapsed_ms > 0)
+        std.fmt.bufPrint(&sps_buf, "{d}", .{(res.generated * 1000) / elapsed_ms}) catch "0"
+    else
+        "n/a (<1ms)";
+    const jit_fb = res.jit_decline_reason orelse "none";
     const por_fb = res.por_fallback_reason orelse "none";
     const sym_fb = res.auto_sym_fallback_reason orelse "none";
     const arch = @tagName(builtin.target.cpu.arch);
@@ -2988,16 +3114,16 @@ fn write_perf_report(
         "version: ttla {s} ({s}-{s}, {s})\n" ++
             "engine: tier={s} workers={d}/{d} status={s}\n" ++
             "throughput: generated={d} distinct={d} depth={d} " ++
-            "elapsed_ms={d} states_per_sec={d}\n" ++
+            "elapsed_ms={d} states_per_sec={s}\n" ++
             "outdegree: min={d} avg={d} p95={d} max={d}\n" ++
-            "fallbacks: por={s} auto_sym={s}\n" ++
+            "fallbacks: jit={s} por={s} auto_sym={s}\n" ++
             "\n(0 telemetry; paste minimal reproducer below if shareable)\n",
         .{
             version,           arch,              os,                opt,
             tier,              opts.workers,      env.cpu_count,     res.status.label(),
             res.generated,     res.distinct,      res.depth,         elapsed_ms,
-            sps,               res.outdegree.min, res.outdegree.avg, res.outdegree.p95,
-            res.outdegree.max, por_fb,            sym_fb,
+            sps_text,          res.outdegree.min, res.outdegree.avg, res.outdegree.p95,
+            res.outdegree.max, jit_fb,            por_fb,            sym_fb,
         },
     ) catch {};
     const body = bw.buffered();
@@ -4351,8 +4477,19 @@ test "CLI GPU flags: --gpu, --gpu-sim, --dump-gpu-kernel parsing and execution" 
     var diag: Diagnostic = .{};
     const g_opts = try parse_ok(&.{ "--gpu", "S.tla" });
     try testing.expect(g_opts.gpu);
+    try testing.expect(!g_opts.workers_explicit);
+    const g_fb = gpu_fallback_opts(&g_opts, 12);
+    try testing.expectEqual(@as(u32, 12), g_fb.workers);
+    try testing.expect(g_fb.auto_workers);
+    const g_w1 = try parse_ok(&.{ "--gpu", "-workers", "1", "S.tla" });
+    try testing.expect(g_w1.workers_explicit);
+    const g_w1_fb = gpu_fallback_opts(&g_w1, 12);
+    try testing.expectEqual(@as(u32, 1), g_w1_fb.workers);
+    try testing.expect(!g_w1_fb.auto_workers);
     const gs_opts = try parse_ok(&.{ "--gpu-sim", "S.tla" });
     try testing.expect(gs_opts.gpu_sim);
+    const gs_fb = gpu_fallback_opts(&gs_opts, 12);
+    try testing.expectEqual(@as(u32, 1), gs_fb.workers);
     const dm_stdout = try parse_ok(&.{ "--dump-gpu-kernel", "msl", "S.tla" });
     try testing.expectEqual(tiger_tla.gpu_msl.Target.msl, dm_stdout.dump_gpu_target.?);
     try testing.expect(dm_stdout.dump_gpu_path == null);
@@ -4706,6 +4843,23 @@ test "parse_args: --aot, --aot-cache-dir, and --no-aot-cache" {
     const issue_prefix = "https://github.com/voiys/tiger-tla/issues/new?labels=performance";
     try testing.expect(has(out, issue_prefix));
     try testing.expect(!has(out, "Spec"));
+
+    aw.clearRetainingCapacity();
+    try write_perf_report(&aw.writer, pr, test_env(testing.io), &sample, 0);
+    try testing.expect(has(aw.written(), "states_per_sec=n/a (<1ms)"));
+
+    aw.clearRetainingCapacity();
+    const fan_sample: types.CheckResult = .{
+        .status = .ok,
+        .generated = 5010,
+        .init_generated = 10,
+        .distinct = 1000,
+        .depth = 5,
+        .used_bitpack = true,
+    };
+    try write_json_opts(&aw.writer, &fan_sample, true, 42);
+    try testing.expect(has(aw.written(), "\"elapsed_ms\":42"));
+    try testing.expect(has(aw.written(), "\"candidate_fanout\":5.00"));
 }
 
 test "cli P0: conflicting exclusive modes exit 151 while compatible modes pass" {
@@ -4869,4 +5023,58 @@ test "cli P0: conform JSON exposes ignored, ambiguous, and notes; fix propagates
     aw.clearRetainingCapacity();
     const fix_argv: []const []const u8 = &.{ "fix", "--write", "--auto-cfg", spec_p };
     try testing.expectError(error.IsDir, run_cli(gpa, env, fix_argv, pipeline_runner, &aw.writer));
+}
+
+test "cli --perf-json emits additive perf block without breaking plain -json" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const env = test_env(io);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "PerfMini.tla", .data =
+        \\---- MODULE PerfMini ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = (x + 1) % 4
+        \\Inv == x < 4
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "PerfMini.cfg", .data =
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT Inv
+    });
+    const base = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer gpa.free(base);
+    const spec_p = try std.fs.path.join(gpa, &.{ base, "PerfMini.tla" });
+    defer gpa.free(spec_p);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+
+    const plain_argv: []const []const u8 = &.{ "-json", "-workers", "1", spec_p };
+    const rc1 = try run_cli(gpa, env, plain_argv, pipeline_runner, &aw.writer);
+    try testing.expectEqual(@as(u8, 0), rc1);
+    const p1 = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer p1.deinit();
+    try testing.expect(p1.value.object.get("perf") == null);
+
+    aw.clearRetainingCapacity();
+    const perf_argv: []const []const u8 = &.{
+        "--perf-json", "--tier", "general", "-workers", "1", spec_p,
+    };
+    const rc2 = try run_cli(gpa, env, perf_argv, pipeline_runner, &aw.writer);
+    try testing.expectEqual(@as(u8, 0), rc2);
+    const p2 = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer p2.deinit();
+    const perf = p2.value.object.get("perf").?.object;
+    try testing.expectEqualStrings("general", perf.get("tier").?.string);
+    try testing.expectEqualStrings(@tagName(builtin.mode), perf.get("build_mode").?.string);
+    try testing.expect(perf.get("ir_actions_total").?.integer >= 1);
+    try testing.expect(perf.get("peak_table_bytes").?.integer > 0);
+}
+
+test {
+    _ = mcp;
+    _ = skill;
 }

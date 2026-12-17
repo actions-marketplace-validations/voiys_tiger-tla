@@ -5,26 +5,28 @@
 //! the built-in `ttla://skill` resource.
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const assert = std.debug.assert;
-const ast = @import("ast.zig");
-const cfg_parser = @import("cfg_parser.zig");
-const conform = @import("conform.zig");
-const error_codes = @import("error_codes.zig");
-const eval = @import("eval.zig");
-const intern = @import("intern.zig");
-const lsp_an = @import("lsp_analyze.zig");
-const lsp_cat = @import("lsp_catalog.zig");
-const lsp_text = @import("lsp_text.zig");
-const module_loader = @import("module_loader.zig");
-const parser = @import("parser.zig");
-const pipeline = @import("pipeline.zig");
+const eng = @import("tiger_tla_internal");
+const ast = eng.ast;
+const cfg_parser = eng.cfg_parser;
+const conform = eng.conform;
+const error_codes = eng.error_codes;
+const eval = eng.eval;
+const intern = eng.intern;
+const lsp_an = eng.lsp_analyze;
+const lsp_cat = eng.lsp_catalog;
+const lsp_text = eng.lsp_text;
+const module_loader = eng.module_loader;
+const parser = eng.parser;
+const pipeline = eng.pipeline;
 const skill = @import("skill.zig");
-const symbolic = @import("symbolic.zig");
-const trace_mod = @import("trace.zig");
-const types = @import("types.zig");
-const unicode_norm = @import("unicode_norm.zig");
+const symbolic = eng.symbolic;
+const trace_mod = eng.trace;
+const types = eng.types;
+const unicode_norm = eng.unicode_norm;
 
-pub const server_version = "0.12.1";
+pub const server_version = build_options.version;
 const default_protocol_version = "2025-03-26";
 const allow_os_io = builtin.target.cpu.arch != .wasm32 and builtin.target.os.tag != .freestanding;
 const max_rpc_bytes: usize = 16 * 1024 * 1024;
@@ -122,7 +124,7 @@ pub const Server = struct {
         } else if (std.mem.eql(u8, method, "tools/call")) {
             try self.on_tools_call(id, params, out_msgs);
         } else if (std.mem.eql(u8, method, "resources/list")) {
-            try self.push_result(id, resources_list_json, out_msgs);
+            try self.on_resources_list(id, out_msgs);
         } else if (std.mem.eql(u8, method, "resources/read")) {
             try self.on_resources_read(id, params, out_msgs);
         } else if (id != null) {
@@ -161,6 +163,36 @@ pub const Server = struct {
         try self.push_result(id, buf.items, out_msgs);
     }
 
+    fn on_resources_list(
+        self: *Server,
+        id: ?std.json.Value,
+        out_msgs: *std.ArrayList([]u8),
+    ) !void {
+        assert(skill.guides.len == 8);
+        assert(out_msgs.items.len <= 1024);
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(self.gpa);
+        try buf.appendSlice(
+            self.gpa,
+            "{\"resources\":[{\"uri\":\"ttla://skill\"," ++
+                "\"name\":\"tiger-tla Agent Skill (SKILL.md)\"," ++
+                "\"description\":\"Cold-start TLA+ and tiger-tla (ttla) agent skill covering " ++
+                "workflow, commands, flags, MCP tools, exit codes, and guide routing.\"," ++
+                "\"mimeType\":\"text/markdown\"}",
+        );
+        for (skill.guides) |g| {
+            try buf.appendSlice(self.gpa, ",{\"uri\":");
+            try lsp_text.append_json_string(self.gpa, &buf, g.uri);
+            try buf.appendSlice(self.gpa, ",\"name\":");
+            try lsp_text.append_json_string(self.gpa, &buf, g.title);
+            try buf.appendSlice(self.gpa, ",\"description\":");
+            try lsp_text.append_json_string(self.gpa, &buf, g.summary);
+            try buf.appendSlice(self.gpa, ",\"mimeType\":\"text/markdown\"}");
+        }
+        try buf.appendSlice(self.gpa, "]}");
+        try self.push_result(id, buf.items, out_msgs);
+    }
+
     fn on_resources_read(
         self: *Server,
         id: ?std.json.Value,
@@ -173,17 +205,20 @@ pub const Server = struct {
             return;
         };
         assert(uri.len <= max_rpc_bytes);
-        if (!std.mem.eql(u8, uri, skill.resource_uri)) {
+        const text: []const u8 = if (std.mem.eql(u8, uri, skill.resource_uri))
+            skill.skill_markdown
+        else if (skill.find_guide_by_uri(uri)) |g|
+            g.content
+        else {
             try self.push_error(id, -32002, "Resource not found", out_msgs);
             return;
-        }
+        };
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(self.gpa);
-        try buf.appendSlice(
-            self.gpa,
-            "{\"contents\":[{\"uri\":\"ttla://skill\",\"mimeType\":\"text/markdown\",\"text\":",
-        );
-        try lsp_text.append_json_string(self.gpa, &buf, skill.skill_markdown);
+        try buf.appendSlice(self.gpa, "{\"contents\":[{\"uri\":");
+        try lsp_text.append_json_string(self.gpa, &buf, uri);
+        try buf.appendSlice(self.gpa, ",\"mimeType\":\"text/markdown\",\"text\":");
+        try lsp_text.append_json_string(self.gpa, &buf, text);
         try buf.appendSlice(self.gpa, "}]}");
         try self.push_result(id, buf.items, out_msgs);
     }
@@ -299,14 +334,7 @@ pub const Server = struct {
     }
 };
 
-// ---- Tool & Resource Manifests ----
-
-const resources_list_json =
-    "{\"resources\":[{\"uri\":\"ttla://skill\"," ++
-    "\"name\":\"tiger-tla Agent Skill (SKILL.md)\"," ++
-    "\"description\":\"Cold-start TLA+ and tiger-tla (ttla) agent skill covering commands," ++
-    " flags, MCP tools, exit codes, RFC #15 error codes, and LLM authoring checklist.\"," ++
-    "\"mimeType\":\"text/markdown\"}]}";
+// ---- Tool Manifest ----
 
 const tools_list_json =
     "{\"tools\":[" ++
@@ -383,6 +411,7 @@ const LoadedSpec = struct {
     cfg_src: ?[]u8 = null,
     spec_path: ?[]const u8 = null,
     cfg_path: ?[]const u8 = null,
+    has_sibling_cfg: bool = false,
     inferred_cfg: bool = false,
     unicode_changed: bool = false,
     use_file_pipeline: bool = false,
@@ -504,7 +533,7 @@ fn load_spec_inputs(
     }
     loaded.use_file_pipeline = allow_os_io and loaded.spec_path != null and
         !loaded.unicode_changed and !loaded.inferred_cfg and
-        (loaded.cfg_path != null or loaded.cfg_src == null);
+        (loaded.cfg_path != null or loaded.has_sibling_cfg or loaded.cfg_src == null);
     return .{ .ok = loaded };
 }
 
@@ -572,6 +601,7 @@ fn resolve_cfg_input(
                 .found => |bytes| {
                     loaded.cfg_src = bytes;
                     loaded.cfg_path = null;
+                    loaded.has_sibling_cfg = true;
                     return null;
                 },
                 .err => |err_out| return err_out,
@@ -1109,13 +1139,6 @@ fn run_tlc_check(gpa: std.mem.Allocator, io: std.Io, args: ?std.json.Value) !Too
     };
     defer spec.deinit(gpa);
 
-    const do_prove = get_bool(args, "prove") orelse false;
-    const triage_depth = clamp_u32(get_int(args, "triage_depth"), 8, 1, 1024);
-    const diff_trace = get_bool(args, "diff_trace") orelse true;
-    if (do_prove) {
-        return try run_tlc_prove(gpa, io, &spec, triage_depth, diff_trace);
-    }
-
     var lib_dirs: std.ArrayList([]const u8) = .empty;
     defer lib_dirs.deinit(gpa);
     if (get_arr_field(args, "library_dirs")) |items| {
@@ -1124,6 +1147,13 @@ fn run_tlc_check(gpa: std.mem.Allocator, io: std.Io, args: ?std.json.Value) !Too
                 try lib_dirs.append(gpa, it.string);
             }
         }
+    }
+
+    const do_prove = get_bool(args, "prove") orelse false;
+    const triage_depth = clamp_u32(get_int(args, "triage_depth"), 8, 1, 1024);
+    const diff_trace = get_bool(args, "diff_trace") orelse true;
+    if (do_prove) {
+        return try run_tlc_prove(gpa, io, &spec, triage_depth, diff_trace, lib_dirs.items);
     }
     var opts: types.CheckOptions = .{
         .workers = clamp_u32(get_int(args, "workers"), 1, 1, max_workers),
@@ -1159,12 +1189,34 @@ fn run_pipeline_for_spec(
     return pipeline.check_buffers(gpa, io, spec.tla_src, spec.cfg_src, opts.*);
 }
 
+fn format_prove_outcome(
+    gpa: std.mem.Allocator,
+    pr: *const symbolic.ProveResult,
+    spec: *const LoadedSpec,
+) !ToolOutcome {
+    assert(spec.tla_src.len > 0);
+    assert(pr.triage != .proved or (pr.initiation_proved and pr.consecution_proved));
+    const base = try pr.format_json(gpa);
+    if (!spec.inferred_cfg) return .{ .payload = base, .is_error = false };
+    defer gpa.free(base);
+    assert(base.len >= 2 and base[base.len - 1] == '}');
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll(base[0 .. base.len - 1]);
+    try w.writeAll(",\"inferred_cfg\":true,\"inferred_cfg_text\":");
+    try error_codes.write_json_string(w, spec.cfg_src orelse "");
+    try w.writeByte('}');
+    return .{ .payload = try aw.toOwnedSlice(), .is_error = false };
+}
+
 fn run_tlc_prove(
     gpa: std.mem.Allocator,
     io: std.Io,
     spec: *const LoadedSpec,
     triage_depth: u32,
     diff_trace: bool,
+    library_dirs: []const []const u8,
 ) !ToolOutcome {
     assert(spec.tla_src.len > 0);
     assert(triage_depth <= 1024);
@@ -1173,9 +1225,10 @@ fn run_tlc_prove(
             var pr = try pipeline.prove_file(gpa, io, sp, spec.cfg_path, .{
                 .triage_depth = triage_depth,
                 .diff_trace = diff_trace,
+                .library_dirs = library_dirs,
             });
             defer pr.deinit(gpa);
-            return .{ .payload = try pr.format_json(gpa), .is_error = false };
+            return try format_prove_outcome(gpa, &pr, spec);
         }
     }
     return try prove_inline_buffers(gpa, io, spec, triage_depth, diff_trace);
@@ -1243,7 +1296,7 @@ fn prove_inline_buffers(
         .diff_trace = diff_trace,
     });
     defer pr.deinit(gpa);
-    return .{ .payload = try pr.format_json(gpa), .is_error = false };
+    return try format_prove_outcome(gpa, &pr, spec);
 }
 
 fn format_check_result_json(
@@ -2106,4 +2159,97 @@ test "mcp P0: conform JSON exposes ignored, ambiguous, notes; unreadable cfg ret
     try testing.expect(std.mem.indexOf(u8, resp, "\"isError\":true") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "\"E2001\"") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "\"inferred_cfg\"") == null);
+}
+
+test "mcp P1: sibling cfg keeps file pipeline for local EXTENDS and prove reports inferred_cfg" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "Helper.tla", .data =
+        \\---- MODULE Helper ----
+        \\HelperZero == 0
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "MainSib.tla", .data =
+        \\---- MODULE MainSib ----
+        \\EXTENDS Helper
+        \\VARIABLE x
+        \\Init == x = HelperZero
+        \\Next == x' = x
+        \\Inv == x = 0
+        \\====
+    });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "MainSib.cfg",
+        .data = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+    });
+    const base = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer gpa.free(base);
+    const spec_p = try std.fs.path.join(gpa, &.{ base, "MainSib.tla" });
+    defer gpa.free(spec_p);
+
+    var srv = Server.init(gpa, io);
+    const req_chk = try std.fmt.allocPrint(
+        gpa,
+        "{{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"tools/call\",\"params\":{{" ++
+            "\"name\":\"tlc_check\",\"arguments\":{{\"file\":{f}}}}}}}",
+        .{std.json.fmt(spec_p, .{})},
+    );
+    defer gpa.free(req_chk);
+    const resp_chk = try call_rpc(&srv, req_chk);
+    defer gpa.free(resp_chk);
+    try testing.expect(std.mem.indexOf(u8, resp_chk, "\"status\":\"ok\"") != null);
+    try testing.expect(std.mem.indexOf(u8, resp_chk, "\"inferred_cfg\"") == null);
+
+    const req_prv = try std.fmt.allocPrint(
+        gpa,
+        "{{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{{" ++
+            "\"name\":\"tlc_check\",\"arguments\":{{\"file\":{f},\"prove\":true}}}}}}",
+        .{std.json.fmt(spec_p, .{})},
+    );
+    defer gpa.free(req_prv);
+    const resp_prv = try call_rpc(&srv, req_prv);
+    defer gpa.free(resp_prv);
+    try testing.expect(std.mem.indexOf(u8, resp_prv, "\"proved\":true") != null);
+    try testing.expect(std.mem.indexOf(u8, resp_prv, "\"inferred_cfg\"") == null);
+
+    // Inline prove without cfg reports inferred_cfg: true.
+    const r_inf = try call_rpc(
+        &srv,
+        "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{" ++
+            "\"name\":\"tlc_check\",\"arguments\":{\"prove\":true,\"tla\":" ++
+            "\"---- MODULE PrvInf ----\\nEXTENDS Integers\\nVARIABLE x\\n" ++
+            "Init == x = 0\\nNext == x' = x + 1\\nInv == x >= 0\\n====\\n\"}}}",
+    );
+    defer gpa.free(r_inf);
+    try testing.expect(std.mem.indexOf(u8, r_inf, "\"proved\":true") != null);
+    try testing.expect(std.mem.indexOf(u8, r_inf, "\"inferred_cfg\":true") != null);
+
+    // resources/list exposes ttla://skill + all 8 deep guides; unknown URI returns -32002.
+    const r_list = try call_rpc(
+        &srv,
+        "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"resources/list\"}",
+    );
+    defer gpa.free(r_list);
+    const p_list = try std.json.parseFromSlice(std.json.Value, gpa, r_list, .{});
+    defer p_list.deinit();
+    const res_arr = p_list.value.object.get("result").?.object.get("resources").?.array.items;
+    try testing.expectEqual(@as(usize, 9), res_arr.len);
+
+    const r_guide = try call_rpc(
+        &srv,
+        "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"resources/read\"," ++
+            "\"params\":{\"uri\":\"ttla://skill/references/progress.md\"}}",
+    );
+    defer gpa.free(r_guide);
+    try testing.expect(std.mem.indexOf(u8, r_guide, "implied_inits") != null);
+
+    const r_miss = try call_rpc(
+        &srv,
+        "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"resources/read\"," ++
+            "\"params\":{\"uri\":\"ttla://skill/references/nope.md\"}}",
+    );
+    defer gpa.free(r_miss);
+    try testing.expect(std.mem.indexOf(u8, r_miss, "-32002") != null);
 }

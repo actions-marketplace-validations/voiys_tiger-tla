@@ -166,51 +166,66 @@ const k_vm_eval_body_a =
     \\                stk[sp++] = (l == r) ? 1ULL : 0ULL;
     \\            } break;
     \\            case OP_NOT:
-    \\                if (sp <= floor) return false;
+    \\                if (sp <= floor || stk[sp - 1u] > 1ULL) return false;
     \\                stk[sp - 1u] = (stk[sp - 1u] == 0ULL) ? 1ULL : 0ULL; break;
     \\            case OP_INT_CMP: {
     \\                if (sp < floor + 2u) return false;
-    \\                i32 r = (i32)(i64)stk[--sp]; i32 l = (i32)(i64)stk[--sp];
+    \\                i32 r = 0, l = 0;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) return false;
     \\                stk[sp++] = vm_int_cmp(op.flags, l, r) ? 1ULL : 0ULL;
     \\            } break;
     \\            case OP_INT_ADD: {
     \\                if (sp < floor + 2u) return false;
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                stk[sp++] = (u64)(i64)(i32)(l + r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) return false;
+    \\                if (!vm_fit_i32((i64)l + (i64)r, res)) return false;
+    \\                stk[sp++] = res;
     \\            } break;
     \\            case OP_INT_SUB: {
     \\                if (sp < floor + 2u) return false;
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                stk[sp++] = (u64)(i64)(i32)(l - r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) return false;
+    \\                if (!vm_fit_i32((i64)l - (i64)r, res)) return false;
+    \\                stk[sp++] = res;
     \\            } break;
     \\            case OP_INT_MUL: {
     \\                if (sp < floor + 2u) return false;
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                stk[sp++] = (u64)(i64)(i32)(l * r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) return false;
+    \\                if (!vm_fit_i32((i64)l * (i64)r, res)) return false;
+    \\                stk[sp++] = res;
     \\            } break;
     \\            case OP_INT_DIV: {
     \\                if (sp < floor + 2u) return false;
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                if (r == 0LL) return false;
-    \\                stk[sp++] = (u64)(i64)(i32)vm_div_floor(l, r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) return false;
+    \\                if (r == 0 || !vm_fit_i32(vm_div_floor((i64)l, (i64)r), res)) return false;
+    \\                stk[sp++] = res;
     \\            } break;
     \\            case OP_INT_MOD: {
     \\                if (sp < floor + 2u) return false;
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                if (r <= 0LL) return false;
-    \\                stk[sp++] = (u64)(i64)(i32)vm_mod_euclid(l, r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) return false;
+    \\                if (r <= 0 || !vm_fit_i32(vm_mod_euclid((i64)l, (i64)r), res)) return false;
+    \\                stk[sp++] = res;
     \\            } break;
-    \\            case OP_INT_NEG:
+    \\            case OP_INT_NEG: {
     \\                if (sp <= floor) return false;
-    \\                stk[sp - 1u] = (u64)(i64)(i32)(-(i64)stk[sp - 1u]); break;
+    \\                i32 v = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[sp - 1u], v) || !vm_fit_i32(-(i64)v, res)) return false;
+    \\                stk[sp - 1u] = res;
+    \\            } break;
     \\            case OP_INT_RANGE: {
     \\                if (sp <= floor) return false;
-    \\                i32 v = (i32)(i64)stk[sp - 1u];
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[sp - 1u], v)) return false;
     \\                stk[sp - 1u] = (v >= op.i32_a && v <= (i32)(i64)op.imm0) ? 1ULL : 0ULL;
     \\            } break;
     \\            case OP_INT_MASK: {
     \\                if (sp <= floor) return false;
-    \\                i64 d = (i64)(i32)(i64)stk[sp - 1u] - (i64)op.i32_a;
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[sp - 1u], v)) return false;
+    \\                i64 d = (i64)v - (i64)op.i32_a;
     \\                bool hit = d >= 0LL && d < 64LL && ((op.imm0 >> (u32)d) & 1ULL) != 0ULL;
     \\                stk[sp - 1u] = hit ? 1ULL : 0ULL;
     \\            } break;
@@ -233,7 +248,9 @@ const k_vm_eval_body_a =
     \\                stk[sp - 1u] = (u64)popcnt64(stk[sp - 1u]); break;
     \\            case OP_SET_TEST: {
     \\                if (sp < floor + 2u) return false;
-    \\                i32 v = (i32)(i64)stk[--sp]; u64 s = stk[--sp];
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[--sp], v)) return false;
+    \\                u64 s = stk[--sp];
     \\                i64 d = (i64)v - (i64)op.i32_a;
     \\                bool hit = v <= (i32)(i64)op.imm0 && d >= 0LL && d < 64LL &&
     \\                    ((s >> (u32)d) & 1ULL) != 0ULL;
@@ -241,14 +258,18 @@ const k_vm_eval_body_a =
     \\            } break;
     \\            case OP_SET_ADD: {
     \\                if (sp < floor + 2u) return false;
-    \\                i32 v = (i32)(i64)stk[--sp]; u64 s = stk[--sp];
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[--sp], v)) return false;
+    \\                u64 s = stk[--sp];
     \\                i64 d = (i64)v - (i64)op.i32_a;
     \\                if (v > (i32)(i64)op.imm0 || d < 0LL || d >= 64LL) return false;
     \\                stk[sp++] = s | (1ULL << (u32)d);
     \\            } break;
     \\            case OP_SET_REM: {
     \\                if (sp < floor + 2u) return false;
-    \\                i32 v = (i32)(i64)stk[--sp]; u64 s = stk[--sp];
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[--sp], v)) return false;
+    \\                u64 s = stk[--sp];
     \\                i64 d = (i64)v - (i64)op.i32_a;
     \\                u64 b = (v <= (i32)(i64)op.imm0 && d >= 0LL && d < 64LL)
     \\                    ? (1ULL << (u32)d) : 0ULL;
@@ -277,12 +298,18 @@ const k_vm_eval_body_a =
     \\            } break;
     \\            case OP_BAIL: return false;
     \\            case OP_JUMP: pc = op.u32_a; break;
-    \\            case OP_JFALSE:
+    \\            case OP_JFALSE: {
     \\                if (sp <= floor) return false;
-    \\                if (stk[--sp] == 0ULL) pc = op.u32_a; break;
-    \\            case OP_JTRUE:
+    \\                u64 cond = stk[--sp];
+    \\                if (cond > 1ULL) return false;
+    \\                if (cond == 0ULL) pc = op.u32_a;
+    \\            } break;
+    \\            case OP_JTRUE: {
     \\                if (sp <= floor) return false;
-    \\                if (stk[--sp] != 0ULL) pc = op.u32_a; break;
+    \\                u64 cond = stk[--sp];
+    \\                if (cond > 1ULL) return false;
+    \\                if (cond != 0ULL) pc = op.u32_a;
+    \\            } break;
     \\
 ;
 
@@ -295,7 +322,8 @@ const k_vm_eval_vals =
     \\            } break;
     \\            case OP_INT_SLICE: {
     \\                if (sp <= floor) return false;
-    \\                i32 v = (i32)(i64)stk[--sp]; u64 hit = 0ULL;
+    \\                i32 v = 0; u64 hit = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], v)) return false;
     \\                for (u32 i = 0u; i < op.u32_b; ++i) {
     \\                    if (v == (i32)(i64)K_VALUES[op.u32_a + i]) { hit = 1ULL; break; }
     \\                }
@@ -304,6 +332,7 @@ const k_vm_eval_vals =
     \\            case OP_LOOP_IDX: {
     \\                if (lc >= 8u) return false;
     \\                if (op.imm0 == 0ULL) {
+    \\                    if (sp >= 64u) return false;
     \\                    pc = op.u32_a; stk[sp++] = (op.flags == 0u) ? 1ULL : 0ULL; break;
     \\                }
     \\                loops[lc].mode = op.flags; loops[lc].slot = (u8)op.u16_a;
@@ -339,7 +368,8 @@ const k_vm_eval_seqs =
     \\            } break;
     \\            case OP_SEQ_INDEX: {
     \\                if (sp <= floor) return false;
-    \\                i32 idx = (i32)(i64)stk[--sp];
+    \\                i32 idx = 0;
+    \\                if (!vm_as_i32(stk[--sp], idx)) return false;
     \\                SeqSpec sq = K_SEQUENCES[op.u32_a];
     \\                StateWord sw = (op.flags & 1u) ? nxt : cur;
     \\                u32 l = (u32)get_field(sw, sq.len_off, sq.len_w);
@@ -357,8 +387,10 @@ const k_vm_eval_fcns_nokeys =
     \\            case OP_FCN_INDEX: {
     \\                if (sp <= floor) return false;
     \\                u64 k = stk[--sp]; FcnSpec fc = K_FUNCTIONS[op.u32_a];
-    \\                i64 d = (i64)(i32)(i64)k - (i64)fc.key_base;
-    \\                if (d < 0LL || (u32)d >= fc.count) return false;
+    \\                i32 ki = 0;
+    \\                if (!vm_as_i32(k, ki)) return false;
+    \\                i64 d = (i64)ki - (i64)fc.key_base;
+    \\                if (d < 0LL || d >= (i64)fc.count) return false;
     \\                StateWord sw = (op.flags & 1u) ? nxt : cur;
     \\                u32 off = (u32)fc.first_off + (u32)d * (u32)fc.stride;
     \\                u64 raw = get_field(sw, off, fc.elem_w); u64 dec = 0ULL;
@@ -379,8 +411,10 @@ const k_vm_eval_fcns_keys =
     \\                        if (K_VALUES[fc.keys_start + i] == k) { idx = i; break; }
     \\                    }
     \\                } else {
-    \\                    i64 d = (i64)(i32)(i64)k - (i64)fc.key_base;
-    \\                    if (d >= 0LL && (u32)d < fc.count) idx = (u32)d;
+    \\                    i32 ki = 0;
+    \\                    if (!vm_as_i32(k, ki)) return false;
+    \\                    i64 d = (i64)ki - (i64)fc.key_base;
+    \\                    if (d >= 0LL && d < (i64)fc.count) idx = (u32)d;
     \\                }
     \\                if (idx >= fc.count) return false;
     \\                StateWord sw = (op.flags & 1u) ? nxt : cur;
@@ -396,7 +430,8 @@ const k_vm_eval_fcns_keys =
 const k_vm_eval_loops_head =
     \\            case OP_LOOP_INT: {
     \\                if (sp < floor + 2u || lc >= 8u) return false;
-    \\                i32 hi = (i32)(i64)stk[--sp]; i32 lo = (i32)(i64)stk[--sp];
+    \\                i32 hi = 0, lo = 0;
+    \\                if (!vm_as_i32(stk[--sp], hi) || !vm_as_i32(stk[--sp], lo)) return false;
     \\                if (lo > hi) {
     \\                    pc = op.u32_a; stk[sp++] = (op.flags == 0u) ? 1ULL : 0ULL; break;
     \\                }
@@ -416,27 +451,32 @@ const k_vm_eval_loops_head =
     \\                    pc = op.u32_a; stk[sp++] = (op.flags == 0u) ? 1ULL : 0ULL; break;
     \\                }
     \\                u32 b = ctz64(bits); bits &= (bits - 1ULL);
+    \\                u64 elem = 0ULL;
+    \\                if (!vm_fit_i32((i64)op.i32_a + (i64)b, elem)) return false;
     \\                loops[lc].mode = op.flags; loops[lc].slot = (u8)op.u16_a;
     \\                loops[lc].kind = 2u; loops[lc].body = pc; loops[lc].end_pc = op.u32_a;
     \\                loops[lc].stack_len = sp; loops[lc].stack_floor = floor;
     \\                loops[lc].set_bits = bits; loops[lc].int_last = op.i32_a;
     \\                loops[lc].prev_had = (u8)((loc_mask >> op.u16_a) & 1u);
     \\                loops[lc].prev_local = locs[op.u16_a];
-    \\                locs[op.u16_a] = (u64)(i64)(i32)((i64)op.i32_a + (i64)b);
+    \\                locs[op.u16_a] = elem;
     \\                loc_mask |= (1u << op.u16_a); floor = sp; lc++;
     \\            } break;
     \\            case OP_LOOP_END: {
     \\                if (lc == 0u || sp <= floor) return false;
-    \\                u64 pred = stk[--sp]; VmLoopFrame f = loops[lc - 1u]; sp = f.stack_len;
+    \\                u64 pred = stk[--sp];
+    \\                if (pred > 1ULL) return false;
+    \\                VmLoopFrame f = loops[lc - 1u]; sp = f.stack_len;
     \\                bool ex = (f.mode == 1u); bool sc = ((pred != 0ULL) == ex);
     \\                if (!sc && f.kind == 0u && f.int_next <= (i64)f.int_last) {
     \\                    locs[f.slot] = (u64)f.int_next;
     \\                    loops[lc - 1u].int_next += 1LL; pc = f.body; break;
     \\                }
     \\                if (!sc && f.kind == 2u && f.set_bits != 0ULL) {
-    \\                    u32 b = ctz64(f.set_bits);
+    \\                    u32 b = ctz64(f.set_bits); u64 elem = 0ULL;
+    \\                    if (!vm_fit_i32((i64)f.int_last + (i64)b, elem)) return false;
     \\                    loops[lc - 1u].set_bits = f.set_bits & (f.set_bits - 1ULL);
-    \\                    locs[f.slot] = (u64)(i64)(i32)((i64)f.int_last + (i64)b);
+    \\                    locs[f.slot] = elem;
     \\                    pc = f.body; break;
     \\                }
     \\
@@ -505,51 +545,69 @@ const k_vm_act_body_a =
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
     \\                stk[sp - 2u] = (stk[sp - 2u] == stk[sp - 1u]) ? 1ULL : 0ULL; sp--; break;
     \\            case OP_NOT:
-    \\                if (sp <= floor) TTLA_VM_BAIL();
+    \\                if (sp <= floor || stk[sp - 1u] > 1ULL) TTLA_VM_BAIL();
     \\                stk[sp - 1u] = (stk[sp - 1u] == 0ULL) ? 1ULL : 0ULL; break;
     \\            case OP_INT_CMP: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i32 r = (i32)(i64)stk[--sp]; i32 l = (i32)(i64)stk[--sp];
+    \\                i32 r = 0, l = 0;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) TTLA_VM_BAIL();
     \\                stk[sp++] = vm_int_cmp(op.flags, l, r) ? 1ULL : 0ULL;
     \\            } break;
     \\            case OP_INT_ADD: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                stk[sp++] = (u64)(i64)(i32)(l + r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) TTLA_VM_BAIL();
+    \\                if (!vm_fit_i32((i64)l + (i64)r, res)) TTLA_VM_BAIL();
+    \\                stk[sp++] = res;
     \\            } break;
     \\            case OP_INT_SUB: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                stk[sp++] = (u64)(i64)(i32)(l - r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) TTLA_VM_BAIL();
+    \\                if (!vm_fit_i32((i64)l - (i64)r, res)) TTLA_VM_BAIL();
+    \\                stk[sp++] = res;
     \\            } break;
     \\            case OP_INT_MUL: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                stk[sp++] = (u64)(i64)(i32)(l * r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) TTLA_VM_BAIL();
+    \\                if (!vm_fit_i32((i64)l * (i64)r, res)) TTLA_VM_BAIL();
+    \\                stk[sp++] = res;
     \\            } break;
     \\            case OP_INT_DIV: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                if (r == 0LL) TTLA_VM_BAIL();
-    \\                stk[sp++] = (u64)(i64)(i32)vm_div_floor(l, r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) TTLA_VM_BAIL();
+    \\                if (r == 0 || !vm_fit_i32(vm_div_floor((i64)l, (i64)r), res))
+    \\                    TTLA_VM_BAIL();
+    \\                stk[sp++] = res;
     \\            } break;
     \\            case OP_INT_MOD: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i64 r = (i64)stk[--sp]; i64 l = (i64)stk[--sp];
-    \\                if (r <= 0LL) TTLA_VM_BAIL();
-    \\                stk[sp++] = (u64)(i64)(i32)vm_mod_euclid(l, r);
+    \\                i32 r = 0, l = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], r) || !vm_as_i32(stk[--sp], l)) TTLA_VM_BAIL();
+    \\                if (r <= 0 || !vm_fit_i32(vm_mod_euclid((i64)l, (i64)r), res))
+    \\                    TTLA_VM_BAIL();
+    \\                stk[sp++] = res;
     \\            } break;
-    \\            case OP_INT_NEG:
+    \\            case OP_INT_NEG: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                stk[sp - 1u] = (u64)(i64)(i32)(-(i64)stk[sp - 1u]); break;
+    \\                i32 v = 0; u64 res = 0ULL;
+    \\                if (!vm_as_i32(stk[sp - 1u], v) || !vm_fit_i32(-(i64)v, res))
+    \\                    TTLA_VM_BAIL();
+    \\                stk[sp - 1u] = res;
+    \\            } break;
     \\            case OP_INT_RANGE: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                i32 v = (i32)(i64)stk[sp - 1u];
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[sp - 1u], v)) TTLA_VM_BAIL();
     \\                stk[sp - 1u] = (v >= op.i32_a && v <= (i32)(i64)op.imm0) ? 1ULL : 0ULL;
     \\            } break;
     \\            case OP_INT_MASK: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                i64 d = (i64)(i32)(i64)stk[sp - 1u] - (i64)op.i32_a;
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[sp - 1u], v)) TTLA_VM_BAIL();
+    \\                i64 d = (i64)v - (i64)op.i32_a;
     \\                bool hit = d >= 0LL && d < 64LL && ((op.imm0 >> (u32)d) & 1ULL) != 0ULL;
     \\                stk[sp - 1u] = hit ? 1ULL : 0ULL;
     \\            } break;
@@ -572,7 +630,9 @@ const k_vm_act_body_a =
     \\                stk[sp - 1u] = (u64)popcnt64(stk[sp - 1u]); break;
     \\            case OP_SET_TEST: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i32 v = (i32)(i64)stk[--sp]; u64 s = stk[--sp];
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[--sp], v)) TTLA_VM_BAIL();
+    \\                u64 s = stk[--sp];
     \\                i64 d = (i64)v - (i64)op.i32_a;
     \\                bool hit = v <= (i32)(i64)op.imm0 && d >= 0LL && d < 64LL &&
     \\                    ((s >> (u32)d) & 1ULL) != 0ULL;
@@ -580,14 +640,18 @@ const k_vm_act_body_a =
     \\            } break;
     \\            case OP_SET_ADD: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i32 v = (i32)(i64)stk[--sp]; u64 s = stk[--sp];
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[--sp], v)) TTLA_VM_BAIL();
+    \\                u64 s = stk[--sp];
     \\                i64 d = (i64)v - (i64)op.i32_a;
     \\                if (v > (i32)(i64)op.imm0 || d < 0LL || d >= 64LL) TTLA_VM_BAIL();
     \\                stk[sp++] = s | (1ULL << (u32)d);
     \\            } break;
     \\            case OP_SET_REM: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
-    \\                i32 v = (i32)(i64)stk[--sp]; u64 s = stk[--sp];
+    \\                i32 v = 0;
+    \\                if (!vm_as_i32(stk[--sp], v)) TTLA_VM_BAIL();
+    \\                u64 s = stk[--sp];
     \\                i64 d = (i64)v - (i64)op.i32_a;
     \\                u64 b = (v <= (i32)(i64)op.imm0 && d >= 0LL && d < 64LL)
     \\                    ? (1ULL << (u32)d) : 0ULL;
@@ -621,12 +685,18 @@ const k_vm_act_body_a =
     \\                if (sp <= floor) TTLA_VM_BAIL();
     \\                at_val = stk[--sp]; has_at = true; break;
     \\            case OP_JUMP: pc = op.u32_a; break;
-    \\            case OP_JFALSE:
+    \\            case OP_JFALSE: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                if (stk[--sp] == 0ULL) pc = op.u32_a; break;
-    \\            case OP_JTRUE:
+    \\                u64 cond = stk[--sp];
+    \\                if (cond > 1ULL) TTLA_VM_BAIL();
+    \\                if (cond == 0ULL) pc = op.u32_a;
+    \\            } break;
+    \\            case OP_JTRUE: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                if (stk[--sp] != 0ULL) pc = op.u32_a; break;
+    \\                u64 cond = stk[--sp];
+    \\                if (cond > 1ULL) TTLA_VM_BAIL();
+    \\                if (cond != 0ULL) pc = op.u32_a;
+    \\            } break;
     \\            case OP_ASSIGN_F: case OP_PATCH_F: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
     \\                u64 enc = 0ULL;
@@ -668,7 +738,8 @@ const k_vm_act_vals =
     \\            } break;
     \\            case OP_INT_SLICE: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                i32 v = (i32)(i64)stk[--sp]; u64 hit = 0ULL;
+    \\                i32 v = 0; u64 hit = 0ULL;
+    \\                if (!vm_as_i32(stk[--sp], v)) TTLA_VM_BAIL();
     \\                for (u32 i = 0u; i < op.u32_b; ++i) {
     \\                    if (v == (i32)(i64)K_VALUES[op.u32_a + i]) { hit = 1ULL; break; }
     \\                }
@@ -697,7 +768,8 @@ const k_vm_act_seqs =
     \\            } break;
     \\            case OP_SEQ_INDEX: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                i32 idx = (i32)(i64)stk[--sp];
+    \\                i32 idx = 0;
+    \\                if (!vm_as_i32(stk[--sp], idx)) TTLA_VM_BAIL();
     \\                SeqSpec sq = K_SEQUENCES[op.u32_a];
     \\                StateWord sw = (op.flags & 1u) ? st : cur;
     \\                u32 l = (u32)get_field(sw, sq.len_off, sq.len_w);
@@ -714,6 +786,7 @@ const k_vm_act_seqs =
     \\                u32 l = (u32)get_field(sw, src.len_off, src.len_w);
     \\                if (l == 0u) TTLA_VM_BAIL();
     \\                u32 nl = l - 1u;
+    \\                if (nl > dst.cap) TTLA_VM_BAIL();
     \\                st = set_field(st, dst.len_off, dst.len_w, nl);
     \\                asgn = set_field(asgn, dst.len_off, dst.len_w, mask64(dst.len_w));
     \\                if (dst.has_assign != 0u) logical |= (1ULL << dst.assign_slot);
@@ -769,8 +842,10 @@ const k_vm_act_fcns_nokeys =
     \\            case OP_FCN_INDEX: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
     \\                u64 k = stk[--sp]; FcnSpec fc = K_FUNCTIONS[op.u32_a];
-    \\                i64 d = (i64)(i32)(i64)k - (i64)fc.key_base;
-    \\                if (d < 0LL || (u32)d >= fc.count) TTLA_VM_BAIL();
+    \\                i32 ki = 0;
+    \\                if (!vm_as_i32(k, ki)) TTLA_VM_BAIL();
+    \\                i64 d = (i64)ki - (i64)fc.key_base;
+    \\                if (d < 0LL || d >= (i64)fc.count) TTLA_VM_BAIL();
     \\                StateWord sw = (op.flags & 1u) ? st : cur;
     \\                u32 off = (u32)fc.first_off + (u32)d * (u32)fc.stride;
     \\                u64 raw = get_field(sw, off, fc.elem_w); u64 dec = 0ULL;
@@ -781,8 +856,10 @@ const k_vm_act_fcns_nokeys =
     \\            case OP_EXCEPT_UPD: {
     \\                if (sp < floor + 2u) TTLA_VM_BAIL();
     \\                u64 val = stk[--sp]; u64 k = stk[--sp]; FcnSpec fc = K_FUNCTIONS[op.u32_a];
-    \\                i64 d = (i64)(i32)(i64)k - (i64)fc.key_base;
-    \\                if (d < 0LL || (u32)d >= fc.count) TTLA_VM_BAIL();
+    \\                i32 ki = 0;
+    \\                if (!vm_as_i32(k, ki)) TTLA_VM_BAIL();
+    \\                i64 d = (i64)ki - (i64)fc.key_base;
+    \\                if (d < 0LL || d >= (i64)fc.count) TTLA_VM_BAIL();
     \\                u64 enc = 0ULL;
     \\                if (!vm_encode_field(val, fc.elem_w, fc.max_code,
     \\                        fc.has_base != 0u, fc.elem_base, enc)) TTLA_VM_BAIL();
@@ -804,8 +881,10 @@ const k_vm_act_fcns_keys =
     \\                        if (K_VALUES[fc.keys_start + i] == k) { idx = i; break; }
     \\                    }
     \\                } else {
-    \\                    i64 d = (i64)(i32)(i64)k - (i64)fc.key_base;
-    \\                    if (d >= 0LL && (u32)d < fc.count) idx = (u32)d;
+    \\                    i32 ki = 0;
+    \\                    if (!vm_as_i32(k, ki)) TTLA_VM_BAIL();
+    \\                    i64 d = (i64)ki - (i64)fc.key_base;
+    \\                    if (d >= 0LL && d < (i64)fc.count) idx = (u32)d;
     \\                }
     \\                if (idx >= fc.count) TTLA_VM_BAIL();
     \\                StateWord sw = (op.flags & 1u) ? st : cur;
@@ -824,8 +903,10 @@ const k_vm_act_fcns_keys =
     \\                        if (K_VALUES[fc.keys_start + i] == k) { idx = i; break; }
     \\                    }
     \\                } else {
-    \\                    i64 d = (i64)(i32)(i64)k - (i64)fc.key_base;
-    \\                    if (d >= 0LL && (u32)d < fc.count) idx = (u32)d;
+    \\                    i32 ki = 0;
+    \\                    if (!vm_as_i32(k, ki)) TTLA_VM_BAIL();
+    \\                    i64 d = (i64)ki - (i64)fc.key_base;
+    \\                    if (d >= 0LL && d < (i64)fc.count) idx = (u32)d;
     \\                }
     \\                if (idx >= fc.count) TTLA_VM_BAIL();
     \\                u64 enc = 0ULL;
@@ -854,17 +935,20 @@ const k_vm_act_popgrid =
 ;
 
 const k_vm_act_end_noloop =
-    \\            case OP_GUARD_BAIL:
+    \\            case OP_GUARD_BAIL: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                if (stk[--sp] == 0ULL) return;
-    \\                break;
+    \\                u64 cond = stk[--sp];
+    \\                if (cond > 1ULL) TTLA_VM_BAIL();
+    \\                if (cond == 0ULL) return;
+    \\            } break;
     \\            case OP_EMIT:
-    \\                if (word_eql(asgn, K_STATE_MASK) &&
-    \\                    (logical & K_REQUIRED_ASSIGNMENTS) == K_REQUIRED_ASSIGNMENTS) {
-    \\                    emit_candidate(cur, st, inv_mask, params, frontier_out, out_count,
-    \\                        violation_flag, violation_out, visited_primary, visited_slots,
-    \\                        tg_stage, tg_count, local_gen, local_emitted);
+    \\                if (!word_eql(asgn, K_STATE_MASK) ||
+    \\                    (logical & K_REQUIRED_ASSIGNMENTS) != K_REQUIRED_ASSIGNMENTS) {
+    \\                    TTLA_VM_BAIL();
     \\                }
+    \\                emit_candidate(cur, st, inv_mask, params, frontier_out, out_count,
+    \\                    violation_flag, violation_out, visited_primary, visited_slots,
+    \\                    tg_stage, tg_count, local_gen, local_emitted);
     \\                return;
     \\            default: TTLA_VM_BAIL();
     \\        }
@@ -885,7 +969,10 @@ const k_vm_act_loops_idx =
     \\                if (lc >= 8u) TTLA_VM_BAIL();
     \\                if (op.imm0 == 0ULL) {
     \\                    pc = op.u32_a;
-    \\                    if (op.flags != 2u) stk[sp++] = (op.flags == 0u) ? 1ULL : 0ULL;
+    \\                    if (op.flags != 2u) {
+    \\                        if (sp >= 64u) TTLA_VM_BAIL();
+    \\                        stk[sp++] = (op.flags == 0u) ? 1ULL : 0ULL;
+    \\                    }
     \\                    break;
     \\                }
     \\                loops[lc].mode = op.flags; loops[lc].slot = (u8)op.u16_a;
@@ -905,16 +992,19 @@ const k_vm_act_loops_idx =
 ;
 
 const k_vm_act_loops_core =
-    \\            case OP_GUARD_BAIL:
+    \\            case OP_GUARD_BAIL: {
     \\                if (sp <= floor) TTLA_VM_BAIL();
-    \\                if (stk[--sp] == 0ULL) {
+    \\                u64 cond = stk[--sp];
+    \\                if (cond > 1ULL) TTLA_VM_BAIL();
+    \\                if (cond == 0ULL) {
     \\                    if (lc == 0u) return;
     \\                    pc = loops[lc - 1u].end_pc - 1u;
     \\                }
-    \\                break;
+    \\            } break;
     \\            case OP_LOOP_INT: {
     \\                if (sp < floor + 2u || lc >= 8u) TTLA_VM_BAIL();
-    \\                i32 hi = (i32)(i64)stk[--sp]; i32 lo = (i32)(i64)stk[--sp];
+    \\                i32 hi = 0, lo = 0;
+    \\                if (!vm_as_i32(stk[--sp], hi) || !vm_as_i32(stk[--sp], lo)) TTLA_VM_BAIL();
     \\                if (lo > hi) {
     \\                    pc = op.u32_a;
     \\                    if (op.flags != 2u) stk[sp++] = (op.flags == 0u) ? 1ULL : 0ULL;
@@ -941,6 +1031,8 @@ const k_vm_act_loops_core =
     \\                    break;
     \\                }
     \\                u32 b = ctz64(bits); bits &= (bits - 1ULL);
+    \\                u64 elem = 0ULL;
+    \\                if (!vm_fit_i32((i64)op.i32_a + (i64)b, elem)) TTLA_VM_BAIL();
     \\                loops[lc].mode = op.flags; loops[lc].slot = (u8)op.u16_a;
     \\                loops[lc].kind = 2u; loops[lc].body = pc; loops[lc].end_pc = op.u32_a;
     \\                loops[lc].stack_len = sp; loops[lc].stack_floor = floor;
@@ -950,7 +1042,7 @@ const k_vm_act_loops_core =
     \\                loops[lc].saved_at = at_val; loops[lc].saved_has_at = has_at ? 1u : 0u;
     \\                loops[lc].saved_st = st; loops[lc].saved_asgn = asgn;
     \\                loops[lc].saved_logical = logical;
-    \\                locs[op.u16_a] = (u64)(i64)(i32)((i64)op.i32_a + (i64)b);
+    \\                locs[op.u16_a] = elem;
     \\                loc_mask |= (1u << op.u16_a); floor = sp; lc++;
     \\            } break;
     \\            case OP_LOOP_END: {
@@ -958,7 +1050,11 @@ const k_vm_act_loops_core =
     \\                VmActLoopFrame f = loops[lc - 1u];
     \\                bool is_emit = (f.mode == 2u);
     \\                u64 pred = 0ULL;
-    \\                if (!is_emit) { if (sp <= floor) TTLA_VM_BAIL(); pred = stk[--sp]; }
+    \\                if (!is_emit) {
+    \\                    if (sp <= floor) TTLA_VM_BAIL();
+    \\                    pred = stk[--sp];
+    \\                    if (pred > 1ULL) TTLA_VM_BAIL();
+    \\                }
     \\                sp = f.stack_len;
     \\                at_val = f.saved_at; has_at = (f.saved_has_at != 0u);
     \\                if (is_emit) {
@@ -971,9 +1067,10 @@ const k_vm_act_loops_core =
     \\                    loops[lc - 1u].int_next += 1LL; pc = f.body; break;
     \\                }
     \\                if (!sc && f.kind == 2u && f.set_bits != 0ULL) {
-    \\                    u32 b = ctz64(f.set_bits);
+    \\                    u32 b = ctz64(f.set_bits); u64 elem = 0ULL;
+    \\                    if (!vm_fit_i32((i64)f.int_last + (i64)b, elem)) TTLA_VM_BAIL();
     \\                    loops[lc - 1u].set_bits = f.set_bits & (f.set_bits - 1ULL);
-    \\                    locs[f.slot] = (u64)(i64)(i32)((i64)f.int_last + (i64)b);
+    \\                    locs[f.slot] = elem;
     \\                    pc = f.body; break;
     \\                }
     \\
@@ -986,12 +1083,13 @@ const k_vm_act_loops_end =
     \\                if (!is_emit) stk[sp++] = (sc ? (pred != 0ULL) : !ex) ? 1ULL : 0ULL;
     \\            } break;
     \\            case OP_EMIT:
-    \\                if (word_eql(asgn, K_STATE_MASK) &&
-    \\                    (logical & K_REQUIRED_ASSIGNMENTS) == K_REQUIRED_ASSIGNMENTS) {
-    \\                    emit_candidate(cur, st, inv_mask, params, frontier_out, out_count,
-    \\                        violation_flag, violation_out, visited_primary, visited_slots,
-    \\                        tg_stage, tg_count, local_gen, local_emitted);
+    \\                if (!word_eql(asgn, K_STATE_MASK) ||
+    \\                    (logical & K_REQUIRED_ASSIGNMENTS) != K_REQUIRED_ASSIGNMENTS) {
+    \\                    TTLA_VM_BAIL();
     \\                }
+    \\                emit_candidate(cur, st, inv_mask, params, frontier_out, out_count,
+    \\                    violation_flag, violation_out, visited_primary, visited_slots,
+    \\                    tg_stage, tg_count, local_gen, local_emitted);
     \\                if (lc == 0u) return;
     \\                break;
     \\            default: TTLA_VM_BAIL();
@@ -1004,8 +1102,9 @@ const k_vm_act_loops_end =
 ;
 
 const k_flush_msl =
-    \\    if (local_gen > 0u) {
-    \\        atomic_fetch_add_explicit(&tg_gen, local_gen, memory_order_relaxed);
+    \\    u32 sg_gen = simd_sum(local_gen);
+    \\    if (simd_is_first() && sg_gen > 0u) {
+    \\        atomic_fetch_add_explicit(&tg_gen, sg_gen, memory_order_relaxed);
     \\    }
     \\    threadgroup_barrier(mem_flags::mem_threadgroup);
     \\    u32 staged = atomic_load_explicit(&tg_count, memory_order_relaxed);
@@ -1065,14 +1164,30 @@ const k_flush_cuda =
 
 const k_cand_body_prefix =
     \\    local_gen += 1u; local_emitted += 1u;
-    \\    if (!check_implied_actions(cur, nxt)) {
+    \\    int imp_rc = check_implied_actions(cur, nxt);
+    \\    if (imp_rc < 0) {
+    \\        record_violation(violation_flag, violation_out, TTLA_VIOL_BAIL,
+    \\            nxt, cur, 0xFFFFFFFFu);
+    \\        return;
+    \\    }
+    \\    if (imp_rc == 0) {
     \\        record_violation(violation_flag, violation_out, TTLA_VIOL_IMP_ACT,
     \\            nxt, cur, 0xFFFFFFFFu);
     \\        return;
     \\    }
     \\    u32 fail_inv = 0u;
-    \\    if (!check_constraints(nxt)) {
-    \\        if (!check_all_invariants(nxt, inv_mask, fail_inv)) {
+    \\    int con_rc = check_constraints(nxt);
+    \\    if (con_rc < 0) {
+    \\        record_violation(violation_flag, violation_out, TTLA_VIOL_BAIL,
+    \\            nxt, cur, 0xFFFFFFFFu);
+    \\        return;
+    \\    }
+    \\    if (con_rc == 0) {
+    \\        int inv_rc = check_all_invariants(nxt, inv_mask, fail_inv);
+    \\        if (inv_rc < 0) {
+    \\            record_violation(violation_flag, violation_out, TTLA_VIOL_BAIL,
+    \\                nxt, cur, 0xFFFFFFFFu);
+    \\        } else if (inv_rc == 0) {
     \\            record_violation(violation_flag, violation_out, TTLA_VIOL_INVARIANT,
     \\                nxt, cur, fail_inv);
     \\        }
@@ -1088,7 +1203,13 @@ const k_cand_body_prefix =
     \\        return;
     \\    }
     \\    if (ins == 0) return;
-    \\    if (!check_all_invariants(nxt, inv_mask, fail_inv)) {
+    \\    int inv_rc = check_all_invariants(nxt, inv_mask, fail_inv);
+    \\    if (inv_rc < 0) {
+    \\        record_violation(violation_flag, violation_out, TTLA_VIOL_BAIL,
+    \\            nxt, cur, 0xFFFFFFFFu);
+    \\        return;
+    \\    }
+    \\    if (inv_rc == 0) {
     \\        record_violation(violation_flag, violation_out, TTLA_VIOL_INVARIANT,
     \\            nxt, cur, fail_inv);
     \\        return;
@@ -1097,11 +1218,11 @@ const k_cand_body_prefix =
 ;
 
 const k_cand_stage_msl =
-    \\    u32 pos = atomic_fetch_add_explicit(tg_count, 1u, memory_order_relaxed);
+    \\    u32 pos = simd_alloc_tg(tg_count);
     \\    if (pos < TTLA_TG_STAGE_CAP) {
     \\        tg_stage[pos] = nxt;
     \\    } else {
-    \\        u32 gpos = atomic_fetch_add_explicit(out_count, 1u, memory_order_relaxed);
+    \\        u32 gpos = simd_alloc_dev(out_count);
     \\        if (gpos < params.frontier_out_cap) frontier_out[gpos] = nxt;
     \\        else record_violation(violation_flag, violation_out, TTLA_VIOL_FRONT_OVF,
     \\            nxt, cur, 0xFFFFFFFFu);
@@ -1136,6 +1257,134 @@ const k_msl_wide_commit =
     \\    u32 _pad0;
     \\};
     \\
+    \\struct CommitIndirectState {
+    \\    u32 tg_x;
+    \\    u32 tg_y;
+    \\    u32 tg_z;
+    \\    u32 active_len;
+    \\    u32 use_active;
+    \\    u32 rounds_done;
+    \\    u32 tg_size;
+    \\    u32 _pad0;
+    \\};
+    \\
+    \\static inline void commit_claim_one(
+    \\    u32 active_len, u32 use_active, constant CommitParams& params,
+    \\    const device StateWord* cand, device u32* cand_slot,
+    \\    const device u32* active_in, device atomic_uint* violation_flag,
+    \\    device ViolationRecord* violation_out, device atomic_uint* tags,
+    \\    device atomic_uint* slots, uint gid
+    \\) {
+    \\    if (gid >= active_len) return;
+    \\    u32 idx = (use_active != 0u) ? active_in[gid] : gid;
+    \\    StateWord st = cand[idx];
+    \\    StateWord key = canonicalize_key(st);
+    \\    u64 mix = mix_word(key);
+    \\    u32 ready = fp30_tag(mix) | 2u;
+    \\    u32 claim = (idx << 1u) | 1u;
+    \\    u32 slot = (use_active != 0u)
+    \\        ? cand_slot[idx]
+    \\        : ((u32)(mix ^ (mix >> 32)) & params.table_mask);
+    \\    u32 limit = (params.max_probe <= params.table_mask)
+    \\        ? params.max_probe : (params.table_mask + 1u);
+    \\    for (u32 p = 0u; p < limit; ++p) {
+    \\        u32 cur = atomic_load_explicit(&tags[slot], memory_order_relaxed);
+    \\        if (cur == 0u) {
+    \\            u32 exp = 0u; u32 tries = 0u;
+    \\            while (exp == 0u && tries < 65536u) {
+    \\                if (atomic_compare_exchange_weak_explicit(&tags[slot], &exp,
+    \\                        claim, memory_order_relaxed, memory_order_relaxed)) {
+    \\                    store_slot_msl(slots, slot, key);
+    \\                    cand_slot[idx] = slot;
+    \\                    return;
+    \\                }
+    \\                ++tries;
+    \\            }
+    \\            if (exp == 0u) {
+    \\                cand_slot[idx] = 0xFFFFFFFFu;
+    \\                record_violation(violation_flag, violation_out, TTLA_VIOL_TAB_FULL,
+    \\                    st, word_zero(), 0xFFFFFFFFu);
+    \\                return;
+    \\            }
+    \\            cur = exp;
+    \\        }
+    \\        if ((cur & 1u) != 0u) { cand_slot[idx] = slot; return; }
+    \\        if (cur == ready && eql_slot_msl(slots, slot, key)) {
+    \\            cand_slot[idx] = 0xFFFFFFFFu;
+    \\            return;
+    \\        }
+    \\        slot = (slot + 1u) & params.table_mask;
+    \\    }
+    \\    cand_slot[idx] = 0xFFFFFFFFu;
+    \\    record_violation(violation_flag, violation_out, TTLA_VIOL_TAB_FULL,
+    \\        st, word_zero(), 0xFFFFFFFFu);
+    \\}
+    \\
+    \\static inline void commit_finalize_one(
+    \\    u32 active_len, u32 use_active, constant CommitParams& params,
+    \\    const device StateWord* cand, device u32* cand_slot,
+    \\    const device u32* active_in, device u32* active_out,
+    \\    device atomic_uint* residual_count, device StateWord* frontier_out,
+    \\    device atomic_uint* out_count, device atomic_uint* violation_flag,
+    \\    device ViolationRecord* violation_out, device atomic_uint* tags,
+    \\    device atomic_uint* slots, uint gid
+    \\) {
+    \\    bool is_winner = false;
+    \\    bool is_residual = false;
+    \\    u32 idx = 0u;
+    \\    StateWord st = word_zero();
+    \\    if (gid < active_len) {
+    \\        idx = (use_active != 0u) ? active_in[gid] : gid;
+    \\        u32 slot = cand_slot[idx];
+    \\        if (slot != 0xFFFFFFFFu) {
+    \\            st = cand[idx];
+    \\            StateWord key = canonicalize_key(st);
+    \\            u32 claim = (idx << 1u) | 1u;
+    \\            u32 cur = atomic_load_explicit(&tags[slot], memory_order_relaxed);
+    \\            if (cur == claim) {
+    \\                u64 mix = mix_word(key);
+    \\                u32 ready = fp30_tag(mix) | 2u;
+    \\                atomic_store_explicit(&tags[slot], ready, memory_order_relaxed);
+    \\                is_winner = true;
+    \\            } else if (!eql_slot_msl(slots, slot, key)) {
+    \\                cand_slot[idx] = (slot + 1u) & params.table_mask;
+    \\                is_residual = true;
+    \\            }
+    \\        }
+    \\    }
+    \\    u64 w_mask = (u64)(simd_vote::vote_t)simd_ballot(is_winner);
+    \\    u32 w_total = popcnt64(w_mask);
+    \\    if (w_total > 0u) {
+    \\        u32 w_rank = simd_prefix_exclusive_sum(is_winner ? 1u : 0u);
+    \\        u32 w_base = 0u;
+    \\        if (simd_is_first()) {
+    \\            w_base = atomic_fetch_add_explicit(out_count, w_total, memory_order_relaxed);
+    \\        }
+    \\        w_base = simd_broadcast_first(w_base);
+    \\        if (is_winner) {
+    \\            u32 dst = w_base + w_rank;
+    \\            if (dst < params.frontier_out_cap) {
+    \\                frontier_out[dst] = st;
+    \\            } else {
+    \\                record_violation(violation_flag, violation_out, TTLA_VIOL_FRONT_OVF,
+    \\                    st, word_zero(), 0xFFFFFFFFu);
+    \\            }
+    \\        }
+    \\    }
+    \\    u64 r_mask = (u64)(simd_vote::vote_t)simd_ballot(is_residual);
+    \\    u32 r_total = popcnt64(r_mask);
+    \\    if (r_total > 0u) {
+    \\        u32 r_rank = simd_prefix_exclusive_sum(is_residual ? 1u : 0u);
+    \\        u32 r_base = 0u;
+    \\        if (simd_is_first()) {
+    \\            r_base = atomic_fetch_add_explicit(
+    \\                residual_count, r_total, memory_order_relaxed);
+    \\        }
+    \\        r_base = simd_broadcast_first(r_base);
+    \\        if (is_residual) active_out[r_base + r_rank] = idx;
+    \\    }
+    \\}
+    \\
     \\kernel void commit_claim(
     \\    constant CommitParams& params [[buffer(0)]],
     \\    const device StateWord* cand [[buffer(1)]],
@@ -1152,40 +1401,8 @@ const k_msl_wide_commit =
     \\    uint gid [[thread_position_in_grid]]
     \\) {
     \\    (void)active_out; (void)residual_count; (void)frontier_out; (void)out_count;
-    \\    if (gid >= params.active_len) return;
-    \\    u32 idx = (params.use_active != 0u) ? active_in[gid] : gid;
-    \\    StateWord st = cand[idx];
-    \\    StateWord key = canonicalize_key(st);
-    \\    u64 mix = mix_word(key);
-    \\    u32 ready = fp30_tag(mix) | 2u;
-    \\    u32 claim = (idx << 1u) | 1u;
-    \\    u32 slot = (params.use_active != 0u)
-    \\        ? cand_slot[idx]
-    \\        : ((u32)(mix ^ (mix >> 32)) & params.table_mask);
-    \\    for (u32 p = 0u; p < params.max_probe; ++p) {
-    \\        u32 cur = atomic_load_explicit(&tags[slot], memory_order_relaxed);
-    \\        if (cur == 0u) {
-    \\            u32 exp = 0u;
-    \\            while (exp == 0u) {
-    \\                if (atomic_compare_exchange_weak_explicit(&tags[slot], &exp,
-    \\                        claim, memory_order_relaxed, memory_order_relaxed)) {
-    \\                    store_slot_msl(slots, slot, key);
-    \\                    cand_slot[idx] = slot;
-    \\                    return;
-    \\                }
-    \\            }
-    \\            cur = exp;
-    \\        }
-    \\        if ((cur & 1u) != 0u) { cand_slot[idx] = slot; return; }
-    \\        if (cur == ready && eql_slot_msl(slots, slot, key)) {
-    \\            cand_slot[idx] = 0xFFFFFFFFu;
-    \\            return;
-    \\        }
-    \\        slot = (slot + 1u) & params.table_mask;
-    \\    }
-    \\    cand_slot[idx] = 0xFFFFFFFFu;
-    \\    record_violation(violation_flag, violation_out, TTLA_VIOL_TAB_FULL,
-    \\        st, word_zero(), 0xFFFFFFFFu);
+    \\    commit_claim_one(params.active_len, params.use_active, params, cand, cand_slot,
+    \\        active_in, violation_flag, violation_out, tags, slots, gid);
     \\}
     \\
     \\kernel void commit_finalize(
@@ -1203,31 +1420,69 @@ const k_msl_wide_commit =
     \\    device atomic_uint* slots [[buffer(11)]],
     \\    uint gid [[thread_position_in_grid]]
     \\) {
-    \\    if (gid >= params.active_len) return;
-    \\    u32 idx = (params.use_active != 0u) ? active_in[gid] : gid;
-    \\    u32 slot = cand_slot[idx];
-    \\    if (slot == 0xFFFFFFFFu) return;
-    \\    StateWord st = cand[idx];
-    \\    StateWord key = canonicalize_key(st);
-    \\    u32 claim = (idx << 1u) | 1u;
-    \\    u32 cur = atomic_load_explicit(&tags[slot], memory_order_relaxed);
-    \\    if (cur == claim) {
-    \\        u64 mix = mix_word(key);
-    \\        u32 ready = fp30_tag(mix) | 2u;
-    \\        atomic_store_explicit(&tags[slot], ready, memory_order_relaxed);
-    \\        u32 dst = atomic_fetch_add_explicit(out_count, 1u, memory_order_relaxed);
-    \\        if (dst < params.frontier_out_cap) {
-    \\            frontier_out[dst] = st;
-    \\        } else {
-    \\            record_violation(violation_flag, violation_out, TTLA_VIOL_FRONT_OVF,
-    \\                st, word_zero(), 0xFFFFFFFFu);
-    \\        }
-    \\        return;
-    \\    }
-    \\    if (eql_slot_msl(slots, slot, key)) return;
-    \\    cand_slot[idx] = (slot + 1u) & params.table_mask;
-    \\    u32 rpos = atomic_fetch_add_explicit(residual_count, 1u, memory_order_relaxed);
-    \\    active_out[rpos] = idx;
+    \\    commit_finalize_one(params.active_len, params.use_active, params, cand, cand_slot,
+    \\        active_in, active_out, residual_count, frontier_out, out_count, violation_flag,
+    \\        violation_out, tags, slots, gid);
+    \\}
+    \\
+    \\kernel void commit_claim_indirect(
+    \\    constant CommitParams& params [[buffer(0)]],
+    \\    const device StateWord* cand [[buffer(1)]],
+    \\    device u32* cand_slot [[buffer(2)]],
+    \\    const device u32* active_in [[buffer(3)]],
+    \\    device u32* active_out [[buffer(4)]],
+    \\    device atomic_uint* residual_count [[buffer(5)]],
+    \\    device StateWord* frontier_out [[buffer(6)]],
+    \\    device atomic_uint* out_count [[buffer(7)]],
+    \\    device atomic_uint* violation_flag [[buffer(8)]],
+    \\    device ViolationRecord* violation_out [[buffer(9)]],
+    \\    device atomic_uint* tags [[buffer(10)]],
+    \\    device atomic_uint* slots [[buffer(11)]],
+    \\    const device CommitIndirectState* ind [[buffer(12)]],
+    \\    uint gid [[thread_position_in_grid]]
+    \\) {
+    \\    (void)active_out; (void)residual_count; (void)frontier_out; (void)out_count;
+    \\    commit_claim_one(ind->active_len, ind->use_active, params, cand, cand_slot,
+    \\        active_in, violation_flag, violation_out, tags, slots, gid);
+    \\}
+    \\
+    \\kernel void commit_finalize_indirect(
+    \\    constant CommitParams& params [[buffer(0)]],
+    \\    const device StateWord* cand [[buffer(1)]],
+    \\    device u32* cand_slot [[buffer(2)]],
+    \\    const device u32* active_in [[buffer(3)]],
+    \\    device u32* active_out [[buffer(4)]],
+    \\    device atomic_uint* residual_count [[buffer(5)]],
+    \\    device StateWord* frontier_out [[buffer(6)]],
+    \\    device atomic_uint* out_count [[buffer(7)]],
+    \\    device atomic_uint* violation_flag [[buffer(8)]],
+    \\    device ViolationRecord* violation_out [[buffer(9)]],
+    \\    device atomic_uint* tags [[buffer(10)]],
+    \\    device atomic_uint* slots [[buffer(11)]],
+    \\    const device CommitIndirectState* ind [[buffer(12)]],
+    \\    uint gid [[thread_position_in_grid]]
+    \\) {
+    \\    commit_finalize_one(ind->active_len, ind->use_active, params, cand, cand_slot,
+    \\        active_in, active_out, residual_count, frontier_out, out_count, violation_flag,
+    \\        violation_out, tags, slots, gid);
+    \\}
+    \\
+    \\kernel void commit_step_indirect(
+    \\    device CommitIndirectState* st [[buffer(0)]],
+    \\    device atomic_uint* residual_count [[buffer(1)]],
+    \\    const device atomic_uint* violation_flag [[buffer(2)]]
+    \\) {
+    \\    if (st->active_len == 0u) return;
+    \\    st->rounds_done += 1u;
+    \\    u32 v = atomic_load_explicit(violation_flag, memory_order_relaxed);
+    \\    u32 next_len = (v == 0u)
+    \\        ? atomic_load_explicit(residual_count, memory_order_relaxed)
+    \\        : 0u;
+    \\    atomic_store_explicit(residual_count, 0u, memory_order_relaxed);
+    \\    st->active_len = next_len;
+    \\    st->use_active = 1u;
+    \\    u32 tg = st->tg_size;
+    \\    st->tg_x = (next_len > 0u) ? ((next_len - 1u) / tg + 1u) : 0u;
     \\}
     \\
     \\
@@ -1258,22 +1513,39 @@ const k_msl_rehash_exact =
     \\    uint gid [[thread_position_in_grid]]
     \\) {
     \\    (void)old_slots; (void)new_slots;
-    \\    if (gid >= params.old_cap) return;
-    \\    u32 k = old_primary[gid];
-    \\    if (k == 0xFFFFFFFFu) return;
-    \\    u32 slot = hash_word((StateWord)k) & params.new_mask;
-    \\    for (u32 p = 0u; p < params.max_probe; ++p) {
-    \\        u32 exp = 0xFFFFFFFFu;
-    \\        while (exp == 0xFFFFFFFFu) {
-    \\            if (atomic_compare_exchange_weak_explicit(&new_primary[slot], &exp, k,
-    \\                    memory_order_relaxed, memory_order_relaxed)) {
-    \\                atomic_fetch_add_explicit(&counters[0], 1u, memory_order_relaxed);
-    \\                return;
+    \\    bool moved = false;
+    \\    bool failed = false;
+    \\    if (gid < params.old_cap) {
+    \\        u32 k = old_primary[gid];
+    \\        if (k != 0xFFFFFFFFu) {
+    \\            u32 slot = hash_word((StateWord)k) & params.new_mask;
+    \\            u32 limit = (params.max_probe <= params.new_mask)
+    \\                ? params.max_probe : (params.new_mask + 1u);
+    \\            for (u32 p = 0u; p < limit; ++p) {
+    \\                u32 exp = 0xFFFFFFFFu; u32 tries = 0u;
+    \\                while (exp == 0xFFFFFFFFu && tries < 65536u) {
+    \\                    if (atomic_compare_exchange_weak_explicit(&new_primary[slot], &exp, k,
+    \\                            memory_order_relaxed, memory_order_relaxed)) {
+    \\                        moved = true;
+    \\                        break;
+    \\                    }
+    \\                    ++tries;
+    \\                }
+    \\                if (moved) break;
+    \\                if (exp == 0xFFFFFFFFu) break;
+    \\                slot = (slot + 1u) & params.new_mask;
     \\            }
+    \\            if (!moved) failed = true;
     \\        }
-    \\        slot = (slot + 1u) & params.new_mask;
     \\    }
-    \\    atomic_fetch_add_explicit(&counters[1], 1u, memory_order_relaxed);
+    \\    u32 m_cnt = popcnt64((u64)(simd_vote::vote_t)simd_ballot(moved));
+    \\    if (m_cnt > 0u && simd_is_first()) {
+    \\        atomic_fetch_add_explicit(&counters[0], m_cnt, memory_order_relaxed);
+    \\    }
+    \\    u32 f_cnt = popcnt64((u64)(simd_vote::vote_t)simd_ballot(failed));
+    \\    if (f_cnt > 0u && simd_is_first()) {
+    \\        atomic_fetch_add_explicit(&counters[1], f_cnt, memory_order_relaxed);
+    \\    }
     \\}
     \\
     \\
@@ -1289,30 +1561,47 @@ const k_msl_rehash_wide =
     \\    device atomic_uint* counters [[buffer(5)]],
     \\    uint gid [[thread_position_in_grid]]
     \\) {
-    \\    if (gid >= params.old_cap) return;
-    \\    u32 tag = old_primary[gid];
-    \\    if (tag == 0u) return;
-    \\    StateWord key = load_slot_msl(old_slots, gid);
-    \\    u64 mix = mix_word(key);
-    \\    u32 ready = fp30_tag(mix) | 2u;
-    \\    if (tag != ready) {
-    \\        atomic_fetch_add_explicit(&counters[1], 1u, memory_order_relaxed);
-    \\        return;
-    \\    }
-    \\    u32 slot = (u32)(mix ^ (mix >> 32)) & params.new_mask;
-    \\    for (u32 p = 0u; p < params.max_probe; ++p) {
-    \\        u32 exp = 0u;
-    \\        while (exp == 0u) {
-    \\            if (atomic_compare_exchange_weak_explicit(&new_primary[slot], &exp, ready,
-    \\                    memory_order_relaxed, memory_order_relaxed)) {
-    \\                store_slot_msl(new_slots, slot, key);
-    \\                atomic_fetch_add_explicit(&counters[0], 1u, memory_order_relaxed);
-    \\                return;
+    \\    bool moved = false;
+    \\    bool failed = false;
+    \\    if (gid < params.old_cap) {
+    \\        u32 tag = old_primary[gid];
+    \\        if (tag != 0u) {
+    \\            StateWord key = load_slot_msl(old_slots, gid);
+    \\            u64 mix = mix_word(key);
+    \\            u32 ready = fp30_tag(mix) | 2u;
+    \\            if (tag != ready) {
+    \\                failed = true;
+    \\            } else {
+    \\                u32 slot = (u32)(mix ^ (mix >> 32)) & params.new_mask;
+    \\                u32 limit = (params.max_probe <= params.new_mask)
+    \\                    ? params.max_probe : (params.new_mask + 1u);
+    \\                for (u32 p = 0u; p < limit; ++p) {
+    \\                    u32 exp = 0u; u32 tries = 0u;
+    \\                    while (exp == 0u && tries < 65536u) {
+    \\                        if (atomic_compare_exchange_weak_explicit(&new_primary[slot], &exp,
+    \\                                ready, memory_order_relaxed, memory_order_relaxed)) {
+    \\                            store_slot_msl(new_slots, slot, key);
+    \\                            moved = true;
+    \\                            break;
+    \\                        }
+    \\                        ++tries;
+    \\                    }
+    \\                    if (moved) break;
+    \\                    if (exp == 0u) break;
+    \\                    slot = (slot + 1u) & params.new_mask;
+    \\                }
+    \\                if (!moved) failed = true;
     \\            }
     \\        }
-    \\        slot = (slot + 1u) & params.new_mask;
     \\    }
-    \\    atomic_fetch_add_explicit(&counters[1], 1u, memory_order_relaxed);
+    \\    u32 m_cnt = popcnt64((u64)(simd_vote::vote_t)simd_ballot(moved));
+    \\    if (m_cnt > 0u && simd_is_first()) {
+    \\        atomic_fetch_add_explicit(&counters[0], m_cnt, memory_order_relaxed);
+    \\    }
+    \\    u32 f_cnt = popcnt64((u64)(simd_vote::vote_t)simd_ballot(failed));
+    \\    if (f_cnt > 0u && simd_is_first()) {
+    \\        atomic_fetch_add_explicit(&counters[1], f_cnt, memory_order_relaxed);
+    \\    }
     \\}
     \\
     \\
@@ -1474,11 +1763,43 @@ const Emitter = struct {
                 "}}\n\n",
             .{ fq, fq, pop_expr, fq, ctz_expr, fq },
         );
+        if (self.target == .msl) {
+            try self.emit_msl_simd_helpers();
+        }
         if (kind == .w32 or kind == .w64) {
             try self.emit_scalar_word_ops(kind);
         } else {
             try self.emit_wide_word_ops(kind);
         }
+    }
+
+    fn emit_msl_simd_helpers(self: *Emitter) Allocator.Error!void {
+        const fq = self.fn_qual();
+        assert(self.target == .msl);
+        assert(fq.len > 0);
+        try self.fmt(
+            "{s} u32 simd_alloc_dev(device atomic_uint* ctr) {{\n" ++
+                "    u64 mask = (u64)(simd_vote::vote_t)simd_ballot(true);\n" ++
+                "    u32 total = popcnt64(mask);\n" ++
+                "    u32 rank = simd_prefix_exclusive_sum(1u);\n" ++
+                "    u32 base = 0u;\n" ++
+                "    if (simd_is_first()) {{\n" ++
+                "        base = atomic_fetch_add_explicit(ctr, total, memory_order_relaxed);\n" ++
+                "    }}\n" ++
+                "    return simd_broadcast_first(base) + rank;\n" ++
+                "}}\n\n" ++
+                "{s} u32 simd_alloc_tg(threadgroup atomic_uint* ctr) {{\n" ++
+                "    u64 mask = (u64)(simd_vote::vote_t)simd_ballot(true);\n" ++
+                "    u32 total = popcnt64(mask);\n" ++
+                "    u32 rank = simd_prefix_exclusive_sum(1u);\n" ++
+                "    u32 base = 0u;\n" ++
+                "    if (simd_is_first()) {{\n" ++
+                "        base = atomic_fetch_add_explicit(ctr, total, memory_order_relaxed);\n" ++
+                "    }}\n" ++
+                "    return simd_broadcast_first(base) + rank;\n" ++
+                "}}\n\n",
+            .{ fq, fq },
+        );
     }
 
     fn emit_scalar_word_ops(self: *Emitter, kind: WordKind) Allocator.Error!void {
@@ -1693,7 +2014,9 @@ const Emitter = struct {
                     ") {{\n" ++
                     "    (void)slots;\n" ++
                     "    u32 slot = hash_word(key) & table_mask;\n" ++
-                    "    for (u32 p = 0u; p < max_probe; ++p) {{\n" ++
+                    "    u32 limit = (max_probe <= table_mask)\n" ++
+                    "        ? max_probe : (table_mask + 1u);\n" ++
+                    "    for (u32 p = 0u; p < limit; ++p) {{\n" ++
                     "        u32 cur = atomic_load_explicit(&vis[slot], memory_order_relaxed);\n" ++
                     "        if (cur == (u32)key) return 0;\n" ++
                     "        if (cur == 0xFFFFFFFFu) {{\n" ++
@@ -1708,6 +2031,7 @@ const Emitter = struct {
                     "                ++tries;\n" ++
                     "            }}\n" ++
                     "            if (exp == (u32)key) return 0;\n" ++
+                    "            if (exp == 0xFFFFFFFFu) return -1;\n" ++
                     "        }}\n" ++
                     "        slot = (slot + 1u) & table_mask;\n" ++
                     "    }}\n" ++
@@ -1724,8 +2048,10 @@ const Emitter = struct {
                     ") {{\n" ++
                     "    (void)slots;\n" ++
                     "    u32 slot = hash_word(key) & table_mask;\n" ++
-                    "    for (u32 p = 0u; p < max_probe; ++p) {{\n" ++
-                    "        {s} cur = vis[slot];\n" ++
+                    "    u32 limit = (max_probe <= table_mask)\n" ++
+                    "        ? max_probe : (table_mask + 1u);\n" ++
+                    "    for (u32 p = 0u; p < limit; ++p) {{\n" ++
+                    "        {s} cur = ((volatile {s}*)vis)[slot];\n" ++
                     "        if (cur == ({s})key) return 0;\n" ++
                     "        if (cur == {s}) {{\n" ++
                     "            {s} old = atomicCAS(&vis[slot], ({s}){s}, ({s})key);\n" ++
@@ -1736,7 +2062,7 @@ const Emitter = struct {
                     "    }}\n" ++
                     "    return -1;\n" ++
                     "}}\n\n",
-                .{ fq, pty, pty, pty, empty_v, pty, pty, empty_v, pty, pty, empty_v, pty },
+                .{ fq, pty, pty, pty, pty, empty_v, pty, pty, empty_v, pty, pty, empty_v, pty },
             );
         }
     }
@@ -1908,7 +2234,8 @@ const Emitter = struct {
                 ") {{\n" ++
                 "    u64 mix = mix_word(key); u32 ready = fp30_tag(mix) | 2u;\n" ++
                 "    u32 slot = (u32)(mix ^ (mix >> 32)) & table_mask;\n" ++
-                "    for (u32 p = 0u; p < max_probe; ++p) {{\n" ++
+                "    u32 limit = (max_probe <= table_mask) ? max_probe : (table_mask + 1u);\n" ++
+                "    for (u32 p = 0u; p < limit; ++p) {{\n" ++
                 "        u32 cur = atomic_load_explicit(&tags[slot], memory_order_relaxed);\n" ++
                 "        if (cur == 0u) return 1;\n" ++
                 "        if (cur == ready && eql_slot_msl(slots, slot, key)) return 0;\n" ++
@@ -1920,10 +2247,35 @@ const Emitter = struct {
         );
     }
 
+    fn emit_cuda_slot_helpers(self: *Emitter) Allocator.Error!void {
+        const fq = self.fn_qual();
+        const lanes = gpu_ir.kind_lanes(self.prog.word_kind);
+        assert(self.target == .cuda);
+        assert(lanes == 2 or lanes == 4 or lanes == 8);
+        try self.fmt(
+            "{s} void store_slot_cuda(StateWord* slots, u32 slot, StateWord k) {{\n" ++
+                "    for (u32 i = 0u; i < {d}u; ++i) {{\n" ++
+                "        atomicExch((unsigned long long*)&slots[slot].w[i],\n" ++
+                "            (unsigned long long)k.w[i]);\n" ++
+                "    }}\n" ++
+                "}}\n" ++
+                "{s} bool eql_slot_cuda(StateWord* slots, u32 slot, StateWord k) {{\n" ++
+                "    for (u32 i = 0u; i < {d}u; ++i) {{\n" ++
+                "        u64 cur = (u64)atomicAdd(\n" ++
+                "            (unsigned long long*)&slots[slot].w[i], 0ULL);\n" ++
+                "        if (cur != k.w[i]) return false;\n" ++
+                "    }}\n" ++
+                "    return true;\n" ++
+                "}}\n\n",
+            .{ fq, lanes, fq, lanes },
+        );
+    }
+
     fn emit_hash_wide_cuda(self: *Emitter) Allocator.Error!void {
         const fq = self.fn_qual();
         assert(self.target == .cuda);
         assert(fq.len > 0);
+        try self.emit_cuda_slot_helpers();
         try self.fmt(
             "{s} int visited_insert(\n" ++
                 "    unsigned long long* tags, StateWord* slots,\n" ++
@@ -1933,12 +2285,13 @@ const Emitter = struct {
                 "    unsigned long long writing = (unsigned long long)(fp | 1ULL);\n" ++
                 "    unsigned long long ready = (unsigned long long)(fp | 2ULL);\n" ++
                 "    u32 slot = (u32)(mix ^ (mix >> 32)) & table_mask;\n" ++
-                "    for (u32 p = 0u; p < max_probe; ++p) {{\n" ++
+                "    u32 limit = (max_probe <= table_mask) ? max_probe : (table_mask + 1u);\n" ++
+                "    for (u32 p = 0u; p < limit; ++p) {{\n" ++
                 "        unsigned long long cur = atomicAdd(&tags[slot], 0ULL);\n" ++
                 "        if (cur == 0ULL) {{\n" ++
                 "            unsigned long long old = atomicCAS(&tags[slot], 0ULL, writing);\n" ++
                 "            if (old == 0ULL) {{\n" ++
-                "                slots[slot] = key;\n" ++
+                "                store_slot_cuda(slots, slot, key);\n" ++
                 "                __threadfence();\n" ++
                 "                atomicExch(&tags[slot], ready);\n" ++
                 "                return 1;\n" ++
@@ -1948,8 +2301,9 @@ const Emitter = struct {
                 "        if ((((u64)cur) & ~3ULL) == fp) {{\n" ++
                 "            for (u32 sp = 0u; sp < 4096u && (cur & 3ULL) == 1ULL; ++sp)\n" ++
                 "                cur = atomicAdd(&tags[slot], 0ULL);\n" ++
+                "            if ((cur & 3ULL) == 1ULL) return -1;\n" ++
                 "            __threadfence();\n" ++
-                "            if (cur == ready && word_eql(slots[slot], key)) return 0;\n" ++
+                "            if (cur == ready && eql_slot_cuda(slots, slot, key)) return 0;\n" ++
                 "        }}\n" ++
                 "        slot = (slot + 1u) & table_mask;\n" ++
                 "    }}\n" ++
@@ -2607,11 +2961,31 @@ const Emitter = struct {
                 "}}\n\n",
             .{ fq, tr, fq, tr, fq, fq, fq },
         );
+        try self.emit_vm_int_helpers();
         try self.emit_vm_eval_fn();
     }
 
-    fn emit_vm_eval_fn(self: *Emitter) Allocator.Error!void {
+    fn emit_vm_int_helpers(self: *Emitter) Allocator.Error!void {
         const fq = self.fn_qual();
+        const tr = self.thr_ref();
+        assert(fq.len > 0);
+        assert(self.prog.ops.len > 0);
+        try self.fmt(
+            "{s} bool vm_as_i32(u64 raw, {s}i32& out) {{\n" ++
+                "    i64 s = (i64)raw;\n" ++
+                "    if (s < -2147483648LL || s > 2147483647LL) return false;\n" ++
+                "    out = (i32)s; return true;\n" ++
+                "}}\n\n" ++
+                "{s} bool vm_fit_i32(i64 s, {s}u64& out) {{\n" ++
+                "    if (s < -2147483648LL || s > 2147483647LL) return false;\n" ++
+                "    out = (u64)s; return true;\n" ++
+                "}}\n\n",
+            .{ fq, tr, fq, tr },
+        );
+    }
+
+    fn emit_vm_eval_fn(self: *Emitter) Allocator.Error!void {
+        const fq = self.noinline_qual();
         const tr = self.thr_ref();
         assert(fq.len > 0);
         assert(self.prog.ops.len > 0);
@@ -2731,18 +3105,19 @@ const Emitter = struct {
         assert(p.total_bits < gpu_ir.kind_bits(p.word_kind));
 
         if (p.constraints_fast) |cf| try self.emit_fast_pred_fn("check_constraint_fast", cf);
-        try self.fmt("{s} bool check_constraints(StateWord s) {{\n", .{fq});
+        try self.fmt("{s} int check_constraints(StateWord s) {{\n", .{fq});
         if (p.constraints_fast != null) {
-            try self.str("    return check_constraint_fast(s);\n");
+            try self.str("    return check_constraint_fast(s) ? 1 : 0;\n");
         } else if (p.constraints) |cr| {
             try self.fmt(
                 "    u64 r = 0ULL;\n" ++
-                    "    return vm_eval_value({d}u, {d}u, s, word_zero(),\n" ++
-                    "        false, r) && r != 0ULL;\n",
+                    "    if (!vm_eval_value({d}u, {d}u, s, word_zero(), false, r) || r > 1ULL)\n" ++
+                    "        return -1;\n" ++
+                    "    return (r != 0ULL) ? 1 : 0;\n",
                 .{ cr.start, cr.len },
             );
         } else {
-            try self.str("    (void)s; return true;\n");
+            try self.str("    (void)s; return 1;\n");
         }
         try self.str("}\n\n");
 
@@ -2753,27 +3128,30 @@ const Emitter = struct {
                 try self.emit_fast_pred_fn(name, fp);
             }
         }
-        try self.fmt("{s} bool eval_invariant(StateWord s, u32 idx) {{\n", .{fq});
+        try self.fmt("{s} int eval_invariant(StateWord s, u32 idx) {{\n", .{fq});
         if (p.invariants.len == 0) {
-            try self.str("    (void)s; (void)idx; return true;\n}\n\n");
+            try self.str("    (void)s; (void)idx; return 1;\n}\n\n");
         } else {
             try self.str("    switch (idx) {\n");
             for (p.invariants, 0..) |inv, idx| {
                 if (inv.fast != null) {
-                    try self.fmt("        case {d}u: return inv_fast_{d}(s);\n", .{ idx, idx });
+                    try self.fmt(
+                        "        case {d}u: return inv_fast_{d}(s) ? 1 : 0;\n",
+                        .{ idx, idx },
+                    );
                 } else {
                     try self.fmt(
                         "        case {d}u: {{\n" ++
                             "            u64 r = 0ULL;\n" ++
-                            "            return vm_eval_value({d}u, {d}u, s, word_zero(),\n" ++
-                            "                false, r) " ++
-                            "&& r != 0ULL;\n" ++
+                            "            if (!vm_eval_value({d}u, {d}u, s, word_zero(),\n" ++
+                            "                    false, r) || r > 1ULL) return -1;\n" ++
+                            "            return (r != 0ULL) ? 1 : 0;\n" ++
                             "        }}\n",
                         .{ idx, inv.ops.start, inv.ops.len },
                     );
                 }
             }
-            try self.str("        default: return true;\n    }\n}\n\n");
+            try self.str("        default: return 1;\n    }\n}\n\n");
         }
         try self.emit_check_all_invariants();
         try self.emit_implied_actions_and_key();
@@ -2787,23 +3165,25 @@ const Emitter = struct {
         assert(p.total_bits < gpu_ir.kind_bits(p.word_kind));
         if (p.invariants.len == 0) {
             try self.fmt(
-                "{s} bool check_all_invariants(\n" ++
+                "{s} int check_all_invariants(\n" ++
                     "    StateWord s, u64 inv_mask, {s}u32& failed_idx\n) {{\n" ++
-                    "    (void)s; (void)inv_mask; (void)failed_idx; return true;\n}}\n\n",
+                    "    (void)s; (void)inv_mask; (void)failed_idx; return 1;\n}}\n\n",
                 .{ fq, tr },
             );
             return;
         }
         try self.fmt(
-            "{s} bool check_all_invariants(\n" ++
+            "{s} int check_all_invariants(\n" ++
                 "    StateWord s, u64 inv_mask, {s}u32& failed_idx\n) {{\n" ++
-                "    if (inv_mask == 0ULL) return true;\n" ++
+                "    if (inv_mask == 0ULL) return 1;\n" ++
                 "    for (u32 i = 0u; i < K_NUM_INVARIANTS; ++i) {{\n" ++
                 "        if (inv_mask != ~0ULL && i < 64u &&\n" ++
                 "            ((inv_mask >> i) & 1ULL) == 0ULL)\n" ++
                 "            continue;\n" ++
-                "        if (!eval_invariant(s, i)) {{ failed_idx = i; return false; }}\n" ++
-                "    }}\n    return true;\n}}\n\n",
+                "        int rc = eval_invariant(s, i);\n" ++
+                "        if (rc < 0) return -1;\n" ++
+                "        if (rc == 0) {{ failed_idx = i; return 0; }}\n" ++
+                "    }}\n    return 1;\n}}\n\n",
             .{ fq, tr },
         );
     }
@@ -2813,20 +3193,20 @@ const Emitter = struct {
         const fq = self.fn_qual();
         assert(fq.len > 0);
         assert(p.total_bits < gpu_ir.kind_bits(p.word_kind));
-        try self.fmt("{s} bool check_implied_actions(StateWord cur, StateWord nxt) {{\n", .{fq});
+        try self.fmt("{s} int check_implied_actions(StateWord cur, StateWord nxt) {{\n", .{fq});
         if (p.implied_actions.len == 0) {
-            try self.str("    (void)cur; (void)nxt; return true;\n}\n\n");
+            try self.str("    (void)cur; (void)nxt; return 1;\n}\n\n");
         } else {
             for (p.implied_actions) |r| {
                 try self.fmt(
                     "    {{ u64 ok = 0ULL;\n" ++
                         "      if (!vm_eval_value({d}u, {d}u, cur, nxt, true, ok) ||\n" ++
-                        "          ok == 0ULL)\n" ++
-                        "          return false; }}\n",
+                        "          ok > 1ULL) return -1;\n" ++
+                        "      if (ok == 0ULL) return 0; }}\n",
                     .{ r.start, r.len },
                 );
             }
-            try self.str("    return true;\n}\n\n");
+            try self.str("    return 1;\n}\n\n");
         }
         try self.fmt("{s} StateWord canonicalize_key(StateWord s) {{\n", .{fq});
         if (p.view) |vw| {
@@ -2916,21 +3296,21 @@ const Emitter = struct {
         const tr = self.thr_ref();
         assert(fq.len > 0);
         assert(idx < self.prog.delta_rules.len);
-        try self.fmt("{s} bool eval_delta_{d}(StateWord cur, {s}StateWord& nxt) {{\n", .{
+        try self.fmt("{s} int eval_delta_{d}(StateWord cur, {s}StateWord& nxt) {{\n", .{
             fq, idx, tr,
         });
         try self.str("    if (!word_eql(word_and(cur, ");
         try self.emit_word_lit(dr.rule.guard_mask);
         try self.str("), ");
         try self.emit_word_lit(dr.rule.guard_val);
-        try self.str(")) return false;\n");
+        try self.str(")) return 0;\n");
         for (self.prog.compact_guards[dr.compact_start..][0..dr.compact_len]) |cg| {
             try self.str("    if (!(");
             try self.emit_compact_guard_cond(cg, "cur");
-            try self.str(")) return false;\n");
+            try self.str(")) return 0;\n");
         }
         for (0..dr.slow_len) |si| {
-            try self.fmt("    if (!rule_guard_{d}(cur)) return false;\n", .{dr.slow_start + si});
+            try self.fmt("    if (!rule_guard_{d}(cur)) return 0;\n", .{dr.slow_start + si});
         }
         try self.str("    nxt = word_or(word_and(cur, ");
         try self.emit_word_lit(dr.rule.write_keep);
@@ -2941,7 +3321,7 @@ const Emitter = struct {
             const uidx: u32 = dr.update_start + @as(u32, @intCast(ui));
             try self.emit_rule_update_stmt(self.prog.rule_updates[uidx], uidx);
         }
-        try self.str("    return true;\n}\n\n");
+        try self.str("    return 1;\n}\n\n");
     }
 
     fn emit_rule_update_stmt(
@@ -2997,14 +3377,36 @@ const Emitter = struct {
                 "        nxt = set_field(nxt, {d}u, {d}u, {d}ULL);\n",
                 .{ field.offset, field.width, c },
             ),
-            .copy => |src| try self.fmt(
-                "        nxt = set_field(nxt, {d}u, {d}u, get_field(cur, {d}u, {d}u));\n",
-                .{ field.offset, field.width, src.offset, src.width },
-            ),
+            .copy => |src| {
+                if (src.int_base == field.int_base) {
+                    try self.fmt(
+                        "        {{ u64 v = get_field(cur, {d}u, {d}u);\n" ++
+                            "          if (v > {d}ULL) return -1;\n" ++
+                            "          nxt = set_field(nxt, {d}u, {d}u, v); }}\n",
+                        .{ src.offset, src.width, field.max_code, field.offset, field.width },
+                    );
+                } else {
+                    try self.fmt(
+                        "        {{ i64 v = (i64)get_field(cur, {d}u, {d}u) +\n" ++
+                            "            ({d}LL) - ({d}LL);\n" ++
+                            "          if (v < 0LL || (u64)v > {d}ULL) return -1;\n" ++
+                            "          nxt = set_field(nxt, {d}u, {d}u, (u64)v); }}\n",
+                        .{
+                            src.offset,
+                            src.width,
+                            src.int_base orelse 0,
+                            field.int_base orelse 0,
+                            field.max_code,
+                            field.offset,
+                            field.width,
+                        },
+                    );
+                }
+            },
             .delta => |d| try self.fmt(
                 "        {{ i64 v = (i64)get_field(cur, {d}u, {d}u) +\n" ++
                     "            ({d}LL) + ({d}LL) - ({d}LL);\n" ++
-                    "          if (v < 0LL || (u64)v > {d}ULL) return false;\n" ++
+                    "          if (v < 0LL || (u64)v > {d}ULL) return -1;\n" ++
                     "          nxt = set_field(nxt, {d}u, {d}u, (u64)v); }}\n",
                 .{
                     d.source.offset,
@@ -3031,7 +3433,8 @@ const Emitter = struct {
         );
         switch (su.operation) {
             .tail => try self.fmt(
-                "      if (len == 0u) return false; u32 nlen = len - 1u;\n" ++
+                "      if (len == 0u) return -1; u32 nlen = len - 1u;\n" ++
+                    "      if (nlen > dst.cap) return -1;\n" ++
                     "      nxt = set_field(nxt, dst.len_off, dst.len_w, (u64)nlen);\n" ++
                     "      for (u32 i = 0u; i < dst.cap; ++i) {{\n" ++
                     "          u32 soff = (u32)src.first_off + (i + 1u) * (u32)src.stride;\n" ++
@@ -3048,7 +3451,7 @@ const Emitter = struct {
                 else
                     c;
                 try self.fmt(
-                    "      if (len + 1u > dst.cap) return false;\n" ++
+                    "      if (len + 1u > dst.cap) return -1;\n" ++
                         "      nxt = set_field(nxt, dst.len_off, dst.len_w, (u64)(len + 1u));\n" ++
                         "      for (u32 i = 0u; i < dst.cap; ++i) {{\n" ++
                         "          u32 soff = (u32)src.first_off + i * (u32)src.stride;\n" ++
@@ -3063,7 +3466,7 @@ const Emitter = struct {
             .append_head => |hs_id| try self.fmt(
                 "      SeqSpec hs = K_SEQUENCES[{d}u];\n" ++
                     "      if (len + 1u > dst.cap ||\n" ++
-                    "          get_field(cur, hs.len_off, hs.len_w) == 0ULL) return false;\n" ++
+                    "          get_field(cur, hs.len_off, hs.len_w) == 0ULL) return -1;\n" ++
                     "      u64 hv = get_field(cur, hs.first_off, hs.elem_w);\n" ++
                     "      nxt = set_field(nxt, dst.len_off, dst.len_w, (u64)(len + 1u));\n" ++
                     "      for (u32 i = 0u; i < dst.cap; ++i) {{\n" ++
@@ -3232,7 +3635,11 @@ const Emitter = struct {
         for (p.delta_rules, 0..) |dr, idx| {
             try self.fmt(
                 "        {{ StateWord nxt = word_zero();\n" ++
-                    "          if (eval_delta_{d}(cur, nxt)) {{\n" ++
+                    "          int drc = eval_delta_{d}(cur, nxt);\n" ++
+                    "          if (drc < 0) {{\n" ++
+                    "              record_violation(violation_flag, violation_out,\n" ++
+                    "                  TTLA_VIOL_BAIL, cur, cur, 0xFFFFFFFFu);\n" ++
+                    "          }} else if (drc > 0) {{\n" ++
                     "              emit_candidate(cur, nxt, 0x{x:0>16}ULL,\n" ++
                     "                    " ++ tail_args ++ "\n" ++
                     "          }} }}\n",
@@ -3508,4 +3915,111 @@ test "gpu_msl: record_violation and exact visited_insert retry weak CAS on expec
     const vi_fn = msl_src[vi_start .. vi_start + vi_end_rel];
     try testing.expect(std.mem.indexOf(u8, vi_fn, "while (exp == 0xFFFFFFFFu") != null);
     try testing.expect(std.mem.indexOf(u8, vi_fn, "if (exp == 0xFFFFFFFFu) continue;") == null);
+}
+
+test "gpu_msl: div/mod zero, i32 overflow, and tri-state predicate bail emit TTLA_VIOL_BAIL" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const tla_src =
+        \\---- MODULE DivZeroBailSpec ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\TypeOK == x \in 0..3
+        \\Init == x = 0
+        \\Next == x < 3 /\ x' = x + 1
+        \\BadInv == (1 \div x) = 1
+        \\BadCon == (x % (x - x)) = 0
+        \\====
+    ;
+    const cfg_src =
+        \\INIT Init
+        \\NEXT Next
+        \\CONSTRAINT BadCon
+        \\INVARIANT TypeOK
+        \\INVARIANT BadInv
+        \\CHECK_DEADLOCK FALSE
+        \\
+    ;
+    var loaded: gpu_ir.LoadedEnv = undefined;
+    try loaded.load_buffers(gpa, io, tla_src, cfg_src);
+    defer loaded.deinit(gpa);
+    var diag: gpu_ir.LowerDiag = .{};
+    var prog = try gpu_ir.lower_env(gpa, &loaded.env, .{}, &diag);
+    defer prog.deinit(gpa);
+
+    const msl_src = try emit_kernel_mode(gpa, &prog, .msl, .hash);
+    defer gpa.free(msl_src);
+
+    // Checked i32 narrowing & overflow helpers emitted and used by arithmetic ops.
+    try testing.expect(std.mem.indexOf(u8, msl_src, "bool vm_as_i32(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "bool vm_fit_i32(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "vm_fit_i32((i64)l + (i64)r, res)") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "vm_div_floor((i64)l, (i64)r)") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "vm_mod_euclid((i64)l, (i64)r)") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "(i32)(l + r)") == null);
+
+    // Tri-state predicate returns (-1 = bail, 0 = false, 1 = true) propagate to TTLA_VIOL_BAIL.
+    try testing.expect(std.mem.indexOf(u8, msl_src, "int check_constraints(StateWord s)") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "int eval_invariant(StateWord s,") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "int check_all_invariants(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "int check_implied_actions(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "if (con_rc < 0)") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "if (inv_rc < 0)") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "TTLA_VIOL_BAIL") != null);
+
+    // Cold bytecode interpreter stays noinline to avoid Metal compiler OOM.
+    try testing.expect(std.mem.indexOf(
+        u8,
+        msl_src,
+        "__attribute__((noinline)) static bool vm_eval_value(",
+    ) != null);
+}
+
+test "gpu_msl: MSL SIMD-group ballot compaction, indirect commit kernels, and CUDA wide spin bail" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const tla_src =
+        \\---- MODULE WideCompactSpec ----
+        \\EXTENDS Naturals
+        \\VARIABLES a, b, c, d, e, f, g
+        \\TypeOK == /\ a \in 0..1023 /\ b \in 0..1023 /\ c \in 0..1023
+        \\          /\ d \in 0..1023 /\ e \in 0..1023 /\ f \in 0..1023 /\ g \in 0..1023
+        \\Init == a = 0 /\ b = 0 /\ c = 0 /\ d = 0 /\ e = 0 /\ f = 0 /\ g = 0
+        \\Next ==
+        \\  \/ (a < 15 /\ a' = a + 1 /\ UNCHANGED <<b, c, d, e, f, g>>)
+        \\  \/ (b < 15 /\ b' = b + 1 /\ UNCHANGED <<a, c, d, e, f, g>>)
+        \\====
+    ;
+    const cfg_src = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nCHECK_DEADLOCK FALSE\n";
+    var loaded: gpu_ir.LoadedEnv = undefined;
+    try loaded.load_buffers(gpa, io, tla_src, cfg_src);
+    defer loaded.deinit(gpa);
+    var diag: gpu_ir.LowerDiag = .{};
+    var prog = try gpu_ir.lower_env(gpa, &loaded.env, .{}, &diag);
+    defer prog.deinit(gpa);
+
+    const msl_src = try emit_kernel_mode(gpa, &prog, .msl, .hash);
+    defer gpa.free(msl_src);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "simd_ballot(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "simd_prefix_exclusive_sum(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "simd_is_first()") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "simd_broadcast_first(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "simd_sum(local_gen)") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "simd_alloc_tg(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "simd_alloc_dev(") != null);
+    try testing.expect(std.mem.indexOf(u8, msl_src, "kernel void commit_claim_indirect(") != null);
+    try testing.expect(
+        std.mem.indexOf(u8, msl_src, "kernel void commit_finalize_indirect(") != null,
+    );
+    try testing.expect(std.mem.indexOf(u8, msl_src, "kernel void commit_step_indirect(") != null);
+
+    // CUDA wide table: coherent slot helpers and clean -1 bail on 4096-spin timeout.
+    const cuda_src = try emit_kernel_mode(gpa, &prog, .cuda, .hash);
+    defer gpa.free(cuda_src);
+    try testing.expect(std.mem.indexOf(u8, cuda_src, "store_slot_cuda(") != null);
+    try testing.expect(std.mem.indexOf(u8, cuda_src, "eql_slot_cuda(") != null);
+    const spin_bail = "if ((cur & 3ULL) == 1ULL) return -1;";
+    try testing.expect(std.mem.indexOf(u8, cuda_src, spin_bail) != null);
 }

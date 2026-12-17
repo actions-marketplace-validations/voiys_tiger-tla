@@ -20,6 +20,7 @@ const eval = @import("eval.zig");
 const host_rt = @import("gpu_host_rt.zig");
 const gpu_jit_rt = @import("gpu_jit_rt.zig");
 const gpu_jit_x64 = @import("gpu_jit_x64.zig");
+const gpu_jit_a64 = @import("gpu_jit_a64.zig");
 
 const Allocator = std.mem.Allocator;
 const Blake3 = std.crypto.hash.Blake3;
@@ -99,39 +100,66 @@ pub fn check_file(
     return check_env(gpa, io, &loaded.env, opts, cfg);
 }
 
-/// Default-mode sub-10ms native x86_64 JIT auto-tier over `gpu_ir.GpuProgram`.
-/// Returns `null` on decline, violation, or bail so the caller falls back cleanly to `general_bfs`.
+/// Default-mode sub-10ms native JIT auto-tier over `gpu_ir.GpuProgram` (x86_64 & aarch64).
+/// Returns `.declined` with a static reason on decline, violation, or bail so the caller falls
+/// back cleanly to `bitpack` / `general_bfs` while preserving loud diagnostics for `--perf-report`.
 pub fn try_run_jit(
     gpa: Allocator,
     env: *eval.ModelEnv,
     opts: types.CheckOptions,
-) Error!?types.CheckResult {
-    if (comptime !gpu_jit_x64.supported) return null;
+) Error!Outcome {
+    const jit_supported = comptime (gpu_jit_x64.supported or gpu_jit_a64.supported);
+    if (comptime !jit_supported) {
+        return .{ .declined = "native GPU-IR JIT is not supported on this target" };
+    }
     assert(env.frozen);
     assert(opts.workers >= 1);
-    if (opts.record_graph or opts.force_zero_fp or opts.fp_spill_threshold > 0 or
-        opts.exact_keys or env.any_shadowed_ops != 0) return null;
-    if (options_decline(opts) != null or env_decline(env) != null) return null;
+    if (jit_pre_decline(env, opts)) |why| return .{ .declined = why };
     var diag: gpu_ir.LowerDiag = .{};
     const prev_echo = env.ctx.echo;
     env.ctx.echo = false;
     defer env.ctx.echo = prev_echo;
     var prog = gpu_ir.lower_env(gpa, env, opts, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.GpuUnsupported => return null,
+        error.GpuUnsupported => return .{ .declined = if (diag.reason.len > 0)
+            diag.reason
+        else
+            "the spec does not lower to the bit-packed transition IR" },
     };
     defer prog.deinit(gpa);
-    if (prog.has_liveness or !prog.exact_generated) return null;
-    var jp = gpu_jit_x64.compile(gpa, &prog) catch |err| switch (err) {
+    if (prog.has_liveness) return .{ .declined = "temporal properties need the default engine" };
+    if (!prog.exact_generated) {
+        return .{ .declined = "bit-packed lowering has non-exact generated state count" };
+    }
+    const Jit = if (gpu_jit_a64.supported) gpu_jit_a64 else gpu_jit_x64;
+    if (Jit.program_decline_reason(&prog)) |why| return .{ .declined = why };
+    var jp = Jit.compile(gpa, &prog) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.Unsupported => return null,
+        error.Unsupported => return .{
+            .declined = if (comptime gpu_jit_a64.supported)
+                "aarch64 JIT: unsupported IR op or codegen limit"
+            else
+                "x86_64 JIT: unsupported IR op or codegen limit",
+        },
     };
-    defer jp.deinit(gpa);
+    defer if (comptime gpu_jit_a64.supported)
+        gpu_jit_a64.deinit_prog(&jp, gpa)
+    else
+        jp.deinit(gpa);
     const lib = jp.make_library();
-    return switch (try run_program_inner(gpa, env, &lib, &prog, opts, &jp)) {
-        .checked => |r| r,
-        .declined => null,
-    };
+    return try run_program_inner(gpa, env, &lib, &prog, opts, &jp);
+}
+
+fn jit_pre_decline(env: *const eval.ModelEnv, opts: types.CheckOptions) ?[]const u8 {
+    assert(env.frozen);
+    assert(opts.workers >= 1);
+    if (opts.record_graph) return "state-graph recording needs the default engine";
+    if (opts.force_zero_fp or opts.fp_spill_threshold > 0 or opts.exact_keys) {
+        return "exact-key, spill, or zero-fp mode needs the default engine";
+    }
+    if (env.any_shadowed_ops != 0) return "shadowed standard-library operators need default engine";
+    if (options_decline(opts)) |why| return why;
+    return env_decline(env);
 }
 
 fn check_env(
@@ -211,8 +239,8 @@ fn env_decline(env: *const eval.ModelEnv) ?[]const u8 {
         return "ACTION_CONSTRAINT/POSTCONDITION need the default engine";
     }
     if (env.symmetry != null or env.view != null) return "SYMMETRY/VIEW need the default engine";
-    if (env.possible.items.len != 0 or env.rl_reward != null or env.alias != null) {
-        return "POSSIBLE/RL_REWARD/ALIAS need the default engine";
+    if (env.possible.items.len != 0 or env.rl_reward != null) {
+        return "POSSIBLE/RL_REWARD need the default engine";
     }
     return null;
 }
@@ -705,6 +733,10 @@ fn run_program_inner(
         .ok => {},
         .declined => |why| return .{ .declined = why },
     }
+    const subtier: types.SubTier = if (jp != null)
+        (if (prog.host_regions.len > 0) .jit_host_rt else .jit_pure)
+    else
+        .aot_c;
     return .{ .checked = .{
         .status = .ok,
         .generated = stats.generated,
@@ -714,10 +746,21 @@ fn run_program_inner(
         .init_distinct = stats.init_distinct,
         .outdegree = stats.outdegree,
         .used_bitpack = true,
+        .perf = .{
+            .subtier = subtier,
+            .table_grows = eng.grows,
+            .peak_table_bytes = @as(u64, eng.tab.len) * @sizeOf(u64),
+        },
     } };
 }
 
 const Job = enum { work, rehash };
+
+const grow_quad_max_bytes: u64 = 16 * 1024 * 1024;
+const rehash_chunk_bytes: u64 = 2 * 1024 * 1024;
+const rehash_dontneed_min_bytes: u64 = 8 * 1024 * 1024;
+const out_double_max_bytes: u64 = 4 * 1024 * 1024;
+const dense_load_min_bytes: u64 = 128 * 1024 * 1024;
 
 const Engine = struct {
     gpa: Allocator,
@@ -730,13 +773,14 @@ const Engine = struct {
     cursor: u64 align(64) = 0,
     ws: []align(64) Worker,
     outs: [][]u64,
-    /// Ping-pong frontier storage reused across levels.
-    bufs: [2][]u64 = .{ &.{}, &.{} },
-    which: u1 = 0,
+    /// Frontier buffer reused across levels (swapped zero-copy with `outs[0]` in 1-worker mode).
+    front_buf: []u64 = &.{},
     pool: Pool,
     job: Job = .work,
-    old_tab: []const u64 = &.{},
+    old_tab: []u64 = &.{},
+    rehash_cursor: std.atomic.Value(u64) = .init(0),
     rehash_failed: std.atomic.Value(u32) = .init(0),
+    grows: u32 = 0,
 
     fn init(
         self: *Engine,
@@ -763,7 +807,7 @@ const Engine = struct {
         self.shared = .{
             .tab = self.tab.ptr,
             .tab_mask = n_slots - 1,
-            .grow_at = n_slots / 2,
+            .grow_at = grow_limit(n_slots, lib.lanes),
             .reserved = &self.reserved,
             .stop = &self.stop,
             .front = self.tab.ptr,
@@ -791,7 +835,7 @@ const Engine = struct {
         assert(self.tab.len > 0);
         self.pool.deinit();
         for (self.outs) |o| if (o.len > 0) self.gpa.free(o);
-        for (self.bufs) |b| if (b.len > 0) self.gpa.free(b);
+        if (self.front_buf.len > 0) self.gpa.free(self.front_buf);
         self.gpa.free(self.outs);
         self.gpa.free(self.ws);
         table_free(self.tab);
@@ -833,7 +877,7 @@ const Engine = struct {
         const flat = try self.gpa.alloc(u64, @max(inits.len, 1) * lanes);
         defer self.gpa.free(flat);
         for (inits, 0..) |s, i| @memcpy(flat[i * lanes ..][0..lanes], s[0..lanes]);
-        try self.reserve_out(0, inits.len + emit.max_fresh);
+        if (inits.len > 0) try self.reserve_out(0, inits.len);
         const w = &self.ws[0];
         w.budget = std.math.maxInt(u64);
         const r = self.lib.seed(&self.shared, w, flat.ptr, inits.len);
@@ -847,36 +891,40 @@ const Engine = struct {
         const w = &self.ws[id];
         assert(w.out_len * self.lanes <= o.len);
         if (o.len >= states * self.lanes) return;
-        const want = @max(states, w.out_cap * 2) * self.lanes;
+        const cap = next_out_cap(w.out_cap, states, self.lanes);
+        const want: usize = @intCast(cap * self.lanes);
         if (o.len == 0) {
             o.* = try self.gpa.alloc(u64, want);
         } else {
             o.* = try self.gpa.realloc(o.*, want);
         }
         w.out = o.ptr;
-        w.out_cap = want / self.lanes;
+        w.out_cap = cap;
         assert(w.out_cap >= states);
     }
 
-    /// Concatenates every worker's fresh states into the next frontier (the other ping-pong
-    /// buffer, so the current frontier stays valid until this returns).
+    /// Moves every worker's fresh states into the next frontier. In 1-worker mode this swaps
+    /// `outs[0]` and `front_buf` zero-copy with no extra frontier allocation.
     fn gather(self: *Engine) Error![]const u64 {
+        assert(self.ws.len >= 1);
+        self.shared.front = self.tab.ptr;
+        self.shared.front_len = 0;
+        if (self.ws.len == 1) return self.gather_single();
         var total: u64 = 0;
         for (self.ws) |w| total += w.out_len;
         assert(total <= std.math.maxInt(usize) / self.lanes);
-        self.which +%= 1;
-        const buf = &self.bufs[self.which];
-        const need = total * self.lanes;
-        if (buf.len < need) {
-            const prev_len = buf.len;
-            if (prev_len > 0) self.gpa.free(buf.*);
-            buf.* = &.{};
-            buf.* = try self.gpa.alloc(u64, @max(need, prev_len * 2));
+        const need: usize = @intCast(total * self.lanes);
+        if (self.front_buf.len < need) {
+            const prev_len = self.front_buf.len;
+            if (prev_len > 0) self.gpa.free(self.front_buf);
+            self.front_buf = &.{};
+            const cap = @max(need, prev_len + prev_len / 2);
+            self.front_buf = try self.gpa.alloc(u64, cap);
         }
-        const front = buf.*[0..need];
+        const front = self.front_buf[0..need];
         var at: usize = 0;
         for (self.ws, self.outs) |*w, o| {
-            const n = w.out_len * self.lanes;
+            const n: usize = @intCast(w.out_len * self.lanes);
             @memcpy(front[at..][0..n], o[0..n]);
             at += n;
             w.out_len = 0;
@@ -885,12 +933,34 @@ const Engine = struct {
         return front;
     }
 
+    fn gather_single(self: *Engine) []const u64 {
+        assert(self.ws.len == 1);
+        const w = &self.ws[0];
+        assert(w.out_len <= std.math.maxInt(usize) / self.lanes);
+        const need: usize = @intCast(w.out_len * self.lanes);
+        assert(need <= self.outs[0].len);
+        const old_front = self.front_buf;
+        self.front_buf = self.outs[0];
+        self.outs[0] = old_front;
+        w.out = if (old_front.len > 0) old_front.ptr else self.tab.ptr;
+        w.out_cap = old_front.len / self.lanes;
+        w.out_len = 0;
+        return self.front_buf[0..need];
+    }
+
     fn total_distinct(self: *const Engine) u64 {
         var total: u64 = 0;
         for (self.ws) |w| total += w.distinct;
         assert(total <= self.slots());
         assert(self.ws.len >= 1);
         return total;
+    }
+
+    fn active_workers(self: *const Engine, n_rest: u64) usize {
+        assert(self.ws.len >= 1);
+        assert(n_rest > 0);
+        if (self.ws.len == 1 or n_rest < @max(@as(u64, 256), self.ws.len * 64)) return 1;
+        return self.ws.len;
     }
 
     /// Runs rounds over `front` until every state is expanded exactly once. A round ends early
@@ -904,9 +974,10 @@ const Engine = struct {
         var rounds: u32 = 0;
         while (rest.len > 0) : (rounds += 1) {
             assert(rounds < 1 << 20);
-            try self.prepare_round(rest);
-            const n_rest = rest.len / self.lanes;
-            if (self.ws.len == 1 or n_rest < @max(@as(u64, 256), self.ws.len * 64)) {
+            const n_rest: u64 = rest.len / self.lanes;
+            const active = self.active_workers(n_rest);
+            try self.prepare_round(rest, active);
+            if (active == 1) {
                 self.shared.single_worker = 1;
                 self.job = .work;
                 self.run_job(0);
@@ -915,34 +986,53 @@ const Engine = struct {
                 try self.pool.run(.work);
             }
             if (self.round_failure()) |why| return .{ .declined = why };
-            const left = try self.leftovers(rest);
-            if (owned) |o| self.gpa.free(o);
-            owned = if (left.len > 0) left else null;
-            rest = left;
+            if (active == 1) {
+                const w0 = &self.ws[0];
+                if (w0.status == emit.status_done) {
+                    rest = &.{};
+                } else {
+                    assert(w0.left_hi == @min(self.cursor, n_rest));
+                    assert(w0.left_lo <= w0.left_hi);
+                    rest = rest[@intCast(w0.left_lo * self.lanes)..];
+                }
+            } else {
+                const left = try self.leftovers(rest);
+                if (owned) |o| self.gpa.free(o);
+                owned = if (left.len > 0) left else null;
+                rest = left;
+            }
         }
         return .ok;
     }
 
-    fn prepare_round(self: *Engine, rest: []const u64) Error!void {
+    fn prepare_round(self: *Engine, rest: []const u64, active: usize) Error!void {
         const n: u64 = rest.len / self.lanes;
         assert(n > 0);
-        const workers: u64 = self.ws.len;
+        assert(active >= 1 and active <= self.ws.len);
         const block: u64 = emit.reserve_block;
-        while (self.total_distinct() + workers * 2 * block > self.slots() / 2) try self.grow();
-        for (self.ws, 0..) |*w, id| {
+        while (self.total_distinct() + @as(u64, active) * 2 * block >
+            grow_limit(self.slots(), self.lanes))
+        {
+            try self.grow();
+        }
+        for (self.ws[0..active], 0..) |*w, id| {
             if (w.out_cap - w.out_len < 2 * emit.max_fresh) {
-                try self.reserve_out(id, w.out_len + @max(4 * emit.max_fresh, n / workers + 1));
+                try self.reserve_out(id, w.out_len + 2 * emit.max_fresh);
             }
             w.budget = 0;
-            w.status = 0;
+            w.status = emit.status_done;
+        }
+        for (self.ws[active..]) |*w| {
+            w.budget = 0;
+            w.status = emit.status_done;
         }
         self.reserved = self.total_distinct();
         self.stop = 0;
         self.cursor = 0;
         self.shared.front = rest.ptr;
         self.shared.front_len = n;
-        self.shared.chunk = std.math.clamp(n / (workers * 8), 16, 512);
-        assert(self.shared.grow_at == self.slots() / 2);
+        self.shared.chunk = std.math.clamp(n / (@as(u64, active) * 8), 16, 512);
+        assert(self.shared.grow_at == grow_limit(self.slots(), self.lanes));
     }
 
     fn round_failure(self: *const Engine) ?[]const u8 {
@@ -981,29 +1071,35 @@ const Engine = struct {
         return out;
     }
 
-    /// Doubles the visited set and reinserts every entry in parallel.
+    /// Grows the visited set (4x below 16 MiB, 2x at/above 16 MiB) and stream-rehashes entries,
+    /// releasing finished 2 MiB chunks of `old_tab` on Linux when `old_tab >= 8 MiB`.
     fn grow(self: *Engine) Error!void {
         const old = self.tab;
-        const factor: u64 = if (self.slots() < 1 << 22) 4 else 2;
+        const old_bytes: u64 = @as(u64, old.len) * @sizeOf(u64);
+        const factor = grow_factor(old_bytes);
         const new_slots = self.slots() * factor;
         assert(new_slots <= 1 << 40);
+        const parallel = self.ws.len > 1 and old.len / self.lanes >= 32768;
+        if (parallel) try self.pool.ensure_spawned();
         const fresh = try table_alloc(new_slots * self.lanes);
         self.tab = fresh;
         self.shared.tab = fresh.ptr;
         self.shared.tab_mask = new_slots - 1;
-        self.shared.grow_at = new_slots / 2;
+        self.shared.grow_at = grow_limit(new_slots, self.lanes);
         self.old_tab = old;
+        self.rehash_cursor.store(0, .monotonic);
         self.rehash_failed.store(0, .monotonic);
-        if (self.ws.len == 1 or old.len / self.lanes < 32768) {
+        if (parallel) {
+            self.shared.single_worker = 0;
+            try self.pool.run(.rehash);
+        } else {
             self.shared.single_worker = 1;
             self.job = .rehash;
             self.run_job(0);
-        } else {
-            self.shared.single_worker = 0;
-            try self.pool.run(.rehash);
         }
         self.old_tab = &.{};
         table_free(old);
+        self.grows += 1;
         assert(self.rehash_failed.load(.monotonic) == 0);
     }
 
@@ -1012,15 +1108,42 @@ const Engine = struct {
         assert(self.ws.len >= 1);
         switch (self.job) {
             .work => _ = self.lib.work(&self.shared, &self.ws[id]),
-            .rehash => {
-                const slots_old = self.old_tab.len / self.lanes;
-                const n_w: usize = if (self.shared.single_worker != 0) 1 else self.ws.len;
-                const lo = slots_old * id / n_w;
-                const hi = slots_old * (id + 1) / n_w;
-                if (self.lib.rehash(&self.shared, self.old_tab.ptr, lo, hi) != 0) {
-                    self.rehash_failed.store(1, .monotonic);
-                }
-            },
+            .rehash => self.run_rehash(id),
+        }
+    }
+
+    fn run_rehash(self: *Engine, id: u32) void {
+        const slots_old: u64 = self.old_tab.len / self.lanes;
+        const old_bytes: u64 = @as(u64, self.old_tab.len) * @sizeOf(u64);
+        assert(slots_old > 0 and std.math.isPowerOfTwo(slots_old));
+        assert(id < self.ws.len);
+        if (old_bytes < rehash_dontneed_min_bytes) {
+            const n_w: u64 = if (self.shared.single_worker != 0) 1 else self.ws.len;
+            const lo = slots_old * id / n_w;
+            const hi = slots_old * (id + 1) / n_w;
+            if (self.lib.rehash(&self.shared, self.old_tab.ptr, lo, hi) != 0) {
+                self.rehash_failed.store(1, .monotonic);
+            }
+            return;
+        }
+        const slot_bytes: u64 = @as(u64, self.lanes) * @sizeOf(u64);
+        const chunk_slots: u64 = rehash_chunk_bytes / slot_bytes;
+        const n_chunks: u64 = old_bytes / rehash_chunk_bytes;
+        assert(chunk_slots * n_chunks == slots_old);
+        while (true) {
+            const c = if (self.shared.single_worker != 0) blk: {
+                const v = self.rehash_cursor.load(.monotonic);
+                self.rehash_cursor.store(v + 1, .monotonic);
+                break :blk v;
+            } else self.rehash_cursor.fetchAdd(1, .monotonic);
+            if (c >= n_chunks) break;
+            const lo = c * chunk_slots;
+            const hi = lo + chunk_slots;
+            if (self.lib.rehash(&self.shared, self.old_tab.ptr, lo, hi) != 0) {
+                self.rehash_failed.store(1, .monotonic);
+                return;
+            }
+            release_old_chunk(self.old_tab, c);
         }
     }
 
@@ -1119,6 +1242,44 @@ fn table_free(tab: []u64) void {
     const bytes: []align(std.heap.page_size_min) u8 = @alignCast(std.mem.sliceAsBytes(tab));
     assert(bytes.len == tab.len * 8);
     std.posix.munmap(bytes);
+}
+
+fn grow_limit(n_slots: u64, lanes: usize) u64 {
+    assert(n_slots >= 8 and lanes >= 1 and lanes <= 8);
+    assert(std.math.isPowerOfTwo(n_slots));
+    const bytes = n_slots * lanes * @sizeOf(u64);
+    return if (bytes >= dense_load_min_bytes) (n_slots >> 3) * 5 else n_slots >> 1;
+}
+
+fn grow_factor(table_bytes: u64) u64 {
+    assert(table_bytes > 0);
+    assert(table_bytes % @sizeOf(u64) == 0);
+    return if (table_bytes < grow_quad_max_bytes) 4 else 2;
+}
+
+fn next_out_cap(cur_cap: u64, min_states: u64, lanes: usize) u64 {
+    assert(lanes >= 1 and lanes <= 8);
+    assert(min_states > 0);
+    if (cur_cap == 0) return min_states;
+    const cur_bytes = cur_cap * lanes * @sizeOf(u64);
+    const grown = if (cur_bytes < out_double_max_bytes)
+        cur_cap * 2
+    else
+        cur_cap + cur_cap / 2;
+    return @max(min_states, grown);
+}
+
+fn release_old_chunk(old_tab: []u64, chunk_idx: u64) void {
+    const old_bytes: u64 = @as(u64, old_tab.len) * @sizeOf(u64);
+    assert(old_bytes >= rehash_dontneed_min_bytes);
+    assert((chunk_idx + 1) * rehash_chunk_bytes <= old_bytes);
+    if (comptime builtin.os.tag == .linux) {
+        const base: [*]u8 = @ptrCast(old_tab.ptr);
+        const ptr: [*]align(std.heap.page_size_min) u8 = @alignCast(
+            base + @as(usize, @intCast(chunk_idx * rehash_chunk_bytes)),
+        );
+        _ = std.os.linux.madvise(ptr, rehash_chunk_bytes, std.os.linux.MADV.DONTNEED);
+    }
 }
 
 fn table_slots(workers: u32, n_init: usize) u64 {
@@ -1275,12 +1436,121 @@ test "aot outdegree statistics follow the general-tier histogram rule" {
     try testing.expectEqual(@as(u32, 0), empty.max);
 }
 
-test "aot table sizing keeps every round below half load" {
+test "aot table sizing, 62.5% load factor, byte-capped growth, and lazy out cap" {
     const s1 = table_slots(1, 0);
     const s4 = table_slots(4, 1000);
     try testing.expect(std.math.isPowerOfTwo(s1) and s1 >= 1 << 16);
     try testing.expect(s4 >= 4 * 5 * emit.reserve_block);
     try testing.expect(table_slots(1, 1 << 20) >= 4 << 20);
+    try testing.expectEqual(@as(u64, 32768), grow_limit(1 << 16, 1));
+    try testing.expectEqual(@as(u64, 10485760), grow_limit(1 << 24, 1));
+    try testing.expectEqual(@as(u64, 10485760), grow_limit(1 << 24, 2));
+    try testing.expectEqual(@as(u64, 4), grow_factor(8 * 1024 * 1024));
+    try testing.expectEqual(@as(u64, 2), grow_factor(16 * 1024 * 1024));
+    try testing.expectEqual(@as(u64, 2), grow_factor(256 * 1024 * 1024));
+    try testing.expectEqual(@as(u64, 8192), next_out_cap(0, 8192, 4));
+    try testing.expectEqual(@as(u64, 16384), next_out_cap(8192, 9000, 4));
+    try testing.expectEqual(@as(u64, 196608), next_out_cap(131072, 132000, 4));
+}
+
+test "aot 1-worker gather swaps pointers zero-copy without allocating a third buffer" {
+    const Dummy = struct {
+        fn work(sh: *Shared, w: *Worker) callconv(.c) c_int {
+            assert(sh.tab_mask > 0);
+            assert(w.worker_id < workers_max);
+            return emit.status_done;
+        }
+        fn seed(sh: *Shared, w: *Worker, _: [*]const u64, _: u64) callconv(.c) c_int {
+            assert(sh.tab_mask > 0);
+            assert(w.worker_id == 0);
+            return emit.status_done;
+        }
+        fn rehash(sh: *Shared, _: [*]const u64, lo: u64, hi: u64) callconv(.c) c_int {
+            assert(sh.tab_mask > 0);
+            assert(lo <= hi);
+            return 0;
+        }
+    };
+    const lib: Library = .{
+        .work = Dummy.work,
+        .seed = Dummy.seed,
+        .rehash = Dummy.rehash,
+        .lanes = 2,
+    };
+    var eng: Engine = undefined;
+    try eng.init(testing.allocator, &lib, 1, false, 2);
+    defer eng.deinit();
+    try eng.reserve_out(0, 4);
+    const out0_ptr = eng.outs[0].ptr;
+    eng.outs[0][0] = 11;
+    eng.outs[0][1] = 22;
+    eng.outs[0][2] = 33;
+    eng.outs[0][3] = 44;
+    eng.ws[0].out_len = 2;
+    const f1 = try eng.gather();
+    try testing.expectEqual(out0_ptr, f1.ptr);
+    try testing.expectEqual(@as(usize, 4), f1.len);
+    try testing.expectEqual(@as(u64, 0), eng.ws[0].out_len);
+    try testing.expectEqual(@as(u64, 0), eng.ws[0].out_cap);
+    try eng.reserve_out(0, 4);
+    const out1_ptr = eng.outs[0].ptr;
+    try testing.expect(out1_ptr != out0_ptr);
+    eng.outs[0][0] = 55;
+    eng.outs[0][1] = 66;
+    eng.ws[0].out_len = 1;
+    const f2 = try eng.gather();
+    try testing.expectEqual(out1_ptr, f2.ptr);
+    try testing.expectEqual(out0_ptr, eng.outs[0].ptr);
+    try testing.expectEqual(@as(u64, 4), eng.ws[0].out_cap);
+}
+
+test "aot lazy worker out reservation and streaming 8 MiB chunked rehash" {
+    const Mock = struct {
+        var rehash_slots: std.atomic.Value(u64) = .init(0);
+        fn work(sh: *Shared, w: *Worker) callconv(.c) c_int {
+            assert(sh.tab_mask > 0);
+            assert(w.worker_id < workers_max);
+            return emit.status_done;
+        }
+        fn seed(sh: *Shared, w: *Worker, _: [*]const u64, _: u64) callconv(.c) c_int {
+            assert(sh.tab_mask > 0);
+            assert(w.worker_id == 0);
+            return emit.status_done;
+        }
+        fn rehash(sh: *Shared, _: [*]const u64, lo: u64, hi: u64) callconv(.c) c_int {
+            assert(sh.tab_mask > 0);
+            assert(lo <= hi);
+            _ = rehash_slots.fetchAdd(hi - lo, .monotonic);
+            return 0;
+        }
+    };
+    const lib: Library = .{
+        .work = Mock.work,
+        .seed = Mock.seed,
+        .rehash = Mock.rehash,
+        .lanes = 4,
+    };
+    var eng: Engine = undefined;
+    try eng.init(testing.allocator, &lib, 4, false, 1);
+    defer eng.deinit();
+    const tiny_front = [_]u64{ 1, 0, 0, 0 };
+    const active = eng.active_workers(1);
+    try testing.expectEqual(@as(usize, 1), active);
+    try eng.prepare_round(&tiny_front, active);
+    try testing.expect(eng.outs[0].len > 0);
+    for (eng.outs[1..]) |o| try testing.expectEqual(@as(usize, 0), o.len);
+    // Grow from 4 MiB -> 16 MiB (4x), then 16 MiB -> 32 MiB (2x) via streaming 2 MiB chunks.
+    Mock.rehash_slots.store(0, .monotonic);
+    const s0 = eng.slots();
+    try eng.grow();
+    try testing.expectEqual(s0, Mock.rehash_slots.load(.monotonic));
+    try testing.expectEqual(s0 * 4, eng.slots());
+    try testing.expectEqual(grow_limit(eng.slots(), eng.lanes), eng.shared.grow_at);
+    Mock.rehash_slots.store(0, .monotonic);
+    const s1 = eng.slots();
+    try eng.grow();
+    try testing.expectEqual(s1, Mock.rehash_slots.load(.monotonic));
+    try testing.expectEqual(s1 * 2, eng.slots());
 }
 
 test "aot default cache dir prefers XDG_CACHE_HOME over HOME" {

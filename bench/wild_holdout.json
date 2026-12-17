@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "description": "Ring 3 external wild-spec holdout corpus (pinned permissive-license repos; never tuned against directly).",
+  "repos": {
+    "proof-skills": {
+      "url": "https://github.com/opum-ai/proof-skills.git",
+      "sha": "578749fd8baa6456d89d7a0037c88bc09a89213d",
+      "license": "MIT"
+    },
+    "walnut": {
+      "url": "https://github.com/nibzard/walnut.git",
+      "sha": "69e4935885d90da0a1ee6fce2702f2e632802569",
+      "license": "MIT"
+    },
+    "turso": {
+      "url": "https://github.com/tursodatabase/turso.git",
+      "sha": "ba5ad5c9d7b0fd8bbdbc73ff0b953d4c4a5db8f4",
+      "license": "MIT"
+    },
+    "pingcap-tla": {
+      "url": "https://github.com/pingcap/tla-plus.git",
+      "sha": "89c2a393da2e677561ee71dd1694e5f3cf3fe8b7",
+      "license": "Apache-2.0"
+    },
+    "gh-aw": {
+      "url": "https://github.com/github/gh-aw.git",
+      "sha": "4e9d318812f68386e06d6731895a25fa38b238a8",
+      "license": "MIT"
+    },
+    "tla-agent-approval": {
+      "url": "https://github.com/jinyuanlu/tla-agent-approval.git",
+      "sha": "61339b437cfb6a157f4ea04f8d29dc56614f842c",
+      "license": "MIT"
+    },
+    "kafka-tlaplus": {
+      "url": "https://github.com/Vanlightly/kafka-tlaplus.git",
+      "sha": "3950008779f5fcc2b35669de2507238422cfeed0",
+      "license": "MIT"
+    },
+    "neon": {
+      "url": "https://github.com/neondatabase/neon.git",
+      "sha": "fa504217c61bbcaf5c512d75830564541f917f8f",
+      "license": "Apache-2.0"
+    }
+  },
+  "cases": [
+    {
+      "name": "proof-skills/IdempotentRetry",
+      "repo": "proof-skills",
+      "spec": "skills/tlaplus-model/assets/patterns/IdempotentRetry/IdempotentRetry.tla",
+      "config": "skills/tlaplus-model/assets/patterns/IdempotentRetry/MC.cfg",
+      "category": "modern-app"
+    },
+    {
+      "name": "proof-skills/IdempotentRetryBug",
+      "repo": "proof-skills",
+      "spec": "skills/tlaplus-model/assets/patterns/IdempotentRetry/IdempotentRetry.tla",
+      "config": "skills/tlaplus-model/assets/patterns/IdempotentRetry/MC_bug.cfg",
+      "category": "modern-app"
+    },
+    {
+      "name": "proof-skills/JobLease",
+      "repo": "proof-skills",
+      "spec": "skills/tlaplus-model/assets/patterns/JobLease/JobLease.tla",
+      "config": "skills/tlaplus-model/assets/patterns/JobLease/MC.cfg",
+      "category": "modern-app"
+    },
+    {
+      "name": "proof-skills/JobLeaseBug",
+      "repo": "proof-skills",
+      "spec": "skills/tlaplus-model/assets/patterns/JobLease/JobLease.tla",
+      "config": "skills/tlaplus-model/assets/patterns/JobLease/MC_bug.cfg",
+      "category": "modern-app"
+    },
+    {
+      "name": "walnut/Outbox",
+      "repo": "walnut",
+      "spec": "formal/Outbox.tla",
+      "config": "formal/Outbox.cfg",
+      "category": "modern-app"
+    },
+    {
+      "name": "walnut/McpCall",
+      "repo": "walnut",
+      "spec": "formal/McpCall.tla",
+      "config": "formal/McpCall.cfg",
+      "category": "agent"
+    },
+    {
+      "name": "walnut/McpCallRetry",
+      "repo": "walnut",
+      "spec": "formal/McpCall.tla",
+      "config": "formal/McpCallRetry.cfg",
+      "category": "agent"
+    },
+    {
+      "name": "agent-approval/AfterSnapshotBug",
+      "repo": "tla-agent-approval",
+      "spec": "Approval.tla",
+      "config": "1_after_snapshot.cfg",
+      "category": "agent"
+    },
+    {
+      "name": "agent-approval/CasSafe",
+      "repo": "tla-agent-approval",
+      "spec": "Approval.tla",
+      "config": "4_cas.cfg",
+      "category": "agent"
+    },
+    {
+      "name": "gh-aw/WebhookGateway",
+      "repo": "gh-aw",
+      "spec": "specs/webhook-gateway/WebhookGateway.tla",
+      "config": "specs/webhook-gateway/WebhookGateway.cfg",
+      "category": "production"
+    },
+    {
+      "name": "turso/SqliteTx",
+      "repo": "turso",
+      "spec": "tlaplus/sqlite-tx/SqliteTx.tla",
+      "config": "tlaplus/sqlite-tx/SqliteTx.cfg",
+      "category": "production-db"
+    },
+    {
+      "name": "pingcap/FastAddIndex",
+      "repo": "pingcap-tla",
+      "spec": "DDL/FastAddIndex.tla",
+      "config": "DDL/FastAddIndexConcurrent.cfg",
+      "category": "production-db"
+    },
+    {
+      "name": "neon/ProposerAcceptorStatic",
+      "repo": "neon",
+      "spec": "safekeeper/spec/MCProposerAcceptorStatic.tla",
+      "config": "safekeeper/spec/models/MCProposerAcceptorStatic_p2_a3_t2_l2.cfg",
+      "category": "production-db"
+    }
+  ]
+}

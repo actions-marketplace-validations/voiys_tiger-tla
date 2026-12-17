@@ -25,6 +25,11 @@ jobs:
         run: zig build style-check
       - name: Build ReleaseSafe
         run: zig build -Doptimize=safe
+      - name: Run 0%-jitter structural anti-regression holdout canary
+        if: matrix.os != 'windows-latest'
+        run: |
+          ./zig-out/bin/ttla suite bench/holdout/holdout.json
+          python3 tools/perf_gate.py --tier canary --holdout-only --structural-only
       - name: Run unit tests
         run: zig build test --summary all
       - name: Run embedding SDK smoke tests (Zig, C11 static/shared, C++17, host safety)

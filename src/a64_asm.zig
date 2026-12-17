@@ -415,6 +415,13 @@ pub const Asm = struct {
         assert(self.buf.items.len >= 4);
     }
 
+    /// `LDRSW Xt, [Xn, Xm, LSL #2]`
+    pub fn ldrsw_reg_lsl2(self: *Asm, dst: Reg, base: Reg, idx: Reg) error{OutOfMemory}!void {
+        assert(dst != .sp_zr and idx != .sp_zr);
+        try self.emit(0xB8A07800 | (idx.enc() << 16) | (base.enc() << 5) | dst.enc());
+        assert(self.buf.items.len >= 4);
+    }
+
     /// `STR Wt, [Xn, Xm, LSL #2]`
     pub fn str_reg32_lsl2(self: *Asm, src: Reg, base: Reg, idx: Reg) error{OutOfMemory}!void {
         assert(idx != .sp_zr);
@@ -525,6 +532,12 @@ pub const Asm = struct {
         assert(self.buf.items.len >= 4);
     }
 
+    pub fn cmn_ri64(self: *Asm, src: Reg, imm: u32) error{OutOfMemory}!void {
+        assert(imm <= 0xFFF000);
+        try self.emit_addsub_imm(true, false, true, xzr, src, imm);
+        assert(self.buf.items.len >= 4);
+    }
+
     fn emit_addsub_reg(
         self: *Asm,
         is64: bool,
@@ -595,6 +608,18 @@ pub const Asm = struct {
         assert(self.buf.items.len >= 4);
     }
 
+    pub fn adds_rr32(self: *Asm, dst: Reg, rn: Reg, rm: Reg) error{OutOfMemory}!void {
+        assert(dst != .sp_zr);
+        try self.emit_addsub_reg(false, false, true, dst, rn, rm, .lsl, 0);
+        assert(self.buf.items.len >= 4);
+    }
+
+    pub fn subs_rr32(self: *Asm, dst: Reg, rn: Reg, rm: Reg) error{OutOfMemory}!void {
+        assert(dst != .sp_zr);
+        try self.emit_addsub_reg(false, true, true, dst, rn, rm, .lsl, 0);
+        assert(self.buf.items.len >= 4);
+    }
+
     pub fn cmp_rr32(self: *Asm, rn: Reg, rm: Reg) error{OutOfMemory}!void {
         assert(rn != .sp_zr and rm != .sp_zr);
         try self.emit_addsub_reg(false, true, true, xzr, rn, rm, .lsl, 0);
@@ -616,6 +641,12 @@ pub const Asm = struct {
     pub fn negs64(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
         assert(dst != .sp_zr and src != .sp_zr);
         try self.emit(0xEB0003E0 | (src.enc() << 16) | dst.enc());
+        assert(self.buf.items.len >= 4);
+    }
+
+    pub fn negs32(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
+        assert(dst != .sp_zr and src != .sp_zr);
+        try self.emit(0x6B0003E0 | (src.enc() << 16) | dst.enc());
         assert(self.buf.items.len >= 4);
     }
 
@@ -766,6 +797,57 @@ pub const Asm = struct {
         assert(dst != .sp_zr and rn != .sp_zr and rm != .sp_zr);
         try self.emit(0x9B207C00 | (rm.enc() << 16) | (rn.enc() << 5) | dst.enc());
         assert(self.buf.items.len >= 4);
+    }
+
+    pub fn sdiv64(self: *Asm, dst: Reg, rn: Reg, rm: Reg) error{OutOfMemory}!void {
+        assert(dst != .sp_zr and rn != .sp_zr and rm != .sp_zr);
+        try self.emit(0x9AC00C00 | (rm.enc() << 16) | (rn.enc() << 5) | dst.enc());
+        assert(self.buf.items.len >= 4);
+    }
+
+    /// `MSUB Xd, Xn, Xm, Xa` (`Xd = Xa - Xn * Xm`).
+    pub fn msub64(self: *Asm, dst: Reg, rn: Reg, rm: Reg, ra: Reg) error{OutOfMemory}!void {
+        assert(dst != .sp_zr and rn != .sp_zr and rm != .sp_zr and ra != .sp_zr);
+        try self.emit(0x9B008000 | (rm.enc() << 16) | (ra.enc() << 10) |
+            (rn.enc() << 5) | dst.enc());
+        assert(self.buf.items.len >= 4);
+    }
+
+    /// `UBFX Xd, Xn, #lsb, #width` (`(Xn >> lsb) & mask(width)`).
+    pub fn ubfx64(self: *Asm, dst: Reg, src: Reg, lsb: u6, width: u7) error{OutOfMemory}!void {
+        assert(dst != .sp_zr and src != .sp_zr);
+        assert(width >= 1 and @as(u32, lsb) + width <= 64);
+        const imms: u32 = @as(u32, lsb) + @as(u32, width) - 1;
+        try self.emit(0xD3400000 | (@as(u32, lsb) << 16) | (imms << 10) |
+            (src.enc() << 5) | dst.enc());
+    }
+
+    /// `BFI Xd, Xn, #lsb, #width` (inserts `Xn[width-1:0]` into `Xd[lsb+width-1:lsb]`).
+    pub fn bfi64(self: *Asm, dst: Reg, src: Reg, lsb: u6, width: u7) error{OutOfMemory}!void {
+        assert(dst != .sp_zr and src != .sp_zr);
+        assert(width >= 1 and @as(u32, lsb) + width <= 64);
+        const immr: u32 = (64 - @as(u32, lsb)) & 63;
+        const imms: u32 = @as(u32, width) - 1;
+        try self.emit(0xB3400000 | (immr << 16) | (imms << 10) | (src.enc() << 5) | dst.enc());
+    }
+
+    /// `EXTR Xd, Xhi, Xlo, #lsb` (`(Xlo >> lsb) | (Xhi << (64 - lsb))`).
+    pub fn extr64(self: *Asm, dst: Reg, hi: Reg, lo: Reg, lsb: u6) error{OutOfMemory}!void {
+        assert(dst != .sp_zr and hi != .sp_zr and lo != .sp_zr);
+        try self.emit(0x93C00000 | (lo.enc() << 16) | (@as(u32, lsb) << 10) |
+            (hi.enc() << 5) | dst.enc());
+        assert(self.buf.items.len >= 4);
+    }
+
+    /// Hardware NEON 64-bit popcount (`dst = @popCount(src)`): `fmov d0; cnt; addv; umov`.
+    pub fn popcnt64_neon(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
+        assert(dst != .sp_zr and src != .sp_zr);
+        const before = self.pos();
+        try self.emit(0x9E670000 | (src.enc() << 5)); // fmov d0, src
+        try self.emit(0x0E205800); // cnt v0.8b, v0.8b
+        try self.emit(0x0E31B800); // addv b0, v0.8b
+        try self.emit(0x0E013C00 | dst.enc()); // umov w_dst, v0.b[0]
+        assert(self.pos() == before + 16);
     }
 
     pub fn rbit64(self: *Asm, dst: Reg, src: Reg) error{OutOfMemory}!void {
@@ -966,6 +1048,25 @@ pub const Asm = struct {
         assert((target & 3) == 0);
         self.write_word(at, (w & 0xFFF8001F) | (enc_imm14(at, target) << 5));
     }
+
+    pub fn adr_placeholder(self: *Asm, dst: Reg) error{OutOfMemory}!u32 {
+        assert(dst != .sp_zr);
+        const at = self.pos();
+        try self.emit(0x10000000 | dst.enc());
+        assert(self.pos() == at + 4);
+        return at;
+    }
+
+    pub fn patch_adr_to(self: *Asm, at: u32, target: u32) void {
+        const w = self.read_word(at);
+        assert((w & 0x9F000000) == 0x10000000);
+        const diff: i64 = @as(i64, target) - @as(i64, at);
+        assert(diff >= -(1 << 20) and diff < (1 << 20));
+        const imm21: u32 = @as(u21, @bitCast(@as(i21, @intCast(diff))));
+        const immlo: u32 = imm21 & 3;
+        const immhi: u32 = (imm21 >> 2) & 0x7FFFF;
+        self.write_word(at, (w & 0x9F00001F) | (immlo << 29) | (immhi << 5));
+    }
 };
 
 test "a64_asm: core instruction encodings match ARMv8-A" {
@@ -1025,4 +1126,44 @@ test "a64_asm: branches, shifts, bit ops, and patching" {
     try testing.expectEqual(@as(u32, 0x14000002), words[6]); // b +8 (+2 insns)
     try testing.expectEqual(@as(u32, 0x0A220020), words[7]); // bic w0, w1, w2
     try testing.expectEqual(@as(u32, 0xA8812909), words[8]); // stp x9, x10, [x8], #16
+}
+
+test "a64_asm: popcnt neon, div/msub, bitfields, overflow flags, and adr jump-table ops" {
+    const testing = std.testing;
+    var a = Asm.init(testing.allocator);
+    defer a.deinit();
+
+    try a.popcnt64_neon(.x3, .x5);
+    try a.sdiv64(.x2, .x3, .x4);
+    try a.msub64(.x5, .x2, .x4, .x3);
+    try a.adds_rr32(.x1, .x2, .x3);
+    try a.subs_rr32(.x1, .x2, .x3);
+    try a.negs32(.x1, .x2);
+    try a.ubfx64(.x1, .x2, 7, 13);
+    try a.bfi64(.x1, .x2, 7, 13);
+    try a.bfi64(.x1, .x2, 0, 13);
+    try a.extr64(.x1, .x3, .x2, 50);
+    const adr_at = try a.adr_placeholder(.x9);
+    try a.ldrsw_reg_lsl2(.x0, .x9, .x1);
+    try a.cmn_ri64(.x2, 5);
+    try a.nop();
+    a.patch_adr_to(adr_at, a.pos());
+
+    const words: []const u32 = @alignCast(std.mem.bytesAsSlice(u32, a.buf.items));
+    try testing.expectEqual(@as(u32, 0x9E6700A0), words[0]); // fmov d0, x5
+    try testing.expectEqual(@as(u32, 0x0E205800), words[1]); // cnt v0.8b, v0.8b
+    try testing.expectEqual(@as(u32, 0x0E31B800), words[2]); // addv b0, v0.8b
+    try testing.expectEqual(@as(u32, 0x0E013C03), words[3]); // umov w3, v0.b[0]
+    try testing.expectEqual(@as(u32, 0x9AC40C62), words[4]); // sdiv x2, x3, x4
+    try testing.expectEqual(@as(u32, 0x9B048C45), words[5]); // msub x5, x2, x4, x3
+    try testing.expectEqual(@as(u32, 0x2B030041), words[6]); // adds w1, w2, w3
+    try testing.expectEqual(@as(u32, 0x6B030041), words[7]); // subs w1, w2, w3
+    try testing.expectEqual(@as(u32, 0x6B0203E1), words[8]); // negs w1, w2
+    try testing.expectEqual(@as(u32, 0xD3474C41), words[9]); // ubfx x1, x2, #7, #13
+    try testing.expectEqual(@as(u32, 0xB3793041), words[10]); // bfi x1, x2, #7, #13
+    try testing.expectEqual(@as(u32, 0xB3403041), words[11]); // bfxil x1, x2, #0, #13
+    try testing.expectEqual(@as(u32, 0x93C2C861), words[12]); // extr x1, x3, x2, #50
+    try testing.expectEqual(@as(u32, 0x10000089), words[13]); // adr x9, .+16
+    try testing.expectEqual(@as(u32, 0xB8A17920), words[14]); // ldrsw x0, [x9, x1, lsl #2]
+    try testing.expectEqual(@as(u32, 0xB100145F), words[15]); // cmn x2, #5
 }

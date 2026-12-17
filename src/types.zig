@@ -168,6 +168,68 @@ pub const OutdegreeStats = struct {
     max: u32 = 0,
 };
 
+pub const SubTier = enum(u8) {
+    unknown,
+    jit_pure,
+    jit_host_rt,
+    aot_c,
+    bitpack_direct,
+    bitpack_paged,
+    bitpack_atomic,
+    bitpack_sharded,
+    general_packed_jit,
+    general_packed_vm,
+    general_unpacked_vm,
+    general_ast,
+    gpu_metal_dense,
+    gpu_metal_hash,
+    gpu_sim,
+    symbolic,
+    simulate,
+
+    pub fn label(self: SubTier) []const u8 {
+        assert(@backingInt(self) <= @backingInt(SubTier.simulate));
+        const name = @tagName(self);
+        assert(name.len > 0);
+        return name;
+    }
+};
+
+pub const DirectSymMode = enum(u8) {
+    none,
+    perm_list,
+    direct_small,
+    direct_general,
+
+    pub fn label(self: DirectSymMode) []const u8 {
+        assert(@backingInt(self) <= @backingInt(DirectSymMode.direct_general));
+        const name = @tagName(self);
+        assert(name.len > 0);
+        return name;
+    }
+};
+
+/// Zero-overhead deterministic structural & memory counters emitted by `-json --perf-report`.
+pub const PerfStats = struct {
+    subtier: SubTier = .unknown,
+    ir_actions_compiled: u32 = 0,
+    ir_actions_total: u32 = 0,
+    ir_guards_compiled: u32 = 0,
+    ir_preds_compiled: u32 = 0,
+    ir_preds_total: u32 = 0,
+    ir_view_compiled: bool = false,
+    packed_jit_active: bool = false,
+    parallel_safe: bool = false,
+    direct_sym_mode: DirectSymMode = .none,
+    eval_fallbacks: u64 = 0,
+    vm_interp_steps: u64 = 0,
+    table_grows: u32 = 0,
+    peak_table_bytes: u64 = 0,
+    metal_compile_ms: u32 = 0,
+    metal_exec_ms: u32 = 0,
+    metal_cache_status: u8 = 0,
+};
+
 pub const CheckResult = struct {
     status: CheckStatus = .ok,
     violated_name: ?[]const u8 = null,
@@ -176,12 +238,19 @@ pub const CheckResult = struct {
     generated: u64 = 0,
     distinct: u64 = 0,
     queue: u64 = 0,
+    /// Number of distinct states whose `Next` expansion and successor checks completed cleanly.
+    completed_expands: u64 = 0,
     depth: u32 = 0,
     init_generated: u64 = 0,
     init_distinct: u64 = 0,
     loop_to: ?i64 = null,
     outdegree: OutdegreeStats = .{},
+    used_jit: bool = false,
     used_bitpack: bool = false,
+    /// Static reason the native x86_64 JIT auto-tier declined, or null if used / not attempted.
+    jit_decline_reason: ?[]const u8 = null,
+    /// Deterministic structural and memory telemetry for `-json --perf-report` / `--perf-json`.
+    perf: PerfStats = .{},
     simulated: bool = false,
     sim_traces: u64 = 0,
     sim_avg_depth: u32 = 0,

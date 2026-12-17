@@ -438,6 +438,8 @@ pub const GpuAction = struct {
     inv_mask: u64 = all_invariants,
     except_layout: ?u16 = null,
     except_inv_mask: u64 = 0,
+    write_mask: WordVal = word_zero,
+    has_write_mask: bool = false,
 };
 
 pub const GpuCopyUnchanged = struct {
@@ -573,6 +575,9 @@ pub const GpuInvariant = struct {
     name: []const u8,
     ops: ir.Range,
     fast: ?GpuFastPred = null,
+    read_mask: WordVal = word_zero,
+    has_read_mask: bool = false,
+    may_error: bool = true,
 };
 
 pub const GpuViewSpec = union(enum) {
@@ -1233,8 +1238,38 @@ pub fn lower_from_bitpack(
     return prog;
 }
 
+fn check_lower_env_eligible(env: *const eval.ModelEnv, diag: *LowerDiag) bool {
+    assert(env.frozen);
+    assert(env.root_module < env.store.modules.items.len);
+    if (env.var_count() == 0) {
+        diag.reason = "specification declares zero state variables";
+        return false;
+    }
+    if (env.var_count() > 64) {
+        diag.reason = "more than 64 state variables exceeds GPU bit-packed limit";
+        return false;
+    }
+    if (env.init_preds.items.len == 0 or env.actions.items.len == 0) {
+        diag.reason = "specification lacks Init or Next actions";
+        return false;
+    }
+    if (env.any_shadowed_ops != 0) {
+        diag.reason = "shadowed standard-library operators require CPU evaluator";
+        return false;
+    }
+    if (env.cfg.postconditions.items.len != 0 or env.cfg.possible.items.len != 0 or
+        env.action_constraints.items.len != 0 or env.postconditions.items.len != 0 or
+        env.possible.items.len != 0 or env.rl_reward != null)
+    {
+        diag.reason = "action constraints or postconditions require CPU evaluator";
+        return false;
+    }
+    return true;
+}
+
 /// Lowers an initialized `eval.ModelEnv` into a `GpuProgram`.
-/// First tries `bitpack_infer.try_compile_bitpack`; if declined, invokes the extended
+/// First runs cheap O(1) top-level eligibility checks, then tries
+/// `bitpack_infer.try_compile_bitpack`; if declined, invokes the extended
 /// composite-domain GPU flattener or returns `error.GpuUnsupported` with an explicit reason.
 pub fn lower_env(
     gpa: Allocator,
@@ -1245,18 +1280,22 @@ pub fn lower_env(
     assert(env.frozen);
     assert(env.root_module < env.store.modules.items.len);
     diag.* = .{};
-    if (env.var_count() == 0) {
-        diag.reason = "specification declares zero state variables";
-        return error.GpuUnsupported;
-    }
-    const has_live = env.live_props.items.len != 0;
+    if (!check_lower_env_eligible(env, diag)) return error.GpuUnsupported;
     const spec_name = env.strings.get(env.store.modules.items[env.root_module].name);
     if (try infer.try_compile_bitpack(gpa, env, opts)) |compiled_val| {
         var compiled = compiled_val;
         defer compiled.deinit(gpa);
         var prog = try lower_from_bitpack(gpa, spec_name, &compiled, diag);
-        prog.has_liveness = has_live;
+        prog.has_liveness = env.live_props.items.len != 0;
         return prog;
+    }
+    if (env.live_props.items.len != 0) {
+        diag.reason = "temporal properties require CPU evaluator";
+        return error.GpuUnsupported;
+    }
+    if (env.symmetry != null or env.view != null) {
+        diag.reason = "extended GPU lowerer does not yet lower composite symmetry/view";
+        return error.GpuUnsupported;
     }
     return gpu_lower.try_lower_extended(gpa, env, opts, diag);
 }
@@ -1524,4 +1563,59 @@ test "lower_env lowers DieHard and bitpack example specs cleanly" {
         try testing.expectError(error.GpuUnsupported, lower_env(gpa, &senv.env, .{}, &sdiag));
         try testing.expect(sdiag.reason.len > 0);
     } else |_| {}
+}
+
+test "gpu_ir: O(1) pre-decline on ACTION_CONSTRAINT, missing Next, extended VIEW/liveness" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const io = testing.io;
+
+    const act_c_tla =
+        \\---- MODULE ActConstr ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = (x + 1) % 3
+        \\AC == x' /= x
+        \\====
+    ;
+    const act_c_cfg = "INIT Init\nNEXT Next\nACTION_CONSTRAINT AC\n";
+    var env1: LoadedEnv = undefined;
+    try env1.load_buffers(gpa, io, act_c_tla, act_c_cfg);
+    defer env1.deinit(gpa);
+    var d1: LowerDiag = .{};
+    try testing.expectError(error.GpuUnsupported, lower_env(gpa, &env1.env, .{}, &d1));
+    try testing.expect(d1.reason.len > 0);
+
+    const no_next_tla =
+        \\---- MODULE NoNext ----
+        \\VARIABLE x
+        \\Init == x = 0
+        \\====
+    ;
+    var env2: LoadedEnv = undefined;
+    try env2.load_buffers(gpa, io, no_next_tla, "INIT Init\n");
+    defer env2.deinit(gpa);
+    var d2: LowerDiag = .{};
+    try testing.expectError(error.GpuUnsupported, lower_env(gpa, &env2.env, .{}, &d2));
+    try testing.expect(d2.reason.len > 0);
+
+    // Composite nested function with VIEW declines before invoking gpu_dom_infer.
+    const view_tla =
+        \\---- MODULE CompView ----
+        \\EXTENDS Naturals
+        \\VARIABLE f
+        \\Init == f = [i \in 1..2 |-> [j \in 1..2 |-> 0]]
+        \\Next == f' = [f EXCEPT ![1][1] = (@ + 1) % 3]
+        \\TypeOK == f \in [1..2 -> [1..2 -> 0..2]]
+        \\V == f[1][1]
+        \\====
+    ;
+    const view_cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nVIEW V\n";
+    var env3: LoadedEnv = undefined;
+    try env3.load_buffers(gpa, io, view_tla, view_cfg);
+    defer env3.deinit(gpa);
+    var d3: LowerDiag = .{};
+    try testing.expectError(error.GpuUnsupported, lower_env(gpa, &env3.env, .{}, &d3));
+    try testing.expect(std.mem.indexOf(u8, d3.reason, "symmetry/view") != null);
 }

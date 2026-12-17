@@ -1,0 +1,100 @@
+{
+  "name": "tiger-tla-anti-overfit-holdout",
+  "workers": 1,
+  "cases": [
+    {
+      "name": "LeaseRaftCas",
+      "spec": "LeaseRaftCas.tla",
+      "config": "LeaseRaftCas.cfg",
+      "expect": "ok",
+      "min_distinct": 78265,
+      "max_distinct": 78265
+    },
+    {
+      "name": "TokenBucketRateLimit",
+      "spec": "TokenBucketRateLimit.tla",
+      "config": "TokenBucketRateLimit.cfg",
+      "expect": "ok",
+      "min_distinct": 13464,
+      "max_distinct": 13464
+    },
+    {
+      "name": "Gf2Ternary64",
+      "spec": "Gf2Ternary64.tla",
+      "config": "Gf2Ternary64.cfg",
+      "expect": "ok",
+      "min_distinct": 729,
+      "max_distinct": 729
+    },
+    {
+      "name": "NestedExceptRecords",
+      "spec": "NestedExceptRecords.tla",
+      "config": "NestedExceptRecords.cfg",
+      "expect": "ok",
+      "min_distinct": 4142,
+      "max_distinct": 4142
+    },
+    {
+      "name": "SparseDomainMap",
+      "spec": "SparseDomainMap.tla",
+      "config": "SparseDomainMap.cfg",
+      "expect": "ok",
+      "min_distinct": 1831,
+      "max_distinct": 1831
+    },
+    {
+      "name": "BranchingPlusCal",
+      "spec": "BranchingPlusCal.tla",
+      "config": "BranchingPlusCal.cfg",
+      "expect": "ok",
+      "min_distinct": 20551,
+      "max_distinct": 20551
+    },
+    {
+      "name": "MultiWfFairness",
+      "spec": "MultiWfFairness.tla",
+      "config": "MultiWfFairness.cfg",
+      "expect": "ok",
+      "min_distinct": 480,
+      "max_distinct": 480
+    },
+    {
+      "name": "MultiWfFairnessBug",
+      "spec": "MultiWfFairness.tla",
+      "config": "MultiWfFairnessBug.cfg",
+      "expect": "property",
+      "min_distinct": 480,
+      "max_distinct": 480
+    },
+    {
+      "name": "PartialOpErrorOrder",
+      "spec": "PartialOpErrorOrder.tla",
+      "config": "PartialOpErrorOrder.cfg",
+      "expect": "ok",
+      "min_distinct": 5403,
+      "max_distinct": 5403
+    },
+    {
+      "name": "PartialOpErrorOrderBug",
+      "spec": "PartialOpErrorOrder.tla",
+      "config": "PartialOpErrorOrderBug.cfg",
+      "expect": "runtime_error"
+    },
+    {
+      "name": "SymmetryOrbitStress",
+      "spec": "SymmetryOrbitStress.tla",
+      "config": "SymmetryOrbitStress.cfg",
+      "expect": "ok",
+      "min_distinct": 1592,
+      "max_distinct": 1592
+    },
+    {
+      "name": "ColdStartMicro",
+      "spec": "ColdStartMicro.tla",
+      "config": "ColdStartMicro.cfg",
+      "expect": "ok",
+      "min_distinct": 4,
+      "max_distinct": 4
+    }
+  ]
+}

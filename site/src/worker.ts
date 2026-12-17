@@ -36,7 +36,7 @@ import {
   type SiteRoute,
   type WorkerEnv,
 } from "./contracts.ts";
-import { SKILL_MD, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./content/agent/index.ts";
+import { SKILL_MD, SKILL_REFERENCES, buildAgentSkillsIndex, buildLlmsFullTxt, buildLlmsTxt } from "./content/agent/index.ts";
 import { loadPresetCatalog } from "./content/agent/presets.ts";
 import { DOCS_CATALOG } from "./content/docs/index.ts";
 import { FACTS } from "./facts.ts";
@@ -197,7 +197,20 @@ const renderHtmlRoute = async (edge: EdgeContext, route: SiteRoute, markdownAske
 };
 
 const AGENT_CACHE = { "cache-control": "public, max-age=300" } as const;
+const REVALIDATE_CACHE = { "cache-control": "public, max-age=0, must-revalidate" } as const;
 const SEO_CACHE = { "cache-control": "public, max-age=3600" } as const;
+
+const lookupSkillReference = (path: string): string | undefined => {
+  const prefix = path.startsWith("/references/")
+    ? "/references/"
+    : path.startsWith("/.well-known/agent-skills/tiger-tla/references/")
+      ? "/.well-known/agent-skills/tiger-tla/references/"
+      : null;
+  if (prefix === null) return undefined;
+  const name = path.slice(prefix.length);
+  if (name === "" || name.includes("/")) return undefined;
+  return Object.prototype.hasOwnProperty.call(SKILL_REFERENCES, name) ? SKILL_REFERENCES[name] : undefined;
+};
 
 const dispatch = async (edge: EdgeContext): Promise<Response> => {
   const { request, url } = edge;
@@ -233,7 +246,7 @@ const dispatch = async (edge: EdgeContext): Promise<Response> => {
     case "/.well-known/agent-skills/index.json":
       return textResponse(await buildAgentSkillsIndex(edge.origin), "application/json; charset=utf-8", {
         headers: {
-          ...AGENT_CACHE,
+          ...REVALIDATE_CACHE,
           "content-signal": CONTENT_SIGNAL,
           link: buildAgentLinkHeader(edge.origin),
         },
@@ -260,6 +273,24 @@ const dispatch = async (edge: EdgeContext): Promise<Response> => {
       return textResponse(renderSitemapXml(edge.origin, (await loadPresetCatalog(edge.env, edge.request.url)).presets.map((preset) => preset.id)), "application/xml; charset=utf-8", {
         headers: SEO_CACHE,
       });
+  }
+
+  const skillRef = lookupSkillReference(path);
+  if (skillRef !== undefined) {
+    return textResponse(skillRef, "text/markdown; charset=utf-8", {
+      headers: {
+        ...AGENT_CACHE,
+        "content-signal": CONTENT_SIGNAL,
+        "x-markdown-tokens": estimateMarkdownTokens(skillRef),
+        link: buildAgentLinkHeader(edge.origin),
+      },
+    });
+  }
+  if (path.startsWith("/references/") || path.startsWith("/.well-known/agent-skills/tiger-tla/references/")) {
+    return textResponse(`Not found: ${path}\n`, "text/plain; charset=utf-8", {
+      status: 404,
+      headers: { "cache-control": "no-store" },
+    });
   }
 
   const relocated = relocatedDocPath(path);

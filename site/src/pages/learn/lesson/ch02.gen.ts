@@ -7,7 +7,7 @@ export const WORKED = {
   "saleViolated": "NeverOversold",
   "fixedStatus": "ok",
   "fixedDistinct": 8,
-  "longMessage": "The second argument of > should be a integer, but instead it is:\n\"a\"\n(evaluating the expression at line 16, col 6 to line 16, col 18 of module LastTicket)"
+  "longMessage": "The second argument of > should be an integer, but instead it is:\n\"a\"\n(evaluating the expression at line 16, col 6 to line 16, col 18 of module LastTicket)"
 } as const;
 
 export const WALK: Walk = {

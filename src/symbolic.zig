@@ -11772,26 +11772,26 @@ const Driver = struct {
         const sn = try self.ind.alloc_state(self.var_schemas);
         try self.ind_states.append(self.gpa, sn);
         const np = try self.encode_next_pair(&self.ind, sk, sn, k, false);
-        try self.ind.solver.assert_lit(np.lit);
-
         var used_sk = false;
         const bad_inv = try self.encode_any_inv_viol(&self.ind, sn, &used_sk);
         const c_sn = try self.encode_constraints_pair(&self.ind, sn);
         const ac_sn = try self.encode_action_constraints_pair(&self.ind, sk, sn);
-        const step_def = try conj_def_pair(
-            &self.ind,
-            try conj_def_pair(&self.ind, pre_def, np.def),
-            try conj_def_pair(&self.ind, c_sn.def, ac_sn.def),
-        );
-        const bad_next = if (self.check_deadlock) blk: {
+        const pre_step_def = try conj_def_pair(&self.ind, pre_def, np.def);
+        const post_def = try conj_def_pair(&self.ind, c_sn.def, ac_sn.def);
+        const bad_after = if (self.check_deadlock) blk: {
             const en = try self.ind.encode_next_enabled(sn);
             const bad_dl = try self.ind.solver.mk_and(&.{ c_sn.lit, ac_sn.lit, smt.neg(en) });
-            break :blk try self.ind.solver.mk_or(&.{ bad_inv, bad_dl, smt.neg(step_def) });
-        } else try self.ind.solver.mk_or(&.{ bad_inv, smt.neg(step_def) });
+            break :blk try self.ind.solver.mk_or(&.{ bad_inv, bad_dl, smt.neg(post_def) });
+        } else try self.ind.solver.mk_or(&.{ bad_inv, smt.neg(post_def) });
+        const step_bad = try self.ind.solver.mk_and(&.{ np.lit, bad_after });
+        const bad_next = try self.ind.solver.mk_or(&.{ smt.neg(pre_step_def), step_bad });
 
         switch (try self.ind.solver.solve(&.{bad_next})) {
             .unsat => return try self.proved_result(k),
-            .sat => return null,
+            .sat => {
+                try self.ind.solver.assert_lit(np.lit);
+                return null;
+            },
             .unknown => return try self.unknown_result("k-induction step", k),
         }
     }
@@ -12728,6 +12728,49 @@ const Prover = struct {
         return low.solver.mk_and(conj.items);
     }
 
+    fn encode_constraints_pair(
+        self: *Prover,
+        low: *Lowerer,
+        st: []const SymValId,
+    ) SymError!Driver.LitDef {
+        assert(st.len == self.env.var_count());
+        assert(self.env.frozen);
+        if (self.env.constraints.items.len == 0) {
+            return .{ .lit = smt.lit_true, .def = smt.lit_true };
+        }
+        var conj: std.ArrayList(smt.Lit) = .empty;
+        defer conj.deinit(self.gpa);
+        var def_acc: smt.Lit = smt.lit_true;
+        for (self.env.constraints.items) |p| {
+            const lit = try low.lower_pred(p.node, p.env, st, null, .pos, 0, false);
+            def_acc = try Driver.conj_def_pair(low, def_acc, low.last_def);
+            try conj.append(self.gpa, lit);
+        }
+        return .{ .lit = try low.solver.mk_and(conj.items), .def = def_acc };
+    }
+
+    fn encode_action_constraints_pair(
+        self: *Prover,
+        low: *Lowerer,
+        cur: []const SymValId,
+        nxt: []const SymValId,
+    ) SymError!Driver.LitDef {
+        assert(cur.len == self.env.var_count() and nxt.len == self.env.var_count());
+        assert(self.env.frozen);
+        if (self.env.action_constraints.items.len == 0) {
+            return .{ .lit = smt.lit_true, .def = smt.lit_true };
+        }
+        var conj: std.ArrayList(smt.Lit) = .empty;
+        defer conj.deinit(self.gpa);
+        var def_acc: smt.Lit = smt.lit_true;
+        for (self.env.action_constraints.items) |p| {
+            const lit = try low.lower_pred(p.node, p.env, cur, nxt, .pos, 0, false);
+            def_acc = try Driver.conj_def_pair(low, def_acc, low.last_def);
+            try conj.append(self.gpa, lit);
+        }
+        return .{ .lit = try low.solver.mk_and(conj.items), .def = def_acc };
+    }
+
     fn encode_all_invs_pos(self: *Prover, low: *Lowerer, st: []const SymValId) SymError!smt.Lit {
         assert(st.len == self.env.var_count());
         assert(self.env.invariants.items.len > 0);
@@ -12905,20 +12948,28 @@ const Prover = struct {
             act_lits[ai] = try low.lower_pred(a.node, a.env, s0, s1, .pos, 1, true);
             act_def = try Driver.conj_def_pair(&low, act_def, low.last_def);
         }
-        try low.solver.assert_lit(try low.solver.mk_or(act_lits));
+        const act_disj = try low.solver.mk_or(act_lits);
+        const c_s1 = try self.encode_constraints_pair(&low, s1);
+        const ac_s1 = try self.encode_action_constraints_pair(&low, s0, s1);
+        const post_def = try Driver.conj_def_pair(&low, c_s1.def, ac_s1.def);
 
         const inv_lits = try self.gpa.alloc(smt.Lit, self.env.invariants.items.len);
         defer self.gpa.free(inv_lits);
-        var bad_disj: std.ArrayList(smt.Lit) = .empty;
-        defer bad_disj.deinit(self.gpa);
-        if (act_def != smt.lit_true) try bad_disj.append(self.gpa, smt.neg(act_def));
+        var post_bad_disj: std.ArrayList(smt.Lit) = .empty;
+        defer post_bad_disj.deinit(self.gpa);
+        if (post_def != smt.lit_true) try post_bad_disj.append(self.gpa, smt.neg(post_def));
         for (self.env.invariants.items, 0..) |inv, ii| {
             const lit = try low.lower_pred(inv.node, inv.env, s1, null, .neg, 0, false);
             const eff = try low.solver.mk_and(&.{ lit, low.last_def });
             inv_lits[ii] = eff;
-            try bad_disj.append(self.gpa, smt.neg(eff));
+            try post_bad_disj.append(self.gpa, smt.neg(eff));
         }
-        const bad1 = try low.solver.mk_or(bad_disj.items);
+        const bad_post = try low.solver.mk_or(post_bad_disj.items);
+        const step_bad = try low.solver.mk_and(&.{ act_disj, bad_post });
+        const bad1 = if (act_def != smt.lit_true)
+            try low.solver.mk_or(&.{ smt.neg(act_def), step_bad })
+        else
+            step_bad;
 
         return switch (try low.solver.solve(&.{bad1})) {
             .unsat => try self.make_proved(),
@@ -12927,8 +12978,45 @@ const Prover = struct {
                 "Consecution check returned unknown ({s}).",
                 .{@tagName(low.solver.last_unknown)},
             ),
-            .sat => try self.handle_cti(&low, s0, s1, act_lits, inv_lits),
+            .sat => try self.finish_consecution_sat(
+                &low,
+                s0,
+                s1,
+                act_def,
+                post_def,
+                act_lits,
+                inv_lits,
+            ),
         };
+    }
+
+    fn finish_consecution_sat(
+        self: *Prover,
+        low: *Lowerer,
+        s0: []const SymValId,
+        s1: []const SymValId,
+        act_def: smt.Lit,
+        post_def: smt.Lit,
+        act_lits: []const smt.Lit,
+        inv_lits: []const smt.Lit,
+    ) SymError!ProveResult {
+        assert(low.solver.has_model and s0.len == self.env.var_count());
+        assert(s1.len == s0.len and inv_lits.len == self.env.invariants.items.len);
+        if (act_def != smt.lit_true and !low.solver.model_bool(act_def)) {
+            return self.make_unknown(
+                true,
+                "Consecution encountered an undefined partial expression in Next.",
+                .{},
+            );
+        }
+        if (post_def != smt.lit_true and !low.solver.model_bool(post_def)) {
+            return self.make_unknown(
+                true,
+                "Consecution encountered an undefined partial expression in constraints.",
+                .{},
+            );
+        }
+        return self.handle_cti(low, s0, s1, act_lits, inv_lits);
     }
 
     const VerifiedCti = struct {
@@ -14974,4 +15062,39 @@ test "soundness P1: nested quantifier inside function definition keeps domain st
     var rp = try test_prove(nested_tla, cfg, .{});
     defer rp.deinit(gpa);
     try testing.expectEqual(CtiTriage.proved, rp.triage);
+}
+
+test "soundness P0: prove consecution catches partial fault on disabled branch and constraint" {
+    const gpa = testing.allocator;
+    const trap_tla =
+        \\---- MODULE ProvePartialTrap ----
+        \\EXTENDS Naturals, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0 /\ x' = 1) \/ (x = 1 /\ <<1>>[x + 1] = 0 /\ FALSE /\ x' = x)
+        \\Inv == x \in {0, 1}
+        \\====
+    ;
+    const trap_cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+    var rp_trap = try test_prove(trap_tla, trap_cfg, .{});
+    defer rp_trap.deinit(gpa);
+    try testing.expectEqual(CtiTriage.unknown, rp_trap.triage);
+    try testing.expect(!rp_trap.consecution_proved);
+
+    const cons_tla =
+        \\---- MODULE ProveConsTrap ----
+        \\EXTENDS Naturals, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x = 0 /\ x' = 1
+        \\Inv == x \in {0, 1}
+        \\Cons == x = 0 \/ <<1>>[x + 1] = 1
+        \\====
+    ;
+    const cons_cfg =
+        "INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTRAINT Cons\nCHECK_DEADLOCK FALSE\n";
+    var rp_cons = try test_prove(cons_tla, cons_cfg, .{});
+    defer rp_cons.deinit(gpa);
+    try testing.expectEqual(CtiTriage.unknown, rp_cons.triage);
+    try testing.expect(!rp_cons.consecution_proved);
 }

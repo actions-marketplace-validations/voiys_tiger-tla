@@ -1,26 +1,26 @@
 class TigerTla < Formula
   desc "TLA+ and PlusCal model checker, compatible with TLC"
   homepage "https://github.com/voiys/tiger-tla"
-  version "0.12.2"
+  version "0.13.0"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/voiys/tiger-tla/releases/download/v0.12.2/tiger-tla-aarch64-macos.tar.gz"
-      sha256 "c47fbeaea7d5a0bcd0730a7cefc2cc05947abe6050c622a54b9b58a07d354f82"
+      url "https://github.com/voiys/tiger-tla/releases/download/v0.13.0/tiger-tla-aarch64-macos.tar.gz"
+      sha256 "34371b0242778ce2f9c95e11022fe49cd27f5d52f76f589096e1c03205146b2d"
     else
-      url "https://github.com/voiys/tiger-tla/releases/download/v0.12.2/tiger-tla-x86_64-macos.tar.gz"
-      sha256 "f918ffb42a8aa0045d9da790f8d15fd5cc323bad0a0434eaaa93f75089153d04"
+      url "https://github.com/voiys/tiger-tla/releases/download/v0.13.0/tiger-tla-x86_64-macos.tar.gz"
+      sha256 "80138a5319ffb7651c6f0ef44fd25d188b908ad7c3c6d8fe7be7fa52c1937cd7"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/voiys/tiger-tla/releases/download/v0.12.2/tiger-tla-aarch64-linux-musl.tar.gz"
-      sha256 "e2d6585fac41e2b5eb9a4955cc7218f79187ac658d624fb91aa5806ac83f2dd8"
+      url "https://github.com/voiys/tiger-tla/releases/download/v0.13.0/tiger-tla-aarch64-linux-musl.tar.gz"
+      sha256 "0bca72d297d6002f007d101aeebdeb615a46c7002672cd9c79c1ed1fae07c407"
     else
-      url "https://github.com/voiys/tiger-tla/releases/download/v0.12.2/tiger-tla-x86_64-linux-musl.tar.gz"
-      sha256 "18af0ebf328f1f5ceff64fb358bf5cc681fec25e288826943e97cf83237d079f"
+      url "https://github.com/voiys/tiger-tla/releases/download/v0.13.0/tiger-tla-x86_64-linux-musl.tar.gz"
+      sha256 "c5d06672e9f31a5f7c69380ba7625df5930e3a540d244674d52aec22006fd09e"
     end
   end
 

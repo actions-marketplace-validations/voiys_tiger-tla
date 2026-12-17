@@ -83,6 +83,17 @@ const CommitArgsC = extern struct {
     threadgroup_size: u32 = 0,
 };
 
+const CommitIndirectStateC = extern struct {
+    tg_x: u32,
+    tg_y: u32,
+    tg_z: u32,
+    active_len: u32,
+    use_active: u32,
+    rounds_done: u32,
+    tg_size: u32,
+    _pad0: u32 = 0,
+};
+
 const RehashParamsC = extern struct {
     old_cap: u32,
     new_mask: u32,
@@ -133,6 +144,12 @@ const MetalBridge = if (is_supported_platform) struct {
     extern fn ttla_metal_buf_free(buf: *MetalBuf) void;
     extern fn ttla_metal_dispatch_wave(ctx: *MetalCtx, args: *const WaveArgsC) c_int;
     extern fn ttla_metal_commit_round(ctx: *MetalCtx, args: *const CommitArgsC) c_int;
+    extern fn ttla_metal_commit_batch(
+        ctx: *MetalCtx,
+        args: *const CommitArgsC,
+        indirect_buf: *MetalBuf,
+        max_rounds: u32,
+    ) c_int;
     extern fn ttla_metal_fill(ctx: *MetalCtx, buf: *MetalBuf, byte: u32) c_int;
     extern fn ttla_metal_rehash(ctx: *MetalCtx, args: *const RehashArgsC) c_int;
 } else struct {
@@ -188,6 +205,16 @@ const MetalBridge = if (is_supported_platform) struct {
         return 1;
     }
     fn ttla_metal_commit_round(_: *MetalCtx, _: *const CommitArgsC) c_int {
+        assert(!is_supported_platform);
+        assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
+        return 1;
+    }
+    fn ttla_metal_commit_batch(
+        _: *MetalCtx,
+        _: *const CommitArgsC,
+        _: *MetalBuf,
+        _: u32,
+    ) c_int {
         assert(!is_supported_platform);
         assert(!build_options.enable_metal or builtin.target.os.tag != .macos);
         return 1;
@@ -272,6 +299,9 @@ fn load_word_at(kind: WordKind, src: [*]const u8, index: usize) WordVal {
 
 pub const max_metal_table_pow2: u6 = 27;
 pub const max_metal_frontier_cap: u32 = 1 << 25;
+pub const initial_metal_frontier_cap: u32 = 1 << 16;
+pub const initial_metal_commit_cap: u32 = 1 << 16;
+const commit_batch_rounds: u32 = 6;
 
 const MetalBuffers = struct {
     frontier_a: *MetalBuf,
@@ -311,6 +341,20 @@ const MetalBuffers = struct {
         assert(prog.hash_layout.word_kind == prog.word_kind);
         if (mode == .hash and prog.hash_layout.strategy == .exact_u32) return 0xFF;
         return 0x00;
+    }
+
+    fn visited_bytes(self: *const MetalBuffers, prog: *const GpuProgram) u64 {
+        assert(self.table_pow2 >= 8 and self.table_pow2 <= max_metal_table_pow2);
+        const wb = word_bytes(prog.word_kind);
+        const tcap: usize = @as(usize, 1) << self.table_pow2;
+        const exact_slots = prog.hash_layout.strategy == .exact_u32;
+        const slots_bytes: usize = if (exact_slots or self.mode == .dense_bitmap)
+            wb
+        else
+            tcap * wb;
+        const pbytes = primary_bytes(prog, self.mode, self.table_pow2);
+        assert(pbytes > 0 and slots_bytes > 0);
+        return @intCast(pbytes + slots_bytes);
     }
 
     fn init(
@@ -495,6 +539,7 @@ const WideCommitBufs = struct {
     active_b: *MetalBuf,
     cand_count: *MetalBuf,
     residual_count: *MetalBuf,
+    indirect: *MetalBuf,
     cap: u32,
     /// Frontier states expanded per `bfs_step` dispatch; halved whenever the candidate
     /// staging buffer overflows (wide `bfs_step` never mutates the visited table).
@@ -516,6 +561,8 @@ const WideCommitBufs = struct {
         errdefer MetalBridge.ttla_metal_buf_free(ccnt);
         const rcnt = try MetalBuffers.alloc_one(ctx, 4);
         errdefer MetalBridge.ttla_metal_buf_free(rcnt);
+        const ind = try MetalBuffers.alloc_one(ctx, @sizeOf(CommitIndirectStateC));
+        errdefer MetalBridge.ttla_metal_buf_free(ind);
         return .{
             .cand = cand,
             .cand_slot = cslot,
@@ -523,6 +570,7 @@ const WideCommitBufs = struct {
             .active_b = act_b,
             .cand_count = ccnt,
             .residual_count = rcnt,
+            .indirect = ind,
             .cap = cap,
         };
     }
@@ -530,6 +578,7 @@ const WideCommitBufs = struct {
     fn deinit(self: *WideCommitBufs) void {
         assert(self.cap >= 1024 and self.cap <= max_metal_frontier_cap);
         assert(MetalBridge.ttla_metal_buf_contents(self.cand) != null);
+        MetalBridge.ttla_metal_buf_free(self.indirect);
         MetalBridge.ttla_metal_buf_free(self.residual_count);
         MetalBridge.ttla_metal_buf_free(self.cand_count);
         MetalBridge.ttla_metal_buf_free(self.active_b);
@@ -942,11 +991,21 @@ pub fn run_metal_archive(
     const force_hash = cfg.visited_mode == .hash or
         std.mem.eql(u8, EnvBridge.get("TTLA_GPU_VISITED") orelse "", "hash");
     const mode = gpu_ir.select_visited_mode(prog, force_hash);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const t_compile = std.Io.Timestamp.now(io, .awake);
     const msl_src = try gpu_msl.emit_kernel_mode(gpa, prog, .msl, mode);
     defer gpa.free(msl_src);
     const ctx = try create_metal_ctx(gpa, msl_src, archive, err_out);
     defer MetalBridge.ttla_metal_destroy(ctx);
-    const res = try run_metal_attempts(ctx, prog, cfg, mode);
+    const t_exec = std.Io.Timestamp.now(io, .awake);
+    var res = try run_metal_attempts(ctx, prog, cfg, mode);
+    const t_done = std.Io.Timestamp.now(io, .awake);
+    res.compile_ms = @intCast(@max(t_compile.durationTo(t_exec).toMilliseconds(), 0));
+    res.exec_ms = @intCast(@max(t_exec.durationTo(t_done).toMilliseconds(), 0));
+    const cstat = MetalBridge.ttla_metal_cache_status(ctx);
+    res.cache_status = if (cstat >= 0 and cstat <= 255) @intCast(cstat) else 0;
+    res.used_metal = true;
+    res.dense_visited = mode == .dense_bitmap;
     if (res.status == .runtime_error) {
         std.debug.print("ttla-metal: GPU run ended in runtime error ({s})\n", .{
             @tagName(res.violation),
@@ -970,11 +1029,11 @@ fn run_metal_attempts(
     const init_need: u32 = @intCast(
         @min(@as(usize, max_metal_frontier_cap), prog.init_states.len * 2),
     );
-    var fcap: u32 = @min(max_metal_frontier_cap, @max(init_need, 1 << 20));
-    var ccap: u32 = @min(max_metal_frontier_cap, @max(fcap * 2, 1 << 21));
+    var fcap: u32 = @min(max_metal_frontier_cap, @max(init_need, initial_metal_frontier_cap));
+    var ccap: u32 = @min(max_metal_frontier_cap, @max(fcap, initial_metal_commit_cap));
     const is_wide = prog.hash_layout.strategy != .exact_u32;
     var attempt: u8 = 0;
-    while (attempt < 5) : (attempt += 1) {
+    while (attempt < 8) : (attempt += 1) {
         var bufs = try MetalBuffers.init(ctx, prog, mode, tpow, fcap);
         defer bufs.deinit();
         var wide_opt: ?WideCommitBufs = if (is_wide)
@@ -1017,12 +1076,19 @@ fn maybe_grow_buffers(
     assert(flen <= bufs.frontier_cap);
     if (try bufs.grow_for_load(ctx, prog, distinct, distinct, 5, max_pow)) table_resizes.* += 1;
     if (flen >= bufs.frontier_cap / 4 and bufs.frontier_cap < max_metal_frontier_cap) {
-        const next_cap = @min(max_metal_frontier_cap, bufs.frontier_cap * 2);
+        var next_cap = bufs.frontier_cap;
+        while (flen >= next_cap / 4 and next_cap < max_metal_frontier_cap) {
+            next_cap = @min(max_metal_frontier_cap, next_cap * 2);
+        }
         try bufs.grow_frontiers(ctx, prog, cur_in, cur_out, flen, 0, next_cap);
     }
     if (wide) |w| {
         if (flen >= w.cap / 8 and w.cap < max_metal_frontier_cap) {
-            try w.grow(ctx, prog, @min(max_metal_frontier_cap, w.cap * 2));
+            var next_cap = w.cap;
+            while (flen >= next_cap / 8 and next_cap < max_metal_frontier_cap) {
+                next_cap = @min(max_metal_frontier_cap, next_cap * 2);
+            }
+            try w.grow(ctx, prog, next_cap);
         }
     }
 }
@@ -1075,16 +1141,16 @@ fn run_commit_rounds(
 ) MetalError!void {
     assert(cand_len > 0 and cand_len <= wide.cap);
     assert(bufs.mode == .hash);
-    const res_cnt = buf_as(*u32, wide.residual_count);
     const vflag = buf_as(*u32, bufs.viol_flag);
+    const ind = buf_as(*const CommitIndirectStateC, wide.indirect);
     const tmask: u32 = (@as(u32, 1) << @intCast(bufs.table_pow2)) - 1;
     var active_len: u32 = cand_len;
     var use_active: u32 = 0;
     var act_in = wide.active_a;
     var act_out = wide.active_b;
     var round: u32 = 0;
-    while (active_len > 0 and round < cfg.max_probe) : (round += 1) {
-        res_cnt.* = 0;
+    while (active_len > 0 and round < cfg.max_probe) {
+        const batch = @min(commit_batch_rounds, cfg.max_probe - round);
         const cargs: CommitArgsC = .{
             .params = .{
                 .active_len = active_len,
@@ -1105,13 +1171,21 @@ fn run_commit_rounds(
             .visited_primary = bufs.vis_primary,
             .visited_slots = bufs.vis_slots,
         };
-        if (MetalBridge.ttla_metal_commit_round(ctx, &cargs) != 0) return error.MetalDispatchFailed;
+        if (MetalBridge.ttla_metal_commit_batch(ctx, &cargs, wide.indirect, batch) != 0) {
+            return error.MetalDispatchFailed;
+        }
         if (vflag.* != 0) break;
-        active_len = res_cnt.*;
-        const tmp = act_in;
-        act_in = act_out;
-        act_out = tmp;
-        use_active = 1;
+        round += ind.rounds_done;
+        active_len = ind.active_len;
+        if (active_len > 0) {
+            assert(ind.rounds_done == batch);
+            if ((batch & 1) != 0) {
+                const tmp = act_in;
+                act_in = act_out;
+                act_out = tmp;
+            }
+            use_active = 1;
+        }
     }
     if (active_len > 0 and vflag.* == 0) {
         vflag.* = @backingInt(gpu_sim.GpuViolationKind.table_full);
@@ -1188,10 +1262,21 @@ fn dispatch_wide_wave(
         args.frontier_in_offset = @as(u64, start) * wb;
         if (MetalBridge.ttla_metal_dispatch_wave(ctx, &args) != 0) return error.MetalDispatchFailed;
         const clen = buf_as(*u32, w.cand_count).*;
-        if (vflag.* == viol_frontier_overflow and clen > w.cap and len > 1) {
-            vflag.* = 0;
-            w.chunk = len / 2;
-            continue;
+        if (vflag.* == viol_frontier_overflow and clen > w.cap) {
+            if (w.cap < max_metal_frontier_cap) {
+                vflag.* = 0;
+                var next_cap = w.cap;
+                while (next_cap < clen and next_cap < max_metal_frontier_cap) {
+                    next_cap = @min(max_metal_frontier_cap, next_cap * 2);
+                }
+                try w.grow(ctx, prog, next_cap);
+                continue;
+            }
+            if (len > 1) {
+                vflag.* = 0;
+                w.chunk = len / 2;
+                continue;
+            }
         }
         res.generated += buf_as(*u64, bufs.gen_count).*;
         if (vflag.* != 0) return out_total;
@@ -1330,6 +1415,7 @@ fn run_metal_waves(
         cur_out = tmp;
         flen = next_len;
     }
+    res.peak_table_bytes = bufs.visited_bytes(prog);
     return res;
 }
 
@@ -1769,4 +1855,32 @@ test "gpu_metal: initial-state invariant violation is caught on both dense and h
     const init_viol_cfg = "INIT Init\nNEXT Next\nINVARIANTS TypeOK Inv\nCHECK_DEADLOCK FALSE\n";
     try expect_metal_matches_sim(init_viol_tla, init_viol_cfg, .auto);
     try expect_metal_matches_sim(init_viol_tla, init_viol_cfg, .hash);
+}
+
+test "gpu_metal: initial staging caps start at 64k and CommitIndirectStateC ABI is 32 bytes" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(u32, 1 << 16), initial_metal_frontier_cap);
+    try testing.expectEqual(@as(u32, 1 << 16), initial_metal_commit_cap);
+    try testing.expectEqual(@as(usize, 32), @sizeOf(CommitIndirectStateC));
+    try testing.expectEqual(@as(usize, 0), @offsetOf(CommitIndirectStateC, "tg_x"));
+    try testing.expectEqual(@as(usize, 12), @offsetOf(CommitIndirectStateC, "active_len"));
+    try testing.expectEqual(@as(usize, 20), @offsetOf(CommitIndirectStateC, "rounds_done"));
+}
+
+test "gpu_metal: div-by-zero in invariant reports runtime_bail (not invariant) matching gpu_sim" {
+    if (comptime !is_supported_platform) return error.SkipZigTest;
+    if (!is_available()) return error.SkipZigTest;
+    const div0_tla =
+        \\---- MODULE DivZeroMetal ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\TypeOK == x \in 0..2
+        \\Init == x = 1
+        \\Next == x' = (x + 1) % 3
+        \\Inv == (1 \div x) >= 0
+        \\====
+    ;
+    const div0_cfg = "INIT Init\nNEXT Next\nINVARIANTS TypeOK Inv\nCHECK_DEADLOCK FALSE\n";
+    try expect_metal_matches_sim(div0_tla, div0_cfg, .auto);
+    try expect_metal_matches_sim(div0_tla, div0_cfg, .hash);
 }

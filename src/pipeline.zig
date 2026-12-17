@@ -39,7 +39,7 @@ const symbolic = @import("symbolic.zig");
 const cache = @import("cache.zig");
 const trace_mod = @import("trace.zig");
 
-const cache_build_version = "0.12.1";
+const cache_build_version = build_options.version;
 /// Stage 2 caches the full reachable state set; above this many states the encoded rows stop
 /// paying for themselves (the 256 MiB row budget in `run_cached_model` still applies).
 const cache_stage2_state_cap: u64 = 4_000_000;
@@ -1508,6 +1508,7 @@ fn postcondition_failure(gpa: Allocator, env: *eval.ModelEnv) OomError!?types.Ch
 fn assumption_failure(gpa: Allocator, env: *eval.ModelEnv) OomError!?types.CheckResult {
     assert(env.frozen);
     assert(env.frames.items.len == 0);
+    if (env.assumptions_checked) return null;
     const got = env.check_assumptions() catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         return try failure(gpa, .assumption, "Evaluating the assumptions failed.\n{s}", .{
@@ -1528,6 +1529,60 @@ fn assumption_failure(gpa: Allocator, env: *eval.ModelEnv) OomError!?types.Check
 
 // ==================================================================== tiers
 
+/// Returns true only when a JIT decline reason proves `bitpack_infer` already ran and declined
+/// inside `gpu_ir.lower_env` (falling through to `gpu_lower`) or `env` is structurally ineligible
+/// for `bitpack_infer`. Conservative: any unrecognized reason returns false so bitpack still runs.
+fn jit_decline_proves_bitpack_ineligible(why: ?[]const u8) bool {
+    const reason = why orelse return false;
+    assert(reason.len > 0);
+    assert(reason.len < 512);
+    const known = [_][]const u8{
+        "extended domain inference could not bound every variable",
+        "could not infer finite GPU bit-packed domain for every state variable",
+        "specification uses unbounded domains or non-GPU TLA+ constructs",
+        "packed state bit width exceeds 511-bit GPU word limit",
+        "initial states did not pack into inferred domain",
+        "an action expression did not lower to GPU IR",
+        "an invariant expression did not lower to GPU IR",
+        "an implied init predicate did not lower to GPU IR",
+        "an implied action did not lower to GPU IR",
+        "a CONSTRAINT predicate did not lower to GPU IR",
+        "more than 64 state variables exceeds GPU bit-packed limit",
+        "action constraints or postconditions require CPU evaluator",
+        "extended GPU lowerer does not yet lower composite symmetry/view",
+        "bit-packed lowering has non-exact generated state count",
+        "specification declares zero state variables",
+        "shadowed standard-library operators need default engine",
+        "constant-only models need the default engine",
+        "a spec without variables needs the default engine",
+        "ACTION_CONSTRAINT/POSTCONDITION need the default engine",
+    };
+    for (known) |tag| {
+        if (std.mem.eql(u8, reason, tag)) return true;
+    }
+    return false;
+}
+
+/// Initializes `low` in place when `run` has temporal properties and checks for tautologies.
+/// Returns a terminal pre-search result on lowering error or tautology, or null on success.
+fn prepare_lowered(
+    run: Run,
+    low: *Lowered,
+    has_low: *bool,
+) OomError!?types.CheckResult {
+    assert(run.env.frozen);
+    assert(!has_low.*);
+    if (run.env.live_props.items.len == 0) return null;
+    var pre: types.CheckResult = .{ .status = .ok };
+    if (!try low.init_in_place(run, &pre, true)) return pre;
+    has_low.* = true;
+    if (low.is_tautology()) {
+        try set_failure(run.gpa, &pre, .tautology, "The temporal property is a tautology.", .{});
+        return pre;
+    }
+    return null;
+}
+
 const Run = struct {
     gpa: Allocator,
     io: std.Io,
@@ -1535,6 +1590,8 @@ const Run = struct {
     enabled: *const EnabledMap,
     opts: types.CheckOptions,
     stage2_out: ?*?cache.Stage2Entry = null,
+    assumptions_verified: bool = false,
+    pre_low: ?*Lowered = null,
 
     fn search(run: Run) OomError!Outcome {
         assert(run.env.frozen);
@@ -1542,24 +1599,7 @@ const Run = struct {
             (run.env.live_props.items.len > 0 or run.opts.wants_exact_graph()));
         switch (run.opts.tier_mode) {
             .force_general => return .{ .result = try run.general() },
-            .auto => {
-                if (run.opts.max_states > 0 or run.opts.cancel_flag != null) {
-                    return .{ .result = try run.general() };
-                }
-                if (run.opts.por) return .{ .result = try run.search_auto_por() };
-                if (comptime allow_jit) {
-                    if (run.stage2_out == null and !run.opts.record_graph and
-                        run.env.live_props.items.len == 0)
-                    {
-                        if (try assumption_failure(run.gpa, run.env)) |af| return .{ .result = af };
-                        if (try aot.try_run_jit(run.gpa, run.env, run.opts)) |r| {
-                            return .{ .result = r };
-                        }
-                    }
-                }
-                if (try BitpackTier.run(run)) |r| return .{ .result = r };
-                return .{ .result = try run.general() };
-            },
+            .auto => return .{ .result = try run.search_auto() },
             .force_bitpack => {
                 if (try BitpackTier.run(run)) |r| {
                     var res = r;
@@ -1577,6 +1617,55 @@ const Run = struct {
         }
     }
 
+    fn search_auto(run: Run) OomError!types.CheckResult {
+        assert(run.opts.tier_mode == .auto);
+        assert(run.env.frozen);
+        if (run.opts.max_states > 0 or run.opts.cancel_flag != null) return run.general();
+        if (run.opts.por) return run.search_auto_por();
+        var cur = run;
+        var jit_decline: ?[]const u8 = null;
+        if (comptime allow_jit) {
+            if (cur.stage2_out != null) {
+                jit_decline = "stage2 cache needs the default engine";
+            } else if (cur.env.live_props.items.len > 0) {
+                jit_decline = "temporal properties need the default engine";
+            } else if (cur.opts.record_graph) {
+                jit_decline = "state-graph recording needs the default engine";
+            } else {
+                if (!cur.assumptions_verified) {
+                    if (try assumption_failure(cur.gpa, cur.env)) |af| return af;
+                    cur.assumptions_verified = true;
+                }
+                switch (try aot.try_run_jit(cur.gpa, cur.env, cur.opts)) {
+                    .checked => |r| {
+                        var res = r;
+                        res.used_jit = true;
+                        return res;
+                    },
+                    .declined => |why| jit_decline = why,
+                }
+            }
+        }
+        var low: Lowered = undefined;
+        var has_low = false;
+        defer if (has_low and !cur.opts.skip_teardown) low.deinit(cur.gpa);
+        if (cur.pre_low == null and cur.env.live_props.items.len > 0) {
+            if (try prepare_lowered(cur, &low, &has_low)) |pre| return pre;
+            cur.pre_low = &low;
+        }
+        if (!jit_decline_proves_bitpack_ineligible(jit_decline)) {
+            if (try BitpackTier.run(cur)) |r| {
+                var res = r;
+                res.jit_decline_reason = jit_decline;
+                return res;
+            }
+            if (cur.env.assumptions_checked) cur.assumptions_verified = true;
+        }
+        var res = try cur.general();
+        res.jit_decline_reason = jit_decline;
+        return res;
+    }
+
     fn search_auto_por(run: Run) OomError!types.CheckResult {
         assert(run.opts.por);
         assert(run.opts.tier_mode == .auto);
@@ -1587,6 +1676,13 @@ const Run = struct {
         if (eligible) return run.general();
         var fallback_run = run;
         fallback_run.opts.por = false;
+        var low: Lowered = undefined;
+        var has_low = false;
+        defer if (has_low and !fallback_run.opts.skip_teardown) low.deinit(fallback_run.gpa);
+        if (fallback_run.pre_low == null and fallback_run.env.live_props.items.len > 0) {
+            if (try prepare_lowered(fallback_run, &low, &has_low)) |pre| return pre;
+            fallback_run.pre_low = &low;
+        }
         var res = (try BitpackTier.run(fallback_run)) orelse try fallback_run.general();
         res.por_fallback_reason = reason;
         return res;
@@ -1597,24 +1693,15 @@ const Run = struct {
     fn general(run: Run) OomError!types.CheckResult {
         assert(run.env.frozen);
         assert(run.opts.workers >= 1);
-        var low: Lowered = undefined;
-        var has_low = false;
-        defer if (has_low and !run.opts.skip_teardown) low.deinit(run.gpa);
-        if (run.env.live_props.items.len > 0) {
-            var pre: types.CheckResult = .{ .status = .ok };
-            if (!try low.init_in_place(run, &pre, true)) return pre;
-            has_low = true;
-            if (low.is_tautology()) {
-                try set_failure(
-                    run.gpa,
-                    &pre,
-                    .tautology,
-                    "The temporal property is a tautology.",
-                    .{},
-                );
-                return pre;
-            }
-            if (try run.try_init_pruned_general(&low)) |pruned| return pruned;
+        var owned_low: Lowered = undefined;
+        var has_owned_low = false;
+        defer if (has_owned_low and !run.opts.skip_teardown) owned_low.deinit(run.gpa);
+        const low_ptr: ?*Lowered = if (run.pre_low) |p| p else blk: {
+            if (try prepare_lowered(run, &owned_low, &has_owned_low)) |pre| return pre;
+            break :blk if (has_owned_low) &owned_low else null;
+        };
+        if (low_ptr) |lp| {
+            if (try run.try_init_pruned_general(lp)) |pruned| return pruned;
         }
         var graph = types.CsrGraph.init_empty();
         defer if (!run.opts.skip_teardown) graph.deinit(run.gpa);
@@ -1622,9 +1709,9 @@ const Run = struct {
         defer if (!run.opts.skip_teardown) rows.deinit(run.gpa);
         var packed_graph: general_bfs.PackedGraph = .empty;
         defer if (!run.opts.skip_teardown) packed_graph.deinit(run.gpa);
-        var hooks_ctx: LiveHooksCtx = .{ .run = run, .low = &low };
+        var hooks_ctx: LiveHooksCtx = .{ .run = run, .low = low_ptr orelse &owned_low };
         defer if (!run.opts.skip_teardown) hooks_ctx.deinit();
-        const hooks: ?general_bfs.TemporalHooks = if (has_low) hooks_ctx.hooks() else null;
+        const hooks: ?general_bfs.TemporalHooks = if (low_ptr != null) hooks_ctx.hooks() else null;
         const want_packed = run.opts.record_graph and !run.opts.wants_exact_graph();
         var r = try run.general_search_packed(
             &graph,
@@ -1640,18 +1727,82 @@ const Run = struct {
             null;
         if (run.opts.dump_path) |path| try run.write_dump(path, &graph, rows.items, &r);
         if (r.hit_state_limit or r.cancelled) return r;
-        if (r.status == .ok and hooks_ctx.pending_hit != null) {
+        const completed_states: u64 = r.completed_expands;
+        const pending_ok = r.status == .ok or
+            (r.status == .runtime_error and hooks_ctx.pending_state < completed_states);
+        if (pending_ok and hooks_ctx.pending_hit != null) {
             const hit = hooks_ctx.pending_hit.?;
             hooks_ctx.pending_hit = null;
+            if (r.status == .runtime_error) reset_err_for_safety_hit(run.gpa, &r);
             try report_safety_hit(run, rows.items, pg_opt, run.env.var_count(), hit, &r);
         }
-        if (r.status == .ok and has_low and
-            ((low.safety_mon != null and !use_online_safety_mon(run, &low)) or
-                low.norm.branch_count() > 0))
-        {
-            try check_temporal_graph(run, &low, &graph, rows.items, pg_opt, &r);
+        if (r.status == .runtime_error) {
+            if (low_ptr) |lp| {
+                if (lp.safety_mon != null and !use_online_safety_mon(run, lp)) {
+                    try check_deferred_safety_on_err(run, lp, &graph, rows.items, pg_opt, &r);
+                }
+            }
+        }
+        if (r.status == .ok) {
+            if (low_ptr) |lp| {
+                if ((lp.safety_mon != null and !use_online_safety_mon(run, lp)) or
+                    lp.norm.branch_count() > 0)
+                {
+                    try check_temporal_graph(run, lp, &graph, rows.items, pg_opt, &r);
+                }
+            }
         }
         return run.finish_general_post(&graph, rows.items, r);
+    }
+
+    fn check_deferred_safety_on_err(
+        run: Run,
+        low: *Lowered,
+        graph: *const types.CsrGraph,
+        rows: []const ValueId,
+        pg_opt: ?*const general_bfs.PackedGraph,
+        r: *types.CheckResult,
+    ) OomError!void {
+        assert(r.status == .runtime_error);
+        assert(low.safety_mon != null);
+        if (graph.state_count == 0) return;
+        const completed_states: u64 = r.completed_expands;
+        if (completed_states == 0) return;
+        if (r.depth <= 1 and r.eval_code == types.eval_code_invariant) return;
+        var probe: types.CheckResult = .{};
+        try check_safety_graph_ext(run, low, graph, rows, pg_opt, &.{}, &probe);
+        if (probe.status == .ok) {
+            probe.deinit(run.gpa);
+            return;
+        }
+        reset_err_for_safety_hit(run.gpa, r);
+        r.status = probe.status;
+        r.violated_name = probe.violated_name;
+        r.message = probe.message;
+        r.trace_text = probe.trace_text;
+        r.loop_to = probe.loop_to;
+        r.initial_violation = probe.initial_violation;
+        r.safety_temporal = probe.safety_temporal;
+        r.eval_code = probe.eval_code;
+        r.eval_nested = probe.eval_nested;
+    }
+
+    fn reset_err_for_safety_hit(gpa: Allocator, r: *types.CheckResult) void {
+        assert(r.status == .runtime_error);
+        const saved = r.*;
+        r.deinit(gpa);
+        r.* = .{
+            .status = .ok,
+            .generated = saved.generated,
+            .distinct = saved.distinct,
+            .queue = saved.queue,
+            .completed_expands = saved.completed_expands,
+            .depth = saved.depth,
+            .init_generated = saved.init_generated,
+            .init_distinct = saved.init_distinct,
+            .outdegree = saved.outdegree,
+        };
+        assert(r.status == .ok);
     }
 
     fn finish_general_post(
@@ -2199,6 +2350,7 @@ const Run = struct {
         var packed_run = run;
         packed_run.opts.record_graph = false;
         packed_run.opts.skip_teardown = false;
+        packed_run.assumptions_verified = run.env.assumptions_checked;
         if (try BitpackTier.run(packed_run)) |p| {
             var packed_result = p;
             defer packed_result.deinit(run.gpa);
@@ -2248,26 +2400,21 @@ const BitpackTier = if (has_bitpack) struct {
         assert(r.opts.workers >= 1);
         if (r.opts.dfid_depth > 0 or r.opts.store_dir != null or r.opts.recover_dir != null or
             r.opts.checkpoint_mins > 0 or r.opts.checkpoint_levels > 0) return null;
-        var low: Lowered = undefined;
-        var has_low = false;
+        var owned_low: Lowered = undefined;
+        var has_owned_low = false;
         var accepted_final = false;
-        defer if (has_low and (!r.opts.skip_teardown or !accepted_final)) low.deinit(r.gpa);
-        if (r.env.live_props.items.len > 0) {
-            var pre: types.CheckResult = .{ .status = .ok };
-            if (!try low.init_in_place(r, &pre, true)) return pre;
-            has_low = true;
-            if (low.is_tautology()) {
-                try set_failure(
-                    r.gpa,
-                    &pre,
-                    .tautology,
-                    "The temporal property is a tautology.",
-                    .{},
-                );
-                return pre;
-            }
+        defer if (has_owned_low and (!r.opts.skip_teardown or !accepted_final)) {
+            owned_low.deinit(r.gpa);
+        };
+        const need_low = r.env.live_props.items.len > 0 and
+            (r.opts.record_graph or r.opts.tier_mode != .compare_tiers);
+        const low_ptr: ?*Lowered = if (r.pre_low) |p| p else if (need_low) blk: {
+            if (try prepare_lowered(r, &owned_low, &has_owned_low)) |pre| return pre;
+            break :blk if (has_owned_low) &owned_low else null;
+        } else null;
+        if (!r.assumptions_verified) {
+            if (try assumption_failure(r.gpa, r.env)) |af| return af;
         }
-        if (try assumption_failure(r.gpa, r.env)) |af| return af;
         if (r.stage2_out != null and !r.opts.record_graph) return try run_with_states(r);
         var result: types.CheckResult = undefined;
         var packed_graph: PackedGraphData = undefined;
@@ -2285,7 +2432,9 @@ const BitpackTier = if (has_bitpack) struct {
         if (want == null) return result;
         defer if (!r.opts.skip_teardown) packed_graph.deinit(r.gpa);
         errdefer result.deinit(r.gpa);
-        if (result.status == .ok and has_low) try packed_live(r, &packed_graph, &low, &result);
+        if (result.status == .ok) {
+            if (low_ptr) |lp| try packed_live(r, &packed_graph, lp, &result);
+        }
         return result;
     }
 
@@ -3335,6 +3484,7 @@ const LiveCtx = struct {
             .action_atom_fn = action_atom,
             .enabled_angle_fn = state_atom,
             .state_bits = self.atom_bits,
+            .enabled_bits = self.atom_bits,
         };
     }
 
@@ -3908,62 +4058,97 @@ const Lowered = struct {
         return true;
     }
 
+    const LiveScanItem = struct { n: NodeId, neg: bool };
+
     fn prop_has_liveness(env: *const eval.ModelEnv, root: NodeId) bool {
         assert(root != invalid);
         assert(env.frozen);
-        var stack: [128]NodeId = undefined;
-        var sp: usize = 0;
-        stack[sp] = root;
-        sp += 1;
+        var stack: [128]LiveScanItem = undefined;
+        var sp: usize = 1;
+        stack[0] = .{ .n = root, .neg = false };
         var steps: u32 = 0;
         while (sp > 0 and steps < 2048) : (steps += 1) {
             sp -= 1;
-            const nid = stack[sp];
-            if (nid == invalid or nid >= env.store.nodes.items.len) continue;
-            switch (env.store.nodes.items[nid]) {
+            const cur = stack[sp];
+            if (cur.n == invalid or cur.n >= env.store.nodes.items.len) continue;
+            switch (env.store.nodes.items[cur.n]) {
                 .op => |o| {
-                    if (o.kind == .eventually or o.kind == .leads_to or
-                        o.kind == .wf or o.kind == .sf) return true;
-                    for (ast.AstStore.get_slice(NodeId, &env.store.node_ids, o.args)) |a| {
-                        if (sp < stack.len) {
-                            stack[sp] = a;
-                            sp += 1;
-                        }
-                    }
+                    if (op_is_live_pol(o.kind, cur.neg)) return true;
+                    push_live_op_kids(env, o, cur.neg, &stack, &sp);
                 },
-                .ident => |i| {
-                    if (i.module_alias == invalid) {
-                        if (env.mod_syms.items[env.root_module].get(i.name)) |s| {
-                            if (s.kind == .def and sp < stack.len) {
-                                const b = env.store.defs.items[s.id].body;
-                                if (b != invalid) {
-                                    stack[sp] = b;
-                                    sp += 1;
-                                }
-                            }
-                        }
-                    }
-                },
-                .quant => |q| if (sp < stack.len) {
-                    stack[sp] = q.body;
-                    sp += 1;
-                },
+                .ident => |i| push_live_ident(env, i, cur.neg, &stack, &sp),
+                .quant => |q| push_live_item(&stack, &sp, q.body, cur.neg),
                 .if_expr => |ie| {
-                    for ([_]NodeId{ ie.then_br, ie.else_br }) |br| {
-                        if (sp < stack.len) {
-                            stack[sp] = br;
-                            sp += 1;
-                        }
-                    }
+                    push_live_item(&stack, &sp, ie.then_br, cur.neg);
+                    push_live_item(&stack, &sp, ie.else_br, cur.neg);
                 },
-                .let_in => |l| if (sp < stack.len) {
-                    stack[sp] = l.body;
-                    sp += 1;
-                },
+                .let_in => |l| push_live_item(&stack, &sp, l.body, cur.neg),
+                .label => |lb| push_live_item(&stack, &sp, lb.body, cur.neg),
                 else => {},
             }
         }
         return false;
+    }
+
+    fn op_is_live_pol(kind: ast.OpKind, neg: bool) bool {
+        assert(@backingInt(kind) <= 255);
+        assert(@sizeOf(ast.OpKind) == 1);
+        return switch (kind) {
+            .eventually => !neg,
+            .always => neg,
+            .leads_to, .wf, .sf => true,
+            else => false,
+        };
+    }
+
+    fn push_live_item(stk: *[128]LiveScanItem, sp: *usize, n: NodeId, neg: bool) void {
+        assert(sp.* <= stk.len);
+        assert(n != invalid or true);
+        if (sp.* < stk.len) {
+            stk[sp.*] = .{ .n = n, .neg = neg };
+            sp.* += 1;
+        }
+    }
+
+    fn push_live_op_kids(
+        env: *const eval.ModelEnv,
+        o: @FieldType(ast.Expr, "op"),
+        neg: bool,
+        stk: *[128]LiveScanItem,
+        sp: *usize,
+    ) void {
+        assert(sp.* <= stk.len);
+        const args = ast.AstStore.get_slice(NodeId, &env.store.node_ids, o.args);
+        assert(args.len <= std.math.maxInt(u32));
+        if (o.kind == .not_op and args.len == 1) {
+            push_live_item(stk, sp, args[0], !neg);
+        } else if (o.kind == .imp and args.len == 2) {
+            push_live_item(stk, sp, args[0], !neg);
+            push_live_item(stk, sp, args[1], neg);
+        } else if (o.kind == .eqv and args.len == 2) {
+            push_live_item(stk, sp, args[0], false);
+            push_live_item(stk, sp, args[0], true);
+            push_live_item(stk, sp, args[1], false);
+            push_live_item(stk, sp, args[1], true);
+        } else {
+            for (args) |a| push_live_item(stk, sp, a, neg);
+        }
+    }
+
+    fn push_live_ident(
+        env: *const eval.ModelEnv,
+        i: @FieldType(ast.Expr, "ident"),
+        neg: bool,
+        stk: *[128]LiveScanItem,
+        sp: *usize,
+    ) void {
+        assert(sp.* <= stk.len);
+        assert(env.frozen);
+        if (i.module_alias != invalid) return;
+        const s = env.mod_syms.items[env.root_module].get(i.name) orelse return;
+        if (s.kind != .def) return;
+        const b = env.store.defs.items[s.id].body;
+        if (b != invalid) push_live_item(stk, sp, b, neg);
     }
 
     fn build_live_ir(self: *Lowered, gpa: Allocator, env: *eval.ModelEnv) OomError!void {
@@ -4020,6 +4205,58 @@ const Lowered = struct {
         return if (sp == 0) res else .u;
     }
 
+    fn prop_const_tri(env: *eval.ModelEnv, n: NodeId, e: u32) Tri {
+        assert(n != invalid and env.frozen);
+        const lvl = env.node_level_in_env(n, e) catch return .u;
+        if (lvl != liveness.level_constant) return .u;
+        const saved = env.pool.err_msg.items.len;
+        const v = env.eval(n, e) catch {
+            env.abort();
+            env.pool.restore_err_len(saved);
+            env.reset_scratch();
+            return .u;
+        };
+        const out: Tri = if (v == value.true_id) .t else if (v == value.false_id) .f else .u;
+        env.reset_scratch();
+        return out;
+    }
+
+    fn prop_quant_empty_tri(
+        env: *eval.ModelEnv,
+        q: @FieldType(ast.Expr, "quant"),
+        e: u32,
+    ) Tri {
+        assert(q.body != invalid and env.frozen);
+        for (ast.AstStore.get_slice(ast.Bound, &env.store.bounds, q.bounds)) |b| {
+            if (b.set_node == invalid) return .u;
+            const lvl = env.node_level_in_env(b.set_node, e) catch return .u;
+            if (lvl != liveness.level_constant) return .u;
+            const saved = env.pool.err_msg.items.len;
+            const sv = env.eval(b.set_node, e) catch {
+                env.abort();
+                env.pool.restore_err_len(saved);
+                env.reset_scratch();
+                return .u;
+            };
+            if (!env.pool.is_set(sv)) {
+                env.reset_scratch();
+                return .u;
+            }
+            const ks = env.pool.known_size(sv);
+            const elem_empty = if (ks >= 0) ks == 0 else blk: {
+                const es = env.pool.elems(sv) catch {
+                    env.pool.restore_err_len(saved);
+                    env.reset_scratch();
+                    return .u;
+                };
+                break :blk env.pool.get(es).n == 0;
+            };
+            env.reset_scratch();
+            if (elem_empty) return if (q.is_forall) .t else .f;
+        }
+        return .u;
+    }
+
     fn prop_bool_enter(env: *eval.ModelEnv, stk: *[64]PropFrame, sp: *usize, res: *Tri) void {
         assert(sp.* > 0);
         const top = &stk[sp.* - 1];
@@ -4029,31 +4266,39 @@ const Lowered = struct {
                 res.* = if (b) .t else .f;
                 sp.* -= 1;
             },
+            .label => |lb| {
+                top.n = lb.body;
+            },
             .ident => {
                 if (env.expand_goal(top.n, top.e) catch null) |exp| {
                     top.n = exp.node;
                     top.e = exp.env;
                 } else {
-                    res.* = .u;
+                    res.* = prop_const_tri(env, top.n, top.e);
                     sp.* -= 1;
                 }
             },
+            .quant => |q| {
+                res.* = prop_quant_empty_tri(env, q, top.e);
+                sp.* -= 1;
+            },
             .op => |o| {
                 const args = ast.AstStore.get_slice(NodeId, &env.store.node_ids, o.args);
-                if ((o.kind == .not_op or o.kind == .imp or o.kind == .and_op or
-                    o.kind == .or_op) and args.len > 0 and sp.* < stk.len)
-                {
+                const is_prop = o.kind == .not_op or o.kind == .always or
+                    o.kind == .eventually or o.kind == .imp or o.kind == .and_op or
+                    o.kind == .or_op or o.kind == .conj_list or o.kind == .disj_list;
+                if (is_prop and args.len > 0 and sp.* < stk.len) {
                     top.st = 1;
-                    top.acc = if (o.kind == .and_op) .t else .f;
+                    top.acc = if (o.kind == .and_op or o.kind == .conj_list) .t else .f;
                     stk[sp.*] = .{ .n = args[0], .e = top.e, .st = 0, .acc = .u };
                     sp.* += 1;
                 } else {
-                    res.* = .u;
+                    res.* = prop_const_tri(env, top.n, top.e);
                     sp.* -= 1;
                 }
             },
             else => {
-                res.* = .u;
+                res.* = prop_const_tri(env, top.n, top.e);
                 sp.* -= 1;
             },
         }
@@ -4071,6 +4316,8 @@ const Lowered = struct {
                 .f => .t,
                 .u => .u,
             };
+            sp.* -= 1;
+        } else if (o.kind == .always or o.kind == .eventually) {
             sp.* -= 1;
         } else if (o.kind == .imp) {
             if (top.st == 1) {
@@ -4091,7 +4338,7 @@ const Lowered = struct {
                 sp.* -= 1;
             }
         } else {
-            const is_and = o.kind == .and_op;
+            const is_and = o.kind == .and_op or o.kind == .conj_list;
             if ((is_and and res.* == .f) or (!is_and and res.* == .t)) {
                 sp.* -= 1;
             } else {
@@ -4429,7 +4676,7 @@ const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(self.run.env.frozen);
         assert(dst_row.len == n);
-        if (self.pending_hit != null and src_id == self.pending_state) {
+        if (self.pending_hit != null and src_id > self.pending_state) {
             return try self.take_pending_hit();
         }
         var err_text: std.ArrayList(u8) = .empty;
@@ -4478,18 +4725,20 @@ const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(result.status == .ok);
         assert(self.run.env.frozen);
-        if (self.pending_hit) |hit| {
-            self.pending_hit = null;
-            self.pending_state = invalid;
-            try report_safety_hit(
-                self.run,
-                all_rows,
-                null,
-                self.run.env.var_count(),
-                hit,
-                result,
-            );
-            return result.status != .ok;
+        if (self.pending_state < result.completed_expands) {
+            if (self.pending_hit) |hit| {
+                self.pending_hit = null;
+                self.pending_state = invalid;
+                try report_safety_hit(
+                    self.run,
+                    all_rows,
+                    null,
+                    self.run.env.var_count(),
+                    hit,
+                    result,
+                );
+                return result.status != .ok;
+            }
         }
         try check_temporal_graph(self.run, self.low, graph, all_rows, null, result);
         return result.status != .ok;
@@ -4504,18 +4753,20 @@ const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(result.status == .ok);
         assert(packed_graph.active());
-        if (self.pending_hit) |hit| {
-            self.pending_hit = null;
-            self.pending_state = invalid;
-            try report_safety_hit(
-                self.run,
-                &.{},
-                packed_graph,
-                self.run.env.var_count(),
-                hit,
-                result,
-            );
-            return result.status != .ok;
+        if (self.pending_state < result.completed_expands) {
+            if (self.pending_hit) |hit| {
+                self.pending_hit = null;
+                self.pending_state = invalid;
+                try report_safety_hit(
+                    self.run,
+                    &.{},
+                    packed_graph,
+                    self.run.env.var_count(),
+                    hit,
+                    result,
+                );
+                return result.status != .ok;
+            }
         }
         try check_temporal_graph(self.run, self.low, graph, &.{}, packed_graph, result);
         return result.status != .ok;
@@ -4526,7 +4777,7 @@ fn use_online_safety_mon(run: Run, low: *const Lowered) bool {
     assert(run.env.frozen);
     assert(run.opts.workers >= 1);
     if (low.safety_mon == null) return false;
-    return !run.opts.record_graph or !run.env.compiled.parallel_safe;
+    return run.opts.workers == 1 or !run.opts.record_graph or !run.env.compiled.parallel_safe;
 }
 
 fn check_temporal_graph(
@@ -9504,6 +9755,111 @@ test "corpus105: ttla-006, ttla-008, ttla-010 and deep recursion overflow regres
         "INIT Init\nNEXT Next\nINVARIANT Inv\n",
         .runtime_error,
     );
+    // FuzzTLA seed 20261217 (92287ce8, 6078d5a3): EvalControl.KeepLazy propagates through
+    // quantifiers, CASE guards, set ops, and Head/set_enum like TLC Tool.evalAppl, while
+    // eager contexts and multi-element/equality normalization still force lazy payloads.
+    const kl_head =
+        \\---- MODULE KeepLazyProp ----
+        \\EXTENDS Integers, Sequences, FiniteSets, Variants
+        \\VARIABLES var0, step
+        \\Init == var0 = 1 /\ step = 0
+        \\Next == UNCHANGED <<var0, step>>
+        \\
+    ;
+    const kl_cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    const kl_vgoe =
+        "\\E q \\in (VariantGetOrElse(\"Tag7\", Head(<< Variant(\"Tag5\", 1 \\div step) >>)," ++
+        " {1}) \\ {1}) : FALSE";
+    const kl_ok = kl_head ++
+        "Inv == /\\ (IF " ++ kl_vgoe ++ " THEN <<\"b\">> ELSE <<\"b\">>)[1] = \"b\"\n" ++
+        "       /\\ (CASE (\\E q \\in { Variant(\"Tag5\", 1 \\div step) } : FALSE)" ++
+        " -> <<\"a\">> [] OTHER -> <<\"b\">>)[1] = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_ok, kl_cfg, .ok);
+    const kl_eager_err = kl_head ++
+        "Inv == (IF " ++ kl_vgoe ++ " THEN \"b\" ELSE \"b\") = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_eager_err, kl_cfg, .runtime_error);
+    const kl_eq_err = kl_head ++
+        "Inv == (IF Variant(\"Tag5\", 1 \\div step) = Variant(\"Tag5\", 1)" ++
+        " THEN <<\"a\">> ELSE <<\"b\">>)[1] = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_eq_err, kl_cfg, .runtime_error);
+    const kl_set2_err = kl_head ++
+        "Inv == (IF \\E q \\in { Variant(\"Tag5\", 1 \\div step), Variant(\"Tag6\", 2) } : FALSE" ++
+        " THEN <<\"a\">> ELSE <<\"b\">>)[1] = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_set2_err, kl_cfg, .runtime_error);
+    // Termination proof: unenumerable infinite-domain lazy functions inside a raw set under
+    // KeepLazy must attempt force at most once and fail cleanly rather than looping.
+    const kl_inf_err = kl_head ++
+        "Inv == (IF \\E q \\in { [n \\in Nat |-> n], [n \\in Nat |-> n + 1] } : FALSE" ++
+        " THEN <<\"a\">> ELSE <<\"b\">>)[1] = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_inf_err, kl_cfg, .runtime_error);
+    // corpus109 (b004f887, da5494c2, 9daa5caf): lazy arg passed to lazy/recursive fcn must force
+    // before domain lookup/comparison; constant FALSE invariant still reports config_error (151).
+    const kl_const_false = kl_head ++
+        "Inv == VariantGetUnsafe(\"Tag0\", [y \\in {Variant(\"Tag1\", TRUE)," ++
+        " Variant(\"Tag1\", FALSE)} |-> Variant(\"Tag0\", FALSE)]" ++
+        "[Variant(\"Tag1\", FALSE)])\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_const_false, kl_cfg, .config_error);
+    // corpus109 (e9487c04): recursive fcn application evaluates domain/arg under KeepLazy (TLC
+    // OPCODE_fa + OPCODE_rfs), whereas bare DOMAIN with !KeepLazy evaluates eagerly (ed8c8f1c).
+    const kl_dom_eager = kl_head ++
+        "Inv == DOMAIN (lbl :: [a \\in {1, 2} |-> CHOOSE z \\in {1} : FALSE]) = {1, 2}\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_dom_eager, kl_cfg, .runtime_error);
+    const kl_dom_rec = kl_head ++
+        "RecWrap(S) == LET p[T \\in SUBSET S] == IF T = {} THEN {{}} ELSE {{T}} IN p[S]\n" ++
+        "Inv == RecWrap(DOMAIN (lbl :: [a \\in {1, 2} |-> CHOOSE z \\in {1} : FALSE]))" ++
+        " # {}\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_dom_rec, kl_cfg, .ok);
+    // corpus109 (5325e79c, f5ab623b): TLC OPCODE_fc/OPCODE_rfs still evaluate function domain
+    // expressions under KeepLazy / recursive fcn defs even when the body stays lazy.
+    const kl_lazy_dom_err = kl_head ++
+        "RecWrap(S) == LET p[T \\in SUBSET S] == IF T = {} THEN {{}} ELSE {{T}} IN p[S]\n" ++
+        "Inv == RecWrap({\"\" : m \\in {[y \\in {1 \\div step} |-> 1]}}) = {{}, {\"\"}}\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_lazy_dom_err, kl_cfg, .runtime_error);
+    const kl_rec_dom_err = kl_head ++
+        "Inv == Len(<<LET f[k \\in 0..(1 \\div step)] == IF k = 0 THEN 1 ELSE f[k - 1] IN f>>)" ++
+        " = 1\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_rec_dom_err, kl_cfg, .runtime_error);
+    const kl_lazy_body_ok = kl_head ++
+        "RecWrap(S) == LET p[T \\in SUBSET S] == IF T = {} THEN {{}} ELSE {{T}} IN p[S]\n" ++
+        "Inv == RecWrap({\"\" : m \\in {[y \\in {1} |-> 1 \\div step]}}) = {{{\"\"" ++
+        "}}}\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_lazy_body_ok, kl_cfg, .ok);
+    // M_mt_temporal (505954eb): tuple/record projection in JIT/bitpack must not drop runtime
+    // errors in sibling elements/fields.
+    const mt_pair_err =
+        \\---- MODULE MtPairErr ----
+        \\EXTENDS Integers
+        \\VARIABLES var0, step
+        \\Init == var0 = FALSE /\ step = 0
+        \\Next == (step < 3 /\ var0' = FALSE /\ step' = step + 1) \/ UNCHANGED <<var0, step>>
+        \\Pair(u, w) == <<u, w>>
+        \\Inv == var0 = (Pair(FALSE, [t \in {"1", "2"} |-> 1][""]))[1]
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, mt_pair_err, kl_cfg, .runtime_error);
+    // F_bags (5f4e6a25, 429b8e70): match TLC tlc2.module.Bags overrides for zero/non-int counts.
+    const bags_zero_in =
+        \\---- MODULE BagsZeroIn ----
+        \\EXTENDS Integers, Bags
+        \\VARIABLE step
+        \\Init == step = 0
+        \\Next == UNCHANGED step
+        \\Inv == ~BagIn(TRUE, [t \in {TRUE, FALSE} |-> step])
+        \\    /\ ([t \in {TRUE} |-> 0] \sqsubseteq EmptyBag)
+        \\    /\ CopiesIn(TRUE, [t \in {TRUE} |-> 0]) = 0
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, bags_zero_in, kl_cfg, .ok);
+    const bags_card_err =
+        \\---- MODULE BagsCardErr ----
+        \\EXTENDS Integers, Bags
+        \\VARIABLE step
+        \\Init == step = 0
+        \\Next == UNCHANGED step
+        \\Inv == BagCardinality([t \in {TRUE} |-> step]) = 0
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, bags_card_err, kl_cfg, .runtime_error);
 
     // ttla-008: bounded \A property over empty set -> tautology (77); over const FALSE -> 151.
     const t008_head =
@@ -9998,4 +10354,251 @@ test "v0122: temporal init atom evaluation and tableau pruning parity" {
     defer r.deinit(gpa);
     try testing.expectEqual(types.CheckStatus.property, r.status);
     try expect_counts(&r, 12, 6, 6);
+}
+
+test "v0123: corpus109 ttla-013..016, QuantHoist, SymFault, grammar, and E0 telemetry" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    // ttla-013: [][A]_FALSE must evaluate A even on constant/stuttering subscript.
+    const t013_cfg = "SPECIFICATION Spec\nPROPERTY Prop\n";
+    const t013_a =
+        \\---- MODULE T013A ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [][<<>>[1] = 1]_FALSE
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t013_a, t013_cfg, .runtime_error);
+    const t013_b =
+        \\---- MODULE T013B ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [][(1 + "a") = 0]_FALSE
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t013_b, t013_cfg, .runtime_error);
+
+    // ttla-014: [][]P and []~<>~P report violation before later Next runtime error (1w and 4w).
+    const t014 =
+        \\---- MODULE T014 ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = <<1, 2>>[x + 1]
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [][](x < 1)
+        \\====
+    ;
+    for ([_]u32{ 1, 4 }) |w| {
+        var r = check_text(t014, t013_cfg, .{ .workers = w, .check_deadlock = false });
+        defer r.deinit(gpa);
+        try testing.expectEqual(@as(u8, 12), r.exit_code());
+    }
+    // corpus109 (0dc0252e, ede71204): when Next(state 0) itself errors before completing, TLC
+    // exits 75 in getNextStates before doNextCheckLiveness runs (do not override with [][]P).
+    const t014_err0 =
+        \\---- MODULE T014Err0 ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (\E p \in {CHOOSE z \in {1} : FALSE} : x' = 1) \/ UNCHANGED x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == [][](x > 1)
+        \\====
+    ;
+    for ([_]u32{ 1, 4 }) |w| {
+        var r = check_text(t014_err0, t013_cfg, .{ .workers = w, .check_deadlock = false });
+        defer r.deinit(gpa);
+        try testing.expectEqual(@as(u8, 75), r.exit_code());
+    }
+    // corpus109 (127acb09, ecc117cb): when Inv fails on a successor of state 0, expand(0) has
+    // not completed (`completed_expands == 0`), so error 76 must not be overridden by [][]P.
+    const t014_succ_err =
+        \\---- MODULE T014SuccErr ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x = 0 /\ x' \in {1, 2, 3}
+        \\Spec == Init /\ [][Next]_x
+        \\Inv == x < 3 \/ (1 \div (x - 3) = 0)
+        \\Prop == [][](x > 0)
+        \\====
+    ;
+    const t014_succ_cfg = "SPECIFICATION Spec\nINVARIANT Inv\nPROPERTY Prop\n";
+    for ([_]u32{ 1, 4 }) |w| {
+        var r = check_text(t014_succ_err, t014_succ_cfg, .{
+            .workers = w,
+            .check_deadlock = false,
+        });
+        defer r.deinit(gpa);
+        try testing.expectEqual(@as(u8, 76), r.exit_code());
+    }
+
+    // ttla-015: lazy fcn_def inside primed record/tuple under ENABLED and Next.
+    const t015_cfg = "SPECIFICATION Spec\nINVARIANT Inv\n";
+    const t015_rec =
+        \\---- MODULE T015Rec ----
+        \\EXTENDS Integers
+        \\VARIABLE x, y
+        \\Init == x = 0 /\ y = 0
+        \\Next == x < 2 /\ [a |-> [t \in {1} |-> x], b |-> 1]'["b"] = 1 /\ x' = x + 1 /\ y' = y
+        \\Spec == Init /\ [][Next]_<<x, y>>
+        \\Inv == ENABLED ([a |-> [t \in {1} |-> x], b |-> 1]'["b"] = 1)
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t015_rec, t015_cfg, .ok);
+    const t015_bad =
+        \\---- MODULE T015Bad ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Inv == ENABLED ([a |-> x, b |-> 1]'["b"] = 1)
+        \\====
+    ;
+    try expect_fuzztla_status(gpa, io, t015_bad, t015_cfg, .runtime_error);
+
+    // ttla-016: labeled empty quant and constant TRUE disjunct exit 77 (tautology).
+    const t016_a =
+        \\---- MODULE T016A ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == lbl :: (\A q \in {} : <>(x > 5))
+        \\====
+    ;
+    var r16a = check_text(t016_a, t013_cfg, .{ .workers = 1, .check_deadlock = false });
+    defer r16a.deinit(gpa);
+    try testing.expectEqual(@as(u8, 77), r16a.exit_code());
+    const t016_b =
+        \\---- MODULE T016B ----
+        \\EXTENDS Integers, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == <>[]FALSE \/ <<TRUE>>[1]
+        \\====
+    ;
+    var r16b = check_text(t016_b, t013_cfg, .{ .workers = 1, .check_deadlock = false });
+    defer r16b.deinit(gpa);
+    try testing.expectEqual(@as(u8, 77), r16b.exit_code());
+
+    // QuantHoist soundness: do not hoist x = 1 across partial i \div x = 1.
+    const qh =
+        \\---- MODULE QuantHoist ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == UNCHANGED x
+        \\Inv == ~(\E i \in {1, 2} : (i \div x = 1) /\ x = 1)
+        \\====
+    ;
+    var rqh = check_text(qh, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .{
+        .workers = 1,
+        .check_deadlock = false,
+    });
+    defer rqh.deinit(gpa);
+    try testing.expectEqual(@as(u8, 75), rqh.exit_code());
+
+    // SymFault soundness: --symbolic must not falsely prove safety when Next faults at x = 1.
+    const sf =
+        \\---- MODULE SymFault ----
+        \\EXTENDS Naturals, Sequences
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x = 0 /\ x' = 1) \/ (x = 1 /\ <<1>>[x + 1] = 0 /\ FALSE /\ x' = x)
+        \\Inv == x >= 0
+        \\====
+    ;
+    var rsf = check_text(sf, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .{
+        .workers = 1,
+        .check_deadlock = false,
+        .symbolic = true,
+    });
+    defer rsf.deinit(gpa);
+    try testing.expect(!rsf.symbolic_proved);
+    try testing.expect(rsf.status != .ok);
+
+    // stdlib grammar (#38): "an integer" (not "a integer") + E0 jit_decline_reason.
+    const gr =
+        \\---- MODULE Gram ----
+        \\EXTENDS Sequences
+        \\VARIABLE x
+        \\Init == x = SubSeq(<<1, 2>>, "a", 2)
+        \\Next == x' = x
+        \\====
+    ;
+    var rgr = check_text(gr, "INIT Init\nNEXT Next\n", .{ .workers = 1 });
+    defer rgr.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.runtime_error, rgr.status);
+    try testing.expect(std.mem.indexOf(u8, rgr.message.?, "an integer") != null);
+
+    // E0 telemetry: temporal spec records explicit jit_decline_reason.
+    const e0_tla =
+        \\---- MODULE E0Decline ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = 1 - x
+        \\Spec == Init /\ [][Next]_x
+        \\Prop == <>[](x \in {0, 1})
+        \\====
+    ;
+    var re0 = check_text(e0_tla, t013_cfg, .{ .workers = 1, .check_deadlock = false });
+    defer re0.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.ok, re0.status);
+    try testing.expect(!re0.used_jit);
+    try testing.expect(re0.jit_decline_reason != null);
+}
+
+test "track2: jit decline bitpack skip guard and single ASSUME/Lowered pass" {
+    const gpa = testing.allocator;
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(null));
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(
+        "temporal properties need the default engine",
+    ));
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(
+        "x86_64 JIT is not supported on this target",
+    ));
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(
+        "SYMMETRY/VIEW need the default engine",
+    ));
+    try testing.expect(!jit_decline_proves_bitpack_ineligible(
+        "state bit width exceeds GPU word capacity",
+    ));
+    try testing.expect(jit_decline_proves_bitpack_ineligible(
+        "extended domain inference could not bound every variable",
+    ));
+    try testing.expect(jit_decline_proves_bitpack_ineligible(
+        "bit-packed lowering has non-exact generated state count",
+    ));
+
+    // Verify ASSUME + Lowered reuse across tier fallthrough on a non-JIT temporal model.
+    const tla =
+        \\---- MODULE SingleAssume ----
+        \\EXTENDS Integers, FiniteSets, TLC
+        \\VARIABLE s
+        \\ASSUME TLCSet(1, 7) /\ TLCGet(1) = 7
+        \\Init == s = {} /\ TLCGet(1) = 7
+        \\Next == s' = IF Cardinality(s) < 2 THEN s \cup {Cardinality(s)} ELSE s
+        \\Spec == Init /\ [][Next]_s /\ WF_s(Next)
+        \\Prop == <>(s = {0, 1})
+        \\====
+    ;
+    const cfg = "SPECIFICATION Spec\nPROPERTY Prop\n";
+    var r = check_text(tla, cfg, .{ .workers = 1, .check_deadlock = false });
+    defer r.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.ok, r.status);
+    try testing.expectEqual(@as(u64, 3), r.distinct);
+    try testing.expect(r.jit_decline_reason != null);
 }
