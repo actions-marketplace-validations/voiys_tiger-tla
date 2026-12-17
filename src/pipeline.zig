@@ -9749,6 +9749,43 @@ test "corpus105: ttla-006, ttla-008, ttla-010 and deep recursion overflow regres
         "INIT Init\nNEXT Next\nINVARIANT Inv\n",
         .runtime_error,
     );
+    // FuzzTLA seed 20261217 (92287ce8, 6078d5a3): EvalControl.KeepLazy propagates through
+    // quantifiers, CASE guards, set ops, and Head/set_enum like TLC Tool.evalAppl, while
+    // eager contexts and multi-element/equality normalization still force lazy payloads.
+    const kl_head =
+        \\---- MODULE KeepLazyProp ----
+        \\EXTENDS Integers, Sequences, FiniteSets, Variants
+        \\VARIABLES var0, step
+        \\Init == var0 = 1 /\ step = 0
+        \\Next == UNCHANGED <<var0, step>>
+        \\
+    ;
+    const kl_cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    const kl_vgoe =
+        "\\E q \\in (VariantGetOrElse(\"Tag7\", Head(<< Variant(\"Tag5\", 1 \\div step) >>)," ++
+        " {1}) \\ {1}) : FALSE";
+    const kl_ok = kl_head ++
+        "Inv == /\\ (IF " ++ kl_vgoe ++ " THEN <<\"b\">> ELSE <<\"b\">>)[1] = \"b\"\n" ++
+        "       /\\ (CASE (\\E q \\in { Variant(\"Tag5\", 1 \\div step) } : FALSE)" ++
+        " -> <<\"a\">> [] OTHER -> <<\"b\">>)[1] = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_ok, kl_cfg, .ok);
+    const kl_eager_err = kl_head ++
+        "Inv == (IF " ++ kl_vgoe ++ " THEN \"b\" ELSE \"b\") = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_eager_err, kl_cfg, .runtime_error);
+    const kl_eq_err = kl_head ++
+        "Inv == (IF Variant(\"Tag5\", 1 \\div step) = Variant(\"Tag5\", 1)" ++
+        " THEN <<\"a\">> ELSE <<\"b\">>)[1] = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_eq_err, kl_cfg, .runtime_error);
+    const kl_set2_err = kl_head ++
+        "Inv == (IF \\E q \\in { Variant(\"Tag5\", 1 \\div step), Variant(\"Tag6\", 2) } : FALSE" ++
+        " THEN <<\"a\">> ELSE <<\"b\">>)[1] = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_set2_err, kl_cfg, .runtime_error);
+    // Termination proof: unenumerable infinite-domain lazy functions inside a raw set under
+    // KeepLazy must attempt force at most once and fail cleanly rather than looping.
+    const kl_inf_err = kl_head ++
+        "Inv == (IF \\E q \\in { [n \\in Nat |-> n], [n \\in Nat |-> n + 1] } : FALSE" ++
+        " THEN <<\"a\">> ELSE <<\"b\">>)[1] = \"b\"\n====\n";
+    try expect_fuzztla_status(gpa, io, kl_inf_err, kl_cfg, .runtime_error);
 
     // ttla-008: bounded \A property over empty set -> tautology (77); over const FALSE -> 151.
     const t008_head =

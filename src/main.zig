@@ -53,6 +53,7 @@ pub const CliOptions = struct {
     metadir: ?[]const u8 = null,
     workers: u32 = 1,
     auto_workers: bool = false,
+    workers_explicit: bool = false,
     check_deadlock: bool = true,
     json: bool = false,
     cleanup: bool = false,
@@ -350,6 +351,7 @@ fn parse_workers(value: []const u8, cpu_count: u32, opts: *CliOptions) ParseErro
     if (std.mem.eql(u8, value, "auto")) {
         opts.workers = @min(cpu_count, workers_max);
         opts.auto_workers = true;
+        opts.workers_explicit = true;
         return;
     }
     const n = std.fmt.parseUnsigned(u32, value, 10) catch return error.BadWorkers;
@@ -357,6 +359,7 @@ fn parse_workers(value: []const u8, cpu_count: u32, opts: *CliOptions) ParseErro
     if (n > workers_max) return error.BadWorkers;
     opts.workers = n;
     opts.auto_workers = false;
+    opts.workers_explicit = true;
 }
 
 fn parse_tier(value: []const u8) ParseError!types.TierMode {
@@ -1934,6 +1937,33 @@ fn check_gpu_assumptions(
     };
 }
 
+fn gpu_fallback_opts(opts: *const CliOptions, cpu_count: u32) CliOptions {
+    assert(opts.workers >= 1);
+    assert(cpu_count >= 1);
+    var out = opts.*;
+    if (!opts.workers_explicit and opts.gpu and !opts.gpu_sim) {
+        out.workers = @min(cpu_count, workers_max);
+        out.auto_workers = true;
+    }
+    assert(out.workers >= 1 and out.workers <= workers_max);
+    return out;
+}
+
+fn run_gpu_cpu_fallback(
+    gpa: std.mem.Allocator,
+    env: RunEnv,
+    opts: *const CliOptions,
+    paths: *const SpecPaths,
+    library_dirs: []const []const u8,
+    runner: EngineRunner,
+    w: *std.Io.Writer,
+) !u8 {
+    assert(opts.gpu or opts.gpu_sim);
+    assert(paths.spec_path.len > 0);
+    const fb = gpu_fallback_opts(opts, env.cpu_count);
+    return run_check(gpa, env, &fb, paths, library_dirs, runner, w);
+}
+
 fn fallback_gpu_liveness(
     gpa: std.mem.Allocator,
     env: RunEnv,
@@ -1949,7 +1979,7 @@ fn fallback_gpu_liveness(
         const flag = if (opts.gpu_sim) "--gpu-sim" else "--gpu";
         try w.print("GPU ({s}): spec has liveness properties; using CPU.\n", .{flag});
     }
-    return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+    return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
 }
 
 fn emit_gpu_check_result(
@@ -1994,12 +2024,12 @@ fn run_gpu_cli(
         if (!opts.json and !opts.terse) {
             try w.writeAll("GPU (--gpu): Metal unavailable on this host; falling back to CPU.\n");
         }
-        return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+        return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
     }
     var loaded: tiger_tla.gpu_ir.LoadedEnv = undefined;
     loaded.load_file(gpa, env.io, paths.spec_path, paths.config_path, library_dirs) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
-        return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+        return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
     };
     defer if (!env.skip_teardown) loaded.deinit(gpa);
     loaded.env.ctx.echo = !opts.json and !opts.terse;
@@ -2025,7 +2055,7 @@ fn run_gpu_cli(
                 if (!opts.json and !opts.terse) {
                     try w.print("GPU (--gpu): falling back to CPU ({s}).\n", .{diag.reason});
                 }
-                return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+                return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
             }
             try w.print("Error: --gpu-sim lowering declined: {s}\n", .{diag.reason});
             return types.CheckStatus.runtime_error.exit_code();
@@ -2072,7 +2102,7 @@ fn execute_gpu_prog(
                         .{@errorName(err)},
                     );
                 }
-                return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+                return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
             },
         };
     if (!opts.gpu_sim and gpu_res.status == .runtime_error) {
@@ -2082,7 +2112,7 @@ fn execute_gpu_prog(
                 .{@tagName(gpu_res.violation)},
             );
         }
-        return run_check(gpa, env, opts, paths, library_dirs, runner, w);
+        return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
     }
     var result = try gpu_res.to_check_result(gpa);
     defer if (!env.skip_teardown) result.deinit(gpa);
@@ -4427,8 +4457,19 @@ test "CLI GPU flags: --gpu, --gpu-sim, --dump-gpu-kernel parsing and execution" 
     var diag: Diagnostic = .{};
     const g_opts = try parse_ok(&.{ "--gpu", "S.tla" });
     try testing.expect(g_opts.gpu);
+    try testing.expect(!g_opts.workers_explicit);
+    const g_fb = gpu_fallback_opts(&g_opts, 12);
+    try testing.expectEqual(@as(u32, 12), g_fb.workers);
+    try testing.expect(g_fb.auto_workers);
+    const g_w1 = try parse_ok(&.{ "--gpu", "-workers", "1", "S.tla" });
+    try testing.expect(g_w1.workers_explicit);
+    const g_w1_fb = gpu_fallback_opts(&g_w1, 12);
+    try testing.expectEqual(@as(u32, 1), g_w1_fb.workers);
+    try testing.expect(!g_w1_fb.auto_workers);
     const gs_opts = try parse_ok(&.{ "--gpu-sim", "S.tla" });
     try testing.expect(gs_opts.gpu_sim);
+    const gs_fb = gpu_fallback_opts(&gs_opts, 12);
+    try testing.expectEqual(@as(u32, 1), gs_fb.workers);
     const dm_stdout = try parse_ok(&.{ "--dump-gpu-kernel", "msl", "S.tla" });
     try testing.expectEqual(tiger_tla.gpu_msl.Target.msl, dm_stdout.dump_gpu_target.?);
     try testing.expect(dm_stdout.dump_gpu_path == null);
