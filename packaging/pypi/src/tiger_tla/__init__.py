@@ -1,3 +1,3 @@
 """Zero-dependency launcher for the official tiger-tla (ttla) release binary."""
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"

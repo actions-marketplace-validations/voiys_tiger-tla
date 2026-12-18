@@ -361,7 +361,7 @@ pub const TempExprPool = struct {
     ) Error!TempId {
         assert(self.level(act) <= level_action);
         assert(self.level(unchanged) <= level_action);
-        return self.conj2(gpa, try self.negate(gpa, unchanged), act);
+        return self.conj2(gpa, act, try self.negate(gpa, unchanged));
     }
 
     fn leaf(
@@ -1760,7 +1760,7 @@ pub fn check_liveness(
 ) Error!Verdict {
     csr.validate();
     assert(norm.groups.items.len <= norm.pems.items.len);
-    if (norm.groups.items.len == 0) return .satisfied;
+    if (norm.groups.items.len == 0 or csr.state_count == 0) return .satisfied;
     var live = try LiveGraph.build(gpa, csr);
     defer live.deinit(gpa);
     var runner = try GroupRunner.init(gpa, pool, csr, &live, evaluator);

@@ -30,7 +30,118 @@ const topk: u64 = @as(u64, 1) << 63;
 const emptyk: u64 = 0;
 const busyk: u64 = 1;
 
+/// Maximum non-identity permutations in small-group packed symmetry (`|G| = 1 + 23 = 24`).
+pub const max_sym_perms: u32 = 23;
+
+pub const SymPermRange = struct {
+    start: u32 = 0,
+    len: u32 = 0,
+};
+
+pub const SymInstr = union(enum) {
+    copy_field: struct { src_off: u16, dst_off: u16, width: u8 },
+    map_enum: struct {
+        src_off: u16,
+        dst_off: u16,
+        width: u8,
+        table_start: u32,
+        domain_len: u16,
+    },
+    map_subset: struct {
+        src_off: u16,
+        len: u8,
+        map_start: u32,
+    },
+    map_wide_subset: struct {
+        src_off: u16,
+        len: u16,
+        map_start: u32,
+    },
+    map_seq: struct {
+        src_len_off: u16,
+        dst_len_off: u16,
+        len_width: u8,
+        capacity: u16,
+        stride: u16,
+        body_start: u32,
+        body_len: u16,
+    },
+};
+
+/// Precomputed packed-word symmetry action plan for small groups (`|G| <= 24`).
+/// Exact lexicographic minimum across all `g \in G` — never a lossy hash.
+pub const JitSym = struct {
+    perm_count: u8,
+    perm_inv: [max_sym_perms][8]u64,
+    perm_ranges: [max_sym_perms]SymPermRange,
+    instrs: []const SymInstr,
+    seq_body: []const SymInstr,
+    maps: []const u16,
+
+    pub fn deinit(self: *JitSym, gpa: Allocator) void {
+        assert(self.perm_count >= 1 and self.perm_count <= max_sym_perms);
+        assert(self.instrs.len > 0);
+        gpa.free(self.instrs);
+        if (self.seq_body.len > 0) gpa.free(self.seq_body);
+        if (self.maps.len > 0) gpa.free(self.maps);
+        self.* = undefined;
+    }
+
+    pub fn gpu_sym_supported(sym: gpu_ir.GpuSymmetrySpec) bool {
+        assert(sym.maps.len <= std.math.maxInt(u32));
+        assert(sym.ops.len <= std.math.maxInt(u32));
+        if (sym.perm_count == 0 or sym.perm_count > max_sym_perms) return false;
+        if (sym.ops.len == 0) return false;
+        return true;
+    }
+
+    pub fn from_gpu_sym(
+        gpa: Allocator,
+        total_bits: u32,
+        sym: gpu_ir.GpuSymmetrySpec,
+    ) error{ OutOfMemory, Unsupported }!JitSym {
+        assert(total_bits < 512);
+        if (total_bits == 0 or !gpu_sym_supported(sym)) return error.Unsupported;
+        var instrs: std.ArrayList(SymInstr) = .empty;
+        errdefer instrs.deinit(gpa);
+        var seq_body: std.ArrayList(SymInstr) = .empty;
+        errdefer seq_body.deinit(gpa);
+        var maps: std.ArrayList(u16) = .empty;
+        errdefer maps.deinit(gpa);
+        var perm_inv: [max_sym_perms][8]u64 = @splat(@splat(0));
+        var perm_ranges: [max_sym_perms]SymPermRange = @splat(.{});
+        for (0..sym.perm_count) |p| {
+            perm_inv[p] = sym.invariant_mask;
+            const start: u32 = @intCast(instrs.items.len);
+            try lower_gpu_sym_perm(gpa, sym, @intCast(p), &perm_inv[p], &instrs, &seq_body, &maps);
+            perm_ranges[p] = .{
+                .start = start,
+                .len = @as(u32, @intCast(instrs.items.len)) - start,
+            };
+        }
+        if (instrs.items.len == 0) return error.Unsupported;
+        const owned_instrs = try instrs.toOwnedSlice(gpa);
+        errdefer gpa.free(owned_instrs);
+        const owned_seq = try seq_body.toOwnedSlice(gpa);
+        errdefer gpa.free(owned_seq);
+        const owned_maps = try maps.toOwnedSlice(gpa);
+        return .{
+            .perm_count = @intCast(sym.perm_count),
+            .perm_inv = perm_inv,
+            .perm_ranges = perm_ranges,
+            .instrs = owned_instrs,
+            .seq_body = owned_seq,
+            .maps = owned_maps,
+        };
+    }
+};
+
 pub const ExpandFn = *const fn (ctx: *ExecCtx) callconv(.c) c_int;
+pub const SymCanonFn = *const fn (
+    state: [*]const u64,
+    out: [*]u64,
+    maps: [*]const u16,
+) callconv(.c) u32;
 pub const PredFn = *const fn (
     ctx: *ExecCtx,
     cur: [*]const u64,
@@ -69,6 +180,7 @@ pub const ExecCtx = extern struct {
     st_fresh: [ring_cap]u32 = undefined,
     st_rem: [ring_cap]u32 = undefined,
     st_done: [ring_cap]u8 = undefined,
+    pend_key: [ring_cap * 8]u64 = undefined,
 };
 
 pub const JitProg = struct {
@@ -82,6 +194,8 @@ pub const JitProg = struct {
     dom_fn: ?PredFn = null,
     impl_fns: []const PredFn = &.{},
     impl_init_fns: []const PredFn = &.{},
+    sym: ?JitSym = null,
+    sym_fn: ?SymCanonFn = null,
 
     pub fn deinit(self: *JitProg, gpa: Allocator) void {
         assert(self.lanes >= 1 and self.lanes <= 8);
@@ -98,6 +212,7 @@ pub const JitProg = struct {
         if (self.inv_fns.len > 0) gpa.free(self.inv_fns);
         if (self.impl_fns.len > 0) gpa.free(self.impl_fns);
         if (self.impl_init_fns.len > 0) gpa.free(self.impl_init_fns);
+        if (self.sym) |*s| s.deinit(gpa);
         self.* = undefined;
     }
 
@@ -219,12 +334,13 @@ fn check_miss_dom(comptime L: usize, ctx: *ExecCtx, k: *const [L]u64) c_int {
     return 1;
 }
 
-/// Inserts `k` into `sh.tab`, invoking `dom_fn` ONLY on a miss (not already in `sh.tab`).
-/// Sound whenever every entry already in `sh.tab` passed `dom_fn`.
+/// Inserts `k` into `sh.tab`, invoking `dom_fn` on actual state `st` ONLY on a miss.
+/// Sound whenever every entry already in `sh.tab` passed `dom_fn` and symmetry preserves domains.
 fn tab_insert_checked_single(
     comptime L: usize,
     ctx: *ExecCtx,
     k: *const [L]u64,
+    st: *const [L]u64,
     h: u64,
 ) c_int {
     const sh = ctx.sh;
@@ -237,7 +353,7 @@ fn tab_insert_checked_single(
         const e = sh.tab + slot * L;
         const ctl = e[L - 1];
         if (ctl == emptyk) {
-            const chk = check_miss_dom(L, ctx, k);
+            const chk = check_miss_dom(L, ctx, st);
             if (chk != 1) return chk;
             inline for (0..L - 1) |i| e[i] = k[i];
             e[L - 1] = tag;
@@ -260,6 +376,7 @@ fn tab_insert_checked_atomic(
     comptime L: usize,
     ctx: *ExecCtx,
     k: *const [L]u64,
+    st: *const [L]u64,
     h: u64,
 ) c_int {
     const sh = ctx.sh;
@@ -274,7 +391,7 @@ fn tab_insert_checked_atomic(
         var ctl = @atomicLoad(u64, &e[L - 1], .acquire);
         if (ctl == emptyk) {
             if (!checked) {
-                const chk = check_miss_dom(L, ctx, k);
+                const chk = check_miss_dom(L, ctx, st);
                 if (chk != 1) return chk;
                 checked = true;
             }
@@ -465,6 +582,7 @@ fn drain_lanes(comptime L: usize, ctx: *ExecCtx, count: u32) c_int {
     const defer_dom = jp.dom_fn != null and jp.cons_fn == null and jp.impl_fns.len == 0;
     const has_invs = jp.inv_fns.len > 0;
     const has_impl = jp.impl_fns.len > 0;
+    const has_sym = jp.sym != null;
     const pend_n = ctx.pend_tail -% ctx.pend_head;
     assert(count <= pend_n and pend_n <= ring_cap);
     var done: u32 = 0;
@@ -474,13 +592,14 @@ fn drain_lanes(comptime L: usize, ctx: *ExecCtx, count: u32) c_int {
         const sid: usize = ctx.pend_sid[idx];
         assert(ctx.st_rem[sid] > 0);
         ctx.st_rem[sid] -= 1;
-        const k: *const [L]u64 = ctx.pend_st[idx * L ..][0..L];
+        const st: *const [L]u64 = ctx.pend_st[idx * L ..][0..L];
+        const k: *const [L]u64 = if (has_sym) ctx.pend_key[idx * L ..][0..L] else st;
         const h = ctx.pend_h[idx];
         const r = if (defer_dom)
             (if (single)
-                tab_insert_checked_single(L, ctx, k, h)
+                tab_insert_checked_single(L, ctx, k, st, h)
             else
-                tab_insert_checked_atomic(L, ctx, k, h))
+                tab_insert_checked_atomic(L, ctx, k, st, h))
         else
             tab_insert_lanes(L, sh, k, h, single);
         if (r < 0) {
@@ -498,23 +617,23 @@ fn drain_lanes(comptime L: usize, ctx: *ExecCtx, count: u32) c_int {
             w.budget -= 1;
             if (has_invs) {
                 var vi: i32 = -1;
-                if (check_invs_mask(ctx, k, ctx.pend_im[idx], &vi) != 0) {
+                if (check_invs_mask(ctx, st, ctx.pend_im[idx], &vi) != 0) {
                     ctx.bail_slot = @intCast(sid);
                     return emit.status_bail;
                 }
-                if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, k);
+                if (vi >= 0) return record_viol(L, ctx, emit.viol_invariant, vi, st);
             }
             const dst = w.out + w.out_len * L;
-            inline for (0..L) |i| dst[i] = k[i];
+            inline for (0..L) |i| dst[i] = st[i];
             w.out_len += 1;
         }
         if (has_impl) {
             var bad: i32 = -1;
-            if (check_preds(ctx, jp.impl_fns, ctx.st_cur[sid], k, &bad) != 0) {
+            if (check_preds(ctx, jp.impl_fns, ctx.st_cur[sid], st, &bad) != 0) {
                 ctx.bail_slot = @intCast(sid);
                 return emit.status_bail;
             }
-            if (bad >= 0) return record_viol(L, ctx, emit.viol_implied, -1, k);
+            if (bad >= 0) return record_viol(L, ctx, emit.viol_implied, -1, st);
         }
     }
     retire_states(ctx);
@@ -570,6 +689,29 @@ fn check_filtered_cand(comptime L: usize, ctx: *ExecCtx, nx: [*]const u64, im: u
     return 0;
 }
 
+inline fn lanes_eql(comptime L: usize, a: [*]const u64, b: [*]const u64) bool {
+    comptime assert(L >= 1 and L <= 8);
+    assert(@intFromPtr(a) % @alignOf(u64) == 0);
+    assert(@intFromPtr(b) % @alignOf(u64) == 0);
+    inline for (0..L) |i| {
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
+inline fn canon_key_lanes(
+    comptime L: usize,
+    jp: *const JitProg,
+    st: *const [L]u64,
+    dst: *[L]u64,
+) bool {
+    const sym = &(jp.sym orelse unreachable);
+    assert(jp.lanes == L);
+    assert((st[L - 1] & topk) == 0);
+    if (jp.sym_fn) |sf| return sf(st, dst, sym.maps.ptr) != 0;
+    return canonicalize_lanes(L, sym, st, dst);
+}
+
 fn cand_lanes(
     comptime L: usize,
     comptime fast: bool,
@@ -589,6 +731,7 @@ fn cand_lanes(
         ctx.bail_slot = ctx.cur_st_slot;
         return emit.status_bail;
     }
+    if (jp.impl_fns.len == 0 and lanes_eql(L, nx, ctx.cur)) return 0;
     if (comptime !fast) {
         if (jp.dom_fn) |df| {
             var ok: u32 = 0;
@@ -607,10 +750,18 @@ fn cand_lanes(
         if (allowed == 0) return check_filtered_cand(L, ctx, nx, im);
     }
     const idx = ctx.pend_tail & ring_mask;
+    const st = ctx.pend_st[idx * L ..][0..L];
+    inline for (0..L) |i| st[i] = nx[i];
+    const key: *const [L]u64 = if (jp.sym != null) blk: {
+        const dst_key = ctx.pend_key[idx * L ..][0..L];
+        if (!canon_key_lanes(L, jp, st, dst_key)) {
+            ctx.bail_slot = ctx.cur_st_slot;
+            return emit.status_bail;
+        }
+        break :blk dst_key;
+    } else st;
     ctx.pend_tail +%= 1;
-    const k = ctx.pend_st[idx * L ..][0..L];
-    inline for (0..L) |i| k[i] = nx[i];
-    const h = hash_lanes(L, k);
+    const h = hash_lanes(L, key);
     ctx.pend_h[idx] = h;
     ctx.pend_im[idx] = im;
     const sid = ctx.cur_st_slot;
@@ -798,8 +949,12 @@ fn cand_init_lanes(comptime L: usize, ctx: *ExecCtx, st: [*]const u64) c_int {
         if (cf(ctx, st, null, &allowed) != 0) return emit.status_bail;
     }
     if (allowed != 0) {
-        var k: [L]u64 = undefined;
-        inline for (0..L) |i| k[i] = st[i];
+        var raw: [L]u64 = undefined;
+        inline for (0..L) |i| raw[i] = st[i];
+        var k: [L]u64 = raw;
+        if (jp.sym != null) {
+            if (!canon_key_lanes(L, jp, &raw, &k)) return emit.status_bail;
+        }
         const r = tab_insert_lanes(L, ctx.sh, &k, hash_lanes(L, &k), true);
         if (r < 0) return emit.status_bail;
         if (r == 0) return 0;
@@ -1307,6 +1462,456 @@ fn seq_elem_field(seq: ir.Sequence, idx: u32) ?ir.Field {
     return f;
 }
 
+// =========================================================================
+// Small-Group (|G| <= 24) Exact Packed Symmetry Canonicalization
+// =========================================================================
+
+inline fn lanes_less_than(comptime L: usize, a: *const [L]u64, b: *const [L]u64) bool {
+    var i: usize = L;
+    while (i > 0) {
+        i -= 1;
+        if (a[i] != b[i]) return a[i] < b[i];
+    }
+    return false;
+}
+
+inline fn or_bits_lanes(comptime L: usize, dst: *[L]u64, off: u16, wd: u8, val: u64) void {
+    assert(wd > 0 and wd <= 64);
+    assert(@as(u32, off) + wd <= L * 64);
+    assert((val & ~ir.mask64(wd)) == 0);
+    const ln: usize = off >> 6;
+    const sh: u6 = @truncate(off);
+    dst[ln] |= val << sh;
+    if (@as(u32, sh) + wd > 64) {
+        const rem: u6 = @intCast(64 - @as(u32, sh));
+        dst[ln + 1] |= val >> rem;
+    }
+}
+
+inline fn exec_sym_leaf(
+    comptime L: usize,
+    sym: *const JitSym,
+    state: *const [L]u64,
+    cand: *[L]u64,
+    instr: SymInstr,
+    shift: u16,
+) bool {
+    assert(L >= 1 and L <= 8);
+    assert(shift < L * 64);
+    switch (instr) {
+        .copy_field => |cf| {
+            const raw = get_bits(state, cf.src_off + shift, cf.width);
+            or_bits_lanes(L, cand, cf.dst_off + shift, cf.width, raw);
+            return true;
+        },
+        .map_enum => |me| {
+            const raw = get_bits(state, me.src_off + shift, me.width);
+            if (raw >= me.domain_len) return false;
+            const mapped: u64 = sym.maps[me.table_start + @as(usize, @intCast(raw))];
+            or_bits_lanes(L, cand, me.dst_off + shift, me.width, mapped);
+            return true;
+        },
+        .map_subset => |ms| {
+            var bits = get_bits(state, ms.src_off + shift, ms.len);
+            while (bits != 0) {
+                const b: usize = @intCast(@ctz(bits));
+                bits &= bits - 1;
+                const db: u16 = sym.maps[ms.map_start + b] + shift;
+                assert(db < L * 64);
+                cand[db >> 6] |= @as(u64, 1) << @truncate(db);
+            }
+            return true;
+        },
+        .map_wide_subset => |mw| {
+            var pos: u16 = 0;
+            while (pos < mw.len) : (pos += 64) {
+                const chunk: u8 = @intCast(@min(@as(u16, 64), mw.len - pos));
+                var bits = get_bits(state, mw.src_off + shift + pos, chunk);
+                while (bits != 0) {
+                    const b: u16 = @intCast(@ctz(bits));
+                    bits &= bits - 1;
+                    const db: u16 = sym.maps[mw.map_start + pos + b] + shift;
+                    assert(db < L * 64);
+                    cand[db >> 6] |= @as(u64, 1) << @truncate(db);
+                }
+            }
+            return true;
+        },
+        .map_seq => unreachable,
+    }
+}
+
+/// Computes exact lexicographic minimum across all `g \in G` (`id` + `sym.perm_count` perms).
+/// Returns `false` if any packed field or sequence length is out of its closed domain.
+pub fn canonicalize_lanes(
+    comptime L: usize,
+    sym: *const JitSym,
+    state: *const [L]u64,
+    out: *[L]u64,
+) bool {
+    assert(sym.perm_count >= 1 and sym.perm_count <= max_sym_perms);
+    assert((state[L - 1] & topk) == 0);
+    var best: [L]u64 = state.*;
+    for (0..sym.perm_count) |p| {
+        var cand: [L]u64 = undefined;
+        inline for (0..L) |i| cand[i] = state[i] & sym.perm_inv[p][i];
+        const r = sym.perm_ranges[p];
+        for (sym.instrs[r.start..][0..r.len]) |instr| {
+            if (instr == .map_seq) {
+                const sq = instr.map_seq;
+                const len = get_bits(state, sq.src_len_off, sq.len_width);
+                if (len > sq.capacity) return false;
+                if (sq.len_width > 0) or_bits_lanes(L, &cand, sq.dst_len_off, sq.len_width, len);
+                const body = sym.seq_body[sq.body_start..][0..sq.body_len];
+                var idx: u16 = 0;
+                while (idx < len) : (idx += 1) {
+                    const sh: u16 = idx * sq.stride;
+                    for (body) |bi| {
+                        if (!exec_sym_leaf(L, sym, state, &cand, bi, sh)) return false;
+                    }
+                }
+            } else if (!exec_sym_leaf(L, sym, state, &cand, instr, 0)) {
+                return false;
+            }
+        }
+        assert((cand[L - 1] & topk) == 0);
+        if (lanes_less_than(L, &cand, &best)) best = cand;
+    }
+    out.* = best;
+    return true;
+}
+
+fn set_mask_bits(mask: *[8]u64, off: u16, width: u8) void {
+    assert(width > 0 and width <= 64);
+    assert(@as(u32, off) + width <= 512);
+    const ln: usize = off >> 6;
+    const sh: u6 = @truncate(off);
+    const m = ir.mask64(width);
+    mask[ln] |= m << sh;
+    if (@as(u32, sh) + width > 64) {
+        const rem: u6 = @intCast(64 - @as(u32, sh));
+        mask[ln + 1] |= m >> rem;
+    }
+}
+
+fn is_identity_map(map: []const u16) bool {
+    assert(map.len <= 65536);
+    for (map, 0..) |v, i| {
+        if (v != i) return false;
+    }
+    assert(map.len == 0 or map[0] == 0);
+    return true;
+}
+
+fn is_full_width_enum(width: u8, domain_len: u16) bool {
+    assert(width > 0 and width <= 64);
+    assert(domain_len > 0);
+    return width < 16 and @as(u32, domain_len) == (@as(u32, 1) << @intCast(width));
+}
+
+fn lower_gpu_sym_perm(
+    gpa: Allocator,
+    sym: gpu_ir.GpuSymmetrySpec,
+    p: u32,
+    perm_inv: *[8]u64,
+    instrs: *std.ArrayList(SymInstr),
+    seq_body: *std.ArrayList(SymInstr),
+    maps: *std.ArrayList(u16),
+) error{ OutOfMemory, Unsupported }!void {
+    assert(p < sym.perm_count);
+    assert(sym.ops.len > 0);
+    for (sym.ops) |op| switch (op) {
+        .enum_field => |ef| {
+            if (ef.field.width == 0 or ef.field.width > 64) return error.Unsupported;
+            const base = ef.table_start + p * ef.domain_len;
+            const tbl = sym.maps[base..][0..ef.domain_len];
+            if (is_full_width_enum(ef.field.width, ef.domain_len) and is_identity_map(tbl)) {
+                set_mask_bits(perm_inv, ef.field.offset, ef.field.width);
+                continue;
+            }
+            const mstart: u32 = @intCast(maps.items.len);
+            try maps.appendSlice(gpa, tbl);
+            try instrs.append(gpa, .{ .map_enum = .{
+                .src_off = ef.field.offset,
+                .dst_off = ef.field.offset,
+                .width = ef.field.width,
+                .table_start = mstart,
+                .domain_len = ef.domain_len,
+            } });
+        },
+        .subset_field => |sf| {
+            if (sf.len == 0 or sf.len > 64) return error.Unsupported;
+            const base = sf.map_start + p * sf.len;
+            const tbl = sym.maps[base..][0..sf.len];
+            if (is_identity_map(tbl)) {
+                set_mask_bits(perm_inv, sf.field.offset, sf.len);
+                continue;
+            }
+            const mstart: u32 = @intCast(maps.items.len);
+            for (tbl) |db| try maps.append(gpa, sf.field.offset + db);
+            try instrs.append(gpa, .{ .map_subset = .{
+                .src_off = sf.field.offset,
+                .len = sf.len,
+                .map_start = mstart,
+            } });
+        },
+        .fcn_permute => |fp| try lower_gpu_sym_fcn(gpa, sym, fp, p, perm_inv, instrs, maps),
+        .seq_remap => |sr| try lower_gpu_sym_seq(gpa, sym, sr, p, instrs, seq_body, maps),
+    };
+}
+
+fn lower_gpu_sym_fcn(
+    gpa: Allocator,
+    sym: gpu_ir.GpuSymmetrySpec,
+    fp: @FieldType(ir.SymOp, "fcn_permute"),
+    p: u32,
+    perm_inv: *[8]u64,
+    instrs: *std.ArrayList(SymInstr),
+    maps: *std.ArrayList(u16),
+) error{ OutOfMemory, Unsupported }!void {
+    assert(p < sym.perm_count);
+    if (fp.first.width == 0 or fp.first.width > 64 or fp.count == 0) return error.Unsupported;
+    const stride: u32 = fp.first.width;
+    const kbase = fp.key_map_start + p * fp.count;
+    const ebase = fp.elem_map_start + p * fp.elem_len;
+    const etbl = if (fp.elem_len > 0) sym.maps[ebase..][0..fp.elem_len] else &[_]u16{};
+    const elem_id = fp.elem_kind == .identity or
+        (fp.elem_kind == .subset_val and is_identity_map(etbl)) or
+        (fp.elem_kind == .enum_val and
+            is_full_width_enum(fp.first.width, fp.elem_len) and is_identity_map(etbl));
+    const enum_start: u32 = if (fp.elem_kind == .enum_val) blk: {
+        const s: u32 = @intCast(maps.items.len);
+        try maps.appendSlice(gpa, etbl);
+        break :blk s;
+    } else 0;
+    for (0..fp.count) |k| {
+        const dk = sym.maps[kbase + k];
+        if (dk >= fp.count) return error.Unsupported;
+        const soff: u16 = @intCast(@as(u32, fp.first.offset) + @as(u32, @intCast(k)) * stride);
+        const doff: u16 = @intCast(@as(u32, fp.first.offset) + @as(u32, dk) * stride);
+        if (soff == doff and elem_id) {
+            set_mask_bits(perm_inv, soff, fp.first.width);
+            continue;
+        }
+        switch (fp.elem_kind) {
+            .identity => try instrs.append(gpa, .{ .copy_field = .{
+                .src_off = soff,
+                .dst_off = doff,
+                .width = fp.first.width,
+            } }),
+            .enum_val => try instrs.append(gpa, .{ .map_enum = .{
+                .src_off = soff,
+                .dst_off = doff,
+                .width = fp.first.width,
+                .table_start = enum_start,
+                .domain_len = fp.elem_len,
+            } }),
+            .subset_val => {
+                if (fp.elem_len == 0 or fp.elem_len > 64) return error.Unsupported;
+                const mstart: u32 = @intCast(maps.items.len);
+                for (etbl) |db| try maps.append(gpa, doff + db);
+                try instrs.append(gpa, .{ .map_subset = .{
+                    .src_off = soff,
+                    .len = @intCast(fp.elem_len),
+                    .map_start = mstart,
+                } });
+            },
+        }
+    }
+    assert(fp.count > 0);
+}
+
+fn lower_gpu_sym_seq(
+    gpa: Allocator,
+    sym: gpu_ir.GpuSymmetrySpec,
+    sr: @FieldType(ir.SymOp, "seq_remap"),
+    p: u32,
+    instrs: *std.ArrayList(SymInstr),
+    seq_body: *std.ArrayList(SymInstr),
+    maps: *std.ArrayList(u16),
+) error{ OutOfMemory, Unsupported }!void {
+    assert(p < sym.perm_count);
+    const seq = sr.seq;
+    if (seq.first.width == 0 or seq.first.width > 64) return error.Unsupported;
+    const stride: u16 = if (seq.stride == 0) seq.first.width else @intCast(seq.stride);
+    const ebase = sr.elem_map_start + p * sr.elem_len;
+    const bstart: u32 = @intCast(seq_body.items.len);
+    switch (sr.elem_kind) {
+        .identity => try seq_body.append(gpa, .{ .copy_field = .{
+            .src_off = seq.first.offset,
+            .dst_off = seq.first.offset,
+            .width = seq.first.width,
+        } }),
+        .enum_val => {
+            const mstart: u32 = @intCast(maps.items.len);
+            try maps.appendSlice(gpa, sym.maps[ebase..][0..sr.elem_len]);
+            try seq_body.append(gpa, .{ .map_enum = .{
+                .src_off = seq.first.offset,
+                .dst_off = seq.first.offset,
+                .width = seq.first.width,
+                .table_start = mstart,
+                .domain_len = sr.elem_len,
+            } });
+        },
+        .subset_val => {
+            if (sr.elem_len == 0 or sr.elem_len > 64) return error.Unsupported;
+            const mstart: u32 = @intCast(maps.items.len);
+            for (sym.maps[ebase..][0..sr.elem_len]) |db| {
+                try maps.append(gpa, seq.first.offset + db);
+            }
+            try seq_body.append(gpa, .{ .map_subset = .{
+                .src_off = seq.first.offset,
+                .len = @intCast(sr.elem_len),
+                .map_start = mstart,
+            } });
+        },
+    }
+    try instrs.append(gpa, .{ .map_seq = .{
+        .src_len_off = seq.len.offset,
+        .dst_len_off = seq.len.offset,
+        .len_width = seq.len.width,
+        .capacity = seq.capacity,
+        .stride = stride,
+        .body_start = bstart,
+        .body_len = 1,
+    } });
+    assert(seq_body.items.len == bstart + 1);
+}
+
+fn add_field_mask(mask: *WordVal, f: ir.Field) bool {
+    assert(mask.len == 8);
+    if (f.width == 0) return true;
+    if (f.width > 64 or @as(u32, f.offset) + f.width > 512) return false;
+    set_mask_bits(mask, f.offset, f.width);
+    assert(f.width <= 64);
+    return true;
+}
+
+fn add_pred_test_mask(mask: *WordVal, pt: gpu_ir.GpuPredTest) bool {
+    assert(mask.len == 8);
+    const ok = switch (pt) {
+        .mask => |m| blk: {
+            for (0..8) |i| mask[i] |= m.mask[i];
+            break :blk true;
+        },
+        .limit => |lim| add_field_mask(mask, lim.field),
+        .relation => |rel| add_field_mask(mask, rel.lhs) and add_field_mask(mask, rel.rhs),
+        .membership => |mem| add_field_mask(mask, mem.field),
+    };
+    assert(ok or pt != .mask);
+    return ok;
+}
+
+fn fast_pred_read_mask(prog: *const GpuProgram, fp: gpu_ir.GpuFastPred) ?WordVal {
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
+    assert(prog.vars.len > 0);
+    var mask: WordVal = gpu_ir.word_zero;
+    switch (fp) {
+        .constant => {},
+        .test_ => |pt| if (!add_pred_test_mask(&mask, pt)) return null,
+        .program => |r| {
+            if (r.start > prog.pred_ops.len or r.len > prog.pred_ops.len - r.start) return null;
+            for (prog.pred_ops[r.start..][0..r.len]) |po| {
+                if (po == .test_ and !add_pred_test_mask(&mask, po.test_)) return null;
+            }
+        },
+        .reject_patterns => |r| {
+            if (r.start > prog.pattern_masks.len or r.len > prog.pattern_masks.len - r.start) {
+                return null;
+            }
+            for (prog.pattern_masks[r.start..][0..r.len]) |pm| {
+                for (0..8) |i| mask[i] |= pm[i];
+            }
+        },
+        .reject_table => |rt| {
+            if (rt.width > 64 or @as(u32, rt.offset) + rt.width > 512) return null;
+            if (rt.width > 0) set_mask_bits(&mask, rt.offset, rt.width);
+        },
+    }
+    return mask;
+}
+
+fn tape_cons_read_mask(prog: *const GpuProgram, r: ir.Range) ?WordVal {
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
+    if (r.start > prog.ops.len or r.len > prog.ops.len - r.start) return null;
+    assert(r.start + r.len <= prog.ops.len);
+    var mask: WordVal = gpu_ir.word_zero;
+    for (prog.ops[r.start..][0..r.len]) |op| switch (op) {
+        .read_bit => |b| {
+            if (b >= 512) return null;
+            set_mask_bits(&mask, b, 1);
+        },
+        .read_field => |fr| if (!add_field_mask(&mask, fr.field)) return null,
+        .seq_len, .seq_head, .seq_index => |sr| {
+            if (sr.layout >= prog.sequences.len) return null;
+            const sq = prog.sequences[sr.layout];
+            if (!add_field_mask(&mask, sq.len)) return null;
+            const stride: u32 = if (sq.stride == 0) sq.first.width else sq.stride;
+            for (0..sq.capacity) |i| {
+                const off = @as(u64, sq.first.offset) + @as(u64, @intCast(i)) * stride;
+                const off16 = std.math.cast(u16, off) orelse return null;
+                var ef = sq.first;
+                ef.offset = off16;
+                if (!add_field_mask(&mask, ef)) return null;
+            }
+        },
+        .fcn_index => |fr| {
+            if (fr.layout >= prog.functions.len) return null;
+            const fc = prog.functions[fr.layout];
+            const stride: u32 = if (fc.stride == 0) fc.first.width else fc.stride;
+            for (0..fc.count) |i| {
+                const off = @as(u64, fc.first.offset) + @as(u64, @intCast(i)) * stride;
+                const off16 = std.math.cast(u16, off) orelse return null;
+                var ef = fc.first;
+                ef.offset = off16;
+                if (!add_field_mask(&mask, ef)) return null;
+            }
+        },
+        .pop_count, .test_mask_any, .test_mask_all, .test_mask_none => |m| {
+            for (0..8) |i| mask[i] |= m[i];
+        },
+        .pop_rule,
+        .bool_pop_grid,
+        .read_next_bit,
+        .except_update,
+        .host_eval_scalar,
+        .host_write_place,
+        => return null,
+        else => {},
+    };
+    return mask;
+}
+
+/// Computes the exact state bitmask read by `CONSTRAINT` (`constraints_fast` or `constraints`),
+/// or `null` if no constraint is active or its reads cannot be statically bounded.
+pub fn cons_read_mask(prog: *const GpuProgram) ?WordVal {
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
+    assert(prog.vars.len > 0);
+    if (prog.constraints_fast) |fp| return fast_pred_read_mask(prog, fp);
+    if (prog.constraints) |r| return tape_cons_read_mask(prog, r);
+    return null;
+}
+
+/// Returns `true` when `act` can soundly use `jit_emit_cand_fast_L` even though `cons_fn != null`:
+/// `dom_fn == null`, `impl_fns.len == 0`, and `act` never writes any bit read by `cons_fn`.
+pub fn action_can_skip_cons(
+    prog: *const GpuProgram,
+    act: gpu_ir.GpuAction,
+    cons_mask: ?WordVal,
+) bool {
+    assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
+    const cm = cons_mask orelse return false;
+    if (prog.implied_actions.len > 0) return false;
+    if (!prog.trusted_domains and prog.state_domain != null) return false;
+    if (!act.has_write_mask) return false;
+    const lanes = gpu_ir.kind_lanes(prog.word_kind);
+    assert(lanes >= 1 and lanes <= 8);
+    for (0..lanes) |i| {
+        if ((act.write_mask[i] & cm[i]) != 0) return false;
+    }
+    return true;
+}
+
 fn fcn_field_rt(prog: *const GpuProgram, layout: u32, key_v: u64) ?ir.Field {
     assert(prog.total_bits <= 511);
     if (layout >= prog.functions.len) return null;
@@ -1653,4 +2258,81 @@ test "gpu_jit_rt: TLC ordering for invariants, implied actions, visited, and fil
     try testing.expectEqual(@as(c_int, 0), rc_re2);
     try testing.expectEqual(@as(u64, 0), ctx.lm);
     try testing.expectEqual(@as(u32, 0), ctx.ath);
+}
+
+test "gpu_jit_rt: canonicalize_lanes exact lex-min on composite enum/subset/wide/seq and bail" {
+    const testing = std.testing;
+    // Two-lane state (128 bits):
+    //   [0..1]: 2-bit enum (domain 0..2, perm swaps 1 <-> 2)
+    //   [2..3]: 2-bit subset (perm swaps bit 2 <-> bit 3)
+    //   [4..6]: 3-bit invariant counter
+    //   [8..15]: sequence (2-bit len cap 2, stride 2, 2-bit enum elem swapping 1 <-> 2)
+    //   [16..81]: 66-bit wide subset (crosses lane 0->1, perm swaps bit 16 <-> bit 80)
+    var wide_map: [66]u16 = undefined;
+    for (0..66) |i| wide_map[i] = @intCast(16 + i);
+    wide_map[0] = 80;
+    wide_map[64] = 16;
+    const maps_arr = [_]u16{ 0, 2, 1, 3, 2 } ++ wide_map;
+    const seq_body = [_]SymInstr{.{ .map_enum = .{
+        .src_off = 10,
+        .dst_off = 10,
+        .width = 2,
+        .table_start = 0,
+        .domain_len = 3,
+    } }};
+    const instrs = [_]SymInstr{
+        .{ .map_enum = .{
+            .src_off = 0,
+            .dst_off = 0,
+            .width = 2,
+            .table_start = 0,
+            .domain_len = 3,
+        } },
+        .{ .map_subset = .{ .src_off = 2, .len = 2, .map_start = 3 } },
+        .{ .map_seq = .{
+            .src_len_off = 8,
+            .dst_len_off = 8,
+            .len_width = 2,
+            .capacity = 2,
+            .stride = 2,
+            .body_start = 0,
+            .body_len = 1,
+        } },
+        .{ .map_wide_subset = .{ .src_off = 16, .len = 66, .map_start = 5 } },
+    };
+    var sym: JitSym = .{
+        .perm_count = 1,
+        .perm_inv = @splat(@splat(0)),
+        .perm_ranges = @splat(.{}),
+        .instrs = &instrs,
+        .seq_body = &seq_body,
+        .maps = &maps_arr,
+    };
+    sym.perm_inv[0][0] = 0b111 << 4;
+    sym.perm_ranges[0] = .{ .start = 0, .len = instrs.len };
+
+    // s1 has enum=2, subset=bit1(8), inv=5, seq=<<2, 1>> (len=2, e0=2, e1=1), wide bit 80 set.
+    const s1 = [2]u64{
+        2 | (@as(u64, 1) << 3) | (@as(u64, 5) << 4) |
+            (@as(u64, 2) << 8) | (@as(u64, 2) << 10) | (@as(u64, 1) << 12),
+        @as(u64, 1) << (80 - 64),
+    };
+    // g(s1) swaps to enum=1, subset=bit0(4), inv=5, seq=<<1, 2>>, wide bit 16 set (lane 1 = 0!).
+    const s2 = [2]u64{
+        1 | (@as(u64, 1) << 2) | (@as(u64, 5) << 4) |
+            (@as(u64, 2) << 8) | (@as(u64, 1) << 10) | (@as(u64, 2) << 12) | (@as(u64, 1) << 16),
+        0,
+    };
+    var c1: [2]u64 = undefined;
+    var c2: [2]u64 = undefined;
+    try testing.expect(canonicalize_lanes(2, &sym, &s1, &c1));
+    try testing.expect(canonicalize_lanes(2, &sym, &s2, &c2));
+    try testing.expectEqual(s2, c1);
+    try testing.expectEqual(s2, c2);
+
+    // Out-of-domain enum (raw=3 >= domain_len=3) and len=3 > cap=2 must return false (bail).
+    const bad_enum = [2]u64{ 3, 0 };
+    try testing.expect(!canonicalize_lanes(2, &sym, &bad_enum, &c1));
+    const bad_len = [2]u64{ @as(u64, 3) << 8, 0 };
+    try testing.expect(!canonicalize_lanes(2, &sym, &bad_len, &c1));
 }

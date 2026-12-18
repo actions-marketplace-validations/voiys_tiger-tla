@@ -2158,8 +2158,8 @@ inline fn col_inv(cs: *const ColumnSym, d: ColDomain, e: u8, c: u16) u16 {
 }
 
 inline fn col_stride(first: Field) u32 {
-    assert(first.width > 0);
     assert(first.width <= 64);
+    assert(first.offset < 512);
     return first.width;
 }
 
@@ -2209,6 +2209,7 @@ fn col_op_order(
     assert(cs.doms.len > 0);
     switch (op) {
         .scalar_enum => |x| {
+            if (x.field.width == 0) return error.Bail;
             const raw = Ops.get_field(state, x.field.offset, x.field.width);
             const d = cs.doms[x.dom];
             return std.math.order(
@@ -2217,6 +2218,7 @@ fn col_op_order(
             );
         },
         .scalar_subset => |x| {
+            if (x.field.width == 0) return error.Bail;
             const raw = Ops.get_field(state, x.field.offset, x.field.width);
             return col_subset_order(cs, cs.doms[x.dom], raw, a, b);
         },
@@ -2224,6 +2226,7 @@ fn col_op_order(
         .fcn_enum, .fcn_subset => |x| {
             const d = cs.doms[x.dom];
             const stride = col_stride(x.first);
+            if (stride == 0) return error.Bail;
             for (0..x.count) |k| {
                 const off = @as(u32, x.first.offset) + @as(u32, @intCast(k)) * stride;
                 const raw = Ops.get_field(state, off, x.first.width);
@@ -2252,6 +2255,7 @@ fn col_keys_order(
     assert(dom < cs.doms.len);
     const d = cs.doms[dom];
     const stride = col_stride(first);
+    if (stride == 0) return .eq;
     for (0..d.classes) |c| {
         const ka = col_inv(cs, d, a, @intCast(c));
         const kb = col_inv(cs, d, b, @intCast(c));
@@ -2313,6 +2317,7 @@ fn col_apply_op(
     var out = out_in;
     switch (op) {
         .scalar_enum, .scalar_subset => |x| {
+            if (x.field.width == 0) return error.Bail;
             const raw = Ops.get_field(state, x.field.offset, x.field.width);
             const d = cs.doms[x.dom];
             const mapped = if (op == .scalar_enum)
@@ -2328,6 +2333,7 @@ fn col_apply_op(
         .fcn_enum, .fcn_subset => |x| {
             const d = cs.doms[x.dom];
             const stride = col_stride(x.first);
+            if (stride == 0) return error.Bail;
             for (0..x.count) |k| {
                 const off = @as(u32, x.first.offset) + @as(u32, @intCast(k)) * stride;
                 const raw = Ops.get_field(state, off, x.first.width);
@@ -2358,6 +2364,7 @@ fn col_apply_keys(
     assert(cs.doms[dom].len == count);
     const d = cs.doms[dom];
     const stride = col_stride(first);
+    if (stride == 0) return out_in;
     var out = out_in;
     for (0..count) |k| {
         const src_off = @as(u32, first.offset) + @as(u32, @intCast(k)) * stride;
@@ -3528,4 +3535,85 @@ test "validate_model rejects malformed FastGuards and ExceptInv" {
         .except_invs = &.{.{ .inv_mask = 1, .fcn_layout = 0, .body_ops = .{} }},
     };
     try std.testing.expectError(error.Bail, validate_model(Word, &bad_ei));
+}
+
+test "canonicalize_columns handles 0-width fcn_keys and bails 0-width enum without panic" {
+    const Word = u32;
+    const doms = [_]ColDomain{.{ .start = 0, .len = 2, .classes = 1, .inv_start = 0 }};
+    const owner = [_]u16{ 0, 1 };
+    const class = [_]u16{ 0, 0 };
+    const inv = [_]u16{ 0, 1 };
+    const ops_keys = [_]ColOp{.{
+        .fcn_keys = .{ .first = .{ .offset = 4, .width = 0 }, .count = 2, .dom = 0 },
+    }};
+    var cs_keys: ColumnSym = .{
+        .elem_count = 2,
+        .block_count = 1,
+        .ops = &ops_keys,
+        .doms = &doms,
+        .owner = &owner,
+        .class = &class,
+        .inv = &inv,
+    };
+    cs_keys.block_start[0] = 0;
+    cs_keys.block_len[0] = 2;
+    const model_keys: CompiledModel(Word) = .{
+        .total_bits = 4,
+        .symmetry = .{ .invariant_mask = 0xF, .perm_count = 0, .columns = cs_keys },
+    };
+    try std.testing.expectEqual(@as(Word, 5), try canonicalize_word(Word, &model_keys, 5));
+
+    const ops_enum = [_]ColOp{.{
+        .fcn_enum = .{ .first = .{ .offset = 0, .width = 0 }, .count = 2, .dom = 0 },
+    }};
+    var cs_enum = cs_keys;
+    cs_enum.ops = &ops_enum;
+    const model_enum: CompiledModel(Word) = .{
+        .total_bits = 4,
+        .symmetry = .{ .invariant_mask = 0, .perm_count = 0, .columns = cs_enum },
+    };
+    try std.testing.expectError(error.Bail, canonicalize_word(Word, &model_enum, 5));
+}
+
+test "SYMMETRY invariant violation without TypeOK returns violation cleanly without panic" {
+    const pipeline = @import("pipeline.zig");
+    const types = @import("types.zig");
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tla =
+        \\---- MODULE SymNoTypeOKViol ----
+        \\EXTENDS Integers, TLC
+        \\CONSTANTS p1, p2
+        \\VARIABLES f, x
+        \\Procs == {p1, p2}
+        \\Sym == Permutations(Procs)
+        \\Init == f = [p \in Procs |-> 0] /\ x = 0
+        \\Next == x' = x + 1 /\ UNCHANGED f
+        \\Inv == x < 2
+        \\====
+    ;
+    const cfg =
+        \\CONSTANTS p1 = p1 p2 = p2
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT Inv
+        \\SYMMETRY Sym
+        \\
+    ;
+    for ([_]types.TierMode{ .auto, .force_bitpack, .force_general }) |tm| {
+        var res = pipeline.check_buffers(gpa, io, tla, cfg, .{
+            .workers = 1,
+            .tier_mode = tm,
+        });
+        defer res.deinit(gpa);
+        if (tm == .force_bitpack) {
+            try std.testing.expect(
+                res.status == .invariant or res.status == .runtime_error,
+            );
+            continue;
+        }
+        try std.testing.expectEqual(types.CheckStatus.invariant, res.status);
+        try std.testing.expectEqual(@as(u8, 12), res.exit_code());
+        try std.testing.expect(res.trace_text != null and res.trace_text.?.len > 0);
+    }
 }

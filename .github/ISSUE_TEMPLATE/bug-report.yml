@@ -1,0 +1,33 @@
+name: Bug report / TLC mismatch
+description: Report a crash, wrong verdict, TLC mismatch, or performance issue
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: ttla version & platform
+      placeholder: "e.g. ttla 0.14.0, macOS arm64 / Linux x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal .tla and .cfg reproducer
+      description: Paste the smallest spec and config that reproduces the issue (or `ttla --perf-report` output for perf issues).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Command run, exit code, and output from `ttla`.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior (or TLC output)
+      description: What you expected, or what Java TLC reports on the same spec.
+    validations:
+      required: false

@@ -15,6 +15,7 @@ const builtin = @import("builtin");
 const assert = std.debug.assert;
 const types = @import("types.zig");
 const gpu_ir = @import("gpu_ir.zig");
+const gpu_lower = @import("gpu_lower.zig");
 const emit = @import("aot_c_emit.zig");
 const eval = @import("eval.zig");
 const host_rt = @import("gpu_host_rt.zig");
@@ -100,6 +101,27 @@ pub fn check_file(
     return check_env(gpa, io, &loaded.env, opts, cfg);
 }
 
+fn lower_for_jit(
+    gpa: Allocator,
+    env: *eval.ModelEnv,
+    opts: types.CheckOptions,
+    diag: *gpu_ir.LowerDiag,
+    ext_sym: *?gpu_jit_rt.JitSym,
+) gpu_ir.LowerError!gpu_ir.GpuProgram {
+    assert(env.frozen);
+    assert(ext_sym.* == null);
+    if (gpu_ir.lower_env(gpa, env, opts, diag)) |prog| {
+        return prog;
+    } else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.GpuUnsupported => {
+            if (env.symmetry == null or env.view != null) return error.GpuUnsupported;
+            diag.* = .{};
+            return gpu_lower.try_lower_extended_with_sym(gpa, env, opts, diag, ext_sym);
+        },
+    }
+}
+
 /// Default-mode sub-10ms native JIT auto-tier over `gpu_ir.GpuProgram` (x86_64 & aarch64).
 /// Returns `.declined` with a static reason on decline, violation, or bail so the caller falls
 /// back cleanly to `bitpack` / `general_bfs` while preserving loud diagnostics for `--perf-report`.
@@ -116,10 +138,12 @@ pub fn try_run_jit(
     assert(opts.workers >= 1);
     if (jit_pre_decline(env, opts)) |why| return .{ .declined = why };
     var diag: gpu_ir.LowerDiag = .{};
+    var ext_sym: ?gpu_jit_rt.JitSym = null;
+    defer if (ext_sym) |*s| s.deinit(gpa);
     const prev_echo = env.ctx.echo;
     env.ctx.echo = false;
     defer env.ctx.echo = prev_echo;
-    var prog = gpu_ir.lower_env(gpa, env, opts, &diag) catch |err| switch (err) {
+    var prog = lower_for_jit(gpa, env, opts, &diag, &ext_sym) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GpuUnsupported => return .{ .declined = if (diag.reason.len > 0)
             diag.reason
@@ -131,9 +155,11 @@ pub fn try_run_jit(
     if (!prog.exact_generated) {
         return .{ .declined = "bit-packed lowering has non-exact generated state count" };
     }
+    if (jit_budget_decline(env, &prog)) |why| return .{ .declined = why };
     const Jit = if (gpu_jit_a64.supported) gpu_jit_a64 else gpu_jit_x64;
     if (Jit.program_decline_reason(&prog)) |why| return .{ .declined = why };
-    var jp = Jit.compile(gpa, &prog) catch |err| switch (err) {
+    const sym_ref: ?*const gpu_jit_rt.JitSym = if (ext_sym) |*s| s else null;
+    var jp = Jit.compile_with_sym(gpa, &prog, sym_ref) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unsupported => return .{
             .declined = if (comptime gpu_jit_a64.supported)
@@ -146,8 +172,32 @@ pub fn try_run_jit(
         gpu_jit_a64.deinit_prog(&jp, gpa)
     else
         jp.deinit(gpa);
+    if (ext_sym) |s| {
+        assert(jp.sym == null);
+        jp.sym = s;
+        ext_sym = null;
+    }
     const lib = jp.make_library();
     return try run_program_inner(gpa, env, &lib, &prog, opts, &jp);
+}
+
+fn jit_budget_decline(env: *const eval.ModelEnv, prog: *const gpu_ir.GpuProgram) ?[]const u8 {
+    assert(env.frozen);
+    assert(prog.vars.len > 0);
+    if (prog.host_regions.len > 0) {
+        if (env.actions.items.len >= gpu_lower.max_host_root_actions or
+            prog.host_regions.len > gpu_lower.max_host_regions or
+            prog.actions.len > 256 or prog.ops.len > 32_768)
+        {
+            return "JIT lowering budget exceeded (high-action host-runtime spec)";
+        }
+    }
+    if (prog.actions.len > gpu_lower.max_total_branches or
+        prog.ops.len > gpu_lower.max_total_ops)
+    {
+        return "JIT lowering budget exceeded (IR graph size)";
+    }
+    return null;
 }
 
 fn jit_pre_decline(env: *const eval.ModelEnv, opts: types.CheckOptions) ?[]const u8 {
@@ -159,7 +209,7 @@ fn jit_pre_decline(env: *const eval.ModelEnv, opts: types.CheckOptions) ?[]const
     }
     if (env.any_shadowed_ops != 0) return "shadowed standard-library operators need default engine";
     if (options_decline(opts)) |why| return why;
-    return env_decline(env);
+    return env_decline_inner(env, true);
 }
 
 fn check_env(
@@ -225,6 +275,12 @@ fn options_decline(opts: types.CheckOptions) ?[]const u8 {
 fn env_decline(env: *const eval.ModelEnv) ?[]const u8 {
     assert(env.frozen);
     assert(env.cfg.invariants.items.len < std.math.maxInt(u32));
+    return env_decline_inner(env, false);
+}
+
+fn env_decline_inner(env: *const eval.ModelEnv, allow_sym: bool) ?[]const u8 {
+    assert(env.frozen);
+    assert(env.cfg.invariants.items.len < std.math.maxInt(u32));
     const invalid = @import("intern.zig").invalid_id;
     if (env.cfg.spec_name == invalid and env.cfg.init_name == invalid) {
         return "constant-only models need the default engine";
@@ -238,7 +294,13 @@ fn env_decline(env: *const eval.ModelEnv) ?[]const u8 {
     {
         return "ACTION_CONSTRAINT/POSTCONDITION need the default engine";
     }
-    if (env.symmetry != null or env.view != null) return "SYMMETRY/VIEW need the default engine";
+    if (env.view != null) {
+        return if (env.symmetry != null)
+            "SYMMETRY + VIEW need the default engine"
+        else
+            "VIEW needs the default engine";
+    }
+    if (env.symmetry != null and !allow_sym) return "SYMMETRY/VIEW need the default engine";
     if (env.possible.items.len != 0 or env.rl_reward != null) {
         return "POSSIBLE/RL_REWARD need the default engine";
     }
@@ -1844,4 +1906,256 @@ test "aot and bitpack: 65+ invariants with EXCEPT still catch violation at index
     const out = try check_file(gpa, io, spec, cfg_path, .{ .workers = 1 }, test_config(dir, &rep));
     try testing.expect(out == .declined);
     try testing.expect(std.mem.indexOf(u8, out.declined, "invariant violation") != null);
+}
+
+fn expect_jit_parity_buf(io: std.Io, tla: []const u8, cfg_text: []const u8, workers: u32) !void {
+    assert(tla.len > 0 and cfg_text.len > 0);
+    assert(workers >= 1 and workers <= 8);
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "J.tla", .data = tla });
+    try tmp.dir.writeFile(io, .{ .sub_path = "J.cfg", .data = cfg_text });
+    const spec = try tmp_join(gpa, &tmp, "J.tla");
+    defer gpa.free(spec);
+    const cfg = try tmp_join(gpa, &tmp, "J.cfg");
+    defer gpa.free(cfg);
+    var loaded: gpu_ir.LoadedEnv = undefined;
+    try loaded.load_file(gpa, io, spec, cfg, &.{});
+    defer loaded.deinit(gpa);
+    const out = try try_run_jit(gpa, &loaded.env, .{ .workers = workers });
+    if (out == .declined) {
+        std.debug.print("unexpected JIT decline: {s}\n", .{out.declined});
+        return error.TestUnexpectedResult;
+    }
+    var got = out.checked;
+    defer got.deinit(gpa);
+    var ref = pipeline.check_file(
+        gpa,
+        io,
+        spec,
+        cfg,
+        .{ .workers = 1, .tier_mode = .force_general },
+    );
+    defer ref.deinit(gpa);
+    try testing.expectEqual(ref.status, got.status);
+    try testing.expectEqual(ref.distinct, got.distinct);
+    try testing.expectEqual(ref.generated, got.generated);
+    try testing.expectEqual(ref.depth, got.depth);
+    try testing.expectEqual(ref.init_distinct, got.init_distinct);
+    try testing.expectEqual(ref.init_generated, got.init_generated);
+}
+
+test "jit: small-group symmetry parity |S|=2,3,4, non-symmetric inv, and SYMMETRY+VIEW bail" {
+    if (comptime !(gpu_jit_a64.supported or gpu_jit_x64.supported)) return error.SkipZigTest;
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const sym_tla =
+        \\---- MODULE J ----
+        \\EXTENDS Naturals, Sequences, TLC
+        \\CONSTANTS N
+        \\VARIABLES ldr, seen, f, q
+        \\Sym == Permutations(N)
+        \\Init == ldr \in N /\ seen = {ldr} /\ f = [n \in N |-> 0] /\ q = <<>>
+        \\Next ==
+        \\  \/ \E n \in N : ldr' = n /\ seen' = seen \cup {n}
+        \\                  /\ f' = [f EXCEPT ![n] = (@ + 1) % 2]
+        \\                  /\ q' = IF Len(q) < 2 THEN Append(q, n) ELSE Tail(q)
+        \\  \/ (Len(q) > 0 /\ ldr' = Head(q) /\ seen' = seen /\ f' = f /\ q' = Tail(q))
+        \\TypeOK == ldr \in N /\ seen \subseteq N /\ f \in [N -> 0..1]
+        \\          /\ q \in Seq(N) /\ Len(q) <= 2
+        \\====
+    ;
+    const cfgs = [_][]const u8{
+        "CONSTANTS N = {n1, n2}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nSYMMETRY Sym\n",
+        "CONSTANTS N = {n1, n2, n3}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nSYMMETRY Sym\n",
+        "CONSTANTS N = {n1, n2, n3, n4}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nSYMMETRY Sym\n",
+    };
+    for (cfgs) |c| {
+        try expect_jit_parity_buf(io, sym_tla, c, 1);
+        try expect_jit_parity_buf(io, sym_tla, c, 4);
+    }
+
+    // Non-symmetric invariant violated on a non-canonical initial state must be caught.
+    const nonsym_tla =
+        \\---- MODULE NonSymInv ----
+        \\EXTENDS TLC
+        \\CONSTANTS N, bad
+        \\VARIABLE x
+        \\Sym == Permutations(N)
+        \\Init == x = bad
+        \\Next == \E n \in N : x' = n
+        \\TypeOK == x \in N
+        \\NotBad == x /= bad
+        \\====
+    ;
+    var loaded_ns: gpu_ir.LoadedEnv = undefined;
+    try loaded_ns.load_buffers(
+        gpa,
+        io,
+        nonsym_tla,
+        "CONSTANTS N = {n1, n2, n3}\nbad = n3\nINIT Init\nNEXT Next\n" ++
+            "INVARIANTS TypeOK NotBad\nSYMMETRY Sym\n",
+    );
+    defer loaded_ns.deinit(gpa);
+    const out_ns = try try_run_jit(gpa, &loaded_ns.env, .{ .workers = 1 });
+    try testing.expect(out_ns == .declined);
+    try testing.expect(std.mem.indexOf(u8, out_ns.declined, "invariant violation") != null);
+
+    // SYMMETRY + VIEW must decline cleanly.
+    const sv_tla =
+        \\---- MODULE J ----
+        \\EXTENDS Naturals, Sequences, TLC
+        \\CONSTANTS N
+        \\VARIABLES ldr, seen, f, q
+        \\Sym == Permutations(N)
+        \\V == ldr
+        \\Init == ldr \in N /\ seen = {ldr} /\ f = [n \in N |-> 0] /\ q = <<>>
+        \\Next == \E n \in N : ldr' = n /\ seen' = seen \cup {n}
+        \\        /\ f' = [f EXCEPT ![n] = (@ + 1) % 2] /\ q' = q
+        \\TypeOK == ldr \in N /\ seen \subseteq N /\ f \in [N -> 0..1]
+        \\          /\ q \in Seq(N) /\ Len(q) <= 2
+        \\====
+    ;
+    var loaded_sv: gpu_ir.LoadedEnv = undefined;
+    try loaded_sv.load_buffers(
+        gpa,
+        io,
+        sv_tla,
+        "CONSTANTS N = {n1, n2}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nSYMMETRY Sym\nVIEW V\n",
+    );
+    defer loaded_sv.deinit(gpa);
+    const out_sv = try try_run_jit(gpa, &loaded_sv.env, .{ .workers = 1 });
+    try testing.expect(out_sv == .declined);
+    try testing.expect(std.mem.indexOf(u8, out_sv.declined, "VIEW") != null);
+}
+
+test "jit: ReadersWriters sequence and exact witness count parity vs general BFS" {
+    if (comptime !(gpu_jit_a64.supported or gpu_jit_x64.supported)) return error.SkipZigTest;
+    const io = testing.io;
+    const rw_tla =
+        \\---- MODULE J ----
+        \\EXTENDS FiniteSets, Naturals, Sequences
+        \\VARIABLES readers, writers, waiting
+        \\Actors == 1..2
+        \\ToSet(s) == { s[i] : i \in DOMAIN s }
+        \\read(s) == s[1] = "read"
+        \\write(s) == s[1] = "write"
+        \\WaitingToRead == { p[2] : p \in ToSet(SelectSeq(waiting, read)) }
+        \\WaitingToWrite == { p[2] : p \in ToSet(SelectSeq(waiting, write)) }
+        \\TryRead(a) == a \notin WaitingToRead /\ waiting' = Append(waiting, <<"read", a>>)
+        \\              /\ UNCHANGED <<readers, writers>>
+        \\TryWrite(a) == a \notin WaitingToWrite /\ waiting' = Append(waiting, <<"write", a>>)
+        \\               /\ UNCHANGED <<readers, writers>>
+        \\ReadOrWrite ==
+        \\  /\ waiting /= <<>> /\ writers = {}
+        \\  /\ LET pair == Head(waiting)
+        \\         actor == pair[2]
+        \\     IN CASE pair[1] = "read" ->
+        \\               (readers' = readers \cup {actor} /\ waiting' = Tail(waiting)
+        \\                /\ UNCHANGED writers)
+        \\          [] pair[1] = "write" ->
+        \\               (readers = {} /\ writers' = writers \cup {actor}
+        \\                /\ waiting' = Tail(waiting) /\ UNCHANGED readers)
+        \\Stop == \E a \in readers \cup writers :
+        \\  IF a \in readers THEN readers' = readers \ {a} /\ UNCHANGED <<writers, waiting>>
+        \\  ELSE writers' = writers \ {a} /\ UNCHANGED <<readers, waiting>>
+        \\Init == readers = {} /\ writers = {} /\ waiting = <<>>
+        \\Next == (\E a \in Actors : TryRead(a)) \/ (\E a \in Actors : TryWrite(a))
+        \\        \/ ReadOrWrite \/ Stop
+        \\TypeOK == readers \subseteq Actors /\ writers \subseteq Actors
+        \\          /\ waiting \in Seq({"read", "write"} \times Actors)
+        \\Safety == ~(readers /= {} /\ writers /= {}) /\ Cardinality(writers) <= 1
+        \\====
+    ;
+    try expect_jit_parity_buf(
+        io,
+        rw_tla,
+        "INIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Safety\n",
+        1,
+    );
+    try expect_jit_parity_buf(
+        io,
+        rw_tla,
+        "INIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Safety\n",
+        4,
+    );
+
+    // Implied disjunction witness parity + dynamic SubSeq/cat + sentinel-safe rec.field + f[a,b].
+    const ext_tla =
+        \\---- MODULE J ----
+        \\EXTENDS Naturals, Sequences, TLC
+        \\CONSTANTS N, NoRec
+        \\VARIABLES ldr, link, log, lease, c
+        \\Recs == [n: N, k: 1..2]
+        \\Sym == Permutations(N)
+        \\Init == ldr \in N /\ link = [a, b \in N |-> TRUE]
+        \\        /\ log = [n \in N |-> [i \in 1..2 |-> n]]
+        \\        /\ lease = NoRec /\ c = 1
+        \\Next ==
+        \\  \/ /\ lease /= NoRec => (lease.k <= c \/ (link[ldr, lease.n] /\ lease.k <= 2))
+        \\     /\ lease' = [n |-> ldr, k |-> c]
+        \\     /\ c' = IF c < 2 THEN c + 1 ELSE 1
+        \\     /\ log' = [log EXCEPT ![ldr] = SubSeq(@, 1, c - 1) \o SubSeq(@, c, Len(@))]
+        \\     /\ UNCHANGED <<ldr, link>>
+        \\  \/ /\ \E n \in N : ldr' = n /\ UNCHANGED <<link, log, lease, c>>
+        \\TypeOK == ldr \in N /\ link \in [N \X N -> BOOLEAN]
+        \\          /\ log \in [N -> UNION {{<<>>}, [1..1 -> N], [1..2 -> N]}]
+        \\          /\ lease \in Recs \cup {NoRec} /\ c \in 1..2
+        \\====
+    ;
+    const ext_cfg =
+        "CONSTANTS N = {n1, n2}\nNoRec = NoRec\nINIT Init\nNEXT Next\n" ++
+        "INVARIANT TypeOK\nSYMMETRY Sym\n";
+    try expect_jit_parity_buf(io, ext_tla, ext_cfg, 1);
+    try expect_jit_parity_buf(io, ext_tla, ext_cfg, 4);
+}
+
+test "jit: high-action host-runtime budget declines while high-action pure promotes" {
+    if (comptime !(gpu_jit_a64.supported or gpu_jit_x64.supported)) return error.SkipZigTest;
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var pure_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer pure_buf.deinit();
+    var host_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer host_buf.deinit();
+    const header =
+        \\---- MODULE J ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, y
+        \\RECURSIVE RecAdd(_)
+        \\RecAdd(n) == IF n = 0 THEN 0 ELSE RecAdd(n - 1) + 1
+        \\TypeOK == x \in 0..27 /\ y \in 0..2
+        \\Init == x = 0 /\ y = 0
+        \\Next ==
+        \\
+    ;
+    try pure_buf.writer.writeAll(header);
+    try host_buf.writer.writeAll(header);
+    for (0..28) |i| {
+        try pure_buf.writer.print(
+            "  \\/ (x = {d} /\\ x' = {d} /\\ UNCHANGED y)\n",
+            .{ i, (i + 1) % 28 },
+        );
+        if (i == 0) {
+            try host_buf.writer.writeAll(
+                "  \\/ (x = 0 /\\ x' = 1 /\\ y' = RecAdd(y))\n",
+            );
+        } else {
+            try host_buf.writer.print(
+                "  \\/ (x = {d} /\\ x' = {d} /\\ UNCHANGED y)\n",
+                .{ i, (i + 1) % 28 },
+            );
+        }
+    }
+    try pure_buf.writer.writeAll("====\n");
+    try host_buf.writer.writeAll("====\n");
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\n";
+    try expect_jit_parity_buf(io, pure_buf.written(), cfg, 1);
+    var loaded_h: gpu_ir.LoadedEnv = undefined;
+    try loaded_h.load_buffers(gpa, io, host_buf.written(), cfg);
+    defer loaded_h.deinit(gpa);
+    const out_h = try try_run_jit(gpa, &loaded_h.env, .{ .workers = 1 });
+    try testing.expect(out_h == .declined);
+    try testing.expect(std.mem.indexOf(u8, out_h.declined, "budget") != null);
 }
