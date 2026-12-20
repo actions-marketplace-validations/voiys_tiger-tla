@@ -1,0 +1,26 @@
+id: zig-assert-false
+language: zig
+severity: error
+message: "assert(false) outside a test is an unconditional crash with no message."
+note: "Assert the positive invariant (e.g. `assert(found != null)`), use `unreachable` for provably impossible paths, or return an error."
+files:
+  - "**/*.zig"
+ignores:
+  - "**/.zig-cache/**"
+  - "tools/lint/zig-pkg/**"
+  - "**/zig-out/**"
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "site/.astro/**"
+  - "tools/ast-grep/**"
+rule:
+  all:
+    - any:
+        - pattern:
+            context: "fn f() void { assert(false); }"
+            selector: call_expression
+        - pattern:
+            context: "fn f() void { std.debug.assert(false); }"
+            selector: call_expression
+    - not:
+        matches: in-zig-test

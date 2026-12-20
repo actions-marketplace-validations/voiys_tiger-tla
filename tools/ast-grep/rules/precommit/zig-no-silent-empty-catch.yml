@@ -1,0 +1,48 @@
+id: zig-no-silent-empty-catch
+language: zig
+severity: error
+message: "Do not use silent `catch {}` (including `catch ({})`, `catch |e| { _ = &e; }` and `catch |e| switch (e) { else => {} }`) in production code."
+note: "Propagate errors or switch on explicit error variants. Only best-effort OS cleanup (`deleteFile`, `deleteTree`, `madvise`) may use `catch {}`."
+files:
+  - "**/*.zig"
+ignores:
+  - "**/.zig-cache/**"
+  - "tools/lint/zig-pkg/**"
+  - "**/zig-out/**"
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "site/.astro/**"
+  - "tools/ast-grep/**"
+rule:
+  kind: catch_expression
+  all:
+    - has:
+        follows:
+          regex: "^catch$"
+          stopBy: end
+        any:
+          - kind: block
+            regex: "^\\{\\s*(//[^\\n]*\\s*)*\\}$"
+          - kind: block
+            regex: "^\\{\\s*(//[^\\n]*\\s*)*_\\s*=\\s*&?\\s*[A-Za-z0-9_]+\\s*;\\s*(//[^\\n]*\\s*)*\\}$"
+          - kind: parenthesized_expression
+            regex: "^\\(\\s*\\{\\s*(//[^\\n]*\\s*)*\\}\\s*\\)$"
+          - kind: switch_expression
+            regex: "^switch\\s*\\([^)]*\\)\\s*\\{\\s*(//[^\\n]*\\s*)*else\\s*=>\\s*\\{\\s*(//[^\\n]*\\s*)*\\}\\s*,?\\s*(//[^\\n]*\\s*)*\\}$"
+    - not:
+        has:
+          precedes:
+            regex: "^catch$"
+            stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            any:
+              - kind: field_expression
+                has:
+                  field: member
+                  regex: "^(deleteFile|deleteTree|madvise)$"
+              - kind: identifier
+                regex: "^(deleteFile|deleteTree|madvise)$"
+    - not:
+        matches: in-zig-test

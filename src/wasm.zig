@@ -1,7 +1,7 @@
 //! Single-threaded buffer ABI for wasm32-freestanding. Results are caller-owned byte slices.
-const std = @import("std");
 const builtin = @import("builtin");
 const internal = @import("tiger_tla_internal");
+const std = @import("std");
 const types = internal.types;
 const pipeline = internal.pipeline;
 const pcal = internal.pcal;
@@ -28,7 +28,9 @@ var lsp_server: ?lsp.Server = null;
 
 export fn wasm_alloc(len: usize) ?[*]u8 {
     if (len == 0 or len > buffer_max) return null;
-    const bytes = allocator.alloc(u8, len) catch return null;
+    const bytes = allocator.alloc(u8, len) catch |err| switch (err) {
+        error.OutOfMemory => return null,
+    };
     assert(bytes.len == len);
     assert(bytes.len <= buffer_max);
     return bytes.ptr;
@@ -38,7 +40,6 @@ export fn wasm_alloc(len: usize) ?[*]u8 {
 export fn wasm_free(ptr: ?[*]u8, len: usize) void {
     const bytes = ptr orelse return;
     if (len == 0) return;
-    assert(@intFromPtr(bytes) != 0);
     assert(len <= std.math.maxInt(isize));
     allocator.free(bytes[0..len]);
 }
@@ -91,7 +92,9 @@ fn json(r: types.CheckResult) ?[*]u8 {
         vars_opt = ge.vars;
         levels_opt = ge.level_counts;
         if (ge.graph.state_count > 0) {
-            const p = build_signed_parents(ge.graph.parent) catch return null;
+            const p = build_signed_parents(ge.graph.parent) catch |err| switch (err) {
+                error.OutOfMemory => return null,
+            };
             parents_buf = p;
             acts_opt = ge.actions;
             states_opt = ge.states_text;
@@ -128,7 +131,9 @@ fn json(r: types.CheckResult) ?[*]u8 {
         .states_text = states_opt,
         .graph = json_graph,
         .level_counts = levels_opt,
-    }, .{ .emit_null_optional_fields = false }) catch return null;
+    }, .{ .emit_null_optional_fields = false }) catch |err| switch (err) {
+        error.OutOfMemory => return null,
+    };
     return publish(text);
 }
 
@@ -162,7 +167,8 @@ export fn wasm_check(
     if ((mode == .force_bitpack or mode == .compare_tiers) and !pipeline.supports_bitpack) {
         return invalid("Bitpack tier is unsupported in this build; use auto or general");
     }
-    assert(tla_len > 0 and tla_len <= buffer_max);
+    assert(tla_len > 0);
+    assert(tla_len <= buffer_max);
     assert(cfg_len == 0 or cfg.?.len == cfg_len);
     const opts: types.CheckOptions = .{
         .workers = 1,
@@ -199,7 +205,9 @@ export fn wasm_lsp_handle(req_ptr: ?[*]const u8, req_len: usize) ?[*]u8 {
     assert(req_len <= buffer_max);
     assert(result_len == 0);
     if (lsp_server == null) lsp_server = lsp.Server.init(allocator);
-    const out = lsp_server.?.handle_batch_json(req[0..req_len]) catch return null;
+    const out = lsp_server.?.handle_batch_json(req[0..req_len]) catch |err| switch (err) {
+        error.OutOfMemory => return null,
+    };
     return publish(out);
 }
 
@@ -223,7 +231,8 @@ const cfg_bad = cfg_ok ++ "INVARIANT Small\n";
 fn decode(ptr: ?[*]u8, len: usize) !std.json.Parsed(std.json.Value) {
     const bytes = ptr orelse return error.MissingResult;
     assert(len >= 2);
-    assert(bytes[0] == '{' and bytes[len - 1] == '}');
+    assert(bytes[0] == '{');
+    assert(bytes[len - 1] == '}');
     defer wasm_free(bytes, len);
     return std.json.parseFromSlice(
         std.json.Value,

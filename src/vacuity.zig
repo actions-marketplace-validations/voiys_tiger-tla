@@ -13,25 +13,21 @@
 //!
 //! Zero runtime recursion: all AST walks use explicit bounded stacks.
 const std = @import("std");
-const builtin = @import("builtin");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
-const lexer = @import("lexer.zig");
 const mutate = @import("mutate.zig");
 const pipeline = @import("pipeline.zig");
+const trf = @import("tool_report_fmt.zig");
 const types = @import("types.zig");
+const vi = @import("vacuity_inv.zig");
 
 const Allocator = std.mem.Allocator;
 const NodeId = ast.NodeId;
-const StrId = ast.StrId;
-const invalid_id = ast.invalid_id;
 
-pub const exit_usage: u8 = 1;
-pub const exit_gate_failed: u8 = mutate.exit_gate_failed;
-pub const observations_cap: usize = 64;
-const obligations_per_inv_max: usize = 32;
-const inv_walk_steps_max: u32 = 8192;
-const workers_max: u32 = 1024;
+pub const exit_usage = trf.exit_usage;
+pub const exit_gate_failed = trf.exit_gate_failed;
+pub const observations_cap = vi.observations_cap;
+pub const InvObligation = vi.InvObligation;
 
 comptime {
     assert(exit_gate_failed == 24);
@@ -243,13 +239,7 @@ pub const VacuityResult = struct {
 
 // ==================================================================== runner
 
-fn elapsed_ms_since(io: std.Io, start: std.Io.Timestamp) u64 {
-    if (comptime builtin.target.os.tag == .freestanding) return 0;
-    const ms = start.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
-    assert(ms < 1 << 50);
-    assert(start.nanoseconds >= 0);
-    return @intCast(@max(ms, 0));
-}
+const elapsed_ms_since = mutate.elapsed_ms_since;
 
 pub fn run_buffers(
     gpa: Allocator,
@@ -260,12 +250,10 @@ pub fn run_buffers(
 ) !VacuityResult {
     assert(tla_src.len > 0);
     assert(opts.workers >= 1);
-    const start = std.Io.Timestamp.now(io, .awake);
-    const spec = mutate.LoadedSpec.load_buffers(gpa, io, tla_src, cfg_src) catch |err| {
-        return make_spec_error(gpa, err, elapsed_ms_since(io, start));
+    const source: mutate.SpecSource = .{
+        .buffers = .{ .tla_src = tla_src, .cfg_src = cfg_src },
     };
-    defer spec.destroy(gpa);
-    return run_loaded(gpa, io, spec, opts, start);
+    return mutate.run_source(VacuityResult, run_loaded, gpa, io, source, opts);
 }
 
 pub fn run_file(
@@ -277,29 +265,12 @@ pub fn run_file(
 ) !VacuityResult {
     assert(spec_path.len > 0);
     assert(opts.workers >= 1);
-    const start = std.Io.Timestamp.now(io, .awake);
-    const spec = mutate.LoadedSpec.load_file(
-        gpa,
-        io,
-        spec_path,
-        cfg_path_opt,
-        opts.library_dirs,
-    ) catch |err| {
-        return make_spec_error(gpa, err, elapsed_ms_since(io, start));
-    };
-    defer spec.destroy(gpa);
-    return run_loaded(gpa, io, spec, opts, start);
-}
-
-fn make_spec_error(gpa: Allocator, err: anyerror, elapsed: u64) !VacuityResult {
-    assert(elapsed < 1 << 50);
-    const msg = try std.fmt.allocPrint(
-        gpa,
-        "Failed to load specification: {s}",
-        .{@errorName(err)},
-    );
-    assert(msg.len > 0);
-    return .{ .status = .spec_error, .message = msg, .elapsed_ms = elapsed };
+    const source: mutate.SpecSource = .{ .file = .{
+        .spec_path = spec_path,
+        .cfg_path = cfg_path_opt,
+        .library_dirs = opts.library_dirs,
+    } };
+    return mutate.run_source(VacuityResult, run_loaded, gpa, io, source, opts);
 }
 
 fn run_loaded(
@@ -315,12 +286,7 @@ fn run_loaded(
     errdefer res.deinit(gpa);
     const base_buf = try spec.build_combined(gpa, 0, spec.sources.items[0].bytes);
     defer gpa.free(base_buf);
-    const check_opts: types.CheckOptions = .{
-        .workers = opts.workers,
-        .check_deadlock = opts.check_deadlock,
-        .quiet = true,
-        .no_warning = true,
-    };
+    const check_opts = mutate.baseline_check_options(opts.workers, opts.check_deadlock);
     var base = pipeline.check_buffers(gpa, io, base_buf, spec.cfg_text, check_opts);
     defer base.deinit(gpa);
     res.baseline_status = base.status;
@@ -330,21 +296,14 @@ fn run_loaded(
     res.baseline_init_distinct = base.init_distinct;
     if (base.status != .ok) {
         res.status = .baseline_failed;
-        res.message = try std.fmt.allocPrint(
-            gpa,
-            "Baseline specification failed ({s}): {s}",
-            .{
-                base.status.label(),
-                base.violated_name orelse (base.message orelse "check failed"),
-            },
-        );
+        res.message = try mutate.baseline_failure_message(gpa, &base);
         res.elapsed_ms = elapsed_ms_since(io, start);
         return res;
     }
     var roles = try mutate.SpecRoles.analyze(gpa, spec);
     defer roles.deinit(gpa);
     const has_model = roles.mod_vars.count() > 0 or
-        spec.cfg.init_name != invalid_id or spec.cfg.spec_name != invalid_id;
+        spec.cfg.init_name != ast.invalid_id or spec.cfg.spec_name != ast.invalid_id;
     res.dead_init = has_model and (base.distinct == 0 or base.init_distinct == 0);
     if (opts.check_vacuity and !res.dead_init) {
         try check_invariants_vacuity(gpa, io, spec, check_opts, &res);
@@ -356,7 +315,7 @@ fn run_loaded(
     return res;
 }
 
-fn classify_vacuity_status(res: *const VacuityResult) VacuityStatus {
+pub fn classify_vacuity_status(res: *const VacuityResult) VacuityStatus {
     assert(res.observations.items.len <= observations_cap);
     assert(res.elapsed_ms < 1 << 50);
     if (res.dead_init) return .issues_found;
@@ -379,33 +338,7 @@ fn classify_vacuity_status(res: *const VacuityResult) VacuityStatus {
 
 // ==================================================================== invariant vacuity checks
 
-const ObligationKind = enum(u8) {
-    tautology,
-    antecedent,
-    quant_domain,
-};
-
-const InvObligation = struct {
-    kind: ObligationKind,
-    file: []u8,
-    line: u32,
-    col: u32,
-    clause: []u8,
-    probe_pred: ?[]u8,
-
-    fn deinit(self: *InvObligation, gpa: Allocator) void {
-        assert(self.clause.len > 0);
-        assert(@backingInt(self.kind) <= @backingInt(ObligationKind.quant_domain));
-        gpa.free(self.file);
-        gpa.free(self.clause);
-        if (self.probe_pred) |p| gpa.free(p);
-    }
-};
-
-const InvFrame = union(enum) {
-    visit: struct { node: NodeId, depth: u8 },
-    pop_quant: void,
-};
+const loc_file_name = vi.loc_file_name;
 
 fn check_invariants_vacuity(
     gpa: Allocator,
@@ -431,7 +364,7 @@ fn check_invariants_vacuity(
             continue;
         };
         const def = spec.store.defs.items[did];
-        if (def.body == invalid_id) {
+        if (def.body == ast.invalid_id) {
             try append_inv_error(gpa, spec, res, inv_name, "Invariant definition has no body.");
             continue;
         }
@@ -440,7 +373,7 @@ fn check_invariants_vacuity(
             for (obls.items) |*o| o.deinit(gpa);
             obls.deinit(gpa);
         }
-        try collect_inv_obligations(gpa, spec, def.body, &obls);
+        try vi.collect_inv_obligations(gpa, spec, def.body, &obls);
         if (obls.items.len == 0) {
             const loc = spec.store.loc_of(def.body);
             const fname = loc_file_name(spec, loc);
@@ -492,326 +425,7 @@ fn append_inv_error(
     });
 }
 
-fn loc_file_name(spec: *const mutate.LoadedSpec, loc: ast.SrcLoc) []const u8 {
-    assert(spec.sources.items.len >= 1);
-    assert(spec.root < spec.store.modules.items.len);
-    if (loc.module_name != invalid_id) return spec.strings.get(loc.module_name);
-    return spec.sources.items[0].name;
-}
-
-fn collect_inv_obligations(
-    gpa: Allocator,
-    spec: *const mutate.LoadedSpec,
-    root: NodeId,
-    out: *std.ArrayList(InvObligation),
-) !void {
-    assert(root < spec.store.nodes.items.len);
-    assert(out.items.len == 0);
-    var stack: std.ArrayList(InvFrame) = .empty;
-    defer stack.deinit(gpa);
-    var quants: std.ArrayList([]const u8) = .empty;
-    defer quants.deinit(gpa);
-    var seen_defs: std.AutoHashMapUnmanaged(ast.DefId, void) = .empty;
-    defer seen_defs.deinit(gpa);
-    try stack.append(gpa, .{ .visit = .{ .node = root, .depth = 0 } });
-    var steps: u32 = 0;
-    while (stack.pop()) |frame| {
-        if (steps >= inv_walk_steps_max or out.items.len >= obligations_per_inv_max) break;
-        steps += 1;
-        switch (frame) {
-            .pop_quant => {
-                assert(quants.items.len > 0);
-                _ = quants.pop();
-            },
-            .visit => |v| try visit_inv_node(
-                gpa,
-                spec,
-                v.node,
-                v.depth,
-                &stack,
-                &quants,
-                &seen_defs,
-                out,
-            ),
-        }
-    }
-}
-
-fn visit_inv_node(
-    gpa: Allocator,
-    spec: *const mutate.LoadedSpec,
-    nid: NodeId,
-    depth: u8,
-    stack: *std.ArrayList(InvFrame),
-    quants: *std.ArrayList([]const u8),
-    seen_defs: *std.AutoHashMapUnmanaged(ast.DefId, void),
-    out: *std.ArrayList(InvObligation),
-) !void {
-    assert(nid < spec.store.nodes.items.len);
-    assert(depth <= 8);
-    if (is_syntactic_tautology(spec, nid)) {
-        try push_tautology_obl(gpa, spec, nid, out);
-        return;
-    }
-    switch (spec.store.node(nid)) {
-        .op => |op| switch (op.kind) {
-            .and_op, .conj_list => {
-                const args = ast.AstStore.get_slice(NodeId, &spec.store.node_ids, op.args);
-                var i: usize = args.len;
-                while (i > 0) {
-                    i -= 1;
-                    try stack.append(gpa, .{ .visit = .{ .node = args[i], .depth = depth } });
-                }
-            },
-            .imp => try push_imp_obligation(gpa, spec, nid, op.args, quants.items, out),
-            else => {},
-        },
-        .quant => |q| if (q.is_forall) {
-            try visit_forall_inv(gpa, spec, nid, q.body, depth, stack, quants, out);
-        },
-        .ident => |id| {
-            if (depth >= 4 or id.module_alias != invalid_id) return;
-            const did = spec.find_def_by_name(id.name) orelse return;
-            const d = spec.store.defs.items[did];
-            if (d.params.len != 0 or d.body == invalid_id or seen_defs.contains(did)) return;
-            try seen_defs.put(gpa, did, {});
-            try stack.append(gpa, .{ .visit = .{ .node = d.body, .depth = depth + 1 } });
-        },
-        else => {},
-    }
-}
-
-fn visit_forall_inv(
-    gpa: Allocator,
-    spec: *const mutate.LoadedSpec,
-    quant_nid: NodeId,
-    body_nid: NodeId,
-    depth: u8,
-    stack: *std.ArrayList(InvFrame),
-    quants: *std.ArrayList([]const u8),
-    out: *std.ArrayList(InvObligation),
-) !void {
-    assert(quant_nid < spec.store.nodes.items.len);
-    assert(body_nid < spec.store.nodes.items.len);
-    const header = extract_quant_header(spec, quant_nid, body_nid) orelse return;
-    try quants.append(gpa, header);
-    const body = spec.store.node(body_nid);
-    const has_deeper = body == .quant or (body == .op and
-        (body.op.kind == .imp or body.op.kind == .and_op or body.op.kind == .conj_list));
-    if (!has_deeper) {
-        const probe = try build_existential_probe(gpa, quants.items, "TRUE");
-        errdefer gpa.free(probe);
-        const loc = spec.store.loc_of(quant_nid);
-        try out.append(gpa, .{
-            .kind = .quant_domain,
-            .file = try gpa.dupe(u8, loc_file_name(spec, loc)),
-            .line = loc.line_start,
-            .col = loc.col_start,
-            .clause = try mutate.compact_snippet(gpa, header),
-            .probe_pred = probe,
-        });
-        _ = quants.pop();
-        return;
-    }
-    try stack.append(gpa, .pop_quant);
-    try stack.append(gpa, .{ .visit = .{ .node = body_nid, .depth = depth } });
-}
-
-fn push_tautology_obl(
-    gpa: Allocator,
-    spec: *const mutate.LoadedSpec,
-    nid: NodeId,
-    out: *std.ArrayList(InvObligation),
-) !void {
-    assert(nid < spec.store.nodes.items.len);
-    assert(spec.sources.items.len >= 1);
-    const loc = spec.store.loc_of(nid);
-    const raw = slice_node_text(spec, nid) orelse "TRUE";
-    const fname = try gpa.dupe(u8, loc_file_name(spec, loc));
-    errdefer gpa.free(fname);
-    const clause = try mutate.compact_snippet(gpa, raw);
-    errdefer gpa.free(clause);
-    try out.append(gpa, .{
-        .kind = .tautology,
-        .file = fname,
-        .line = loc.line_start,
-        .col = loc.col_start,
-        .clause = clause,
-        .probe_pred = null,
-    });
-}
-
-fn push_imp_obligation(
-    gpa: Allocator,
-    spec: *const mutate.LoadedSpec,
-    imp_nid: NodeId,
-    args_range: ast.RangeSlice,
-    quants: []const []const u8,
-    out: *std.ArrayList(InvObligation),
-) !void {
-    assert(imp_nid < spec.store.nodes.items.len);
-    assert(spec.sources.items.len >= 1);
-    const args = ast.AstStore.get_slice(NodeId, &spec.store.node_ids, args_range);
-    if (args.len != 2) return;
-    const ant = args[0];
-    const con = args[1];
-    if (is_bool_lit(spec, ant, false) or is_bool_lit(spec, con, true)) {
-        try push_tautology_obl(gpa, spec, imp_nid, out);
-        return;
-    }
-    const raw_ant = slice_node_text(spec, ant) orelse return;
-    const ant_loc = spec.store.loc_of(ant);
-    const wrapped = try mutate.wrap_expr_preserving_cols(gpa, "(", raw_ant, ")", ant_loc);
-    defer gpa.free(wrapped);
-    const probe = try build_existential_probe(gpa, quants, wrapped);
-    errdefer gpa.free(probe);
-    const fname = try gpa.dupe(u8, loc_file_name(spec, ant_loc));
-    errdefer gpa.free(fname);
-    const clause = try mutate.compact_snippet(gpa, raw_ant);
-    errdefer gpa.free(clause);
-    try out.append(gpa, .{
-        .kind = .antecedent,
-        .file = fname,
-        .line = ant_loc.line_start,
-        .col = ant_loc.col_start,
-        .clause = clause,
-        .probe_pred = probe,
-    });
-}
-
-fn build_existential_probe(
-    gpa: Allocator,
-    quants: []const []const u8,
-    body_expr: []const u8,
-) ![]u8 {
-    assert(body_expr.len > 0);
-    assert(quants.len <= 64);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    for (quants) |hdr| {
-        try out.appendSlice(gpa, "\\E ");
-        try out.appendSlice(gpa, hdr);
-        try out.appendSlice(gpa, " : (");
-    }
-    try out.appendSlice(gpa, body_expr);
-    try out.appendNTimes(gpa, ')', quants.len);
-    return out.toOwnedSlice(gpa);
-}
-
-fn extract_quant_header(
-    spec: *const mutate.LoadedSpec,
-    quant_nid: NodeId,
-    body_nid: NodeId,
-) ?[]const u8 {
-    assert(quant_nid < spec.store.nodes.items.len);
-    assert(body_nid < spec.store.nodes.items.len);
-    const q_loc = spec.store.loc_of(quant_nid);
-    const b_loc = spec.store.loc_of(body_nid);
-    const mod_idx = spec.module_index_for_loc(q_loc) orelse return null;
-    const idx = &spec.indices.items[mod_idx];
-    const q_start = idx.byte_start(q_loc.line_start, q_loc.col_start) orelse return null;
-    const b_start = idx.byte_start(b_loc.line_start, b_loc.col_start) orelse return null;
-    if (q_start >= b_start) return null;
-    var hdr_start: ?u32 = null;
-    var colon_pos: ?u32 = null;
-    var depth: u32 = 0;
-    for (spec.token_lists.items[mod_idx]) |tok| {
-        if (tok.kind == .eof) break;
-        const ts = idx.byte_start(tok.line, tok.col) orelse continue;
-        if (ts < q_start) continue;
-        if (ts >= b_start) break;
-        if (hdr_start == null) {
-            if (tok.is("\\A")) hdr_start = idx.byte_end(tok.line, tok.col_end);
-            continue;
-        }
-        if (tok.is("(") or tok.is("[") or tok.is("{") or tok.is("<<")) {
-            depth += 1;
-        } else if (depth > 0 and (tok.is(")") or tok.is("]") or tok.is("}") or tok.is(">>"))) {
-            depth -= 1;
-        } else if (depth == 0 and tok.is(":")) {
-            colon_pos = ts;
-            break;
-        }
-    }
-    const s = hdr_start orelse return null;
-    const e = colon_pos orelse return null;
-    if (s >= e) return null;
-    return std.mem.trim(u8, spec.sources.items[mod_idx].bytes[s..e], " \t\r\n");
-}
-
-fn slice_node_text(spec: *const mutate.LoadedSpec, nid: NodeId) ?[]const u8 {
-    assert(nid < spec.store.nodes.items.len);
-    assert(spec.sources.items.len >= 1);
-    const loc = spec.store.loc_of(nid);
-    const mod_idx = spec.module_index_for_loc(loc) orelse return null;
-    const span = spec.indices.items[mod_idx].span_of(loc) orelse return null;
-    return spec.sources.items[mod_idx].bytes[span.start..span.end];
-}
-
-fn is_bool_lit(spec: *const mutate.LoadedSpec, nid: NodeId, val: bool) bool {
-    assert(nid < spec.store.nodes.items.len);
-    assert(spec.store.nodes.items.len == spec.store.locs.items.len);
-    return switch (spec.store.node(nid)) {
-        .bool_lit => |b| b == val,
-        else => false,
-    };
-}
-
-fn is_syntactic_tautology(spec: *const mutate.LoadedSpec, nid: NodeId) bool {
-    assert(nid < spec.store.nodes.items.len);
-    assert(spec.sources.items.len >= 1);
-    switch (spec.store.node(nid)) {
-        .bool_lit => |b| return b,
-        .op => |op| {
-            const args = ast.AstStore.get_slice(NodeId, &spec.store.node_ids, op.args);
-            if (op.kind == .not_op and args.len == 1) return is_bool_lit(spec, args[0], false);
-            if (op.kind == .or_op or op.kind == .disj_list) {
-                for (args) |a| if (is_bool_lit(spec, a, true)) return true;
-                if (args.len == 2 and is_complementary_pair(spec, args[0], args[1])) return true;
-            }
-            if ((op.kind == .eq or op.kind == .le or op.kind == .ge or op.kind == .imp or
-                op.kind == .eqv) and args.len == 2)
-            {
-                if (op.kind == .imp and
-                    (is_bool_lit(spec, args[0], false) or is_bool_lit(spec, args[1], true)))
-                {
-                    return true;
-                }
-                const l = slice_node_text(spec, args[0]) orelse return false;
-                const r = slice_node_text(spec, args[1]) orelse return false;
-                return std.mem.eql(u8, std.mem.trim(u8, l, " \t"), std.mem.trim(u8, r, " \t"));
-            }
-            return false;
-        },
-        else => return false,
-    }
-}
-
-fn is_complementary_pair(spec: *const mutate.LoadedSpec, a: NodeId, b: NodeId) bool {
-    assert(a < spec.store.nodes.items.len);
-    assert(b < spec.store.nodes.items.len);
-    const ea = spec.store.node(a);
-    const eb = spec.store.node(b);
-    if (ea == .op and ea.op.kind == .not_op) {
-        const inner = ast.AstStore.get_slice(NodeId, &spec.store.node_ids, ea.op.args);
-        if (inner.len == 1) {
-            const t1 = slice_node_text(spec, inner[0]) orelse return false;
-            const t2 = slice_node_text(spec, b) orelse return false;
-            return std.mem.eql(u8, std.mem.trim(u8, t1, " \t"), std.mem.trim(u8, t2, " \t"));
-        }
-    }
-    if (eb == .op and eb.op.kind == .not_op) {
-        const inner = ast.AstStore.get_slice(NodeId, &spec.store.node_ids, eb.op.args);
-        if (inner.len == 1) {
-            const t1 = slice_node_text(spec, inner[0]) orelse return false;
-            const t2 = slice_node_text(spec, a) orelse return false;
-            return std.mem.eql(u8, std.mem.trim(u8, t1, " \t"), std.mem.trim(u8, t2, " \t"));
-        }
-    }
-    return false;
-}
-
-fn run_inv_obligation(
+pub fn run_inv_obligation(
     gpa: Allocator,
     io: std.Io,
     spec: *const mutate.LoadedSpec,
@@ -879,25 +493,7 @@ fn run_inv_obligation(
 
 // ==================================================================== Next action coverage checks
 
-fn build_non_stutter_expr(gpa: Allocator, spec: *const mutate.LoadedSpec) !?[]u8 {
-    assert(spec.root < spec.store.modules.items.len);
-    assert(spec.sources.items.len >= 1);
-    const root_mod = spec.store.modules.items[spec.root];
-    const vars = ast.AstStore.get_slice(StrId, &spec.store.str_ids, root_mod.variables);
-    if (vars.len == 0) return null;
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.append(gpa, '(');
-    for (vars, 0..) |vid, i| {
-        if (i > 0) try out.appendSlice(gpa, " \\/ ");
-        const vname = spec.strings.get(vid);
-        try out.appendSlice(gpa, vname);
-        try out.appendSlice(gpa, "' /= ");
-        try out.appendSlice(gpa, vname);
-    }
-    try out.append(gpa, ')');
-    return try out.toOwnedSlice(gpa);
-}
+const build_non_stutter_expr = vi.build_non_stutter_expr;
 
 fn check_actions_coverage(
     gpa: Allocator,
@@ -1085,7 +681,7 @@ const NonStutterProbe = struct {
     detail: ?[]u8 = null,
 };
 
-fn check_action_non_stutter(
+pub fn check_action_non_stutter(
     gpa: Allocator,
     io: std.Io,
     spec: *const mutate.LoadedSpec,
@@ -1214,198 +810,11 @@ fn check_one_observation(
 // ==================================================================== formatting
 
 pub fn write_text(w: *std.Io.Writer, res: *const VacuityResult) std.Io.Writer.Error!void {
-    assert(res.elapsed_ms < 1 << 50);
-    assert(res.observations.items.len <= observations_cap);
-    if (res.status == .baseline_failed or res.status == .spec_error) {
-        try w.print("Quality check aborted ({s}): {s}\n", .{
-            res.status.label(),
-            res.message orelse "unknown error",
-        });
-        return;
-    }
-    try w.print(
-        "Baseline OK: {d} distinct states ({d} generated, {d} initial) in {d}ms.\n",
-        .{
-            res.baseline_distinct,
-            res.baseline_generated,
-            res.baseline_init_distinct,
-            res.elapsed_ms,
-        },
-    );
-    if (res.dead_init) {
-        try w.writeAll("FAIL [dead_init]: Init produces 0 reachable initial states.\n");
-    }
-    try write_text_invariants(w, res.invariants.items);
-    try write_text_actions(w, res.actions.items);
-    try write_text_observations(w, res.observations.items);
-    const issues = res.issue_count();
-    if (res.status == .ok and issues == 0) {
-        try w.writeAll("Quality summary: PASS (0 vacuity/observation issues).\n");
-    } else if (res.status == .inconclusive) {
-        try w.print(
-            "Quality summary: INCONCLUSIVE ({d} unverified/issue item(s)).\n",
-            .{issues},
-        );
-    } else {
-        try w.print("Quality summary: FAIL ({d} issue(s) found).\n", .{issues});
-    }
-}
-
-fn write_text_invariants(
-    w: *std.Io.Writer,
-    invs: []const InvariantReport,
-) std.Io.Writer.Error!void {
-    assert(invs.len < std.math.maxInt(u32));
-    assert(@sizeOf(InvariantReport) > 0);
-    if (invs.len == 0) return;
-    try w.writeAll("Invariants:\n");
-    for (invs) |*inv| {
-        const tag = if (inv.status.is_issue()) "WARN" else "OK  ";
-        try w.print("  {s} {s} ({s}:{d}:{d}) [{s}]: {s}", .{
-            tag, inv.name, inv.file, inv.line, inv.col, inv.status.label(), inv.clause,
-        });
-        if (inv.detail) |d| try w.print(" -- {s}", .{d});
-        try w.writeByte('\n');
-    }
-}
-
-fn write_text_actions(w: *std.Io.Writer, acts: []const ActionReport) std.Io.Writer.Error!void {
-    assert(acts.len < std.math.maxInt(u32));
-    assert(@sizeOf(ActionReport) > 0);
-    if (acts.len == 0) return;
-    try w.writeAll("Next actions:\n");
-    for (acts) |*act| {
-        const tag = if (act.status.is_issue()) "WARN" else "OK  ";
-        try w.print("  {s} {s}:{d}:{d} [{s}]: {s}", .{
-            tag, act.file, act.line, act.col, act.status.label(), act.snippet,
-        });
-        if (act.detail) |d| try w.print(" -- {s}", .{d});
-        try w.writeByte('\n');
-    }
-}
-
-fn write_text_observations(
-    w: *std.Io.Writer,
-    obs_list: []const ObservationReport,
-) std.Io.Writer.Error!void {
-    assert(obs_list.len <= observations_cap);
-    assert(@sizeOf(ObservationReport) > 0);
-    if (obs_list.len == 0) return;
-    try w.writeAll("Observations:\n");
-    for (obs_list) |*obs| {
-        if (obs.status == .reached) {
-            try w.print(
-                "  PASS {s}: reachable witness found at depth {d} ({d} states explored)\n",
-                .{ obs.predicate, obs.witness_depth, obs.states_explored },
-            );
-        } else {
-            try w.print("  FAIL {s} [{s}]: {s}\n", .{
-                obs.predicate, obs.status.label(), obs.detail orelse "unreachable",
-            });
-        }
-    }
+    return vi.write_text(w, res);
 }
 
 pub fn write_json(w: *std.Io.Writer, res: *const VacuityResult) std.Io.Writer.Error!void {
-    assert(res.elapsed_ms < 1 << 50);
-    assert(res.observations.items.len <= observations_cap);
-    try w.writeAll("{\"status\":");
-    try mutate.write_json_string(w, res.status.label());
-    if (res.message) |m| {
-        try w.writeAll(",\"message\":");
-        try mutate.write_json_string(w, m);
-    }
-    try w.print(
-        ",\"baseline\":{{\"status\":\"{s}\",\"distinct\":{d},\"generated\":{d}," ++
-            "\"init_distinct\":{d}}},\"dead_init\":{s},\"issue_count\":{d},\"elapsed_ms\":{d}",
-        .{
-            res.baseline_status.label(),
-            res.baseline_distinct,
-            res.baseline_generated,
-            res.baseline_init_distinct,
-            if (res.dead_init) "true" else "false",
-            res.issue_count(),
-            res.elapsed_ms,
-        },
-    );
-    try write_json_invariants(w, res.invariants.items);
-    try write_json_actions(w, res.actions.items);
-    try write_json_observations(w, res.observations.items);
-    try w.writeAll("}\n");
-}
-
-fn write_json_invariants(
-    w: *std.Io.Writer,
-    invs: []const InvariantReport,
-) std.Io.Writer.Error!void {
-    assert(invs.len < std.math.maxInt(u32));
-    assert(@sizeOf(InvariantReport) > 0);
-    try w.writeAll(",\"invariants\":[");
-    for (invs, 0..) |*inv, i| {
-        if (i > 0) try w.writeByte(',');
-        try w.writeAll("{\"name\":");
-        try mutate.write_json_string(w, inv.name);
-        try w.print(",\"status\":\"{s}\",\"file\":", .{inv.status.label()});
-        try mutate.write_json_string(w, inv.file);
-        try w.print(",\"line\":{d},\"col\":{d},\"clause\":", .{ inv.line, inv.col });
-        try mutate.write_json_string(w, inv.clause);
-        if (inv.detail) |d| {
-            try w.writeAll(",\"detail\":");
-            try mutate.write_json_string(w, d);
-        }
-        try w.print(",\"witness_depth\":{d}}}", .{inv.witness_depth});
-    }
-    try w.writeByte(']');
-}
-
-fn write_json_actions(w: *std.Io.Writer, acts: []const ActionReport) std.Io.Writer.Error!void {
-    assert(acts.len < std.math.maxInt(u32));
-    assert(@sizeOf(ActionReport) > 0);
-    try w.writeAll(",\"actions\":[");
-    for (acts, 0..) |*act, i| {
-        if (i > 0) try w.writeByte(',');
-        try w.writeAll("{\"snippet\":");
-        try mutate.write_json_string(w, act.snippet);
-        try w.print(",\"status\":\"{s}\",\"file\":", .{act.status.label()});
-        try mutate.write_json_string(w, act.file);
-        try w.print(
-            ",\"line\":{d},\"col\":{d},\"disabled_distinct\":{d},\"disabled_generated\":{d}",
-            .{ act.line, act.col, act.disabled_distinct, act.disabled_generated },
-        );
-        if (act.detail) |d| {
-            try w.writeAll(",\"detail\":");
-            try mutate.write_json_string(w, d);
-        }
-        try w.writeByte('}');
-    }
-    try w.writeByte(']');
-}
-
-fn write_json_observations(
-    w: *std.Io.Writer,
-    obs_list: []const ObservationReport,
-) std.Io.Writer.Error!void {
-    assert(obs_list.len <= observations_cap);
-    assert(@sizeOf(ObservationReport) > 0);
-    try w.writeAll(",\"observations\":[");
-    for (obs_list, 0..) |*obs, i| {
-        if (i > 0) try w.writeByte(',');
-        try w.writeAll("{\"predicate\":");
-        try mutate.write_json_string(w, obs.predicate);
-        try w.print(",\"status\":\"{s}\",\"witness_depth\":{d},\"states_explored\":{d}", .{
-            obs.status.label(), obs.witness_depth, obs.states_explored,
-        });
-        if (obs.detail) |d| {
-            try w.writeAll(",\"detail\":");
-            try mutate.write_json_string(w, d);
-        }
-        if (obs.witness_trace) |t| {
-            try w.writeAll(",\"witness_trace\":");
-            try mutate.write_json_string(w, t);
-        }
-        try w.writeByte('}');
-    }
-    try w.writeByte(']');
+    return vi.write_json(w, res);
 }
 
 // ==================================================================== CLI drivers
@@ -1439,29 +848,71 @@ pub fn run_flag_cli(
     assert(config_path.len > 0);
     var res = try run_file(gpa, io, spec_path, config_path, opts);
     defer res.deinit(gpa);
-    if (opts.json_output) {
-        try write_json(w, &res);
-    } else {
-        try write_text(w, &res);
-    }
-    return res.exit_code();
+    return trf.write_report(w, opts.json_output, &res, @This());
 }
 
 const QualityCli = struct {
-    spec: ?[]const u8 = null,
+    base: trf.CliBase = .{},
     config: ?[]const u8 = null,
     opts: VacuityOptions = .{},
-    help: bool = false,
     obs_list: std.ArrayList([]const u8) = .empty,
-    lib_dirs: std.ArrayList([]const u8) = .empty,
 
-    fn deinit(self: *QualityCli, gpa: Allocator) void {
+    pub fn deinit(self: *QualityCli, gpa: Allocator) void {
         assert(self.obs_list.items.len <= observations_cap);
-        assert(self.lib_dirs.items.len <= 256);
         self.obs_list.deinit(gpa);
-        self.lib_dirs.deinit(gpa);
+        self.base.deinit(gpa);
+    }
+
+    pub fn parse_flag(self: *QualityCli, arg: []const u8) bool {
+        assert(self.opts.workers >= 1);
+        assert(self.obs_list.items.len <= observations_cap);
+        if (std.mem.eql(u8, arg, "-deadlock")) {
+            self.opts.check_deadlock = false;
+        } else if (std.mem.eql(u8, arg, "--no-vacuity")) {
+            self.opts.check_vacuity = false;
+        } else if (std.mem.eql(u8, arg, "--vacuity") or std.mem.eql(u8, arg, "-vacuity")) {
+            self.opts.check_vacuity = true;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    pub fn parse_valued(
+        self: *QualityCli,
+        gpa: Allocator,
+        cpu_count: u32,
+        arg: []const u8,
+        val: []const u8,
+        w: *std.Io.Writer,
+    ) !bool {
+        assert(arg.len > 0);
+        assert(arg[0] == '-');
+        assert(cpu_count >= 1);
+        if (trf.parse_config_flag(arg, val, &self.config)) |ok| return ok;
+        if (std.mem.eql(u8, arg, "--observation") or std.mem.eql(u8, arg, "-observation")) {
+            if (val.len == 0 or self.obs_list.items.len >= observations_cap) {
+                try w.writeAll("Error: invalid or too many --observation predicates.\n");
+                return false;
+            }
+            try self.obs_list.append(gpa, val);
+        } else {
+            try w.print("Error: unsupported quality option {s}\n", .{arg});
+            return false;
+        }
+        return true;
     }
 };
+
+fn exec_quality_cli(cli: *QualityCli, gpa: Allocator, io: std.Io, w: *std.Io.Writer) !u8 {
+    assert(cli.base.positional != null);
+    assert(cli.opts.workers >= 1);
+    cli.opts.observations = cli.obs_list.items;
+    cli.opts.library_dirs = cli.base.lib_dirs.items;
+    var paths = try mutate.resolve_spec_paths(gpa, cli.base.positional.?, cli.config);
+    defer paths.deinit(gpa);
+    return run_flag_cli(gpa, io, paths.spec_path, paths.config_path, cli.opts, w);
+}
 
 pub fn run_quality_cli(
     gpa: Allocator,
@@ -1471,369 +922,25 @@ pub fn run_quality_cli(
     argv: []const []const u8,
     w: *std.Io.Writer,
 ) !u8 {
-    assert(cpu_count >= 1);
-    assert(argv.len < std.math.maxInt(u32));
-    var cli: QualityCli = .{};
-    defer cli.deinit(gpa);
-    for (env_libs) |d| try cli.lib_dirs.append(gpa, d);
-    if (!try parse_quality_args(gpa, cpu_count, argv, &cli, w)) return exit_usage;
-    if (cli.help) {
-        try w.writeAll(quality_usage);
-        return 0;
-    }
-    const spec_arg = cli.spec orelse {
-        try w.writeAll("Error: quality requires a SPEC[.tla] argument.\n" ++ quality_usage);
-        return exit_usage;
+    const text: trf.CliText = .{
+        .usage = quality_usage,
+        .missing = "Error: quality requires a SPEC[.tla] argument.\n",
     };
-    cli.opts.observations = cli.obs_list.items;
-    cli.opts.library_dirs = cli.lib_dirs.items;
-    var paths = try mutate.resolve_spec_paths(gpa, spec_arg, cli.config);
-    defer paths.deinit(gpa);
-    return run_flag_cli(gpa, io, paths.spec_path, paths.config_path, cli.opts, w);
-}
-
-fn parse_quality_args(
-    gpa: Allocator,
-    cpu_count: u32,
-    argv: []const []const u8,
-    out: *QualityCli,
-    w: *std.Io.Writer,
-) !bool {
-    assert(cpu_count >= 1);
-    assert(out.spec == null);
-    var i: usize = 0;
-    while (i < argv.len) : (i += 1) {
-        const arg = argv[i];
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-help") or
-            std.mem.eql(u8, arg, "-h"))
-        {
-            out.help = true;
-            return true;
-        } else if (std.mem.eql(u8, arg, "-json") or std.mem.eql(u8, arg, "--json")) {
-            out.opts.json_output = true;
-        } else if (std.mem.eql(u8, arg, "-deadlock")) {
-            out.opts.check_deadlock = false;
-        } else if (std.mem.eql(u8, arg, "--no-vacuity")) {
-            out.opts.check_vacuity = false;
-        } else if (std.mem.eql(u8, arg, "--vacuity") or std.mem.eql(u8, arg, "-vacuity")) {
-            out.opts.check_vacuity = true;
-        } else if (std.mem.startsWith(u8, arg, "-DTLA-Library=")) {
-            try append_libs(gpa, &out.lib_dirs, arg["-DTLA-Library=".len..]);
-        } else if (arg.len > 0 and arg[0] == '-') {
-            if (!try parse_quality_valued(gpa, cpu_count, argv, &i, out, w)) return false;
-        } else if (out.spec == null) {
-            if (arg.len == 0) return false;
-            out.spec = arg;
-        } else {
-            try w.print("Error: unexpected extra argument {s}\n", .{arg});
-            return false;
-        }
-    }
-    return true;
-}
-
-fn parse_quality_valued(
-    gpa: Allocator,
-    cpu_count: u32,
-    argv: []const []const u8,
-    idx: *usize,
-    out: *QualityCli,
-    w: *std.Io.Writer,
-) !bool {
-    const arg = argv[idx.*];
-    assert(arg.len > 0 and arg[0] == '-');
-    assert(cpu_count >= 1);
-    if (idx.* + 1 >= argv.len) {
-        try w.print("Error: missing value for option {s}\n", .{arg});
-        return false;
-    }
-    const val = argv[idx.* + 1];
-    if (std.mem.eql(u8, arg, "-config") or std.mem.eql(u8, arg, "--config")) {
-        if (val.len == 0) return false;
-        out.config = val;
-    } else if (std.mem.eql(u8, arg, "--observation") or std.mem.eql(u8, arg, "-observation")) {
-        if (val.len == 0 or out.obs_list.items.len >= observations_cap) {
-            try w.writeAll("Error: invalid or too many --observation predicates.\n");
-            return false;
-        }
-        try out.obs_list.append(gpa, val);
-    } else if (std.mem.eql(u8, arg, "--workers") or std.mem.eql(u8, arg, "-workers")) {
-        if (std.mem.eql(u8, val, "auto")) {
-            out.opts.workers = @min(cpu_count, workers_max);
-        } else {
-            const n = std.fmt.parseUnsigned(u32, val, 10) catch 0;
-            if (n == 0 or n > workers_max) return false;
-            out.opts.workers = n;
-        }
-    } else if (std.mem.eql(u8, arg, "-DTLA-Library")) {
-        try append_libs(gpa, &out.lib_dirs, val);
-    } else {
-        try w.print("Error: unsupported quality option {s}\n", .{arg});
-        return false;
-    }
-    idx.* += 1;
-    return true;
-}
-
-fn append_libs(gpa: Allocator, list: *std.ArrayList([]const u8), raw: []const u8) !void {
-    assert(list.items.len <= 256);
-    assert(raw.len < std.math.maxInt(u32));
-    const sep: u8 = if (comptime builtin.target.os.tag == .windows) ';' else ':';
-    var it = std.mem.splitScalar(u8, raw, sep);
-    while (it.next()) |item| {
-        if (item.len > 0 and list.items.len < 256) try list.append(gpa, item);
-    }
+    return trf.run_tool_cli(
+        QualityCli,
+        gpa,
+        io,
+        cpu_count,
+        env_libs,
+        argv,
+        w,
+        text,
+        exec_quality_cli,
+    );
 }
 
 // ==================================================================== tests
 
-const testing = std.testing;
-
-test "vacuity detects dead Init (0 initial states)" {
-    const gpa = testing.allocator;
-    const io = testing.io;
-    const tla =
-        \\---- MODULE DeadInitSpec ----
-        \\VARIABLE x
-        \\Init == x \in {}
-        \\Next == x' = x
-        \\Inv == x = 0
-        \\====
-    ;
-    const cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
-    var res = try run_buffers(gpa, io, tla, cfg, .{ .observations = &.{"x = 0"} });
-    defer res.deinit(gpa);
-    try testing.expectEqual(VacuityStatus.issues_found, res.status);
-    try testing.expect(res.dead_init);
-    try testing.expectEqual(exit_gate_failed, res.exit_code());
-    try testing.expectEqual(ObsCheckStatus.unreachable_pred, res.observations.items[0].status);
-}
-
-test "vacuity detects tautological invariant and unreachable implication antecedent" {
-    const gpa = testing.allocator;
-    const io = testing.io;
-    const tla =
-        \\---- MODULE VacInvSpec ----
-        \\EXTENDS Naturals
-        \\VARIABLE x
-        \\Init == x = 0
-        \\Next == (x < 2 /\ x' = x + 1) \/ (x = 2 /\ x' = 0)
-        \\TautInv == TRUE
-        \\VacImp == x = 99 => x = 100
-        \\RealImp == x = 2 => x >= 0
-        \\====
-    ;
-    const cfg = "INIT Init\nNEXT Next\nINVARIANTS TautInv VacImp RealImp\nCHECK_DEADLOCK FALSE\n";
-    var res = try run_buffers(gpa, io, tla, cfg, .{});
-    defer res.deinit(gpa);
-    try testing.expectEqual(VacuityStatus.issues_found, res.status);
-    try testing.expect(!res.dead_init);
-    try testing.expectEqual(@as(usize, 3), res.invariants.items.len);
-    try testing.expectEqual(InvCheckStatus.tautological, res.invariants.items[0].status);
-    try testing.expectEqual(InvCheckStatus.vacuous_antecedent, res.invariants.items[1].status);
-    try testing.expectEqual(InvCheckStatus.non_vacuous, res.invariants.items[2].status);
-    try testing.expect(res.invariants.items[2].witness_depth >= 1);
-}
-
-test "vacuity detects universal quantifier antecedent vacuity and dead/stutter Next actions" {
-    const gpa = testing.allocator;
-    const io = testing.io;
-    const tla =
-        \\---- MODULE DeadActSpec ----
-        \\EXTENDS Naturals
-        \\VARIABLE x
-        \\Init == x = 0
-        \\Inc == x < 2 /\ x' = x + 1
-        \\Reset == x = 2 /\ x' = 0
-        \\NeverRuns == x = 99 /\ x' = 0
-        \\StutterOnly == x = 0 /\ x' = 0
-        \\Next == Inc \/ Reset \/ NeverRuns \/ StutterOnly
-        \\QuantVac == \A k \in {1, 2} : x = 50 => k > 0
-        \\====
-    ;
-    const cfg = "INIT Init\nNEXT Next\nINVARIANT QuantVac\nCHECK_DEADLOCK FALSE\n";
-    var res = try run_buffers(gpa, io, tla, cfg, .{});
-    defer res.deinit(gpa);
-    try testing.expectEqual(VacuityStatus.issues_found, res.status);
-    try testing.expectEqual(InvCheckStatus.vacuous_antecedent, res.invariants.items[0].status);
-    try testing.expectEqual(@as(usize, 4), res.actions.items.len);
-    try testing.expectEqual(ActionCheckStatus.exercised, res.actions.items[0].status);
-    try testing.expectEqual(ActionCheckStatus.exercised, res.actions.items[1].status);
-    try testing.expectEqual(ActionCheckStatus.dead_never_enabled, res.actions.items[2].status);
-    try testing.expectEqual(ActionCheckStatus.dead_stutter_only, res.actions.items[3].status);
-}
-
-test "observations pass on reachable predicates and fail on unreachable ones" {
-    const gpa = testing.allocator;
-    const io = testing.io;
-    const tla =
-        \\---- MODULE ObsSpec ----
-        \\EXTENDS Naturals
-        \\VARIABLE x
-        \\Init == x = 0
-        \\Next == (x < 3 /\ x' = x + 1) \/ (x = 3 /\ x' = 0)
-        \\Inv == x >= 0 => x \in 0..3
-        \\ReachedMax == x = 3
-        \\Impossible == x = 5
-        \\====
-    ;
-    const cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
-    var ok_res = try run_buffers(gpa, io, tla, cfg, .{
-        .check_vacuity = true,
-        .observations = &.{"ReachedMax"},
-    });
-    defer ok_res.deinit(gpa);
-    try testing.expectEqual(VacuityStatus.ok, ok_res.status);
-    try testing.expectEqual(@as(u8, 0), ok_res.exit_code());
-    try testing.expectEqual(ObsCheckStatus.reached, ok_res.observations.items[0].status);
-    try testing.expect(ok_res.observations.items[0].witness_trace != null);
-
-    var fail_res = try run_buffers(gpa, io, tla, cfg, .{
-        .check_vacuity = false,
-        .observations = &.{ "ReachedMax", "Impossible" },
-    });
-    defer fail_res.deinit(gpa);
-    try testing.expectEqual(VacuityStatus.issues_found, fail_res.status);
-    try testing.expectEqual(exit_gate_failed, fail_res.exit_code());
-    try testing.expectEqual(ObsCheckStatus.reached, fail_res.observations.items[0].status);
-    try testing.expectEqual(ObsCheckStatus.unreachable_pred, fail_res.observations.items[1].status);
-
-    var aw: std.Io.Writer.Allocating = .init(gpa);
-    defer aw.deinit();
-    try write_json(&aw.writer, &fail_res);
-    try testing.expect(std.mem.indexOf(u8, aw.written(), "\"unreachable\"") != null);
-    aw.clearRetainingCapacity();
-    try write_text(&aw.writer, &fail_res);
-    try testing.expect(std.mem.indexOf(u8, aw.written(), "FAIL Impossible") != null);
-}
-
-test "vacuity flags empty universal quantifier domain and quality CLI works on files" {
-    const gpa = testing.allocator;
-    const io = testing.io;
-    const tla =
-        \\---- MODULE EmptyDomSpec ----
-        \\EXTENDS Naturals
-        \\VARIABLE msgs
-        \\Init == msgs = {}
-        \\Next == UNCHANGED msgs
-        \\EmptyForall == \A m \in msgs : m > 0
-        \\====
-    ;
-    const cfg = "INIT Init\nNEXT Next\nINVARIANT EmptyForall\nCHECK_DEADLOCK FALSE\n";
-    var res = try run_buffers(gpa, io, tla, cfg, .{});
-    defer res.deinit(gpa);
-    try testing.expectEqual(VacuityStatus.issues_found, res.status);
-    try testing.expectEqual(InvCheckStatus.vacuous_quantifier, res.invariants.items[0].status);
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "E.tla", .data =
-        \\---- MODULE E ----
-        \\EXTENDS Naturals
-        \\VARIABLE x
-        \\Init == x = 0
-        \\Next == (x < 1 /\ x' = x + 1) \/ (x = 1 /\ x' = 0)
-        \\Inv == x >= 0 => x \in 0..1
-        \\HitOne == x = 1
-        \\====
-    });
-    try tmp.dir.writeFile(io, .{
-        .sub_path = "E.cfg",
-        .data = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
-    });
-    const path = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path, "E.tla" });
-    defer gpa.free(path);
-    var aw: std.Io.Writer.Allocating = .init(gpa);
-    defer aw.deinit();
-    const args = &.{ "--observation", "HitOne", "-json", path };
-    const code = try run_quality_cli(gpa, io, 2, &.{}, args, &aw.writer);
-    try testing.expectEqual(@as(u8, 0), code);
-    try testing.expect(std.mem.indexOf(u8, aw.written(), "\"reached\"") != null);
-}
-
-test "vacuity fails closed on 0-obligation invariants, check_error outcomes, and failed probe" {
-    const gpa = testing.allocator;
-    const io = testing.io;
-
-    // 1. Invariant with 0 obligations must NEVER return ok or non_vacuous.
-    const zero_obl_tla =
-        \\---- MODULE ZeroOblSpec ----
-        \\EXTENDS Naturals
-        \\VARIABLE x
-        \\Init == x = 0
-        \\Next == (x < 1 /\ x' = x + 1) \/ (x = 1 /\ x' = 0)
-        \\PlainInv == x \in 0..1
-        \\====
-    ;
-    const zero_obl_cfg = "INIT Init\nNEXT Next\nINVARIANT PlainInv\nCHECK_DEADLOCK FALSE\n";
-    var inc_res = try run_buffers(gpa, io, zero_obl_tla, zero_obl_cfg, .{});
-    defer inc_res.deinit(gpa);
-    try testing.expectEqual(VacuityStatus.inconclusive, inc_res.status);
-    try testing.expect(inc_res.status != .ok);
-    try testing.expectEqual(exit_gate_failed, inc_res.exit_code());
-    try testing.expectEqual(@as(usize, 1), inc_res.invariants.items.len);
-    try testing.expectEqual(InvCheckStatus.inconclusive, inc_res.invariants.items[0].status);
-    try testing.expect(inc_res.invariants.items[0].status != .non_vacuous);
-    try testing.expect(inc_res.issue_count() >= 1);
-
-    // 2. check_error on invariant and action must count as issues and fail closed.
-    try testing.expect(InvCheckStatus.check_error.is_issue());
-    try testing.expect(InvCheckStatus.inconclusive.is_issue());
-    try testing.expect(ActionCheckStatus.check_error.is_issue());
-
-    const spec = try mutate.LoadedSpec.load_buffers(gpa, io, zero_obl_tla, zero_obl_cfg);
-    defer spec.destroy(gpa);
-    var err_res: VacuityResult = .{ .checked_vacuity = true };
-    defer err_res.deinit(gpa);
-    const probe_cfg = try mutate.rewrite_cfg_for_probe(gpa, spec.cfg_text, "__ttla_vac__", false);
-    defer gpa.free(probe_cfg);
-    const bad_obl: InvObligation = .{
-        .kind = .antecedent,
-        .file = try gpa.dupe(u8, "ZeroOblSpec"),
-        .line = 1,
-        .col = 1,
-        .clause = try gpa.dupe(u8, "UndefinedSym"),
-        .probe_pred = try gpa.dupe(u8, "UndefinedSym"),
-    };
-    defer @constCast(&bad_obl).deinit(gpa);
-    try run_inv_obligation(
-        gpa,
-        io,
-        spec,
-        "PlainInv",
-        &bad_obl,
-        probe_cfg,
-        .{ .quiet = true, .no_warning = true },
-        &err_res,
-    );
-    try testing.expectEqual(@as(usize, 1), err_res.invariants.items.len);
-    try testing.expectEqual(InvCheckStatus.check_error, err_res.invariants.items[0].status);
-    try testing.expectEqual(@as(u32, 1), err_res.issue_count());
-    try testing.expectEqual(VacuityStatus.issues_found, classify_vacuity_status(&err_res));
-
-    // 3. Failed non-stuttering probe must return check_error (never exercised / true).
-    const state_cfg = try mutate.rewrite_cfg_for_probe(gpa, spec.cfg_text, null, false);
-    defer gpa.free(state_cfg);
-    var roles = try mutate.SpecRoles.analyze(gpa, spec);
-    defer roles.deinit(gpa);
-    const act_nid = roles.next_disjuncts.items[0];
-    const act_loc = spec.store.loc_of(act_nid);
-    const act_span = spec.indices.items[0].span_of(act_loc).?;
-    const act_raw = spec.sources.items[0].bytes[act_span.start..act_span.end];
-    const probe = try check_action_non_stutter(
-        gpa,
-        io,
-        spec,
-        0,
-        act_span,
-        act_loc,
-        act_raw,
-        "(UndefinedVar' /= UndefinedVar)",
-        state_cfg,
-        0,
-        .{ .quiet = true, .no_warning = true },
-    );
-    defer if (probe.detail) |d| gpa.free(d);
-    try testing.expectEqual(ActionCheckStatus.check_error, probe.status);
-    try testing.expect(probe.status.is_issue());
+test {
+    _ = @import("vacuity_tests.zig");
 }

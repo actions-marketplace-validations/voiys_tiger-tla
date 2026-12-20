@@ -9,8 +9,8 @@
 //! Like libc, a zone that cannot be read or parsed means UTC. The offset only changes how
 //! timestamps print, never what the checker computes.
 
-const std = @import("std");
 const builtin = @import("builtin");
+const std = @import("std");
 const assert = std.debug.assert;
 
 const zoneinfo_dir = "/usr/share/zoneinfo/";
@@ -36,7 +36,8 @@ pub const Zone = struct {
     }
 
     fn offset_unchecked(self: *const Zone, t: i64) i32 {
-        assert(t > -(1 << 50) and t < 1 << 50);
+        assert(t > -(1 << 50));
+        assert(t < 1 << 50);
         if (self.windows) return windows_offset();
         if (self.tzif) |tz| {
             const transitions = tz.transitions;
@@ -69,21 +70,26 @@ pub const Zone = struct {
 
 /// Load the local zone the way libc and the JVM pick it: TZ when set, else /etc/localtime.
 /// `tz_env` is the raw TZ value, or null when TZ is unset.
-pub fn load(io: std.Io, arena: std.mem.Allocator, tz_env: ?[]const u8) Zone {
+pub fn load(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    tz_env: ?[]const u8,
+) error{OutOfMemory}!Zone {
     if (comptime builtin.target.os.tag == .windows) return .{ .windows = true };
     const is_free = builtin.target.os.tag == .freestanding or builtin.target.os.tag == .wasi;
     if (comptime is_free) return .utc;
-    const value = tz_env orelse return load_file(io, arena, "/etc/localtime") orelse .utc;
+    const value = tz_env orelse return try load_file(io, arena, "/etc/localtime") orelse .utc;
     // An empty TZ means UTC, as in glibc and musl.
     if (value.len == 0 or value.len > tz_env_len_max) return .utc;
     assert(value.len <= tz_env_len_max);
     const name = if (value[0] == ':') value[1..] else value;
     if (name.len == 0) return .utc;
-    assert(name.len > 0 and name.len <= value.len);
-    if (name[0] == '/') return load_file(io, arena, name) orelse .utc;
+    assert(name.len > 0);
+    assert(name.len <= value.len);
+    if (name[0] == '/') return try load_file(io, arena, name) orelse .utc;
     if (std.mem.indexOf(u8, name, "..") == null) {
-        const path = std.fmt.allocPrint(arena, "{s}{s}", .{ zoneinfo_dir, name }) catch return .utc;
-        if (load_file(io, arena, path)) |zone| return zone;
+        const path = try std.fmt.allocPrint(arena, "{s}{s}", .{ zoneinfo_dir, name });
+        if (try load_file(io, arena, path)) |zone| return zone;
     }
     if (value[0] != ':') {
         if (parse_rule(value)) |rule| return .{ .rule = rule };
@@ -91,14 +97,22 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, tz_env: ?[]const u8) Zone {
     return .utc;
 }
 
-fn load_file(io: std.Io, arena: std.mem.Allocator, path: []const u8) ?Zone {
+/// The zone in the TZif file at `path`; null when it is absent or unusable, but running out
+/// of memory is an error.
+fn load_file(io: std.Io, arena: std.mem.Allocator, path: []const u8) error{OutOfMemory}!?Zone {
     assert(path.len > 0);
     assert(path.len <= tz_env_len_max + zoneinfo_dir.len);
     const limit: std.Io.Limit = .limited(tzif_size_max);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, arena, limit) catch return null;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, arena, limit) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
     assert(bytes.len <= tzif_size_max);
     var reader: std.Io.Reader = .fixed(bytes);
-    const tz = std.tz.Tz.parse(arena, &reader) catch return null;
+    const tz = std.tz.Tz.parse(arena, &reader) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
     for (tz.timetypes) |tt| {
         if (@abs(tt.offset) > offset_abs_max) return null;
     }
@@ -227,7 +241,8 @@ const RuleParser = struct {
     }
 
     fn number(p: *RuleParser, max: u32) ?u32 {
-        assert(max > 0 and max < 1000);
+        assert(max > 0);
+        assert(max < 1000);
         const begin = p.i;
         var n: u32 = 0;
         while (!p.done() and std.ascii.isDigit(p.peek())) {
@@ -289,7 +304,8 @@ fn is_leap(year: i64) bool {
 }
 
 fn month_length(year: i64, month: u8) u8 {
-    assert(month >= 1 and month <= 12);
+    assert(month >= 1);
+    assert(month <= 12);
     const lengths = [12]u8{ 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
     if (month == 2 and is_leap(year)) return 29;
     assert(lengths[month - 1] >= 28);
@@ -298,15 +314,18 @@ fn month_length(year: i64, month: u8) u8 {
 
 /// Days since 1970-01-01 (Howard Hinnant's days_from_civil).
 fn days_from_civil(year: i64, month: u8, day: u8) i64 {
-    assert(month >= 1 and month <= 12);
-    assert(day >= 1 and day <= 31);
+    assert(month >= 1);
+    assert(month <= 12);
+    assert(day >= 1);
+    assert(day <= 31);
     const y = if (month <= 2) year - 1 else year;
     const era = @divFloor(y, 400);
     const yoe = y - era * 400;
     const m: i64 = month;
     const doy = @divFloor(153 * (if (m > 2) m - 3 else m + 9) + 2, 5) + day - 1;
     const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-    assert(doe >= 0 and doe < 146097);
+    assert(doe >= 0);
+    assert(doe < 146097);
     return era * 146097 + doe - 719468;
 }
 
@@ -314,11 +333,13 @@ fn year_of_days(days: i64) i64 {
     const z = days + 719468;
     const era = @divFloor(z, 146097);
     const doe = z - era * 146097;
-    assert(doe >= 0 and doe < 146097);
+    assert(doe >= 0);
+    assert(doe < 146097);
     const leap_days = @divFloor(doe, 1460) - @divFloor(doe, 36524) + @divFloor(doe, 146096);
     const yoe = @divFloor(doe - leap_days, 365);
     const doy = doe - (365 * yoe + @divFloor(yoe, 4) - @divFloor(yoe, 100));
-    assert(doy >= 0 and doy < 366);
+    assert(doy >= 0);
+    assert(doy < 366);
     const mp = @divFloor(5 * doy + 2, 153);
     const y = yoe + era * 400;
     return if (mp >= 10) y + 1 else y;
@@ -330,7 +351,8 @@ fn day_of_year_date(year: i64, date: Rule.Date) i64 {
     assert(year_of_days(jan1) == year);
     switch (date) {
         .julian_no_leap => |n| {
-            assert(n >= 1 and n <= 365);
+            assert(n >= 1);
+            assert(n <= 365);
             const leap_shift: i64 = if (is_leap(year) and n >= 60) 1 else 0;
             return jan1 + n - 1 + leap_shift;
         },
@@ -344,7 +366,8 @@ fn day_of_year_date(year: i64, date: Rule.Date) i64 {
             const first_match = 1 + @mod(@as(i64, mwd.day) - first_weekday, 7);
             var day: i64 = first_match + (@as(i64, mwd.week) - 1) * 7;
             while (day > month_length(year, mwd.month)) day -= 7;
-            assert(day >= 1 and day <= 31);
+            assert(day >= 1);
+            assert(day <= 31);
             assert(@mod(first + day - 1 + 4, 7) == mwd.day);
             return first + day - 1;
         },
@@ -467,7 +490,7 @@ test "Zone: system zoneinfo agrees with its own POSIX footer" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const zone = load(testing.io, arena, "Europe/Zagreb");
+    const zone = try load(testing.io, arena, "Europe/Zagreb");
     const tz = zone.tzif orelse return error.SkipZigTest; // No zoneinfo on this machine.
     try testing.expect(tz.transitions.len > 0);
     // 2026-07-01 is CEST, 2026-12-07 is CET, through the TZif table or the footer rule.
@@ -477,8 +500,8 @@ test "Zone: system zoneinfo agrees with its own POSIX footer" {
     try testing.expectEqual(@as(i32, 7200), zone.offset(days_from_civil(2100, 7, 1) * 86400));
     // Before 1970 Zagreb was not on CET rules yet in every year, but 1900 is well defined.
     _ = zone.offset(days_from_civil(1900, 1, 1) * 86400);
-    const empty = load(testing.io, arena, "");
+    const empty = try load(testing.io, arena, "");
     try testing.expectEqual(@as(i32, 0), empty.offset(0));
-    const posix = load(testing.io, arena, "IST-5:30");
+    const posix = try load(testing.io, arena, "IST-5:30");
     try testing.expectEqual(@as(i32, 19800), posix.offset(0));
 }

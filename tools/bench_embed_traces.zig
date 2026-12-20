@@ -7,8 +7,8 @@
 //!
 //! Reports wall time, us/trace, divergence verification, and Linux `/proc/self/status` RSS deltas.
 
-const std = @import("std");
 const builtin = @import("builtin");
+const std = @import("std");
 const assert = std.debug.assert;
 const ttla = @import("tiger_tla");
 
@@ -104,7 +104,8 @@ fn bench_prepared(gpa: std.mem.Allocator, io: std.Io, ws: ttla.Workspace) !void 
         },
     };
     defer model.deinit();
-    const prep_us = @divTrunc(t_prep0.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds, 1000);
+    const prep_ns = t_prep0.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds;
+    const prep_us = @divTrunc(prep_ns, 1000);
 
     // Warm 10 runs to stabilize allocator slabs before measuring retained RSS delta.
     var w: u32 = 0;
@@ -140,7 +141,8 @@ fn bench_prepared(gpa: std.mem.Allocator, io: std.Io, ws: ttla.Workspace) !void 
         @as(i64, @intCast(rss_before.vm_rss_kib));
     std.debug.print(
         "PREPARED_MODEL: prep={d}us | {d} traces in {d:.2}ms ({d:.2} us/trace) | " ++
-            "ok={d} div={d} diffs={d} | rss_before={d}KiB rss_after={d}KiB delta={d}KiB peak={d}KiB\n",
+            "ok={d} div={d} diffs={d} | " ++
+            "rss_before={d}KiB rss_after={d}KiB delta={d}KiB peak={d}KiB\n",
         .{
             prep_us,
             total_traces,
@@ -183,10 +185,27 @@ fn bench_oneshot(gpa: std.mem.Allocator, io: std.Io, ws: ttla.Workspace) !void {
     );
 }
 
+/// Ensure `dir_path` exists, probing `openDir` first so symlinked parents/targets do not
+/// trigger Zig's `createDirPath` `NotDir` check on macOS.
+fn ensure_dir(io: std.Io, dir_path: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    if (cwd.openDir(io, dir_path, .{})) |opened| {
+        opened.close(io);
+        return;
+    } else |e| switch (e) {
+        error.FileNotFound => {},
+        else => return e,
+    }
+    cwd.createDir(io, dir_path, .default_dir) catch |e| switch (e) {
+        error.PathAlreadyExists => {},
+        else => return e,
+    };
+}
+
 fn bench_subprocess(io: std.Io, ttla_path: []const u8) !void {
     assert(ttla_path.len > 0);
     const tmp_dir = "/tmp/ttla-embed-bench";
-    try std.Io.Dir.cwd().createDirPath(io, tmp_dir);
+    try ensure_dir(io, tmp_dir);
     var dir = try std.Io.Dir.cwd().openDir(io, tmp_dir, .{});
     defer dir.close(io);
     try dir.writeFile(io, .{ .sub_path = "RingBase.tla", .data = base_mod });

@@ -1,9 +1,11 @@
 //! Pure-Zig LSP 3.17 server core shared identically by native `tiger-tla lsp` (stdio) and
 //! zero-import WASM (`wasm_lsp_handle`).
-const std = @import("std");
-const builtin = @import("builtin");
 const build_options = @import("build_options");
+const builtin = @import("builtin");
+const std = @import("std");
 const assert = std.debug.assert;
+/// Shared JSON-RPC framing and accessors (also used by the MCP server).
+pub const jsonrpc = @import("jsonrpc.zig");
 const lsp_an = @import("lsp_analyze.zig");
 const lsp_cat = @import("lsp_catalog.zig");
 const lsp_feat = @import("lsp_features.zig");
@@ -14,7 +16,13 @@ const Range = lsp_text.Range;
 const DocView = lsp_feat.DocView;
 
 pub const server_version = build_options.version;
-const max_rpc_bytes: usize = 16 * 1024 * 1024;
+const max_rpc_bytes: usize = jsonrpc.max_message_bytes;
+const read_framed_message = jsonrpc.read_framed_message;
+const get_obj_field = jsonrpc.get_field;
+const get_str = jsonrpc.get_str;
+const get_int = jsonrpc.get_int;
+const get_bool = jsonrpc.get_bool;
+const get_arr_field = jsonrpc.get_arr;
 
 pub const Document = struct {
     uri: []u8,
@@ -64,6 +72,63 @@ pub const Document = struct {
     }
 };
 
+/// The document requests that all share one lookup-then-write shape.
+const Feature = enum {
+    semantic_tokens,
+    completion,
+    hover,
+    definition,
+    references,
+    document_symbol,
+    signature_help,
+    code_action,
+
+    /// The result sent when the document is not open.
+    fn empty_result(comptime self: Feature) []const u8 {
+        return switch (self) {
+            .semantic_tokens => "{\"data\":[]}",
+            .completion => "{\"isIncomplete\":false,\"items\":[]}",
+            .hover, .definition, .signature_help => "null",
+            .references, .document_symbol, .code_action => "[]",
+        };
+    }
+};
+
+const LspMethod = enum {
+    initialize,
+    noop,
+    shutdown,
+    exit,
+    did_open,
+    did_change,
+    did_close,
+    did_save,
+};
+
+const lsp_methods = std.StaticStringMap(LspMethod).initComptime(.{
+    .{ "initialize", .initialize },
+    .{ "initialized", .noop },
+    .{ "$/cancelRequest", .noop },
+    .{ "$/setTrace", .noop },
+    .{ "shutdown", .shutdown },
+    .{ "exit", .exit },
+    .{ "textDocument/didOpen", .did_open },
+    .{ "textDocument/didChange", .did_change },
+    .{ "textDocument/didClose", .did_close },
+    .{ "textDocument/didSave", .did_save },
+});
+
+const feature_methods = std.StaticStringMap(Feature).initComptime(.{
+    .{ "textDocument/semanticTokens/full", .semantic_tokens },
+    .{ "textDocument/completion", .completion },
+    .{ "textDocument/hover", .hover },
+    .{ "textDocument/definition", .definition },
+    .{ "textDocument/references", .references },
+    .{ "textDocument/documentSymbol", .document_symbol },
+    .{ "textDocument/signatureHelp", .signature_help },
+    .{ "textDocument/codeAction", .code_action },
+});
+
 pub const Server = struct {
     gpa: std.mem.Allocator,
     docs: std.StringHashMapUnmanaged(*Document) = .empty,
@@ -100,52 +165,16 @@ pub const Server = struct {
     ) !void {
         assert(raw_input.len <= max_rpc_bytes);
         assert(out_msgs.items.len <= 1024);
-        const body = strip_content_length(raw_input);
-        var parsed = std.json.parseFromSlice(std.json.Value, self.gpa, body, .{}) catch {
-            try self.push_error(null, -32700, "Parse error", out_msgs);
-            return;
-        };
-        defer parsed.deinit();
-        if (parsed.value != .object) {
-            try self.push_error(null, -32600, "Invalid Request", out_msgs);
-            return;
-        }
-        const obj = parsed.value.object;
-        const id = obj.get("id");
-        const method_val = obj.get("method") orelse {
-            if (id != null) try self.push_error(id, -32600, "Missing method", out_msgs);
-            return;
-        };
-        if (method_val != .string or method_val.string.len == 0) {
-            try self.push_error(id, -32600, "Invalid method", out_msgs);
-            return;
-        }
-        const params = obj.get("params");
-        try self.dispatch(id, method_val.string, params, out_msgs);
+        return jsonrpc.handle_request(self, raw_input, out_msgs);
     }
 
     /// Handles one JSON-RPC 2.0 message and returns a JSON array of outgoing messages `[...]`.
     pub fn handle_batch_json(self: *Server, raw_input: []const u8) ![]u8 {
         assert(raw_input.len <= max_rpc_bytes);
-        var msgs: std.ArrayList([]u8) = .empty;
-        defer {
-            for (msgs.items) |m| self.gpa.free(m);
-            msgs.deinit(self.gpa);
-        }
-        try self.handle_json(raw_input, &msgs);
-        var buf: std.ArrayList(u8) = .empty;
-        errdefer buf.deinit(self.gpa);
-        try buf.append(self.gpa, '[');
-        for (msgs.items, 0..) |m, i| {
-            if (i > 0) try buf.append(self.gpa, ',');
-            try buf.appendSlice(self.gpa, m);
-        }
-        try buf.append(self.gpa, ']');
-        assert(buf.items.len >= 2);
-        return buf.toOwnedSlice(self.gpa);
+        return jsonrpc.handle_batch(self, Server.handle_json, raw_input);
     }
 
-    fn dispatch(
+    pub fn dispatch(
         self: *Server,
         id: ?std.json.Value,
         method: []const u8,
@@ -154,29 +183,24 @@ pub const Server = struct {
     ) !void {
         assert(method.len > 0);
         assert(out_msgs.items.len <= 1024);
-        if (std.mem.eql(u8, method, "initialize")) {
-            self.initialized = true;
-            try self.push_initialize_result(id, out_msgs);
-        } else if (std.mem.eql(u8, method, "initialized") or
-            std.mem.eql(u8, method, "$/cancelRequest") or
-            std.mem.eql(u8, method, "$/setTrace"))
-        {
-            return;
-        } else if (std.mem.eql(u8, method, "shutdown")) {
-            self.shutdown_requested = true;
-            try self.push_result(id, "null", out_msgs);
-        } else if (std.mem.eql(u8, method, "exit")) {
-            self.exit_requested = true;
-        } else if (std.mem.eql(u8, method, "textDocument/didOpen")) {
-            try self.on_did_open(params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/didChange")) {
-            try self.on_did_change(params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/didClose")) {
-            try self.on_did_close(params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/didSave")) {
-            try self.on_did_save(params, out_msgs);
-        } else {
-            try self.dispatch_feature(id, method, params, out_msgs);
+        const kind = lsp_methods.get(method) orelse {
+            return self.dispatch_feature(id, method, params, out_msgs);
+        };
+        switch (kind) {
+            .initialize => {
+                self.initialized = true;
+                try self.push_initialize_result(id, out_msgs);
+            },
+            .noop => return,
+            .shutdown => {
+                self.shutdown_requested = true;
+                try jsonrpc.push_result(self.gpa, id, "null", out_msgs);
+            },
+            .exit => self.exit_requested = true,
+            .did_open => try self.on_did_open(params, out_msgs),
+            .did_change => try self.on_did_change(params, out_msgs),
+            .did_close => try self.on_did_close(params, out_msgs),
+            .did_save => try self.on_did_save(params, out_msgs),
         }
     }
 
@@ -189,25 +213,12 @@ pub const Server = struct {
     ) !void {
         assert(method.len > 0);
         assert(out_msgs.items.len <= 1024);
-        if (std.mem.eql(u8, method, "textDocument/semanticTokens/full")) {
-            try self.on_semantic_tokens(id, params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/completion")) {
-            try self.on_completion(id, params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/hover")) {
-            try self.on_hover(id, params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/definition")) {
-            try self.on_definition(id, params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/references")) {
-            try self.on_references(id, params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/documentSymbol")) {
-            try self.on_document_symbol(id, params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/signatureHelp")) {
-            try self.on_signature_help(id, params, out_msgs);
-        } else if (std.mem.eql(u8, method, "textDocument/codeAction")) {
-            try self.on_code_action(id, params, out_msgs);
-        } else if (id != null) {
-            try self.push_error(id, -32601, "Method not found", out_msgs);
+        if (feature_methods.get(method)) |feature| {
+            return switch (feature) {
+                inline else => |f| self.on_feature(f, id, params, out_msgs),
+            };
         }
+        if (id != null) try jsonrpc.push_error(self.gpa, id, -32601, "Method not found", out_msgs);
     }
 
     fn push_initialize_result(
@@ -233,49 +244,7 @@ pub const Server = struct {
             "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}," ++
             "\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}" ++
             "},\"serverInfo\":{\"name\":\"tiger-tla\",\"version\":\"" ++ server_version ++ "\"}}";
-        try self.push_result(id, body, out_msgs);
-    }
-
-    fn push_result(
-        self: *Server,
-        id: ?std.json.Value,
-        result_json: []const u8,
-        out_msgs: *std.ArrayList([]u8),
-    ) !void {
-        assert(result_json.len > 0);
-        assert(out_msgs.items.len <= 1024);
-        const req_id = id orelse return;
-        var buf: std.ArrayList(u8) = .empty;
-        errdefer buf.deinit(self.gpa);
-        try buf.appendSlice(self.gpa, "{\"jsonrpc\":\"2.0\",\"id\":");
-        try append_json_id(self.gpa, &buf, req_id);
-        try buf.appendSlice(self.gpa, ",\"result\":");
-        try buf.appendSlice(self.gpa, result_json);
-        try buf.append(self.gpa, '}');
-        try out_msgs.append(self.gpa, try buf.toOwnedSlice(self.gpa));
-    }
-
-    fn push_error(
-        self: *Server,
-        id: ?std.json.Value,
-        code: i32,
-        msg: []const u8,
-        out_msgs: *std.ArrayList([]u8),
-    ) !void {
-        assert(msg.len > 0);
-        assert(code < 0);
-        var buf: std.ArrayList(u8) = .empty;
-        errdefer buf.deinit(self.gpa);
-        try buf.appendSlice(self.gpa, "{\"jsonrpc\":\"2.0\",\"id\":");
-        if (id) |rid| {
-            try append_json_id(self.gpa, &buf, rid);
-        } else {
-            try buf.appendSlice(self.gpa, "null");
-        }
-        try buf.print(self.gpa, ",\"error\":{{\"code\":{d},\"message\":", .{code});
-        try lsp_text.append_json_string(self.gpa, &buf, msg);
-        try buf.appendSlice(self.gpa, "}}");
-        try out_msgs.append(self.gpa, try buf.toOwnedSlice(self.gpa));
+        try jsonrpc.push_result(self.gpa, id, body, out_msgs);
     }
 
     fn on_did_open(self: *Server, params: ?std.json.Value, out_msgs: *std.ArrayList([]u8)) !void {
@@ -413,156 +382,71 @@ pub const Server = struct {
         return p.view();
     }
 
-    fn on_semantic_tokens(
+    /// Answers one document feature request: `empty_result` when the document is not open,
+    /// otherwise the JSON the matching `lsp_feat.write_*` produces.
+    fn on_feature(
         self: *Server,
+        comptime feature: Feature,
         id: ?std.json.Value,
         params: ?std.json.Value,
         out_msgs: *std.ArrayList([]u8),
     ) !void {
         assert(out_msgs.items.len <= 1024);
         const doc = self.lookup_doc(params) orelse {
-            return self.push_result(id, "{\"data\":[]}", out_msgs);
+            return jsonrpc.push_result(self.gpa, id, feature.empty_result(), out_msgs);
         };
         assert(doc.uri.len > 0);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(self.gpa);
-        try lsp_feat.write_semantic_tokens(
-            self.gpa,
-            doc.view(),
-            self.partner_view(doc),
-            &self.catalog,
-            &buf,
-        );
-        try self.push_result(id, buf.items, out_msgs);
+        try self.write_feature(feature, doc, params, &buf);
+        try jsonrpc.push_result(self.gpa, id, buf.items, out_msgs);
     }
 
-    fn on_completion(
+    fn write_feature(
         self: *Server,
-        id: ?std.json.Value,
+        comptime feature: Feature,
+        doc: *const Document,
         params: ?std.json.Value,
-        out_msgs: *std.ArrayList([]u8),
+        buf: *std.ArrayList(u8),
     ) !void {
-        assert(out_msgs.items.len <= 1024);
-        const doc = self.lookup_doc(params) orelse {
-            return self.push_result(id, "{\"isIncomplete\":false,\"items\":[]}", out_msgs);
-        };
+        assert(doc.uri.len > 0);
+        assert(buf.items.len == 0);
+        const view = doc.view();
+        const partner = self.partner_view(doc);
         const pos = parse_position(get_obj_field(params, "position")) orelse Position{};
-        assert(doc.uri.len > 0);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(self.gpa);
-        try lsp_feat.write_completion(
-            self.gpa,
-            doc.view(),
-            self.partner_view(doc),
-            pos,
-            &self.catalog,
-            &buf,
-        );
-        try self.push_result(id, buf.items, out_msgs);
-    }
-
-    fn on_hover(
-        self: *Server,
-        id: ?std.json.Value,
-        params: ?std.json.Value,
-        out_msgs: *std.ArrayList([]u8),
-    ) !void {
-        assert(out_msgs.items.len <= 1024);
-        const doc = self.lookup_doc(params) orelse return self.push_result(id, "null", out_msgs);
-        const pos = parse_position(get_obj_field(params, "position")) orelse Position{};
-        assert(doc.uri.len > 0);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(self.gpa);
-        try lsp_feat.write_hover(
-            self.gpa,
-            doc.view(),
-            self.partner_view(doc),
-            pos,
-            &self.catalog,
-            &buf,
-        );
-        try self.push_result(id, buf.items, out_msgs);
-    }
-
-    fn on_definition(
-        self: *Server,
-        id: ?std.json.Value,
-        params: ?std.json.Value,
-        out_msgs: *std.ArrayList([]u8),
-    ) !void {
-        assert(out_msgs.items.len <= 1024);
-        const doc = self.lookup_doc(params) orelse return self.push_result(id, "null", out_msgs);
-        const pos = parse_position(get_obj_field(params, "position")) orelse Position{};
-        assert(doc.uri.len > 0);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(self.gpa);
-        try lsp_feat.write_definition(self.gpa, doc.view(), self.partner_view(doc), pos, &buf);
-        try self.push_result(id, buf.items, out_msgs);
-    }
-
-    fn on_references(
-        self: *Server,
-        id: ?std.json.Value,
-        params: ?std.json.Value,
-        out_msgs: *std.ArrayList([]u8),
-    ) !void {
-        assert(out_msgs.items.len <= 1024);
-        const doc = self.lookup_doc(params) orelse return self.push_result(id, "[]", out_msgs);
-        const pos = parse_position(get_obj_field(params, "position")) orelse Position{};
-        const ctx = get_obj_field(params, "context");
-        const inc = get_bool(ctx, "includeDeclaration") orelse true;
-        assert(doc.uri.len > 0);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(self.gpa);
-        try lsp_feat.write_references(self.gpa, doc.view(), self.partner_view(doc), pos, inc, &buf);
-        try self.push_result(id, buf.items, out_msgs);
-    }
-
-    fn on_document_symbol(
-        self: *Server,
-        id: ?std.json.Value,
-        params: ?std.json.Value,
-        out_msgs: *std.ArrayList([]u8),
-    ) !void {
-        assert(out_msgs.items.len <= 1024);
-        const doc = self.lookup_doc(params) orelse return self.push_result(id, "[]", out_msgs);
-        assert(doc.uri.len > 0);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(self.gpa);
-        try lsp_feat.write_document_symbols(self.gpa, doc.view(), &buf);
-        try self.push_result(id, buf.items, out_msgs);
-    }
-
-    fn on_signature_help(
-        self: *Server,
-        id: ?std.json.Value,
-        params: ?std.json.Value,
-        out_msgs: *std.ArrayList([]u8),
-    ) !void {
-        assert(out_msgs.items.len <= 1024);
-        const doc = self.lookup_doc(params) orelse return self.push_result(id, "null", out_msgs);
-        const pos = parse_position(get_obj_field(params, "position")) orelse Position{};
-        assert(doc.uri.len > 0);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(self.gpa);
-        try lsp_feat.write_signature_help(self.gpa, doc.view(), pos, &self.catalog, &buf);
-        try self.push_result(id, buf.items, out_msgs);
-    }
-
-    fn on_code_action(
-        self: *Server,
-        id: ?std.json.Value,
-        params: ?std.json.Value,
-        out_msgs: *std.ArrayList([]u8),
-    ) !void {
-        assert(out_msgs.items.len <= 1024);
-        const doc = self.lookup_doc(params) orelse return self.push_result(id, "[]", out_msgs);
-        const range = parse_range(get_obj_field(params, "range")) orelse Range{};
-        assert(doc.uri.len > 0);
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(self.gpa);
-        try lsp_feat.write_code_actions(self.gpa, doc.view(), self.partner_view(doc), range, &buf);
-        try self.push_result(id, buf.items, out_msgs);
+        const gpa = self.gpa;
+        switch (feature) {
+            .semantic_tokens => try lsp_feat.write_semantic_tokens(
+                gpa,
+                view,
+                partner,
+                &self.catalog,
+                buf,
+            ),
+            .completion => try lsp_feat.write_completion(
+                gpa,
+                view,
+                partner,
+                pos,
+                &self.catalog,
+                buf,
+            ),
+            .hover => try lsp_feat.write_hover(gpa, view, partner, pos, &self.catalog, buf),
+            .definition => try lsp_feat.write_definition(gpa, view, partner, pos, buf),
+            .references => {
+                const ctx = get_obj_field(params, "context");
+                const inc = get_bool(ctx, "includeDeclaration") orelse true;
+                try lsp_feat.write_references(gpa, view, partner, pos, inc, buf);
+            },
+            .document_symbol => try lsp_feat.write_document_symbols(gpa, view, buf),
+            .signature_help => {
+                try lsp_feat.write_signature_help(gpa, view, pos, &self.catalog, buf);
+            },
+            .code_action => {
+                const range = parse_range(get_obj_field(params, "range")) orelse Range{};
+                try lsp_feat.write_code_actions(gpa, view, partner, range, buf);
+            },
+        }
     }
 
     fn lookup_doc(self: *const Server, params: ?std.json.Value) ?*Document {
@@ -592,77 +476,14 @@ pub fn run_stdio(gpa: std.mem.Allocator, io: std.Io) !u8 {
 pub fn run_stream(gpa: std.mem.Allocator, reader: *std.Io.Reader, writer: *std.Io.Writer) !u8 {
     var server = Server.init(gpa);
     defer server.deinit();
-    var out_msgs: std.ArrayList([]u8) = .empty;
-    defer out_msgs.deinit(gpa);
     assert(!server.exit_requested);
     assert(!server.shutdown_requested);
-
-    while (!server.exit_requested) {
-        const payload = read_framed_message(gpa, reader) catch |err| switch (err) {
-            error.EndOfStream => break,
-            else => return err,
-        };
-        defer gpa.free(payload);
-        out_msgs.clearRetainingCapacity();
-        try server.handle_json(payload, &out_msgs);
-        defer {
-            for (out_msgs.items) |m| gpa.free(m);
-            out_msgs.clearRetainingCapacity();
-        }
-        for (out_msgs.items) |msg| {
-            try writer.print("Content-Length: {d}\r\n\r\n", .{msg.len});
-            try writer.writeAll(msg);
-        }
-        try writer.flush();
-    }
+    const handle = Server.handle_json;
+    try jsonrpc.serve_framed(gpa, &server, handle, &server.exit_requested, reader, writer);
     return if (server.shutdown_requested or !server.exit_requested) 0 else 1;
 }
 
-fn read_framed_message(gpa: std.mem.Allocator, reader: *std.Io.Reader) ![]u8 {
-    var content_len: ?usize = null;
-    var header_line: std.ArrayList(u8) = .empty;
-    defer header_line.deinit(gpa);
-    var headers_seen: u32 = 0;
-    while (headers_seen < 64) : (headers_seen += 1) {
-        header_line.clearRetainingCapacity();
-        var saw_nl = false;
-        while (header_line.items.len < 4096) {
-            const b = try reader.takeByte();
-            if (b == '\n') {
-                saw_nl = true;
-                break;
-            }
-            if (b != '\r') try header_line.append(gpa, b);
-        }
-        if (!saw_nl) return error.InvalidHeader;
-        if (header_line.items.len == 0) break;
-        if (std.ascii.startsWithIgnoreCase(header_line.items, "Content-Length:")) {
-            const raw = std.mem.trim(u8, header_line.items["Content-Length:".len..], " \t");
-            content_len = std.fmt.parseUnsigned(usize, raw, 10) catch return error.InvalidHeader;
-        }
-    }
-    const len = content_len orelse return error.MissingContentLength;
-    assert(headers_seen <= 64);
-    if (len == 0 or len > max_rpc_bytes) return error.MessageTooLarge;
-    const buf = try gpa.alloc(u8, len);
-    errdefer gpa.free(buf);
-    try reader.readSliceAll(buf);
-    assert(buf.len == len);
-    return buf;
-}
-
 // ---- JSON & URI helpers ----
-
-fn strip_content_length(raw: []const u8) []const u8 {
-    assert(raw.len <= max_rpc_bytes);
-    const trimmed = std.mem.trimStart(u8, raw, " \t\r\n");
-    if (!std.ascii.startsWithIgnoreCase(trimmed, "Content-Length:")) return trimmed;
-    const sep = std.mem.indexOf(u8, trimmed, "\r\n\r\n") orelse
-        (std.mem.indexOf(u8, trimmed, "\n\n") orelse return trimmed);
-    const off: usize = if (trimmed[sep] == '\r') sep + 4 else sep + 2;
-    assert(off <= trimmed.len);
-    return trimmed[off..];
-}
 
 fn is_cfg_doc(uri: []const u8, lang: []const u8) bool {
     assert(uri.len > 0);
@@ -678,52 +499,6 @@ fn uri_stem(uri: []const u8) []const u8 {
     if (std.ascii.endsWithIgnoreCase(uri, ".tla")) return uri[0 .. uri.len - 4];
     if (std.ascii.endsWithIgnoreCase(uri, ".cfg")) return uri[0 .. uri.len - 4];
     return uri;
-}
-
-fn append_json_id(gpa: std.mem.Allocator, out: *std.ArrayList(u8), id: std.json.Value) !void {
-    assert(out.items.len <= max_rpc_bytes);
-    switch (id) {
-        .integer => |n| try out.print(gpa, "{d}", .{n}),
-        .string => |s| try lsp_text.append_json_string(gpa, out, s),
-        else => try out.appendSlice(gpa, "null"),
-    }
-    assert(out.items.len > 0);
-}
-
-fn get_obj_field(val: ?std.json.Value, key: []const u8) ?std.json.Value {
-    assert(key.len > 0);
-    assert(key.len <= 64);
-    const v = val orelse return null;
-    if (v != .object) return null;
-    return v.object.get(key);
-}
-
-fn get_str(val: ?std.json.Value, key: []const u8) ?[]const u8 {
-    assert(key.len > 0);
-    assert(key.len <= 64);
-    const f = get_obj_field(val, key) orelse return null;
-    return if (f == .string) f.string else null;
-}
-
-fn get_int(val: ?std.json.Value, key: []const u8) ?i64 {
-    assert(key.len > 0);
-    assert(key.len <= 64);
-    const f = get_obj_field(val, key) orelse return null;
-    return if (f == .integer) f.integer else null;
-}
-
-fn get_bool(val: ?std.json.Value, key: []const u8) ?bool {
-    assert(key.len > 0);
-    assert(key.len <= 64);
-    const f = get_obj_field(val, key) orelse return null;
-    return if (f == .bool) f.bool else null;
-}
-
-fn get_arr_field(val: ?std.json.Value, key: []const u8) ?[]const std.json.Value {
-    assert(key.len > 0);
-    assert(key.len <= 64);
-    const f = get_obj_field(val, key) orelse return null;
-    return if (f == .array) f.array.items else null;
 }
 
 fn parse_position(val: ?std.json.Value) ?Position {
