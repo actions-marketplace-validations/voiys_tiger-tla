@@ -136,6 +136,12 @@ pub const JitSym = struct {
 };
 
 pub const ExpandFn = *const fn (ctx: *ExecCtx) callconv(.c) c_int;
+pub const BatchFn = *const fn (
+    ctx: *ExecCtx,
+    lo: u64,
+    hi: u64,
+    out_status: *c_int,
+) callconv(.c) u64;
 pub const SymCanonFn = *const fn (
     state: [*]const u64,
     out: [*]u64,
@@ -180,14 +186,18 @@ pub const ExecCtx = extern struct {
     st_rem: [ring_cap]u32 = undefined,
     st_done: [ring_cap]u8 = undefined,
     pend_key: [ring_cap * 8]u64 = undefined,
+    scratch_out: u64 = 0,
+    inv_ok: u32 = 0,
 };
 
 pub const JitProg = struct {
     code_ptr: ?[*]align(page_size) u8 = null,
     code_len: usize = 0,
+    is_wasm_jit: bool = false,
     prog: *const GpuProgram,
     lanes: u8,
     expand_fn: ExpandFn,
+    batch_fn: ?BatchFn = null,
     inv_fns: []const PredFn = &.{},
     cons_fn: ?PredFn = null,
     dom_fn: ?PredFn = null,
@@ -201,11 +211,13 @@ pub const JitProg = struct {
         assert(self.lanes <= 8);
         assert(self.code_len % page_size == 0);
         if (comptime supported) {
-            if (self.code_ptr) |ptr| {
-                if (comptime builtin.target.os.tag == .macos) {
-                    _ = std.c.munmap(ptr, self.code_len);
-                } else {
-                    _ = std.os.linux.munmap(ptr, self.code_len);
+            if (!self.is_wasm_jit) {
+                if (self.code_ptr) |ptr| {
+                    if (comptime builtin.target.os.tag == .macos) {
+                        _ = std.c.munmap(ptr, self.code_len);
+                    } else {
+                        _ = std.os.linux.munmap(ptr, self.code_len);
+                    }
                 }
             }
         }
@@ -219,7 +231,7 @@ pub const JitProg = struct {
     pub fn make_library(self: *const JitProg) aot.Library {
         assert(self.lanes >= 1);
         assert(self.lanes <= 8);
-        assert(self.code_ptr != null);
+        assert(self.code_ptr != null or self.is_wasm_jit);
         return .{
             .work = work_entry,
             .seed = seed_entry,

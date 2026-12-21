@@ -75,8 +75,8 @@ fn parse_build_cfg(b: *std.Build) BuildCfg {
     const wasm_optimize = b.option(
         std.lang.Optimize,
         "wasm-optimize",
-        "Optimization mode for WASM artifacts (default: small)",
-    ) orelse .small;
+        "Optimization mode for WASM artifacts (default: fast)",
+    ) orelse .fast;
     const test_filter = b.option(
         []const u8,
         "test-filter",
@@ -468,6 +468,7 @@ fn add_tests(
     });
     const run_wasm_core_tests = add_mod_test(b, cfg, "src/wasm_core.zig", &.{
         .{ .name = "tiger_tla", .module = pub_mod },
+        .{ .name = "tiger_tla_internal", .module = sdk_engine_mod },
     });
 
     const layers = add_layer_test_steps(b, cfg, run_exe_tests);
@@ -660,6 +661,7 @@ fn add_wasm_targets(b: *std.Build, wasm_optimize: std.lang.Optimize) void {
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
+        .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
     });
     const wasm_engine_mod = make_engine_mod(b, wasm_target, wasm_optimize, false, false, false);
     const wasm_pub_mod = b.createModule(.{
@@ -699,29 +701,23 @@ fn add_wasm_targets(b: *std.Build, wasm_optimize: std.lang.Optimize) void {
             .strip = wasm_optimize != .debug,
             .imports = &.{
                 .{ .name = "tiger_tla", .module = wasm_pub_mod },
+                .{ .name = "tiger_tla_internal", .module = wasm_engine_mod },
             },
         }),
     });
     wasm_core_exe.entry = .disabled;
     wasm_core_exe.rdynamic = true;
-    const install_wasm_core = b.addInstallArtifact(wasm_core_exe, .{});
-    const install_js_mjs = b.addInstallFileWithDir(
-        b.path("sdk/js/tiger-tla-core.mjs"),
-        .bin,
-        "tiger-tla-core.mjs",
-    );
-    const install_js_dts = b.addInstallFileWithDir(
-        b.path("sdk/js/tiger-tla-core.d.ts"),
-        .bin,
-        "tiger-tla-core.d.ts",
-    );
+    wasm_core_exe.export_table = true;
+    wasm_core_exe.growable_table = true;
     const wasm_core_step = b.step(
         "wasm-core",
         "Build minimal zero-import checker tiger-tla-core.wasm + JS/TS wrapper",
     );
-    wasm_core_step.dependOn(&install_wasm_core.step);
-    wasm_core_step.dependOn(&install_js_mjs.step);
-    wasm_core_step.dependOn(&install_js_dts.step);
+    wasm_core_step.dependOn(&b.addInstallArtifact(wasm_core_exe, .{}).step);
+    for ([_][]const u8{ "tiger-tla-core.mjs", "tiger-tla-core.d.ts" }) |name| {
+        const src = b.path(b.fmt("sdk/js/{s}", .{name}));
+        wasm_core_step.dependOn(&b.addInstallFileWithDir(src, .bin, name).step);
+    }
 }
 
 fn add_style_check(b: *std.Build) void {

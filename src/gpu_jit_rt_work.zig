@@ -1,7 +1,10 @@
 //! BFS worker entry points (`work`, `seed`, `rehash`) specialized by lane count `1, 2, 4, 8`.
 
+const builtin = @import("builtin");
 const std = @import("std");
 const assert = std.debug.assert;
+const is_wasm_or_freestanding = builtin.target.cpu.arch == .wasm32 or
+    builtin.target.os.tag == .freestanding;
 const aot = @import("aot.zig");
 const gpu_ir = @import("gpu_ir.zig");
 const rt_tab = @import("gpu_jit_rt_tab.zig");
@@ -27,7 +30,7 @@ fn jp_of(sh: *aot.Shared) *const JitProg {
     const jp: *const JitProg = @ptrCast(@alignCast(raw));
     assert(jp.lanes >= 1);
     assert(jp.lanes <= 8);
-    assert(jp.code_ptr != null);
+    assert(jp.code_ptr != null or jp.is_wasm_jit);
     return jp;
 }
 
@@ -81,7 +84,8 @@ fn prep_worker(sh: *aot.Shared, w: *aot.Worker) c_int {
     const want: u64 = aot.max_fresh + ring_cap;
     while (w.budget < want) {
         const blk: u64 = aot.reserve_block;
-        const old = if (single) blk_s: {
+        const old = if (is_wasm_or_freestanding or single) blk_s: {
+            assert(single);
             const v = sh.reserved.*;
             sh.reserved.* = v + blk;
             break :blk_s v;
@@ -115,6 +119,17 @@ fn finish_work_err(comptime L: usize, ctx: *ExecCtx, r: c_int) c_int {
     return r;
 }
 
+fn finish_state(comptime L: usize, ctx: *ExecCtx, r_in: c_int) c_int {
+    var r = r_in;
+    if (r == 0 and ctx.w.check_deadlock != 0 and ctx.emitted == 0) {
+        r = drain_all_lanes(L, ctx);
+        if (r == 0) r = record_viol(L, ctx, 2, -1, ctx.cur);
+    }
+    if (r != 0) return finish_work_err(L, ctx, r);
+    retire_states(ctx);
+    return 0;
+}
+
 pub fn work_chunk(comptime L: usize, ctx: *ExecCtx, lo: u64, hi: u64) c_int {
     assert(lo < hi);
     assert(hi <= ctx.sh.front_len);
@@ -122,7 +137,28 @@ pub fn work_chunk(comptime L: usize, ctx: *ExecCtx, lo: u64, hi: u64) c_int {
     const w = ctx.w;
     const jp = ctx.jp;
     var i = lo;
-    while (i < hi) : (i += 1) {
+    while (i < hi) {
+        if (jp.batch_fn) |bf| {
+            if (ctx.single_worker != 0 and ctx.pend_head == ctx.pend_tail and
+                ctx.st_head == ctx.st_tail and sh.stop.* == 0 and
+                w.out_cap - w.out_len >= aot.max_fresh and w.budget >= aot.max_fresh)
+            {
+                var batch_st: c_int = -1;
+                const next_i = bf(ctx, i, hi, &batch_st);
+                assert(batch_st >= -1);
+                assert(next_i >= i);
+                assert(next_i <= hi);
+                if (batch_st == -1) {
+                    i = next_i;
+                    if (i == hi) break;
+                } else {
+                    const fr = finish_state(L, ctx, batch_st);
+                    if (fr != 0) return fr;
+                    i = next_i;
+                    continue;
+                }
+            }
+        }
         if (ctx.st_tail -% ctx.st_head == ring_cap) {
             const dr = drain_all_lanes(L, ctx);
             if (dr != 0) return finish_work_err(L, ctx, dr);
@@ -147,20 +183,17 @@ pub fn work_chunk(comptime L: usize, ctx: *ExecCtx, lo: u64, hi: u64) c_int {
         ctx.st_tail +%= 1;
         ctx.cur_st_slot = slot;
         ctx.bail_slot = slot;
-        ctx.cur = sh.front + i * L;
+        ctx.cur = sh.front + @as(usize, @intCast(i)) * L;
         ctx.st_cur[slot] = ctx.cur;
         ctx.st_fresh[slot] = 0;
         ctx.st_rem[slot] = 0;
         ctx.st_done[slot] = 0;
         ctx.emitted = 0;
-        var r = jp.expand_fn(ctx);
+        const r = jp.expand_fn(ctx);
         ctx.st_done[slot] = 1;
-        if (r == 0 and w.check_deadlock != 0 and ctx.emitted == 0) {
-            r = drain_all_lanes(L, ctx);
-            if (r == 0) r = record_viol(L, ctx, 2, -1, ctx.cur);
-        }
-        if (r != 0) return finish_work_err(L, ctx, r);
-        retire_states(ctx);
+        const fr = finish_state(L, ctx, r);
+        if (fr != 0) return fr;
+        i += 1;
     }
     const dr = drain_all_lanes(L, ctx);
     if (dr != 0) return finish_work_err(L, ctx, dr);
@@ -181,7 +214,8 @@ fn work_lanes(comptime L: usize, sh: *aot.Shared, w: *aot.Worker, jp: *const Jit
         .single_worker = @intFromBool(single),
     };
     while (true) {
-        const lo = if (single) blk_c: {
+        const lo = if (is_wasm_or_freestanding or single) blk_c: {
+            assert(single);
             const v = sh.cursor.*;
             sh.cursor.* = v + sh.chunk;
             break :blk_c v;
@@ -213,7 +247,7 @@ pub fn seed_lanes(
         .wid = w.worker_id,
         .single_worker = 1,
     };
-    for (0..n) |i| {
+    for (0..@as(usize, @intCast(n))) |i| {
         const st = states + i * L;
         ctx.cur = st;
         const r = cand_init_lanes(L, &ctx, st);
@@ -264,7 +298,7 @@ fn cand_init_lanes(comptime L: usize, ctx: *ExecCtx, st: [*]const u64) c_int {
         if (bad >= 0) return record_viol(L, ctx, aot.viol_implied, -1, st);
     }
     if (allowed != 0) {
-        const dst = w.out + w.out_len * L;
+        const dst = w.out + @as(usize, @intCast(w.out_len)) * L;
         inline for (0..L) |i| dst[i] = st[i];
         w.out_len += 1;
     }
@@ -275,8 +309,9 @@ fn cand_init_lanes(comptime L: usize, ctx: *ExecCtx, st: [*]const u64) c_int {
 fn rehash_lanes(comptime L: usize, sh: *aot.Shared, old: [*]const u64, lo: u64, hi: u64) c_int {
     const single = sh.single_worker != 0;
     assert(lo <= hi);
-    var i = lo;
-    while (i < hi) : (i += 1) {
+    var i: usize = @intCast(lo);
+    const hi_u: usize = @intCast(hi);
+    while (i < hi_u) : (i += 1) {
         const e = old + i * L;
         if (e[L - 1] == emptyk) continue;
         var k: [L]u64 = undefined;
@@ -285,6 +320,6 @@ fn rehash_lanes(comptime L: usize, sh: *aot.Shared, old: [*]const u64, lo: u64, 
         const h = hash_lanes(L, &k);
         if (tab_insert_lanes(L, sh, &k, h, single) != 1) return aot.status_bail;
     }
-    assert(i == hi);
+    assert(i == hi_u);
     return 0;
 }
