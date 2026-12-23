@@ -172,13 +172,27 @@ pub const VmExec = struct {
     ps_marks: [max_vm_cps]value.PoolScratchMark = undefined,
     ps_emitted: [max_vm_cps]usize = @splat(0),
     ps_mark_active: [max_vm_cps]bool = @splat(false),
+    loop_marks: [max_vm_loops]value.PoolScratchMark = undefined,
+    loop_mark_active: [max_vm_loops]bool = @splat(false),
+    loop_mark_tainted: [max_vm_loops]bool = @splat(false),
+    loop_mark_count: u8 = 0,
+    quant_rewind_ok: bool = false,
     err_node: NodeId = invalid,
     disable_jit: bool = false,
     skip_top_rec_memo: bool = false,
+    memo_scale_shift: u3 = 0,
     interp_steps: u64 = 0,
     jit_ctx: jit_rt.JitCtx = .{},
     jit_st: VmState = .{},
     jit_rc: RunCtx = undefined,
+
+    pub fn memo_shift_for_workers(wcount: u32, fp_mem_limited: bool) u3 {
+        assert(wcount >= 1);
+        if (fp_mem_limited or wcount >= 17) return 3;
+        if (wcount >= 9) return 2;
+        if (wcount >= 5) return 1;
+        return 0;
+    }
 
     pub const deinit = ir_vm_entry.deinit;
 

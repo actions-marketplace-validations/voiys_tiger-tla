@@ -1,226 +1,114 @@
-//! Compiler recursive and memoized definition calls.
+//! CoreIR recursive and memoized definition compilation.
+//! Zero imports of `ast.zig` or `eval.zig`.
 const std = @import("std");
 const assert = std.debug.assert;
-const ast = @import("ast.zig");
-const AstStore = ast.AstStore;
-const NodeId = ast.NodeId;
-const DefId = ast.DefId;
-const intern = @import("intern.zig");
-const StrId = intern.StrId;
-const invalid = intern.invalid_id;
-const value = @import("value.zig");
-const none = value.none;
-const eval = @import("eval.zig");
-const ModelEnv = eval.ModelEnv;
-const ir_types = @import("general_ir_types.zig");
-const invalid_pc = ir_types.invalid_pc;
+const core_ir = @import("core_ir.zig");
 const ir_common = @import("general_ir_common.zig");
-const false_unless_oom = ir_common.false_unless_oom;
-const max_rec_defs = ir_common.max_rec_defs;
 const ir_comp = @import("general_ir_comp.zig");
-const Compiler = ir_comp.Compiler;
 const ir_comp_ctx = @import("general_ir_comp_ctx.zig");
+const ir_types = @import("general_ir_types.zig");
+const stdlib = @import("stdlib.zig");
+
+const Compiler = ir_comp.Compiler;
+const ExprId = core_ir.ExprId;
+const SymId = core_ir.SymId;
 const Task = ir_comp_ctx.Task;
-const is_cache_worthy_const = Compiler.is_cache_worthy_const;
-
-pub fn try_inline_call(self: *Compiler, ti: usize, is_action: bool) error{OutOfMemory}!bool {
-    const t = self.task_at(ti);
-    assert(is_action == (t.kind == .action));
-    assert(t.env < self.env.cells.items.len);
-    const name, const alias, const args_r = switch (self.env.node(t.node)) {
-        .ident => |i| .{ i.name, i.module_alias, ast.RangeSlice{} },
-        .apply => |a| .{ a.op_name, a.module_alias, a.args },
-        else => return false,
-    };
-    if (alias == invalid and self.lookup_bind(name, t.bind_limit) != null) return false;
-    const all_args = self.env.node_ids(args_r);
-    const res = self.env.resolve_ref(name, alias, t.env, all_args) catch |err|
-        return false_unless_oom(err);
-    const args = all_args[res.skip..];
-    if (res.kind == .local) {
-        const cell = self.env.cells.items[res.cell];
-        if (cell.kind == .let_val and !is_action and t.kind != .enabled_guard and
-            t.kind != .field_proj and args.len == 0)
-        {
-            const def = self.env.def_of(cell.a);
-            if (def.body != invalid and !def.is_recursive and
-                !self.env.def_impure.items[cell.a] and self.env.def_params(cell.a).len == 0)
-            {
-                if (try self.try_compile_env_thunk(res.cell, def.body, cell.b, t)) return true;
-            }
-        }
-        if (cell.kind == .let_val or cell.kind == .op_let) {
-            return self.inline_def_body(cell.a, cell.b, args, 0, is_action, t);
-        }
-        return false;
-    }
-    const cscope = self.env.scope_of(t.env);
-    const resolved = self.resolve_inline_sym_def(
-        res,
-        is_action,
-        args.len,
-        cscope,
-        alias != invalid,
-    ) orelse return false;
-    if (resolved.const_val != none) {
-        try self.emit_const_and_pop(resolved.const_val, t.node);
-        return true;
-    }
-    const d = resolved.def_id;
-    const scope = resolved.scope;
-    if (!is_action and args.len == 0 and self.env.def_params(d).len == 0) {
-        const key = (@as(u64, d) << 32) | scope;
-        if (self.env.def_cache.get(key)) |cv| {
-            try self.emit_const_and_pop(cv, t.node);
-            return true;
-        }
-        if (self.env.def_level.items[d] == 0 and !self.env.def_impure.items[d] and
-            scope < self.env.scopes_frozen and is_cache_worthy_const(self.env, d))
-        {
-            const ki = (try self.intern_def_key(key)) orelse return false;
-            _ = self.tasks.pop();
-            _ = try self.emit(.{ .op = .load_def_cache, .a = ki }, t.node);
-            return true;
-        }
-    }
-    if (!is_action and t.kind != .enabled_guard and t.kind != .field_proj) {
-        if (try self.try_compile_def_special(d, scope, args, t)) return true;
-    }
-    return self.inline_def_body(d, self.env.scopes.items[scope].root, args, 0, is_action, t);
-}
-
-pub fn try_compile_def_special(
-    self: *Compiler,
-    d: DefId,
-    scope: u32,
-    args: []const NodeId,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(d < self.env.store.defs.items.len);
-    assert(scope < self.env.scopes.items.len);
-    if (!t.primed) {
-        if (try self.try_compile_rec_call(d, scope, args, t)) return true;
-        if (try self.try_compile_set_def_thunk(d, scope, args, t)) return true;
-        return self.try_compile_memo_def_call(d, scope, args, t);
-    }
-    if (args.len == 0 and self.allow_nxt_reads and !self.is_action_unit) {
-        return self.try_compile_memo_def_call(d, scope, args, t);
-    }
-    return false;
-}
-
-pub fn try_compile_set_def_thunk(
-    self: *Compiler,
-    d: DefId,
-    scope: u32,
-    args: []const NodeId,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(d < self.env.store.defs.items.len);
-    assert(!t.primed);
-    if (args.len != 0 or self.env.def_params(d).len != 0) return false;
-    if (self.env.def_level.items[d] != 1 or !self.env_thunk_enabled) return false;
-    const def = self.env.def_of(d);
-    if (def.body == invalid or def.is_recursive or self.env.def_impure.items[d]) return false;
-    const bn = self.env.node(def.body);
-    if (bn != .set_filter and bn != .set_map) return false;
-    const sroot = self.env.scopes.items[scope].root;
-    return self.try_compile_def_thunk(d, def.body, sroot, t);
-}
+const invalid = core_ir.invalid_id;
+const invalid_pc = ir_types.invalid_pc;
 
 pub fn get_or_register_rec_def(
     self: *Compiler,
-    d: DefId,
-    scope: u32,
+    def_idx: u32,
     arity: u8,
     is_recursive: bool,
 ) error{OutOfMemory}!?u16 {
-    assert(d < self.env.store.defs.items.len);
-    assert(scope < self.env.scopes_frozen);
+    assert(def_idx < self.model.defs.len);
     for (self.rec_defs.items, 0..) |rd, i| {
-        if (rd.kind == .def and rd.def_id == d and rd.scope == scope) return @intCast(i);
+        if (rd.kind == .def and rd.def_id == def_idx) return @intCast(i);
     }
-    if (self.rec_defs.items.len >= max_rec_defs) return null;
+    if (self.rec_defs.items.len >= ir_common.max_rec_defs) return null;
     const idx: u16 = @intCast(self.rec_defs.items.len);
     try self.rec_defs.append(self.gpa, .{
-        .def_id = d,
-        .scope = scope,
+        .kind = .def,
+        .def_id = def_idx,
         .arity = arity,
         .is_recursive = is_recursive,
     });
+    try self.rec_exprs.append(self.gpa, self.def_of(def_idx).body);
+    try self.rec_caps.append(self.gpa, .{});
     return idx;
 }
 
-pub fn memo_callee_body(env: *const ModelEnv, caller: DefId, name: StrId) NodeId {
-    assert(caller < env.store.defs.items.len);
-    assert(name != invalid);
-    const mod = env.def_module.items[caller];
-    if (mod == invalid) return invalid;
-    const sym = env.lookup_sym_with_parent(mod, name) orelse return invalid;
-    if (sym.kind != .def or sym.id == caller or env.def_of(sym.id).is_recursive) return invalid;
-    return env.def_of(sym.id).body;
-}
-
-pub fn quant_bound_is_param(env: *const ModelEnv, d: DefId, set_node: NodeId) bool {
-    assert(d < env.store.defs.items.len);
-    assert(env.frozen);
-    if (set_node == invalid) return true;
-    var cur = set_node;
-    while (env.node(cur) == .label) cur = env.node(cur).label.body;
-    const id = switch (env.node(cur)) {
-        .ident => |i| i,
-        else => return false,
-    };
-    if (id.module_alias != invalid) return false;
-    for (env.def_params(d)) |p| {
-        if (p.name == id.name) return true;
+fn push_expr_small(stk: *[32]ExprId, sp: *usize, items: []const ExprId) void {
+    assert(sp.* <= stk.len);
+    assert(items.len <= std.math.maxInt(u32));
+    for (items) |e| {
+        if (e != invalid and sp.* < stk.len) {
+            stk[sp.*] = e;
+            sp.* += 1;
+        }
     }
-    return false;
 }
 
-pub fn has_memo_worthy_body(env: *const ModelEnv, d: DefId, body: NodeId) bool {
-    assert(d < env.store.defs.items.len);
-    assert(body != invalid);
-    assert(env.frozen);
-    var stack: [32]NodeId = undefined;
+fn has_memo_worthy_body(self: *const Compiler, root: ExprId) bool {
+    const ci = self.ir();
+    assert(root < ci.tags.len);
+    assert(self.model.var_names.len == self.model.var_count);
+    var stk: [32]ExprId = undefined;
     var sp: usize = 1;
-    stack[0] = body;
+    stk[0] = root;
     var steps: u32 = 0;
     var def_hops: u8 = 0;
     while (sp > 0 and steps < 48) : (steps += 1) {
         sp -= 1;
-        const nid = stack[sp];
-        if (nid == invalid) continue;
-        switch (env.node(nid)) {
-            .set_filter, .set_map, .fcn_def, .record_set, .case_expr, .quant => return true,
-            .choose => |c| push_small(&stack, &sp, &.{ c.body, c.bound.set_node }),
-            .op => |o| push_small(&stack, &sp, env.node_ids(o.args)),
-            .apply => |a| {
-                const txt = env.name_text(a.op_name);
-                if (std.mem.eql(u8, txt, "FoldFunctionOnSet") or
-                    std.mem.eql(u8, txt, "FoldFunction") or
-                    std.mem.eql(u8, txt, "FoldSet") or
-                    std.mem.eql(u8, txt, "Sum")) return true;
-                if (def_hops < 4 and a.module_alias == invalid) {
-                    const cb = memo_callee_body(env, d, a.op_name);
-                    if (cb != invalid) {
+        const e = stk[sp];
+        switch (ci.tags[e]) {
+            .fcn_def,
+            .let_bind,
+            .set_filter,
+            .set_map,
+            .record_set,
+            .quant_all,
+            .quant_ex,
+            .choose,
+            => return true,
+            .if_expr => push_expr_small(&stk, &sp, &.{ ci.a[e], ci.b[e], ci.c[e] }),
+            .op, .builtin_call => {
+                if (ci.tags[e] == .builtin_call) {
+                    const bi = ci.a[e];
+                    if (bi < stdlib.table.len) switch (stdlib.table[bi].info.id) {
+                        .fold_set,
+                        .fold_function,
+                        .fold_function_on_set,
+                        .map_then_fold_set,
+                        => return true,
+                        else => {},
+                    };
+                }
+                push_expr_small(&stk, &sp, ci.ids_slice(ci.b[e], ci.c[e]));
+            },
+            .record => {
+                for (ci.fields_slice(ci.a[e], ci.b[e])) |f| {
+                    push_expr_small(&stk, &sp, &.{f.expr});
+                }
+            },
+            .apply_expr, .fcn_apply => {
+                push_expr_small(&stk, &sp, &.{ci.a[e]});
+                push_expr_small(&stk, &sp, ci.ids_slice(ci.b[e], ci.c[e]));
+            },
+            .field_get, .tuple_proj => push_expr_small(&stk, &sp, &.{ci.a[e]}),
+            .op_call => {
+                const sinfo = ci.syms[ci.a[e]];
+                if (def_hops < 4 and sinfo.def_idx != invalid and
+                    sinfo.def_idx < self.model.defs.len)
+                {
+                    const callee = self.def_of(sinfo.def_idx);
+                    if (!callee.is_recursive and callee.body != invalid) {
                         def_hops += 1;
-                        push_small(&stack, &sp, &.{cb});
+                        push_expr_small(&stk, &sp, &.{callee.body});
                     }
                 }
-                push_small(&stack, &sp, env.node_ids(a.args));
-            },
-            .let_in => |l| {
-                push_small(&stack, &sp, &.{l.body});
-                for (AstStore.get_slice(DefId, &env.store.def_ids, l.defs)) |ld| {
-                    push_small(&stack, &sp, &.{env.def_of(ld).body});
-                }
-            },
-            .if_expr => |i| push_small(&stack, &sp, &.{ i.cond, i.then_br, i.else_br }),
-            .record => |r| {
-                for (AstStore.get_slice(ast.FieldNode, &env.store.field_nodes, r)) |fd| {
-                    push_small(&stack, &sp, &.{fd.node});
-                }
+                push_expr_small(&stk, &sp, ci.ids_slice(ci.b[e], ci.c[e]));
             },
             else => {},
         }
@@ -228,385 +116,393 @@ pub fn has_memo_worthy_body(env: *const ModelEnv, d: DefId, body: NodeId) bool {
     return false;
 }
 
-pub fn is_memo_worthy_op(env: *const ModelEnv, d: DefId) bool {
-    assert(d < env.store.defs.items.len);
-    assert(env.frozen);
-    const def = env.def_of(d);
-    if (def.body == invalid or def.is_recursive or env.def_impure.items[d]) return false;
-    if (env.def_level.items[d] == 0 and env.def_params(d).len > 0) {
-        return switch (env.node(def.body)) {
-            .record_set, .fcn_def, .set_filter, .set_map, .let_in => true,
-            .quant => |q| blk: {
-                const bs = AstStore.get_slice(ast.Bound, &env.store.bounds, q.bounds);
-                break :blk bs.len == 1 and !quant_bound_is_param(env, d, bs[0].set_node);
-            },
-            .if_expr, .apply, .case_expr => has_memo_worthy_body(env, d, def.body),
-            .op => |o| o.kind == .fcn_set or o.kind == .powerset or o.kind == .cross,
-            else => false,
-        };
-    }
-    if (env.def_level.items[d] == 1 and env.def_params(d).len == 0 and
-        env.node(def.body) == .fcn_def)
-    {
-        return true;
-    }
-    // Keep set-valued aliases inlined so quantifier-filter fusion and tuple-proj folding fire.
-    switch (env.node(def.body)) {
-        .set_filter, .set_map, .fcn_def, .op => return false,
-        else => {},
-    }
-    return has_memo_worthy_body(env, d, def.body);
-}
-
-/// True iff a 1-arg pure level-0 operator unconditionally evaluates its parameter before any
-/// other potentially failing expression (so evaluating `arg0` eagerly preserves TLC order).
-pub fn op_strict_in_first_param(env: *const ModelEnv, d: DefId) bool {
-    assert(d < env.store.defs.items.len);
-    assert(env.frozen);
-    const prms = env.def_params(d);
-    if (prms.len != 1 or prms[0].arity != 0) return false;
-    const pname = prms[0].name;
-    var cur = env.def_of(d).body;
-    var steps: u8 = 0;
-    while (cur != invalid and steps < 16) : (steps += 1) {
-        switch (env.node(cur)) {
-            .label => |lb| cur = lb.body,
-            .ident => |id| return id.module_alias == invalid and id.name == pname,
-            .field_access => |fa| cur = fa.rec,
-            .fcn_apply => |fa| cur = fa.fcn,
-            .if_expr => |i| cur = i.cond,
-            .quant => |q| {
-                const bs = AstStore.get_slice(ast.Bound, &env.store.bounds, q.bounds);
-                if (bs.len == 0 or bs[0].set_node == invalid) return false;
-                cur = bs[0].set_node;
-            },
-            .set_filter => |sf| {
-                if (sf.bound.set_node == invalid) return false;
-                cur = sf.bound.set_node;
-            },
-            .op => |o| {
-                switch (o.kind) {
-                    .dot_dot, .eq, .ne, .lt, .le, .gt, .ge, .add, .sub => {},
-                    .mul, .neg, .in_set, .not_in_set, .set_enum, .tuple, .domain => {},
-                    else => return false,
-                }
-                var next: NodeId = invalid;
-                for (env.node_ids(o.args)) |a| {
-                    switch (env.node(a)) {
-                        .bool_lit, .int_lit, .str_lit => continue,
-                        else => {
-                            next = a;
-                            break;
-                        },
-                    }
-                }
-                cur = next;
-            },
-            else => return false,
-        }
-    }
-    return false;
-}
-
-/// Safe to eagerly evaluate as the sole argument of a head-strict 1-arg level-0 op (allows
-/// `fcn_apply` such as `msgs[p][i]` / `weight[p]`, while excluding lazy set comprehensions).
-pub fn is_strict_value_arg(env: *const ModelEnv, node: NodeId) bool {
-    assert(node != invalid);
-    assert(env.frozen);
-    if (is_safe_eager_arg(env, node)) return true;
-    var cur = node;
-    var hops: u8 = 0;
-    while (hops < 8) : (hops += 1) {
-        switch (env.node(cur)) {
-            .label => |lb| cur = lb.body,
-            .fcn_apply => |fa| {
-                const fa_args = env.node_ids(fa.args);
-                if (fa_args.len != 1 or !is_safe_eager_arg(env, fa_args[0])) return false;
-                cur = fa.fcn;
-            },
-            .field_access => |fa| cur = fa.rec,
-            .ident => return true,
-            else => return false,
-        }
-    }
-    return false;
-}
-
-pub fn push_small(stack: *[32]NodeId, sp: *usize, nodes: []const NodeId) void {
-    assert(sp.* <= stack.len);
-    assert(nodes.len <= std.math.maxInt(u32));
-    for (nodes) |c| {
-        if (c != invalid and sp.* < stack.len) {
-            stack[sp.*] = c;
-            sp.* += 1;
-        }
-    }
-}
-
-pub fn is_safe_eager_arg(env: *const ModelEnv, node: NodeId) bool {
-    assert(node != invalid);
-    assert(env.frozen);
-    var stack: [24]NodeId = undefined;
-    var sp: usize = 1;
-    stack[0] = node;
-    var steps: u32 = 0;
-    while (sp > 0 and steps < 28) : (steps += 1) {
-        sp -= 1;
-        switch (env.node(stack[sp])) {
-            .bool_lit, .int_lit, .str_lit, .ident => {},
-            .field_access => |fa| {
-                if (sp >= stack.len) return false;
-                stack[sp] = fa.rec;
-                sp += 1;
-            },
-            .op => |o| {
-                switch (o.kind) {
-                    .add, .sub, .mul, .neg, .cup, .cap, .set_diff, .dot_dot => {},
-                    .set_enum, .tuple, .eq, .ne, .lt, .le, .gt, .ge => {},
-                    .in_set, .not_in_set, .subseteq => {},
-                    else => return false,
-                }
-                for (env.node_ids(o.args)) |c| {
-                    if (sp >= stack.len) return false;
-                    stack[sp] = c;
-                    sp += 1;
-                }
-            },
-            .apply => |a| {
-                const args = env.node_ids(a.args);
-                if (args.len > 4) return false;
-                for (args) |c| {
-                    if (sp >= stack.len) return false;
-                    stack[sp] = c;
-                    sp += 1;
-                }
-            },
-            else => return false,
-        }
-    }
-    return sp == 0;
-}
-
-pub fn emit_call_def_args(
+fn emit_call_def_with_args(
     self: *Compiler,
-    rec_id: u16,
-    args: []const NodeId,
+    def_idx: u32,
+    args: []const ExprId,
+    is_recursive: bool,
     t: Task,
-    keep_primed: bool,
-) error{OutOfMemory}!void {
-    assert(self.tasks.items.len > 0);
-    assert(t.node != invalid);
+) error{OutOfMemory}!bool {
+    assert(def_idx < self.model.defs.len);
+    assert(args.len <= 8);
+    const rd_idx = (try self.get_or_register_rec_def(
+        def_idx,
+        @intCast(args.len),
+        is_recursive,
+    )) orelse return false;
     _ = self.tasks.pop();
     try self.push_task(.{
         .kind = .emit_call_def,
-        .node = t.node,
-        .slot = rec_id,
-        .primed = if (keep_primed) t.primed else false,
+        .expr = t.expr,
+        .primed = t.primed,
+        .slot = rd_idx,
     });
     var k = args.len;
     while (k > 0) {
         k -= 1;
-        try self.push_child(t, .{ .kind = .expr, .node = args[k], .primed = false });
+        try self.push_child(t, .{ .kind = .expr, .expr = args[k] });
     }
-}
-
-pub fn try_compile_memo_def_call(
-    self: *Compiler,
-    d: DefId,
-    scope: u32,
-    args: []const NodeId,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(d < self.env.store.defs.items.len);
-    assert((!t.primed or args.len == 0));
-    if (scope >= self.env.scopes_frozen or self.env.def_level.items[d] == 2) return false;
-    if (args.len == 0 and self.env.def_level.items[d] == 0) return false;
-    const prms = self.env.def_params(d);
-    if (prms.len != args.len or prms.len > 4) return false;
-    for (prms) |p| if (p.arity != 0) return false;
-    if (!is_memo_worthy_op(self.env, d)) return false;
-    const strict1 = args.len == 1 and self.env.def_level.items[d] == 0 and
-        op_strict_in_first_param(self.env, d);
-    for (args) |a| {
-        const ok = if (strict1)
-            is_strict_value_arg(self.env, a)
-        else
-            is_safe_eager_arg(self.env, a);
-        if (!ok) return false;
-    }
-    const rec_id = (try self.get_or_register_rec_def(
-        d,
-        scope,
-        @intCast(prms.len),
-        false,
-    )) orelse return false;
-    try self.emit_call_def_args(rec_id, args, t, true);
     return true;
 }
 
-pub fn try_compile_rec_call(
+fn is_zero_arg_memo_worthy(self: *const Compiler, body: ExprId) bool {
+    const btag = self.tag_of(body);
+    return btag == .fcn_def or btag == .let_bind or
+        ((btag == .if_expr or btag == .op_call or btag == .record) and
+            has_memo_worthy_body(self, body));
+}
+
+fn try_compile_primed_peer_call(
     self: *Compiler,
-    d: DefId,
-    scope: u32,
-    args: []const NodeId,
+    def: core_ir.CoreDef,
     t: Task,
 ) error{OutOfMemory}!bool {
-    assert(d < self.env.store.defs.items.len);
-    assert(!t.primed);
-    const def = self.env.def_of(d);
-    if (!def.is_recursive or def.body == invalid or self.env.def_impure.items[d]) return false;
-    if (scope >= self.env.scopes_frozen) return false;
-    const prms = self.env.def_params(d);
-    if (prms.len != args.len or prms.len == 0 or prms.len > 8) return false;
-    for (prms) |p| if (p.arity != 0) return false;
-    if (try self.try_compile_rec_def_set_fold(d, scope, args, t)) return true;
-    const rec_id = (try self.get_or_register_rec_def(
-        d,
-        scope,
-        @intCast(prms.len),
-        true,
-    )) orelse return false;
-    try self.emit_call_def_args(rec_id, args, t, false);
+    if (self.is_action_unit or !self.allow_nxt_reads or t.primed or def.cur_peer == invalid) {
+        return false;
+    }
+    const cur_def = self.def_of(def.cur_peer);
+    if (cur_def.level != 1 or cur_def.is_recursive or cur_def.impure) return false;
+    if (!is_zero_arg_memo_worthy(self, cur_def.body)) return false;
+    const mi = self.analyze_mask(cur_def.body, false);
+    if (!mi.parallel_safe or !mi.closed or mi.read_nxt != 0 or mi.nxt_loss) return false;
+    const rd_idx = (try self.get_or_register_rec_def(def.cur_peer, 0, false)) orelse return false;
+    _ = self.tasks.pop();
+    _ = try self.emit(.{ .op = .call_def, .flags = 1, .a = rd_idx, .b = 0 }, t.expr);
     return true;
 }
 
-pub fn cleanup_rec_scratch(self: *Compiler, mark: eval.ModelEnv.ScratchMark) void {
-    assert(self.env.frozen);
-    assert(self.env.cells.items.len >= mark.cells);
-    if (self.preserve_env_scratch) {
-        self.env.restore_scratch_env(mark);
-    } else {
-        self.env.reset_scratch();
+fn rec_args_ok(
+    self: *const Compiler,
+    def: core_ir.CoreDef,
+    params: []const SymId,
+    args: []const ExprId,
+    bl0: u16,
+) bool {
+    var unsafe_count: usize = 0;
+    var unsafe_idx: usize = 0;
+    for (args, 0..) |a, k| {
+        if (!arg_safe_cbv(self, a, bl0)) {
+            unsafe_count += 1;
+            unsafe_idx = k;
+            if (unsafe_count > 1) return false;
+        }
     }
+    if (unsafe_count == 0) return true;
+    return param_is_strict(self, def.body, params[unsafe_idx]);
 }
 
-pub fn compile_one_rec_def(self: *Compiler, idx: usize) error{OutOfMemory}!void {
-    assert(idx < self.rec_defs.items.len);
-    const rd = self.rec_defs.items[idx];
-    assert(rd.arity <= 8);
-    if (rd.kind == .rec_fcn) return self.compile_rec_fcn_def(idx);
-    if (rd.kind == .enabled_act) return self.compile_enabled_act_def(idx);
-    assert(rd.scope < self.env.scopes.items.len);
-    const mark = self.env.mark_scratch();
-    const def = self.env.def_of(rd.def_id);
-    self.reset_unit(false, false);
-    const entry: u32 = @intCast(self.code.items.len);
-    const prms = self.env.def_params(rd.def_id);
-    assert(prms.len == rd.arity);
-    if (rd.arity > 0) {
-        _ = self.alloc_locals(rd.arity) orelse {
-            self.aborted = true;
-            return self.finish_rec_def(idx, entry, mark);
-        };
+fn is_param_memo_worthy(self: *const Compiler, def: core_ir.CoreDef) bool {
+    if (def.level == 1) {
+        // Keep set-valued aliases inlined so quantifier-filter fusion and tuple-proj folding fire.
+        switch (self.tag_of(def.body)) {
+            .set_filter, .set_map, .fcn_def, .op => return false,
+            else => {},
+        }
     }
-    var head: u16 = 0;
-    for (prms, 0..) |p, k| {
-        head = (try self.bind_slot(p.name, head, @intCast(k))) orelse {
-            self.aborted = true;
-            return self.finish_rec_def(idx, entry, mark);
-        };
-    }
-    try self.push_expr_lazy(def.body, self.env.scopes.items[rd.scope].root, false, false, head);
-    try self.run_tasks();
-    if (!self.aborted) _ = try self.emit(.{ .op = .ret_def }, def.body);
-    self.finish_rec_def(idx, entry, mark);
+    return has_memo_worthy_body(self, def.body);
 }
 
-pub fn finish_rec_def(
+pub fn try_compile_def_special(
     self: *Compiler,
-    idx: usize,
-    entry: u32,
-    mark: eval.ModelEnv.ScratchMark,
-) void {
-    assert(idx < self.rec_defs.items.len);
-    assert(entry <= self.code.items.len);
-    if (!self.aborted) {
-        self.rec_defs.items[idx].entry = entry;
-        self.rec_defs.items[idx].code_len = @intCast(self.code.items.len - entry);
-        self.rec_defs.items[idx].num_locals = self.max_unit_local;
-    } else {
-        self.rec_defs.items[idx].entry = invalid_pc;
-        _ = self.rollback_unit();
+    def_idx: u32,
+    args: []const ExprId,
+    t: Task,
+) error{OutOfMemory}!bool {
+    assert(def_idx < self.model.defs.len);
+    const def = self.def_of(def_idx);
+    const params = self.def_params(def_idx);
+    if (params.len != args.len or params.len > 8 or def.impure) return false;
+    if (def.is_recursive) {
+        if (!t.primed and def.level == 0 and params.len >= 1 and params.len <= 4 and
+            rec_args_ok(self, def, params, args, t.bind_limit))
+        {
+            if (try emit_call_def_with_args(self, def_idx, args, true, t)) return true;
+        }
+        if (self.tasks.items.len > 0 and
+            try self.try_compile_rec_def_set_fold(self.tasks.items.len - 1))
+        {
+            return true;
+        }
+        return emit_call_def_with_args(self, def_idx, args, true, t);
     }
-    self.cleanup_rec_scratch(mark);
+    if (params.len == 0 and try try_compile_primed_peer_call(self, def, t)) return true;
+    if (params.len == 0 and !t.primed and def.level == 1) {
+        const btag = self.tag_of(def.body);
+        if (btag == .set_filter or btag == .set_map) {
+            if (try self.try_compile_def_thunk(def_idx, def.body, t)) return true;
+        }
+    }
+    if (params.len > 4) return false;
+    if (params.len == 0 and !t.primed and def.level == 1 and
+        is_zero_arg_memo_worthy(self, def.body))
+    {
+        const rd_idx = (try self.get_or_register_rec_def(def_idx, 0, false)) orelse return false;
+        _ = self.tasks.pop();
+        _ = try self.emit(.{ .op = .call_def, .flags = 0, .a = rd_idx, .b = 0 }, t.expr);
+        return true;
+    }
+    if (params.len == 0 and t.primed and self.allow_nxt_reads and !self.is_action_unit) {
+        const rd_idx = (try self.get_or_register_rec_def(def_idx, 0, false)) orelse return false;
+        _ = self.tasks.pop();
+        _ = try self.emit(.{ .op = .call_def, .flags = 1, .a = rd_idx, .b = 0 }, t.expr);
+        return true;
+    }
+    if (params.len >= 1 and !t.primed and def.level == 0 and
+        is_param_memo_worthy(self, def) and rec_args_ok(self, def, params, args, t.bind_limit))
+    {
+        return emit_call_def_with_args(self, def_idx, args, false, t);
+    }
+    return false;
 }
 
-pub fn compile_rec_fcn_def(self: *Compiler, idx: usize) error{OutOfMemory}!void {
-    assert(idx < self.rec_defs.items.len);
-    const rd = self.rec_defs.items[idx];
-    assert(rd.kind == .rec_fcn);
-    assert(rd.arity >= 1);
-    assert(rd.arity <= 4);
-    const mark = self.env.mark_scratch();
-    const fd = self.env.node(rd.node).fcn_def;
-    const b = AstStore.get_slice(ast.Bound, &self.env.store.bounds, fd.bounds)[0];
-    self.reset_unit(rd.primed, false);
-    const entry: u32 = @intCast(self.code.items.len);
-    _ = self.alloc_locals(rd.arity) orelse {
-        self.aborted = true;
-        return self.finish_rec_def(idx, entry, mark);
+fn arg_safe_cbv(self: *const Compiler, arg: ExprId, bl0: u16) bool {
+    const ci = self.ir();
+    assert(arg < ci.tags.len);
+    if (ci.meta[arg].flags.may_error) return false;
+    var cur_b = bl0;
+    var hops: u16 = 0;
+    while (cur_b != 0 and hops < 128) : (hops += 1) {
+        const b = self.binds.items[cur_b - 1];
+        cur_b = b.prev;
+        if (b.kind == .thunk and self.expr_refs_sym(arg, b.sym)) return false;
+    }
+    return true;
+}
+
+fn is_eager_strict_op(op: core_ir.CoreOp) bool {
+    return switch (op) {
+        .eq, .ne, .lt, .le, .gt, .ge, .add, .sub, .mul, .div_floor, .mod_op, .pow_op => true,
+        .in_set, .not_in_set, .subseteq, .cup, .cap, .set_diff, .dot_dot, .neg => true,
+        .not_op, .powerset, .big_union, .domain, .tuple, .set_enum, .fcn_set, .cross => true,
+        else => false,
     };
-    const n_cap: u8 = rd.arity - 1;
-    var head: u16 = 0;
-    for (0..n_cap) |k| {
-        head = (try self.bind_slot(
-            rd.param_names[k],
-            head,
-            @intCast(k),
-        )) orelse return self.finish_rec_def(idx, entry, mark);
-    }
-    const cap_head = head;
-    head = (try self.bind_slot(
-        rd.param_names[n_cap],
-        head,
-        n_cap,
-    )) orelse return self.finish_rec_def(idx, entry, mark);
-    head = (try self.push_bind(.{
-        .name = rd.rec_fcn_name,
-        .kind = .rec_fcn,
-        .prev = head,
-        .def_id = @intCast(idx),
-        .slot = 0,
-        .aux = n_cap,
-    })) orelse return self.finish_rec_def(idx, entry, mark);
-    _ = try self.emit(.{ .op = .load_local, .a = n_cap }, rd.node);
-    try self.push_at(.expr, b.set_node, rd.env, rd.primed, cap_head);
-    try self.run_tasks();
-    if (!self.aborted) {
-        _ = try self.emit(.{ .op = .check_in_set }, rd.node);
-        try self.push_at(.expr, fd.body, rd.env, rd.primed, head);
-        try self.run_tasks();
-    }
-    if (!self.aborted) _ = try self.emit(.{ .op = .ret_def }, fd.body);
-    self.finish_rec_def(idx, entry, mark);
 }
 
-pub fn compile_enabled_act_def(self: *Compiler, idx: usize) error{OutOfMemory}!void {
+fn push_strict_args(
+    ci: *const core_ir.CoreIr,
+    args: []const ExprId,
+    stk: *[64]ExprId,
+    sp: *usize,
+) void {
+    for (args) |a| {
+        if (sp.* < stk.len) {
+            stk[sp.*] = a;
+            sp.* += 1;
+        }
+        if (ci.meta[a].flags.may_error) break;
+    }
+}
+
+fn push_strict_one(stk: *[64]ExprId, sp: *usize, id: ExprId) void {
+    assert(sp.* <= stk.len);
+    if (sp.* < stk.len) {
+        stk[sp.*] = id;
+        sp.* += 1;
+    }
+}
+
+fn push_strict_children(
+    ci: *const core_ir.CoreIr,
+    e: ExprId,
+    sym: SymId,
+    stk: *[64]ExprId,
+    sp: *usize,
+) void {
+    assert(e < ci.tags.len);
+    switch (ci.tags[e]) {
+        .field_get, .tuple_proj => push_strict_one(stk, sp, ci.a[e]),
+        .fcn_apply => {
+            push_strict_one(stk, sp, ci.a[e]);
+            if (!ci.meta[ci.a[e]].flags.may_error) {
+                push_strict_args(ci, ci.ids_slice(ci.b[e], ci.c[e]), stk, sp);
+            }
+        },
+        .quant_all, .quant_ex, .set_filter, .set_map, .choose => push_strict_one(stk, sp, ci.b[e]),
+        .if_expr => push_strict_one(stk, sp, ci.a[e]),
+        .fcn_def => push_strict_one(stk, sp, ci.fcn_defs[ci.a[e]].set_expr),
+        .record, .record_set => {
+            for (ci.fields_slice(ci.a[e], ci.b[e])) |f| {
+                push_strict_one(stk, sp, f.expr);
+                if (ci.meta[f.expr].flags.may_error) break;
+            }
+        },
+        .builtin_call => {
+            const bi = ci.a[e];
+            if (bi < stdlib.table.len and stdlib.table[bi].info.kind == .pure) {
+                push_strict_args(ci, ci.ids_slice(ci.b[e], ci.c[e]), stk, sp);
+            }
+        },
+        .let_bind => if (ci.a[e] != sym and !ci.meta[ci.b[e]].flags.may_error) {
+            push_strict_one(stk, sp, ci.c[e]);
+        },
+        .op => {
+            const op = ci.op_of(e);
+            const oa = ci.ids_slice(ci.b[e], ci.c[e]);
+            if (op == .and_ or op == .or_ or op == .imp) {
+                if (oa.len > 0) push_strict_one(stk, sp, oa[0]);
+            } else if (is_eager_strict_op(op)) push_strict_args(ci, oa, stk, sp);
+        },
+        else => {},
+    }
+}
+
+fn param_is_strict(self: *const Compiler, root: ExprId, sym: SymId) bool {
+    const ci = self.ir();
+    assert(root < ci.tags.len);
+    var stk: [64]ExprId = undefined;
+    var sp: usize = 1;
+    stk[0] = root;
+    var steps: u32 = 0;
+    while (sp > 0 and steps < 64) : (steps += 1) {
+        sp -= 1;
+        const e = stk[sp];
+        if (ci.tags[e] == .local_ref) {
+            if (ci.a[e] == sym) return true;
+        } else push_strict_children(ci, e, sym, &stk, &sp);
+    }
+    return false;
+}
+
+pub fn try_compile_op_call(self: *Compiler, ti: usize) error{OutOfMemory}!void {
+    const t = self.task_at(ti);
+    const ci = self.ir();
+    assert(ci.tags[t.expr] == .op_call);
+    const sym = ci.a[t.expr];
+    const sinfo = ci.syms[sym];
+    const args = ci.ids_slice(ci.b[t.expr], ci.c[t.expr]);
+    if (sinfo.nxt_phase_lost) {
+        self.aborted = true;
+        return;
+    }
+    if (self.lookup_bind(sym, t.bind_limit)) |lb| {
+        if (lb.kind == .op_lambda) {
+            if (try self.inline_lambda_body(lb.expr, args, lb.bind_base, false, t)) return;
+        }
+        self.aborted = true;
+        return;
+    }
+    if (sinfo.def_idx == invalid or sinfo.def_idx >= self.model.defs.len) {
+        self.aborted = true;
+        return;
+    }
+    if (try self.try_compile_def_special(sinfo.def_idx, args, t)) return;
+    if (try self.inline_def_body(sinfo.def_idx, args, false, t)) return;
+    self.aborted = true;
+}
+
+pub fn compile_one_rec_def(self: *Compiler, idx: u16) error{OutOfMemory}!void {
     assert(idx < self.rec_defs.items.len);
     const rd = self.rec_defs.items[idx];
-    assert(rd.kind == .enabled_act);
-    assert(rd.arity <= 4);
-    const mark = self.env.mark_scratch();
-    self.reset_unit(true, true);
-    self.in_enabled_def = true;
-    defer self.in_enabled_def = false;
+    switch (rd.kind) {
+        .def => {
+            const def_idx = rd.def_id;
+            const def = self.def_of(def_idx);
+            const params = self.def_params(def_idx);
+            self.reset_unit(true, false);
+            const entry: u32 = @intCast(self.code.items.len);
+            var head: u16 = 0;
+            for (params, 0..) |ps, k| {
+                head = (try self.bind_slot(ps, head, @intCast(k))) orelse {
+                    self.rec_defs.items[idx].entry = invalid_pc;
+                    _ = self.rollback_unit();
+                    return;
+                };
+            }
+            self.next_local = @intCast(params.len);
+            self.max_unit_local = self.next_local;
+            if (!try self.try_compile_rec_body_set_fold(def_idx, head)) {
+                try self.push_at(.expr, def.body, false, head);
+            }
+            try self.run_tasks();
+            if (self.aborted) {
+                _ = try self.rollback_checked();
+                self.rec_defs.items[idx].entry = invalid_pc;
+                return;
+            }
+            _ = try self.emit(.{ .op = .ret_def }, def.body);
+            self.rec_defs.items[idx].entry = entry;
+            self.rec_defs.items[idx].code_len = @intCast(self.code.items.len - entry);
+            self.rec_defs.items[idx].num_locals = self.max_unit_local;
+        },
+        .rec_fcn => try self.compile_rec_fcn_def(idx),
+        .enabled_act => try self.compile_enabled_act_def(idx),
+    }
+}
+
+pub fn compile_rec_fcn_def(self: *Compiler, idx: u16) error{OutOfMemory}!void {
+    assert(idx < self.rec_defs.items.len);
+    const rd = self.rec_defs.items[idx];
+    const fcn_expr = self.rec_exprs.items[idx];
+    const cap = if (idx < self.rec_caps.items.len)
+        self.rec_caps.items[idx]
+    else
+        ir_comp_ctx.RecCap{};
+    const ci = self.ir();
+    assert(ci.tags[fcn_expr] == .fcn_def);
+    const fd = ci.fcn_defs[ci.a[fcn_expr]];
+    self.reset_unit(true, false);
     const entry: u32 = @intCast(self.code.items.len);
-    if (rd.arity > 0) {
-        _ = self.alloc_locals(rd.arity) orelse {
-            self.aborted = true;
-            return self.finish_rec_def(idx, entry, mark);
+    const arg_slot: u16 = 0;
+    self.next_local = 1 + cap.count;
+    self.max_unit_local = self.next_local;
+    var head: u16 = 0;
+    for (cap.syms[0..cap.count], 0..) |cs, k| {
+        head = (try self.bind_slot(cs, head, @intCast(1 + k))) orelse {
+            _ = self.rollback_unit();
+            return;
         };
     }
-    var head: u16 = 0;
-    for (0..rd.arity) |k| {
-        head = (try self.bind_slot(
-            rd.param_names[k],
-            head,
-            @intCast(k),
-        )) orelse return self.finish_rec_def(idx, entry, mark);
+    const set_head = head;
+    head = (try self.bind_slot(fd.sym, head, arg_slot)) orelse {
+        _ = self.rollback_unit();
+        return;
+    };
+    if (fd.rec_sym != invalid) {
+        head = (try self.push_bind(.{
+            .sym = fd.rec_sym,
+            .kind = .rec_fcn,
+            .prev = head,
+            .slot = idx,
+        })) orelse {
+            _ = self.rollback_unit();
+            return;
+        };
     }
-    try self.push_at(.action, rd.node, rd.env, false, head);
+    _ = try self.emit_loc(.load_local, arg_slot, fcn_expr);
+    try self.push_expr_lazy(fd.set_expr, rd.primed, false, set_head);
     try self.run_tasks();
-    if (!self.aborted) _ = try self.emit(.{ .op = .emit_action }, rd.node);
-    self.finish_rec_def(idx, entry, mark);
+    if (self.aborted) {
+        _ = try self.rollback_checked();
+        self.rec_defs.items[idx].entry = invalid_pc;
+        return;
+    }
+    _ = try self.emit(.{ .op = .check_in_set }, fcn_expr);
+    try self.push_expr_lazy(fd.body, rd.primed, false, head);
+    try self.run_tasks();
+    if (self.aborted) {
+        _ = try self.rollback_checked();
+        self.rec_defs.items[idx].entry = invalid_pc;
+        return;
+    }
+    _ = try self.emit(.{ .op = .ret_def }, fd.body);
+    self.rec_defs.items[idx].entry = entry;
+    self.rec_defs.items[idx].code_len = @intCast(self.code.items.len - entry);
+    self.rec_defs.items[idx].num_locals = self.max_unit_local;
+}
+
+pub fn compile_enabled_act_def(self: *Compiler, idx: u16) error{OutOfMemory}!void {
+    assert(idx < self.rec_defs.items.len);
+    const act_expr = self.rec_exprs.items[idx];
+    const entry = try self.compile_unit_action_mode(act_expr, true);
+    if (entry == invalid_pc) {
+        self.rec_defs.items[idx].entry = invalid_pc;
+        return;
+    }
+    self.rec_defs.items[idx].entry = entry;
+    self.rec_defs.items[idx].code_len = @intCast(self.code.items.len - entry);
+    self.rec_defs.items[idx].num_locals = self.max_unit_local;
+}
+
+comptime {
+    _ = SymId;
 }

@@ -33,6 +33,7 @@ const InitSafetyTask = struct {
 };
 
 const init_prune_max_inits: usize = 4096;
+const init_prune_step_budget: u64 = 500_000;
 
 fn can_try_init_prune(run: Run, low: *const Lowered) bool {
     assert(run.env.frozen);
@@ -46,6 +47,10 @@ fn can_try_init_prune(run: Run, low: *const Lowered) bool {
     if (run.env.drivers.items.len > 0 or run.env.possible.items.len > 0) return false;
     if (run.env.init_preds.items.len == 0 or run.env.actions.items.len == 0) return false;
     if (run.env.var_count() == 0 or run.env.ctx.reg_keys.items.len > 0) return false;
+    if (low.live_ir.atoms.len != low.lw.atoms.items.len) return false;
+    for (low.live_ir.atoms) |ap| {
+        if (ap.may_error) return false;
+    }
     return true;
 }
 
@@ -79,6 +84,20 @@ fn eval_init_atoms_ok(
     return true;
 }
 
+fn eval_init_bounded(run: Run, raw: *std.ArrayList(ValueId)) OomError!bool {
+    assert(run.env.frozen);
+    assert(raw.items.len == 0);
+    const saved_budget = run.env.step_budget;
+    run.env.step_budget = init_prune_step_budget;
+    defer run.env.step_budget = saved_budget;
+    const exceeded = run.env.eval_init_limit(raw, init_prune_max_inits) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        run.env.pool.msg_reset();
+        return false;
+    };
+    return !exceeded;
+}
+
 fn collect_init_prune_rows(
     run: Run,
     low: *const Lowered,
@@ -104,11 +123,7 @@ fn collect_init_prune_rows(
     }
     var raw: std.ArrayList(ValueId) = .empty;
     defer raw.deinit(run.gpa);
-    run.env.eval_init(&raw) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        run.env.pool.msg_reset();
-        return false;
-    };
+    if (!try eval_init_bounded(run, &raw)) return false;
     if (run.env.ctx.reg_keys.items.len != saved_regs or run.env.ctx.stop_requested) {
         return false;
     }
@@ -229,6 +244,7 @@ fn verify_init_safety_task(
     defer sub_rows.deinit(run.gpa);
     var sub_pg: general_bfs.PackedGraph = .empty;
     defer sub_pg.deinit(run.gpa);
+    defer low.live_ir.invalidate_packed(run.gpa);
     var hit_cap = false;
     var sub_r = try general_bfs.run_general_bfs_seeds(
         run.gpa,
@@ -257,7 +273,7 @@ fn scan_sub_graph_bad_state(
 ) OomError!bool {
     assert(run.env.frozen);
     assert(bad_state < low.pool.nodes.items.len);
-    if (sub_graph.state_count >= 512) {
+    if (sub_graph.state_count >= 512 or low.live_ir.packed_schema_hash != 0) {
         try low.live_ir.ensure_jit(
             run.gpa,
             &run.env.pool,
@@ -317,7 +333,10 @@ pub fn try_init_pruned_general(run: Run, low: *Lowered) OomError!?types.CheckRes
     errdefer r.deinit(run.gpa);
     try auto_symmetry.refine_invariant_eval_nested(run.gpa, run.env, &r);
     var empty_graph = types.CsrGraph.init_empty();
-    if (r.status != .ok) return try finish_general_post(run, &empty_graph, &.{}, r);
+    if (r.status != .ok) {
+        r.deinit(run.gpa);
+        return null;
+    }
     const cap_u64 = @max(@as(u64, 4096), r.distinct / 2);
     const sub_cap: u32 = @intCast(@min(cap_u64, std.math.maxInt(u32) - 1));
     for (tasks.items) |t| {

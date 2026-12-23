@@ -4,6 +4,7 @@ const disk_store = @import("disk_store.zig");
 const eval = @import("eval.zig");
 const general_ir = @import("general_ir.zig");
 const packed_row = @import("packed_row.zig");
+const plan = @import("plan.zig");
 const por = @import("por.zig");
 const std = @import("std");
 const types = @import("types.zig");
@@ -11,6 +12,7 @@ const value = @import("value.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
 const fast_fpset_mod = @import("general_bfs_fast_fpset.zig");
 const frontier_mod = @import("general_bfs_frontier.zig");
+const live_obs_mod = @import("live_dom_obs.zig");
 const dispatch_mod = @import("general_bfs_dispatch.zig");
 const ValueId = value.ValueId;
 const ModelEnv = eval.ModelEnv;
@@ -44,7 +46,9 @@ const PermMap = gb_sym_util.PermMap;
 const gb_ck_init = @import("general_bfs_ck_init.zig");
 const gb_ck_store = @import("general_bfs_ck_store.zig");
 const gb_ck_run = @import("general_bfs_ck_run.zig");
+const gb_ck_ckpt_save = @import("general_bfs_ck_ckpt_save.zig");
 const gb_ck_ckpt_load = @import("general_bfs_ck_ckpt_load.zig");
+const gb_ck_relaxed = @import("general_bfs_ck_relaxed.zig");
 const gb_ck_packed_init = @import("general_bfs_ck_packed_init.zig");
 const gb_ck_packed_expand = @import("general_bfs_ck_packed_expand.zig");
 const gb_ck_packed_batch = @import("general_bfs_ck_packed_batch.zig");
@@ -133,18 +137,23 @@ pub const Checker = struct {
     perm_candidate: std.ArrayList(ValueId) = .empty,
     possible_hits: std.ArrayList(u64) = .empty,
     hooks: ?TemporalHooks = null,
+    hook_lvl_start: u32 = 0,
+    hook_lvl_edge_start: usize = 0,
     skip_step_hooks: bool = false,
-    next_live_check: u64 = 16384,
-    next_live_gen: u64 = 262144,
+    fail_sid_passed_step: bool = false,
+    fail_sid_passed_edges: u32 = 0,
+    next_live_check: u64 = plan.GeneralThresholds.next_live_check,
+    next_live_gen: u64 = plan.GeneralThresholds.next_live_gen,
     cached_level: u32 = 0,
     cached_level_end: u32 = 0,
     last_live_ms: i64 = 0,
-    live_interval_ms: i64 = 5_000,
+    live_interval_ms: i64 = plan.GeneralThresholds.live_interval_ms,
     vm: general_ir.VmExec = .{},
     eval_fallbacks: u64 = 0,
     worker_pool: ?*GeneralWorkerPool = null,
     parallel_disabled: bool = false,
     parallel_min_frontier: u32 = parallel_frontier_min_default,
+    narrow_streak: u32 = 0,
     por_plan: por.PorPlan = .empty,
     por_ample_commits: u64 = 0,
     por_ords: std.ArrayList(u32) = .empty,
@@ -174,6 +183,8 @@ pub const Checker = struct {
     fast_fps: FastFpSet128 = .{},
     fast_fps_active: bool = false,
     fast_fps_blocked: bool = false,
+    fast_fps_reordered: bool = false,
+    replay_uncommitted_fps: ?*std.AutoHashMapUnmanaged(value.Fp128, void) = null,
     packed_cur_buf: [packed_row.max_flat_slots]packed_row.LeafId = @splat(0),
     fast_cands: [64]FastPackedCand = undefined,
     dense_cands: [32]DenseCand = undefined,
@@ -197,14 +208,20 @@ pub const Checker = struct {
     stream_emitted: u64 = 0,
     /// Some action streams subsets: the packed batch path defers to single-state expansion.
     has_streaming_subset: bool = false,
+    /// Optional live domain observer armed only after native static lowering returned `needs_obs`.
+    live_obs: ?*live_obs_mod.LiveObs = null,
+    /// True once `live_obs` handed off the search to `aot_handoff` (promoted or declined).
+    promoted_to_jit: bool = false,
+    /// Bounded 500 MiB memory accountant shared across seen/frontier/trace/worker_memo.
+    mem: plan.MemAccountant = plan.MemAccountant.init(plan.default_mem_cap_bytes),
 
     pub const DedupRef = struct { worker_id: u16, succ_idx: u32 };
-    pub const recent_fp_len: usize = 2048;
+    pub const recent_fp_len: usize = plan.GeneralThresholds.recent_fp_len;
     pub const recent_fp_mask: usize = recent_fp_len - 1;
-    pub const recent_fp_min_states: u32 = 2048;
-    pub const fast_fp_min_states: u32 = 4096;
-    pub const dense_max_states: u64 = @as(u64, 1) << 28;
-    pub const dense_min_states: u64 = 4096;
+    pub const recent_fp_min_states: u32 = plan.GeneralThresholds.recent_fp_min_states;
+    pub const fast_fp_min_states: u32 = plan.GeneralThresholds.fast_fp_min_states;
+    pub const dense_max_states: u64 = plan.GeneralThresholds.dense_max_states;
+    pub const dense_min_states: u64 = plan.GeneralThresholds.dense_min_states;
 
     pub const FastPackedCand = struct {
         k: usize,
@@ -242,10 +259,10 @@ pub const Checker = struct {
         fe: u32,
     };
 
-    pub const disk_batch_max: u32 = 512;
-    pub const disk_parallel_batch_max: u32 = 4096;
-    pub const disk_parallel_batch_tight: u32 = 2048;
-    pub const disk_batch_arena_cap: usize = 65536;
+    pub const disk_batch_max: u32 = plan.GeneralThresholds.disk_batch_max;
+    pub const disk_parallel_batch_max: u32 = plan.GeneralThresholds.disk_parallel_batch_max;
+    pub const disk_parallel_batch_tight: u32 = plan.GeneralThresholds.disk_parallel_batch_tight;
+    pub const disk_batch_arena_cap: usize = plan.GeneralThresholds.disk_batch_arena_cap;
 
     pub const InitFpCfg = struct {
         budget: ?disk_store.FpBudget = null,
@@ -289,7 +306,7 @@ pub const Checker = struct {
 
     // ---------------------------------------------------------------- the search
 
-    pub const max_packed_restarts: u8 = 8;
+    pub const max_packed_restarts: u8 = plan.GeneralThresholds.max_packed_restarts;
 
     pub const ViewHead = struct { nid: ast.NodeId, env_id: u32, var_idx: ?u6 = null };
 
@@ -389,6 +406,7 @@ pub const Checker = struct {
     pub const active_jit_tried = gb_ck_run.active_jit_tried;
     pub const fold_worker_interp_steps = gb_ck_run.fold_worker_interp_steps;
     pub const maybe_compile_jit = gb_ck_run.maybe_compile_jit;
+    pub const maybe_handoff_live_obs = gb_ck_run.maybe_handoff_live_obs;
     pub const advance_packed_level_if_done = gb_ck_run.advance_packed_level_if_done;
     pub const step_serial_state = gb_ck_run.step_serial_state;
     pub const post_expand_step = gb_ck_run.post_expand_step;
@@ -402,14 +420,8 @@ pub const Checker = struct {
     pub const current_batch_end = gb_ck_run.current_batch_end;
     pub const disk_refill_batch = gb_ck_run.disk_refill_batch;
     pub const index_frontier_arena = gb_ck_run.index_frontier_arena;
-    pub const model_signature = gb_ck_run.model_signature;
-    pub const maybe_save_checkpoint = gb_ck_run.maybe_save_checkpoint;
-    pub const save_checkpoint = gb_ck_run.save_checkpoint;
-    pub const encode_ckpt_header = gb_ck_run.encode_ckpt_header;
-    pub const put_u32_slice = gb_ck_run.put_u32_slice;
-    pub const encode_ckpt_meta = gb_ck_run.encode_ckpt_meta;
-    pub const encode_ckpt_fps = gb_ck_run.encode_ckpt_fps;
-    pub const encode_ckpt_states = gb_ck_run.encode_ckpt_states;
+    pub const model_signature = gb_ck_ckpt_save.model_signature;
+    pub const maybe_save_checkpoint = gb_ck_ckpt_save.maybe_save_checkpoint;
     pub const reset_partial_ckpt = gb_ck_ckpt_load.reset_partial_ckpt;
     pub const load_checkpoint = gb_ck_ckpt_load.load_checkpoint;
     pub const read_ckpt_header = gb_ck_ckpt_load.read_ckpt_header;
@@ -425,8 +437,11 @@ pub const Checker = struct {
     pub const decode_ckpt_states = gb_ck_ckpt_load.decode_ckpt_states;
     pub const current_level_end = gb_ck_ckpt_load.current_level_end;
     pub const can_parallel_base = gb_ck_ckpt_load.can_parallel_base;
+    pub const setup_unpacked_pool = gb_ck_ckpt_load.setup_unpacked_pool;
     pub const parallel_work_ready = gb_ck_ckpt_load.parallel_work_ready;
     pub const can_parallel_level = gb_ck_ckpt_load.can_parallel_level;
+    pub const can_relaxed_level = gb_ck_ckpt_load.can_relaxed_level;
+    pub const run_relaxed_bfs = gb_ck_relaxed.run_relaxed_bfs;
     pub const read_packed_row = gb_ck_ckpt_load.read_packed_row;
     pub const advance_record_accs = gb_ck_ckpt_load.advance_record_accs;
     pub const peel_view_node = gb_ck_packed_init.peel_view_node;
@@ -465,7 +480,9 @@ pub const Checker = struct {
     pub const ensure_recent_fps = gb_ck_packed_expand.ensure_recent_fps;
     pub const recent_fp_hit = gb_ck_packed_expand.recent_fp_hit;
     pub const recent_fp_insert = gb_ck_packed_expand.recent_fp_insert;
+    pub const can_use_fast_fps = gb_ck_packed_expand.can_use_fast_fps;
     pub const ensure_fast_fps = gb_ck_packed_expand.ensure_fast_fps;
+    pub const ensure_fast_fps_mode = gb_ck_packed_expand.ensure_fast_fps_mode;
     pub const migrate_fast_fps_to_fps = gb_ck_packed_expand.migrate_fast_fps_to_fps;
     pub const sync_packed_batch_leaves = gb_ck_packed_expand.sync_packed_batch_leaves;
     pub const collect_fast_packed_cands = gb_ck_packed_expand.collect_fast_packed_cands;
@@ -546,6 +563,7 @@ pub const Checker = struct {
     pub const append_edge_meta = gb_ck_checks.append_edge_meta;
     pub const add_edge_from_worker = gb_ck_checks.add_edge_from_worker;
     pub const maybe_periodic_live = gb_ck_checks.maybe_periodic_live;
+    pub const maybe_level_commit_hook = gb_ck_checks.maybe_level_commit_hook;
     pub const finish_ok = gb_ck_checks.finish_ok;
     pub const publish_possible = gb_ck_checks.publish_possible;
     pub const check_postconditions = gb_ck_checks.check_postconditions;

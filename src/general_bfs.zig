@@ -14,6 +14,7 @@ const assert = std.debug.assert;
 const dispatch_mod = @import("general_bfs_dispatch.zig");
 const eval = @import("eval.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
+const live_obs_mod = @import("live_dom_obs.zig");
 const packed_row = @import("packed_row.zig");
 const types = @import("types.zig");
 const value = @import("value.zig");
@@ -37,6 +38,17 @@ pub const TemporalHit = union(enum) {
         actions: []i32,
     },
     eval_error: []const u8,
+
+    pub fn deinit(self: TemporalHit, gpa: std.mem.Allocator) void {
+        switch (self) {
+            .violated => |v| {
+                gpa.free(v.prop_name);
+                gpa.free(v.states);
+                gpa.free(v.actions);
+            },
+            .eval_error => |m| gpa.free(m),
+        }
+    }
 };
 
 /// Packed state-row storage returned from `run_general_bfs_packed` when record mode runs packed.
@@ -82,6 +94,27 @@ pub const PackedGraph = struct {
     }
 };
 
+pub const LevelView = struct {
+    lvl: u32,
+    lvl_start: u32,
+    lvl_end: u32,
+    state_count: u32,
+    edge_count: usize,
+    edge_deg: []const u32,
+    edge_to: []const u32,
+    edge_act: []const i32,
+    lvl_edge_start: usize,
+    all_rows: []const ValueId,
+    packed_graph: ?*const PackedGraph,
+    n: u32,
+};
+
+pub const LevelCommitOutcome = union(enum) {
+    ok,
+    fallback,
+    hit: TemporalHit,
+};
+
 pub const TemporalHooks = struct {
     ctx: *anyopaque,
     on_init_fn: ?*const fn (
@@ -100,6 +133,10 @@ pub const TemporalHooks = struct {
         all_rows: []const ValueId,
         n: u32,
     ) BfsError!?TemporalHit = null,
+    on_level_commit_fn: ?*const fn (
+        ctx: *anyopaque,
+        view: LevelView,
+    ) BfsError!LevelCommitOutcome = null,
     periodic_live_fn: ?*const fn (
         ctx: *anyopaque,
         graph: *const types.CsrGraph,
@@ -183,6 +220,34 @@ pub fn run_general_bfs_packed(
         null,
         0,
         &dummy_cap,
+        null,
+    );
+}
+
+/// Runs general BFS with a live domain observer (used by native flying-start and `--tier compare`).
+pub fn run_general_bfs_with_obs(
+    gpa: std.mem.Allocator,
+    env: *ModelEnv,
+    opts: types.CheckOptions,
+    graph: ?*types.CsrGraph,
+    out_rows: ?*std.ArrayList(ValueId),
+    live_obs: ?*live_obs_mod.LiveObs,
+) BfsError!types.CheckResult {
+    assert(env.frozen);
+    assert(opts.workers >= 1);
+    var dummy_cap = false;
+    return run_general_bfs_impl(
+        gpa,
+        env,
+        opts,
+        graph,
+        out_rows,
+        null,
+        null,
+        null,
+        0,
+        &dummy_cap,
+        live_obs,
     );
 }
 
@@ -212,6 +277,7 @@ pub fn run_general_bfs_seeds(
         seed_rows,
         max_distinct_cap,
         hit_cap_out,
+        null,
     );
 }
 
@@ -226,6 +292,7 @@ fn run_general_bfs_impl(
     seed_rows: ?[]const ValueId,
     max_distinct_cap: u32,
     hit_cap_out: *bool,
+    live_obs: ?*live_obs_mod.LiveObs,
 ) BfsError!types.CheckResult {
     assert(env.frozen);
     assert(opts.workers >= 1);
@@ -241,8 +308,18 @@ fn run_general_bfs_impl(
     ck.allow_packed_record = out_packed != null;
     ck.seed_rows = seed_rows;
     ck.max_distinct_cap = if (max_distinct_cap > 0) max_distinct_cap else opts.max_states;
+    ck.live_obs = live_obs;
     defer if (env.drivers.items.len == 0) env.reset_scratch();
     const f = try ck.run();
+    if (ck.promoted_to_jit) {
+        if (live_obs) |obs| {
+            if (obs.promoted_result) |pr| {
+                obs.promoted_result = null;
+                return pr;
+            }
+        }
+        return .{ .status = .ok };
+    }
     hit_cap_out.* = ck.hit_distinct_cap;
     var r = try ck.result(f);
     errdefer r.deinit(gpa);
@@ -281,6 +358,7 @@ test {
     _ = @import("general_bfs_tests_core.zig");
     _ = @import("general_bfs_tests_sym.zig");
     _ = @import("general_bfs_tests_parallel.zig");
+    _ = @import("general_bfs_tests_relaxed.zig");
     _ = @import("general_bfs_tests_ckpt.zig");
     _ = @import("general_bfs_tests_waves1.zig");
     _ = @import("general_bfs_tests_waves2.zig");

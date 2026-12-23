@@ -278,6 +278,8 @@ pub fn expand_packed(
 ) BfsError!PackedExpandResult {
     assert(self.packed_active);
     assert(sid < self.total_distinct);
+    self.fail_sid_passed_step = false;
+    self.fail_sid_passed_edges = 0;
     self.maybe_reset_packed_scratch();
     const raw_cur = self.read_packed_row(sid, &self.packed_cur_buf);
     if (raw_cur.ptr != &self.packed_cur_buf) {
@@ -386,6 +388,8 @@ pub fn finish_packed_eval_err(
     assert(self.packed_active);
     assert(sid < self.total_distinct);
     if (self.acts.items.len > range.first and !self.opts.continue_on_error) {
+        self.skip_step_hooks = true;
+        defer self.skip_step_hooks = false;
         const partial = try self.commit_serial_packed_succs(sid, lvl, cur_slots, range);
         switch (partial) {
             .ok => {},
@@ -605,27 +609,44 @@ pub inline fn recent_fp_insert(self: *Checker, fp: value.Fp128) void {
     self.recent_fps[idx] = fp;
 }
 
+pub fn can_use_fast_fps(self: *const Checker) bool {
+    assert(self.packed_active);
+    return !self.record and !self.dense_active and !self.fast_fps_blocked and
+        self.fp_spill_limit == 0 and !self.opts.force_zero_fp and !self.exact_keys_active() and
+        self.opts.checkpoint_mins == 0 and self.opts.checkpoint_levels == 0 and
+        self.opts.store_dir == null;
+}
 pub fn ensure_fast_fps(self: *Checker) BfsError!void {
+    return self.ensure_fast_fps_mode(false);
+}
+pub fn ensure_fast_fps_mode(self: *Checker, force: bool) BfsError!void {
     assert(self.packed_active);
     assert(!self.record);
     assert(!self.dense_active);
     assert(self.n == self.env.var_count());
-    if (self.fast_fps_active or self.total_distinct < fast_fp_min_states) return;
-    if (self.worker_pool != null or self.fast_fps_blocked or self.fp_spill_limit > 0 or
-        self.opts.force_zero_fp or self.exact_keys_active() or self.opts.checkpoint_mins > 0 or
-        self.opts.checkpoint_levels > 0 or self.opts.store_dir != null) return;
+    if (self.fast_fps_active or (!force and self.total_distinct < fast_fp_min_states)) return;
+    if (!self.can_use_fast_fps()) return;
     const cap: u64 = @max(@as(u64, self.fps.capacity()), 8192);
     var fset = try FastFpSet128.init(self.gpa, cap);
     errdefer fset.deinit(self.gpa);
     for (self.fps.groups) |*grp| {
         for (0..fpset_mod.group_width) |lane| {
-            if (grp.ctrl[lane] >= 0x80) fset.place_empty(grp.fps[lane]);
+            if (grp.ctrl[lane] >= 0x80) {
+                const fp = grp.fps[lane];
+                if (fp.lo <= 1) {
+                    const dup = try fset.put(self.gpa, fp);
+                    assert(!dup);
+                } else {
+                    fset.place_empty(fp);
+                }
+            }
         }
     }
     assert(fset.count() == self.fps.size);
     self.fps.deinit(self.gpa);
     self.fast_fps = fset;
     self.fast_fps_active = true;
+    self.mem.set_usage(.seen, self.fast_fps.byte_len());
 }
 
 pub fn migrate_fast_fps_to_fps(self: *Checker) BfsError!void {
@@ -640,10 +661,15 @@ pub fn migrate_fast_fps_to_fps(self: *Checker) BfsError!void {
     }
     var next = try FpSet128.init_mode(self.gpa, cap, false);
     errdefer next.deinit(self.gpa);
-    if (self.fast_fps.has_zero) next.place_empty(.zero, 0);
+    for (self.fast_fps.special) |*sl| {
+        const t = sl.tag.raw;
+        assert(t != fast_fpset_mod.slot_claiming);
+        if (t >= 2) next.place_empty(.{ .lo = t - 2, .hi = sl.hi }, 0);
+    }
     for (self.fast_fps.buckets) |*bkt| {
         for (bkt.fps) |fp| {
-            if (fp.lo != 0 or fp.hi != 0) next.place_empty(fp, 0);
+            assert(fp.lo != fast_fpset_mod.slot_claiming);
+            if (fp.lo >= 2) next.place_empty(fp, 0);
         }
     }
     assert(next.size == total);

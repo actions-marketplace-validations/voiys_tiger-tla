@@ -5,14 +5,18 @@ const assert = std.debug.assert;
 const disk_store = @import("disk_store.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
 const frontier_mod = @import("general_bfs_frontier.zig");
+const live_obs_mod = @import("live_dom_obs.zig");
+const packed_row = @import("packed_row.zig");
+const plan = @import("plan.zig");
+const types = @import("types.zig");
 const value = @import("value.zig");
-const ValueId = value.ValueId;
 const no_parent = fpset_mod.no_parent;
 const ValueArena = frontier_mod.ValueArena;
 const Frontier = frontier_mod.Frontier;
 const max_general_workers = fpset_mod.max_general_workers;
 
 const gb_checker = @import("general_bfs_checker.zig");
+const gb_common = @import("general_bfs_common.zig");
 const gb_pool = @import("general_bfs_pool.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
 const general_bfs = @import("general_bfs.zig");
@@ -21,10 +25,6 @@ const BfsError = general_bfs.BfsError;
 const GeneralWorkerPool = gb_pool.GeneralWorkerPool;
 const Failure = gb_sym_util.Failure;
 
-const ckpt_format_version = Checker.ckpt_format_version;
-const ckpt_flag_frontier = Checker.ckpt_flag_frontier;
-const ckpt_flag_disk_fp = Checker.ckpt_flag_disk_fp;
-const ckpt_flag_trace_log = Checker.ckpt_flag_trace_log;
 const disk_batch_max = Checker.disk_batch_max;
 const disk_parallel_batch_max = Checker.disk_parallel_batch_max;
 const disk_parallel_batch_tight = Checker.disk_parallel_batch_tight;
@@ -44,6 +44,13 @@ pub fn run_once(self: *Checker) BfsError!Failure {
         -1,
     );
     if (try self.run_initial_phase()) |r| return r;
+    if (self.live_obs) |obs| {
+        if (obs.disabled and obs.promoted_declined == null) {
+            self.live_obs = null;
+        } else {
+            obs.record_work(self.vm.interp_steps, self.eval_fallbacks, self.init_generated);
+        }
+    }
     self.last_ckpt_ms = self.now_ms();
     self.last_live_ms = self.last_ckpt_ms;
     const deadlock = self.effective_deadlock_check();
@@ -55,7 +62,9 @@ pub fn run_once(self: *Checker) BfsError!Failure {
         const level_end = self.current_level_end(lvl);
         if (try self.prepare_disk_state()) |f| return f;
         const batch_end = self.current_batch_end(level_end);
-        try self.maybe_compile_jit(batch_end - self.head);
+        if (try maybe_enter_relaxed(self, level_end, lvl, batch_end, deadlock)) |rf| return rf;
+        if (self.need_restart_unpacked) return self.finish_ok();
+        if (self.head == self.count()) break;
         if (self.can_parallel_level(batch_end - self.head)) {
             const par_f = if (self.packed_active)
                 try self.run_parallel_level_packed(batch_end, level_end, lvl, deadlock)
@@ -64,20 +73,64 @@ pub fn run_once(self: *Checker) BfsError!Failure {
             if (par_f) |f| return f;
             if (self.need_restart_unpacked) return self.finish_ok();
             if (self.head == level_end) {
+                if (try self.maybe_level_commit_hook(lvl, level_end)) |f| return f;
                 if (try self.maybe_save_checkpoint(lvl)) |f| return f;
             }
             if (try self.maybe_periodic_live()) |f| return f;
             continue;
         }
-        if (self.can_fast_serial_batch(level_end)) {
-            if (try self.step_serial_packed_batch(lvl, level_end, deadlock)) |f| return f;
-            continue;
+        if (try run_serial_step(self, lvl, level_end, deadlock)) |f| return f;
+        if (self.need_restart_unpacked) return self.finish_ok();
+        if (self.head == level_end) {
+            if (try self.maybe_level_commit_hook(lvl, level_end)) |f| return f;
         }
-        if (try self.step_serial_state(lvl, level_end, deadlock)) |f| return f;
+        if (self.live_obs) |obs| {
+            if (obs.disabled and obs.promoted_declined == null) {
+                self.live_obs = null;
+            } else if (try self.maybe_handoff_live_obs(obs, level_end)) {
+                return .{ .status = .ok };
+            }
+        }
     }
     if (self.packed_active) self.env.reset_scratch();
     self.sync_stats(self.depth);
     return self.finish_ok();
+}
+
+fn maybe_enter_relaxed(
+    self: *Checker,
+    level_end: u32,
+    lvl: u32,
+    batch_end: u32,
+    deadlock: bool,
+) BfsError!?Failure {
+    const at_lvl_start = self.frontier == null or self.head == self.frontier.?.first;
+    if (at_lvl_start) {
+        const narrow_cap = gb_common.relaxed_narrow_per_worker * self.opts.workers;
+        if (self.opts.workers > 1 and level_end - self.head < narrow_cap) {
+            self.narrow_streak +|= 1;
+        } else {
+            self.narrow_streak = 0;
+        }
+    }
+    if (self.live_obs == null) try self.maybe_compile_jit(batch_end - self.head);
+    if (!at_lvl_start) return null;
+    if (!self.can_relaxed_level(level_end - self.head)) return null;
+    return self.run_relaxed_bfs(level_end, lvl, deadlock);
+}
+
+fn run_serial_step(
+    self: *Checker,
+    lvl: u32,
+    level_end: u32,
+    deadlock: bool,
+) BfsError!?Failure {
+    const raw = if (self.can_fast_serial_batch(level_end))
+        try self.step_serial_packed_batch(lvl, level_end, deadlock)
+    else
+        try self.step_serial_state(lvl, level_end, deadlock);
+    const f = raw orelse return null;
+    return scan_level_for_shorter_failure(self, f, lvl, level_end, deadlock);
 }
 
 pub fn active_jit_tried(self: *const Checker) bool {
@@ -102,6 +155,7 @@ pub fn fold_worker_interp_steps(self: *Checker, pool: *GeneralWorkerPool) void {
 pub fn maybe_compile_jit(self: *Checker, frontier_len: u32) BfsError!void {
     assert(self.metadata_valid());
     if (comptime !build_options.enable_jit) return;
+    if (self.live_obs != null) return;
     if (self.active_jit_tried()) return;
     const jit_step_thresh: u64 = 300_000;
     const jit_state_thresh: u32 = 4096;
@@ -125,6 +179,54 @@ pub fn maybe_compile_jit(self: *Checker, frontier_len: u32) BfsError!void {
     }
 }
 
+pub fn maybe_handoff_live_obs(
+    self: *Checker,
+    obs: *live_obs_mod.LiveObs,
+    level_end: u32,
+) BfsError!bool {
+    assert(self.metadata_valid());
+    assert(!self.need_restart_unpacked);
+    if (obs.disabled and obs.promoted_declined == null) {
+        self.live_obs = null;
+        return false;
+    }
+    if (self.head != level_end) return false;
+    const front_first: u32 = if (self.frontier) |*fr| fr.first else self.head;
+    const front_end: u32 = if (self.frontier) |*fr| fr.end else self.count();
+    assert(front_end == self.count());
+    if (front_first >= front_end) return false;
+    if (!obs.ready_to_promote(self.count())) return false;
+    const need_rows: usize = @as(usize, front_end) * self.n;
+    if (obs.obs_visited_rows.items.len < need_rows) {
+        obs.disable();
+        self.live_obs = null;
+        return false;
+    }
+    assert(obs.obs_visited_rows.items.len == need_rows);
+    const hs: live_obs_mod.HandoffState = .{
+        .obs = obs.obs,
+        .seq_lens = obs.seq_lens,
+        .visited_rows = obs.obs_visited_rows.items[0..need_rows],
+        .front_first = front_first,
+        .front_end = front_end,
+        .generated = self.generated,
+        .init_generated = self.init_generated,
+        .init_distinct = self.init_distinct,
+        .depth = self.depth,
+        .outdeg = self.outdeg.items,
+        .outdeg_count = self.outdeg_count,
+        .outdeg_sum = self.outdeg_sum,
+    };
+    const act = try obs.promote_fn.?(obs.promote_ctx, obs, hs);
+    if (act == .fallback) {
+        obs.disable();
+        self.live_obs = null;
+        return false;
+    }
+    self.promoted_to_jit = true;
+    return true;
+}
+
 pub inline fn advance_packed_level_if_done(self: *Checker, level_end: u32) void {
     if (self.head != level_end) return;
     self.env.reset_scratch();
@@ -134,6 +236,116 @@ pub inline fn advance_packed_level_if_done(self: *Checker, level_end: u32) void 
     } else {
         self.advance_record_accs(level_end);
     }
+}
+
+fn record_obs_delta(self: *Checker, vm0: u64, fb0: u64, gen0: u64) void {
+    const obs = self.live_obs orelse return;
+    if (obs.disabled and obs.promoted_declined == null) {
+        self.live_obs = null;
+        return;
+    }
+    obs.record_work(
+        self.vm.interp_steps -| vm0,
+        self.eval_fallbacks -| fb0,
+        self.generated -| gen0,
+    );
+}
+
+fn free_failure_owned(gpa: std.mem.Allocator, f: Failure) void {
+    if (f.name) |nm| gpa.free(nm);
+    if (f.message) |m| gpa.free(m);
+    if (f.custom_trace) |ct| gpa.free(ct);
+}
+
+fn probe_sid_level_fail(
+    self: *Checker,
+    sid: u32,
+    interner: packed_row.LeafInterner,
+    deadlock: bool,
+) BfsError!union(enum) { none, fail: Failure, restart } {
+    self.maybe_reset_packed_scratch();
+    const raw_cur = self.read_packed_row(sid, &self.packed_cur_buf);
+    if (raw_cur.ptr != &self.packed_cur_buf) {
+        @memcpy(self.packed_cur_buf[0..raw_cur.len], raw_cur);
+    }
+    const cur_slots = self.packed_cur_buf[0..raw_cur.len];
+    value.truncate_list(&self.packed_rows, 0);
+    value.truncate_list(&self.acts, 0);
+    if (!try self.sync_leaf_range_cache()) return .restart;
+    var stutter_count: u32 = 0;
+    const exp_res = try self.expand_actions_packed_master(
+        sid,
+        cur_slots,
+        interner,
+        &stutter_count,
+        null,
+        false,
+    );
+    return switch (exp_res) {
+        .ok => if (self.acts.items.len + stutter_count == 0 and deadlock)
+            .{ .fail = .{
+                .status = .deadlock,
+                .message = try self.gpa.dupe(u8, "Deadlock reached."),
+                .trace_to = sid,
+            } }
+        else
+            .none,
+        .eval_err => |ef| .{ .fail = ef },
+        .shape_mismatch => .restart,
+        .stream_fail, .defer_single => unreachable,
+    };
+}
+
+fn scan_level_for_shorter_failure(
+    self: *Checker,
+    f: Failure,
+    lvl: u32,
+    level_end: u32,
+    deadlock: bool,
+) BfsError!?Failure {
+    const is_next_lvl_fail = f.status == .invariant or
+        f.status == .action_property or
+        f.eval_code == types.eval_code_invariant or
+        f.extra_row != null;
+    if (!is_next_lvl_fail or !self.fast_fps_reordered or
+        self.opts.continue_on_error or self.head >= level_end)
+    {
+        return f;
+    }
+    errdefer free_failure_owned(self.gpa, f);
+    assert(self.packed_active);
+    const saved_head = self.head;
+    const saved_fb = self.eval_fallbacks;
+    defer self.env.reset_scratch();
+    var mctx: Checker.MasterInternCtx = .{ .ck = self };
+    const interner: packed_row.LeafInterner = .{
+        .ctx = @ptrCast(&mctx),
+        .leaves = &self.packed_leaves,
+        .intern_fn = Checker.intern_leaf_master_cb,
+    };
+    var sid = saved_head;
+    while (sid < level_end) : (sid += 1) {
+        switch (try probe_sid_level_fail(self, sid, interner, deadlock)) {
+            .none => {},
+            .fail => |sf| {
+                free_failure_owned(self.gpa, f);
+                if (self.total_distinct <= @as(u64, level_end) + @intFromBool(f.stored_extra)) {
+                    self.depth = lvl;
+                }
+                self.head = sid + 1;
+                self.sync_stats(lvl);
+                return sf;
+            },
+            .restart => {
+                free_failure_owned(self.gpa, f);
+                self.need_restart_unpacked = true;
+                return null;
+            },
+        }
+    }
+    self.head = saved_head;
+    self.eval_fallbacks = saved_fb;
+    return f;
 }
 
 pub fn step_serial_state(
@@ -147,9 +359,13 @@ pub fn step_serial_state(
     const sid = self.head;
     self.head += 1;
     self.sync_stats(lvl);
+    const obs_vm0 = self.vm.interp_steps;
+    const obs_fb0 = self.eval_fallbacks;
+    const obs_gen0 = self.generated;
     if (self.packed_active) {
         switch (try self.expand_packed(sid, lvl, deadlock)) {
             .ok => {
+                record_obs_delta(self, obs_vm0, obs_fb0, obs_gen0);
                 self.advance_packed_level_if_done(level_end);
                 return self.maybe_periodic_live();
             },
@@ -158,6 +374,7 @@ pub fn step_serial_state(
         }
     }
     if (try self.expand(sid, lvl, level_end)) |f| return f;
+    record_obs_delta(self, obs_vm0, obs_fb0, obs_gen0);
     if (self.acts.items.len == 0 and self.stream_emitted == 0 and deadlock) {
         return .{
             .status = .deadlock,
@@ -310,9 +527,12 @@ pub fn disk_batch_cap(self: *const Checker) u32 {
     if (!self.can_parallel_base()) return disk_batch_max;
     if (self.opts.workers <= 1 and !self.has_spilled_fps()) return disk_batch_max;
     if (self.opts.fp_spill_threshold > 0) return disk_batch_max;
-    if (self.opts.fp_mem_mib > 0 and self.opts.fp_mem_mib <= 32) {
+    if (self.opts.fp_mem_mib > 0 and
+        self.opts.fp_mem_mib <= plan.GeneralThresholds.tight_batch_fp_mem_mib)
+    {
         return disk_parallel_batch_tight;
     }
+    if (self.mem.pressure() != .ok) return disk_parallel_batch_tight;
     return disk_parallel_batch_max;
 }
 
@@ -384,225 +604,4 @@ pub fn index_frontier_arena(self: *Checker, front: *Frontier) error{OutOfMemory}
         }
     }
     assert(front.curr_entries == arena.entries.items.len);
-}
-
-pub fn model_signature(self: *const Checker) u64 {
-    assert(self.env.frozen);
-    assert(self.n == self.env.var_count());
-    var h = std.hash.Wyhash.init(0x7469_6765_725f_636b);
-    const hdr_vals: [4]u32 = .{
-        self.n,
-        @intCast(self.env.init_preds.items.len),
-        @intCast(self.env.actions.items.len),
-        @intCast(self.env.invariants.items.len),
-    };
-    var u32_buf: [4]u8 = undefined;
-    for (hdr_vals) |v| {
-        std.mem.writeInt(u32, &u32_buf, v, .little);
-        h.update(&u32_buf);
-    }
-    for (self.env.vars.items) |v| {
-        h.update(self.env.name_text(v));
-        h.update(&.{0});
-    }
-    const flags: u8 = (@as(u8, @intFromBool(self.has_symmetry())) << 0) |
-        (@as(u8, @intFromBool(self.env.view != null)) << 1) |
-        (@as(u8, @intFromBool(self.por_plan.active())) << 2) |
-        (@as(u8, @intFromBool(self.frontier != null)) << 3) |
-        (@as(u8, @intFromBool(self.opts.check_deadlock)) << 4) |
-        (@as(u8, @intFromBool(self.env.check_deadlock)) << 5) |
-        (@as(u8, @intFromBool(self.effective_deadlock_check())) << 6) |
-        (@as(u8, @intFromBool(self.opts.continue_on_error)) << 7);
-    const extra: u8 = (@as(u8, @intFromBool(self.exact_keys_active())) << 0) |
-        (@as(u8, @intFromBool(self.opts.force_zero_fp)) << 1) |
-        (@as(u8, @intFromBool(self.opts.sim_seed_set)) << 2);
-    h.update(&.{ flags, extra, self.opts.fp_index });
-    var u64_buf: [8]u8 = undefined;
-    for ([3]u64{ self.opts.sim_seed, self.opts.sim_aril, self.content_sig }) |v| {
-        std.mem.writeInt(u64, &u64_buf, v, .little);
-        h.update(&u64_buf);
-    }
-    return h.final();
-}
-
-pub fn maybe_save_checkpoint(self: *Checker, completed_lvl: u32) BfsError!?Failure {
-    assert(self.metadata_valid());
-    if (comptime disk_store.is_wasm) return null;
-    const dir = self.opts.checkpoint_dir orelse return null;
-    if (self.env.ctx.io == null) return null;
-    var due = false;
-    if (self.opts.checkpoint_levels > 0 and completed_lvl % self.opts.checkpoint_levels == 0) {
-        due = true;
-    }
-    const now = self.now_ms();
-    if (self.opts.checkpoint_mins > 0) {
-        const iv_ms: i64 = @as(i64, self.opts.checkpoint_mins) * 60_000;
-        if (now - self.last_ckpt_ms >= iv_ms) due = true;
-    }
-    if (!due) return null;
-    self.save_checkpoint(dir) catch |err| {
-        return try self.store_failure("Checkpoint write failed", err);
-    };
-    self.last_ckpt_ms = now;
-    assert(self.last_ckpt_ms >= 0);
-    return null;
-}
-
-pub fn save_checkpoint(self: *Checker, dir: []const u8) disk_store.StoreError!void {
-    assert(dir.len > 0);
-    assert(self.metadata_valid());
-    if (self.checkpoint_blocked_for_graph()) return error.Unsupported;
-    if (self.disk_fp) |*dfp| {
-        if (dfp.on_disk_count > 0) try dfp.save_checkpoint(self.gpa, dir);
-    }
-    if (self.trace_log) |*tl| {
-        try tl.write_checkpoint_snapshot(self.gpa, dir, "ckpt_trace.tgrd");
-    }
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(self.gpa);
-    try self.encode_ckpt_header(&out);
-    try self.encode_ckpt_meta(&out);
-    try self.encode_ckpt_fps(&out);
-    try self.encode_ckpt_states(&out);
-    try disk_store.write_atomic_file(
-        self.gpa,
-        self.env.ctx.io,
-        dir,
-        "checkpoint.tgrd",
-        .checkpoint,
-        out.items,
-    );
-}
-
-pub fn encode_ckpt_header(self: *const Checker, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
-    assert(self.metadata_valid());
-    const gpa = self.gpa;
-    var flags: u8 = 0;
-    if (self.frontier != null) flags |= ckpt_flag_frontier;
-    if (self.has_spilled_fps()) flags |= ckpt_flag_disk_fp;
-    if (self.trace_log != null) flags |= ckpt_flag_trace_log;
-    try disk_store.put_u32(gpa, out, ckpt_format_version);
-    try disk_store.put_u64(gpa, out, self.model_signature());
-    try disk_store.put_u32(gpa, out, self.n);
-    try disk_store.put_u8(gpa, out, flags);
-    try disk_store.put_u64(gpa, out, self.generated);
-    try disk_store.put_u64(gpa, out, self.init_generated);
-    try disk_store.put_u64(gpa, out, self.init_distinct);
-    try disk_store.put_u32(gpa, out, self.depth);
-    try disk_store.put_u32(gpa, out, self.head);
-    try disk_store.put_u32(gpa, out, self.count());
-    try disk_store.put_u32(gpa, out, self.outdeg_count);
-    try disk_store.put_u64(gpa, out, self.outdeg_sum);
-    const fl: u32 = if (self.frontier) |*fr| fr.level else 0;
-    const ff: u32 = if (self.frontier) |*fr| fr.first else 0;
-    const fe: u32 = if (self.frontier) |*fr| fr.end else 0;
-    try disk_store.put_u32(gpa, out, fl);
-    try disk_store.put_u32(gpa, out, ff);
-    try disk_store.put_u32(gpa, out, fe);
-    assert(out.items.len > 0);
-}
-
-pub inline fn put_u32_slice(
-    gpa: std.mem.Allocator,
-    out: *std.ArrayList(u8),
-    items: anytype,
-) error{OutOfMemory}!void {
-    try disk_store.put_u32(gpa, out, @intCast(items.len));
-    for (items) |v| try disk_store.put_u32(gpa, out, v);
-}
-
-pub fn encode_ckpt_meta(self: *const Checker, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
-    assert(self.metadata_valid());
-    const gpa = self.gpa;
-    if (self.trace_log == null) {
-        for (self.parent.items) |p| try disk_store.put_u32(gpa, out, p);
-        if (self.frontier != null) {
-            try put_u32_slice(gpa, out, self.step.items);
-            try put_u32_slice(gpa, out, self.step_act.items);
-        } else {
-            for (self.level.items) |l| try disk_store.put_u32(gpa, out, l);
-            for (self.act.items) |a| try disk_store.put_i32(gpa, out, a);
-        }
-    }
-    try put_u32_slice(gpa, out, self.state_perm.items);
-    try put_u32_slice(gpa, out, self.outdeg.items);
-    assert(out.items.len > 0);
-}
-
-pub fn encode_ckpt_fps(self: *const Checker, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
-    assert(self.fps.groups.len == self.fps.group_mask + 1);
-    const gpa = self.gpa;
-    const has_ids = self.fps.ids.len != 0;
-    try disk_store.put_u32(gpa, out, @intCast(self.fps.size));
-    try disk_store.put_u8(gpa, out, @intFromBool(has_ids));
-    var written: usize = 0;
-    for (self.fps.groups, 0..) |*grp, g| {
-        for (0..fpset_mod.group_width) |lane| {
-            if (grp.ctrl[lane] == 0) continue;
-            try disk_store.put_u64(gpa, out, grp.fps[lane].lo);
-            try disk_store.put_u64(gpa, out, grp.fps[lane].hi);
-            if (has_ids) {
-                const sid = self.fps.ids[g * fpset_mod.group_width + lane];
-                try disk_store.put_u32(gpa, out, sid);
-            }
-            written += 1;
-        }
-    }
-    assert(written == self.fps.size);
-}
-
-pub fn encode_ckpt_states(self: *Checker, out: *std.ArrayList(u8)) disk_store.StoreError!void {
-    assert(self.metadata_valid());
-    const n = self.n;
-    const gpa = self.gpa;
-    // Initial states (always permanent in self.states).
-    var i: usize = 0;
-    while (i < self.init_distinct) : (i += 1) {
-        const r = self.states.items[i * n .. (i + 1) * n];
-        try disk_store.encode_row(gpa, &self.env.pool, r, out);
-    }
-    if (self.frontier) |*front| {
-        if (front.level <= 1 or self.head >= front.end) return;
-        const want_rows = front.end - self.head;
-        if (self.disk_reader != null) {
-            var tmp_rd = try disk_store.DiskLevelReader.init(
-                gpa,
-                self.env.ctx.io,
-                self.opts.store_dir.?,
-                front.level,
-            );
-            defer tmp_rd.deinit(gpa);
-            var dec_arena: ValueArena = .{};
-            std.mem.swap(ValueArena, &dec_arena, &self.env.pool.arenas[1]);
-            defer {
-                Frontier.release_arena(&self.env.pool.arenas[1], self.env.gpa);
-                self.direct_sym.begin_level();
-                std.mem.swap(ValueArena, &dec_arena, &self.env.pool.arenas[1]);
-            }
-            const row_buf = try gpa.alloc(ValueId, n);
-            defer gpa.free(row_buf);
-            var idx: u32 = front.first;
-            while (idx < front.end) : (idx += 1) {
-                const ok = try tmp_rd.next_row(gpa, &self.env.pool, n, row_buf);
-                if (!ok) return error.TruncatedStream;
-                if (idx >= self.head) {
-                    try disk_store.encode_row(gpa, &self.env.pool, row_buf, out);
-                }
-                Frontier.release_arena(&self.env.pool.arenas[1], self.env.gpa);
-                self.direct_sym.begin_level();
-            }
-        } else {
-            var k: usize = 0;
-            while (k < want_rows) : (k += 1) {
-                const r = front.curr_rows.items[(self.head - front.first + k) * n ..][0..n];
-                try disk_store.encode_row(gpa, &self.env.pool, r, out);
-            }
-        }
-    } else {
-        var sid: usize = @intCast(self.init_distinct);
-        while (sid < self.count()) : (sid += 1) {
-            const r = self.states.items[sid * n .. (sid + 1) * n];
-            try disk_store.encode_row(gpa, &self.env.pool, r, out);
-        }
-    }
 }

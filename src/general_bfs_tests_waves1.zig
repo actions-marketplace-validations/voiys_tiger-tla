@@ -148,18 +148,18 @@ test "waveE: FpSet128 atomic_insert_level, strip_uncommitted, and mid-commit gro
         const fp: value.Fp128 = .{ .lo = i *% 0x9e3779b97f4a7c15, .hi = i *% 0xbf58476d1ce4e5b9 };
         try testing.expect(try fps.put(gpa, fp, @intCast(i - 1)) == null);
     }
-    try fps.prepare_atomic(gpa, 16);
+    try fps.prepare_atomic(gpa, 16, 4);
     var local_ins: u32 = 0;
     const fp_new: value.Fp128 = .{ .lo = 0x1111222233334444, .hi = 0x5555666677778888 };
-    const r1 = fps.atomic_insert_level(fp_new, 10, &local_ins);
+    const r1 = fps.atomic_insert_level(fp_new, 10, 4, &local_ins);
     try testing.expect(r1 == .inserted);
-    const r2 = fps.atomic_insert_level(fp_new, 5, &local_ins);
+    const r2 = fps.atomic_insert_level(fp_new, 5, 4, &local_ins);
     try testing.expect(r2 == .cur_level and r2.cur_level.need_stage);
-    const r3 = fps.atomic_insert_level(fp_new, 12, &local_ins);
+    const r3 = fps.atomic_insert_level(fp_new, 12, 4, &local_ins);
     try testing.expect(r3 == .cur_level and !r3.cur_level.need_stage);
     try fps.strip_uncommitted(gpa);
     try testing.expectEqual(@as(u32, 20), fps.size);
-    try fps.prepare_atomic(gpa, 16);
+    try fps.prepare_atomic(gpa, 16, 4);
     try testing.expect(fps.atomic_lookup(fp_new, 1) == .miss);
     var grew = false;
     try testing.expect(try fps.commit_or_put(gpa, fp_new, 5, &grew));
@@ -503,4 +503,98 @@ test "wave15: const record folding, bitset quant unrolling, and field-in-set mas
     defer p4.deinit(testing.allocator);
     try testing.expectEqual(types.CheckStatus.ok, p4.status);
     try testing.expect(p4.distinct >= 30);
+}
+
+fn expect_audit_case(
+    spec: []const u8,
+    cfg: []const u8,
+    want_status: types.CheckStatus,
+    want_distinct: ?u64,
+) !void {
+    var m: th.Model = undefined;
+    try th.open_model(&m, spec, cfg);
+    defer m.deinit();
+    var r = try m.check(.{ .workers = 1, .check_deadlock = false });
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(want_status, r.status);
+    if (want_distinct) |d| try testing.expectEqual(d, r.distinct);
+}
+
+test "Neon audit: primed LET thunk cache and lifted recursive LET phase" {
+    const r3b =
+        \\---- MODULE AuditR3b ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, y, z
+        \\Init == x = 0 /\ y = {} /\ z = 0
+        \\Next ==
+        \\  /\ z' = z
+        \\  /\ LET a == { k \in {1, 2} : k = x' }
+        \\     IN \/ (x' = 1 /\ y' = a) \/ (x' = 2 /\ y' = a)
+        \\Inv == (x = 0 /\ y = {}) \/ (y = {x})
+        \\====
+    ;
+    try expect_audit_case(r3b, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .ok, 3);
+    const r1b =
+        \\---- MODULE AuditR1b ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = 1 - x
+        \\ActProp == LET RECURSIVE F(_) F(n) == IF n = 0 THEN x ELSE F(n - 1) IN (F(1))' = x'
+        \\BoxAct == [][ActProp]_x
+        \\====
+    ;
+    try expect_audit_case(r1b, "INIT Init\nNEXT Next\nPROPERTY BoxAct\n", .ok, 2);
+    const r1c =
+        \\---- MODULE AuditR1c ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = 1 - x
+        \\AC == LET RECURSIVE F(_) F(n) == IF n = 0 THEN x ELSE F(n - 1) IN (F(1))' = x'
+        \\====
+    ;
+    try expect_audit_case(r1c, "INIT Init\nNEXT Next\nACTION_CONSTRAINT AC\n", .ok, 2);
+}
+
+test "Neon audit: guard hoist, dispatch index, one-point, and ENABLED error order" {
+    const r4a =
+        \\---- MODULE AuditR4a ----
+        \\EXTENDS Naturals, Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == \E p \in {1, 2} : (1 \div 0) = 1 /\ x = 99 /\ x' = p
+        \\====
+    ;
+    try expect_audit_case(r4a, "INIT Init\nNEXT Next\n", .runtime_error, null);
+    const r4c =
+        \\---- MODULE AuditR4c ----
+        \\EXTENDS Naturals, Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (1 \div 0) = 1 /\ x = 99 /\ x' = 1
+        \\====
+    ;
+    try expect_audit_case(r4c, "INIT Init\nNEXT Next\n", .runtime_error, null);
+    const r5 =
+        \\---- MODULE AuditR5 ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x' = x
+        \\Inv == ~(\E p \in {1, 2} : p /\ (p = 99))
+        \\====
+    ;
+    try expect_audit_case(r5, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .runtime_error, null);
+    const r6 =
+        \\---- MODULE AuditR6 ----
+        \\EXTENDS Naturals, Integers
+        \\VARIABLES x, s
+        \\Init == x = 0 /\ s = {1, 2}
+        \\A == \E y \in { z \in s : z = 1 \/ (1 \div 0 = 0) } : x' = y /\ s' = s
+        \\Next == x' = x /\ s' = s
+        \\Inv == ENABLED A
+        \\====
+    ;
+    try expect_audit_case(r6, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .runtime_error, null);
 }

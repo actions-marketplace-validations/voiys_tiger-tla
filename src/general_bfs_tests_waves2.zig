@@ -406,13 +406,13 @@ test "wave22: parallel packed record commit matches 1w exact states, edges, and 
     const fp1: value.Fp128 = .{ .lo = 0x101, .hi = 0x202 };
     const fp2: value.Fp128 = .{ .lo = 0x303, .hi = 0x404 };
     try testing.expect(try fps.put(gpa, fp1, 7) == null);
-    try fps.prepare_atomic(gpa, 8);
+    try fps.prepare_atomic(gpa, 8, 2);
     var local_ins: u32 = 0;
     try testing.expectEqual(
         AtomicInsertResult{ .old_level = 7 },
-        fps.atomic_insert_level(fp1, 1, &local_ins),
+        fps.atomic_insert_level(fp1, 1, 2, &local_ins),
     );
-    try testing.expect(fps.atomic_insert_level(fp2, 1, &local_ins) == .inserted);
+    try testing.expect(fps.atomic_insert_level(fp2, 1, 2, &local_ins) == .inserted);
     try fps.strip_uncommitted(gpa);
     try testing.expectEqual(@as(?u32, 7), fps.get(fp1));
     try testing.expectEqual(@as(?u32, null), fps.get(fp2));
@@ -589,4 +589,61 @@ test "wave30: eval_const_node with RECURSIVE op preserves active eval frames and
     defer m.deinit();
     const fail = try m.env.check_assumptions();
     try testing.expect(fail == null);
+}
+
+// Note: packed `64..511` deadlock-beats-action_property via `finish_parallel_level_fail_packed`
+// shortest-CE priority is the intended T434 contract (matching unpacked behavior).
+test "T437: narrow 64..511 implied_actions parallel parity (ok, smallest sid/ord, deadlock prio)" {
+    const spec =
+        \\---- MODULE NarrowImp ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, step
+        \\Init == x \in 0..127 /\ step = 0
+        \\ActA == step = 0 /\ x' = x /\ step' = 1
+        \\ActB == step = 0 /\ x' = x /\ step' = 2
+        \\Next == ActA \/ ActB
+        \\OkProp == [][step' >= step]_<<x, step>>
+        \\BadProp == [][~(x = 40 /\ step' = 2) /\ ~(x = 90 /\ step' = 1)]_<<x, step>>
+        \\DeadlockSpec == step = 0 /\ x /= 10 /\ x' = x /\ step' = 1
+        \\DeadlockVsAct == [][~(x = 80 /\ step' = 1)]_<<x, step>>
+        \\====
+    ;
+    const cases = [_]struct { cfg: []const u8, want: @import("types.zig").CheckStatus }{
+        .{
+            .cfg = "INIT Init\nNEXT Next\nPROPERTY OkProp\nCHECK_DEADLOCK FALSE\n",
+            .want = .ok,
+        },
+        .{
+            .cfg = "INIT Init\nNEXT Next\nPROPERTY BadProp\nCHECK_DEADLOCK FALSE\n",
+            .want = .action_property,
+        },
+        .{
+            .cfg = "INIT Init\nNEXT DeadlockSpec\nPROPERTY DeadlockVsAct\nCHECK_DEADLOCK TRUE\n",
+            .want = .deadlock,
+        },
+    };
+    for (cases) |tc| {
+        var m: th.Model = undefined;
+        try th.open_model(&m, spec, tc.cfg);
+        defer m.deinit();
+        var c1 = try th.init_checker(&m, .{ .workers = 1 });
+        defer c1.deinit();
+        try testing.expect(c1.parallel_work_ready(128));
+        try testing.expect(!c1.parallel_work_ready(63));
+        var r1 = try m.check(.{ .workers = 1 });
+        defer r1.deinit(testing.allocator);
+        try testing.expectEqual(tc.want, r1.status);
+        for ([_]u32{ 4, 8 }) |w| {
+            var rw = try th.run_checker(&m, .{ .workers = w }, 2);
+            defer rw.deinit(testing.allocator);
+            try testing.expectEqual(r1.status, rw.status);
+            if (tc.want == .ok or tc.want == .action_property) {
+                try testing.expectEqual(r1.distinct, rw.distinct);
+                try testing.expectEqual(r1.depth, rw.depth);
+            }
+            if (tc.want != .ok) {
+                try testing.expectEqualStrings(r1.trace_text.?, rw.trace_text.?);
+            }
+        }
+    }
 }

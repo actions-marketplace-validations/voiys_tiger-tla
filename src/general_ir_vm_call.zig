@@ -26,7 +26,6 @@ const PackedExecCtx = general_ir.PackedExecCtx;
 const RunOutcome = general_ir.RunOutcome;
 const max_mask_vars = general_ir.max_mask_vars;
 const ir_common = @import("general_ir_common.zig");
-const imp_memo_mask = ir_common.imp_memo_mask;
 const imp_memo_sites = ir_common.imp_memo_sites;
 const imp_memo_size = ir_common.imp_memo_size;
 const max_unit_locals = ir_common.max_unit_locals;
@@ -169,7 +168,7 @@ pub fn mix_imp_proj_fp(
             const ms = sv & it.word_mask;
             const mt = tv & it.word_mask;
             mix_fp_u64(h, @as(u64, ms) | (@as(u64, mt) << 32));
-        } else if (((sv | tv) & packed_row.local_leaf_bit) == 0) {
+        } else if (pctx.leaves.is_shared_leaf(sv) and pctx.leaves.is_shared_leaf(tv)) {
             mix_fp_u64(h, @as(u64, sv) | (@as(u64, tv) << 32));
         } else {
             if (sv == packed_row.leaf_none or tv == packed_row.leaf_none or pctx.wbuf == null) {
@@ -194,7 +193,10 @@ pub fn ensure_imp_memo(
     assert(std.math.isPowerOfTwo(imp_memo_size));
     try self.ensure_inv_memo(model, pcode, pool);
     if (self.imp_memo.len == 0) {
-        const mem = try pool.gpa.alloc(ImpMemoSlot, imp_memo_size);
+        const want_len = imp_memo_size >> self.memo_scale_shift;
+        assert(want_len > 0);
+        assert(std.math.isPowerOfTwo(want_len));
+        const mem = try pool.gpa.alloc(ImpMemoSlot, want_len);
         @memset(mem, .{});
         self.imp_memo = mem;
         self.imp_memo_gpa = pool.gpa;
@@ -231,7 +233,9 @@ pub fn eval_imp_packed_memo(
         return self.eval_bool_packed(model, entry, env, pctx);
     }
     self.imp_memo_probes[site] += 1;
-    const s0: usize = @intCast(key.lo & imp_memo_mask);
+    assert(self.imp_memo.len > 0);
+    assert(std.math.isPowerOfTwo(self.imp_memo.len));
+    const s0: usize = @intCast(key.lo & (self.imp_memo.len - 1));
     const s1 = s0 ^ 1;
     for ([_]usize{ s0, s1 }) |idx| {
         const sl = &self.imp_memo[idx];
@@ -388,7 +392,7 @@ pub noinline fn exec_call_def(
         if (arity != 0 or !self.apply_primed_swap(rc, def, st)) return .fallback;
     }
     const args = self.stack[st.sp - arity .. st.sp];
-    if (def.is_pure and !(self.skip_top_rec_memo and st.call_depth == 0)) {
+    if (def.is_pure and arity <= 4 and !(self.skip_top_rec_memo and st.call_depth == 0)) {
         if (try self.probe_rec_memo(
             rc,
             inst.a,
@@ -490,7 +494,8 @@ pub noinline fn exec_ret_def(
     assert(st.bp == fr.bp_base);
     assert(st.cp == fr.cp_base);
     assert(st.tp == fr.tp_base);
-    if (fr.memo_active and self.rec_memo.len == rec_memo_size and
+    const want_rec_len = rec_memo_size >> self.memo_scale_shift;
+    if (fr.memo_active and self.rec_memo.len == want_rec_len and
         self.rec_memo_model == rc.model)
     {
         const res = try normalize_const_memo_set(

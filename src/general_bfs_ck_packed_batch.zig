@@ -87,6 +87,7 @@ pub inline fn can_fast_serial_batch(self: *const Checker, level_end: u32) bool {
     assert(self.head <= level_end);
     assert(self.metadata_valid());
     return self.packed_active and !self.dense_active and !self.record and
+        self.live_obs == null and
         self.frontier != null and self.trace_log == null and
         self.opts.capture_graph_max == 0 and self.hooks == null and
         self.max_distinct_cap == 0 and self.opts.cancel_flag == null and
@@ -458,7 +459,12 @@ pub fn step_serial_packed_batch(
             return null;
         }
     }
-    if (deferred_fail) |f| return f;
+    if (deferred_fail) |df| {
+        assert(df.trace_to < level_end);
+        if (df.trace_to >= self.head) self.head = df.trace_to + 1;
+        self.sync_stats(lvl);
+        return df;
+    }
     if (self.head == level_end) {
         self.env.reset_scratch();
         self.frontier.?.advance_packed(self.gpa, self.count());
@@ -525,7 +531,7 @@ pub fn check_dense_cand_preds(
         t_slots,
         cm,
         ai,
-        true,
+        !force,
         true,
     );
     if (res) |f| {
@@ -623,7 +629,7 @@ pub fn process_serial_packed_dense_one(
             t_slots,
             cm,
             ai,
-            true,
+            false,
             true,
         );
         if (bad) |f| return f;

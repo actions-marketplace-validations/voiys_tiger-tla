@@ -12,6 +12,7 @@ const Suite = enum { parser, eval, bfs, gpu, jit, core, tools, all };
 
 const parser_mods = [_][]const u8{
     "mem_util",
+    "plan",
     "intern",
     "types",
     "ast",
@@ -59,6 +60,7 @@ const eval_mods = [_][]const u8{
     "community_util",
     "community_vos",
     "apalache_ops",
+    "op_registry",
     "stdlib",
     "stdlib_args",
     "stdlib_bags",
@@ -98,6 +100,23 @@ const eval_mods = [_][]const u8{
     "eval_subexpr_b",
     "eval_types",
     "eval_levels",
+    "core_ir",
+    "core_ir_const",
+    "core_desugar_res",
+    "core_desugar_forms",
+    "core_desugar_ana",
+    "core_desugar",
+    "core_eval",
+    "core_eval_bind",
+    "core_eval_test",
+    "core_opt",
+    "core_opt_compact",
+    "core_opt_cse",
+    "core_opt_dom",
+    "core_opt_fold",
+    "core_opt_passes",
+    "core_opt_pins",
+    "core_opt_test",
     "eval_test_builder",
     "eval_tests_a",
     "eval_tests_b",
@@ -116,7 +135,10 @@ fn split_mods(
 }
 
 const bfs_mods = [_][]const u8{
+    "dst_yield",
+    "chase_lev_deque",
     "spin_barrier",
+    "worker_pool",
     "general_ir",
     "general_ir_common",
     "general_ir_comp",
@@ -182,7 +204,6 @@ const bfs_mods = [_][]const u8{
     "por_analyzer_expr",
     "por_domains",
     "por_domains_infer",
-    "por_scope",
     "por_types",
     "por_verify",
     "auto_symmetry",
@@ -194,7 +215,6 @@ const bfs_mods = [_][]const u8{
     "general_bfs",
     "general_bfs_checker",
     "general_bfs_ck_checks",
-    "general_bfs_ck_ckpt_load",
     "general_bfs_ck_expand",
     "general_bfs_ck_init",
     "general_bfs_ck_packed_batch",
@@ -244,6 +264,8 @@ const bfs_mods = [_][]const u8{
     "packed_row",
     "packed_row_builder",
     "packed_row_leaf",
+    "packed_row_leaf_arena",
+    "packed_row_leaf_shard",
     "packed_row_pack",
     "packed_row_schema",
     "packed_row_types",
@@ -280,7 +302,14 @@ const bfs_mods = [_][]const u8{
     "cache_types",
     "cache_tests_a",
     "cache_tests_b",
-} ++ split_mods("general_bfs_compact_", "init par par_commit rec tbl");
+} ++ split_mods("general_bfs_compact_", "init par par_commit rec tbl") ++
+    split_mods(
+        "general_bfs_ck_",
+        "ckpt_load ckpt_save par_init relaxed relaxed_ce relaxed_store",
+    ) ++
+    split_mods("general_bfs_tests_", "relaxed") ++
+    split_mods("liveness_ufscc", " _shared") ++
+    split_mods("dst_", "t437_tests");
 
 const gpu_mods = [_][]const u8{
     "bitpack_ir",
@@ -331,9 +360,9 @@ const gpu_mods = [_][]const u8{
 } ++ split_mods(
     "gpu_lower_",
     "actions apply assign assign_seq choose coerce ctx dompool drive dyn emit except fold init " ++
-        "jitsym layout multi node pointeq program rules rules_btor rules_fold rules_pat " ++
-        "rules_sym setmap split static steps tests_a tests_b types witness",
-);
+        "init_par jitsym layout multi node pointeq program rules rules_btor rules_fold " ++
+        "rules_pat rules_sym setmap split static steps tests_a tests_b types witness",
+) ++ split_mods("", "live_dom_obs aot_handoff");
 
 const jit_mods = [_][]const u8{
     "x64_asm",
@@ -390,10 +419,8 @@ const jit_mods = [_][]const u8{
     "gpu_jit_tests_ops",
     "gpu_jit_tests_e2e",
     "gpu_jit_tests_x64",
-    "aot",
-    "aot_tests",
-    "aot_wasm_pool",
-} ++ split_mods("gpu_jit_wasm", " _emit _ops _rules _seq _writes");
+} ++ split_mods("aot", " _frontier_bag _tests _wasm_pool") ++
+    split_mods("gpu_jit_wasm", " _emit _ops _rules _seq _writes");
 
 const core_mods = parser_mods ++ eval_mods ++ bfs_mods ++ gpu_mods ++ jit_mods ++
     [_][]const u8{
@@ -412,6 +439,7 @@ const core_mods = parser_mods ++ eval_mods ++ bfs_mods ++ gpu_mods ++ jit_mods +
         "pipeline",
         "pipeline_core_tests",
         "pipeline_liveness_tests",
+        "pipeline_liveness_tests_par",
         "pipeline_storage_tests",
         "pipeline_symbolic_tests",
         "pipeline_features_tests",
@@ -425,7 +453,7 @@ const core_mods = parser_mods ++ eval_mods ++ bfs_mods ++ gpu_mods ++ jit_mods +
         "pipeline_por_tests",
         "pipeline_jit_tests",
         "pipeline_check_tests",
-    };
+    } ++ split_mods("pipeline_live_", "morsels safety_par");
 
 const tools_mods = [_][]const u8{
     "smt",
@@ -571,6 +599,8 @@ const tools_mods = [_][]const u8{
     "dap_types",
     "dap_util",
     "dap_vars",
+    "conformance_tlaps_tests",
+    "bitpack_bijection_tests",
 };
 
 const all_mods = core_mods ++ tools_mods;

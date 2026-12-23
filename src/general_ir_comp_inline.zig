@@ -1,174 +1,100 @@
-//! Compiler const binds, env/def thunks and operator inlining.
+//! CoreIR constant folding (via `core_eval.eval_const_bounded`), local refs, LET, and inlining.
+//! Zero imports of `ast.zig` or `eval.zig`.
 const std = @import("std");
 const assert = std.debug.assert;
-const ast = @import("ast.zig");
-const AstStore = ast.AstStore;
-const NodeId = ast.NodeId;
-const DefId = ast.DefId;
-const intern = @import("intern.zig");
-const StrId = intern.StrId;
-const invalid = intern.invalid_id;
-const value = @import("value.zig");
-const ValueId = value.ValueId;
-const none = value.none;
-const eval = @import("eval.zig");
-const ModelEnv = eval.ModelEnv;
-const ir_types = @import("general_ir_types.zig");
-const invalid_u16 = ir_types.invalid_u16;
-const Op = ir_types.Op;
+const core_eval = @import("core_eval.zig");
+const core_ir = @import("core_ir.zig");
 const ir_common = @import("general_ir_common.zig");
-const const_fold_budget = ir_common.const_fold_budget;
-const fold_bin_op = ir_common.fold_bin_op;
-const fold_bin_op_name = ir_common.fold_bin_op_name;
-const max_inline_depth = ir_common.max_inline_depth;
 const ir_comp = @import("general_ir_comp.zig");
-const Compiler = ir_comp.Compiler;
 const ir_comp_ctx = @import("general_ir_comp_ctx.zig");
-const LexBind = ir_comp_ctx.LexBind;
-const Task = ir_comp_ctx.Task;
-const ir_comp_varref = @import("general_ir_comp_varref.zig");
-const ResolvedConstBind = ir_comp_varref.ResolvedConstBind;
-const ir_mask = @import("general_ir_mask.zig");
-const MaskAnalyzer = ir_mask.MaskAnalyzer;
-const bounded_set_upper = Compiler.bounded_set_upper;
-const const_fold_candidate = Compiler.const_fold_candidate;
-const safe_to_promote_const = Compiler.safe_to_promote_const;
+const ir_types = @import("general_ir_types.zig");
+const stdlib = @import("stdlib.zig");
+const value = @import("value.zig");
 
-pub fn push_const_binds_to_env(
-    self: *Compiler,
-    base_env: u32,
-    bind_limit: u16,
-) error{OutOfMemory}!?u32 {
-    assert(base_env < self.env.cells.items.len);
-    assert(bind_limit <= self.binds.items.len);
-    assert(self.env.frozen);
-    var chain: [32]struct { name: StrId, rb: ResolvedConstBind } = undefined;
-    var n: usize = 0;
-    var cur = bind_limit;
-    while (cur > 0) {
-        const lb = self.binds.items[cur - 1];
-        if (self.resolve_const_lex_bind(lb)) |rb| {
-            if (n >= chain.len) return null;
-            chain[n] = .{ .name = lb.name, .rb = rb };
-            n += 1;
-        }
-        cur = lb.prev;
-    }
-    var eff_env = base_env;
-    const scope = self.env.cells.items[base_env].scope;
-    var k: usize = n;
-    while (k > 0) {
-        k -= 1;
-        const id: u32 = @intCast(self.env.cells.items.len);
-        const rb = chain[k].rb;
-        try self.env.cells.append(self.env.gpa, .{
-            .kind = if (rb.is_val) .val else .thunk,
-            .name = chain[k].name,
-            .next = eff_env,
-            .scope = scope,
-            .a = if (rb.is_val) rb.val else rb.node,
-            .b = if (rb.is_val) 0 else rb.env,
-        });
-        eff_env = id;
-    }
-    return eff_env;
+const Compiler = ir_comp.Compiler;
+const ExprId = core_ir.ExprId;
+const ValueId = value.ValueId;
+const Task = ir_comp_ctx.Task;
+const invalid = core_ir.invalid_id;
+const invalid_u16 = ir_types.invalid_u16;
+const max_inline_depth = ir_common.max_inline_depth;
+const max_unit_locals = ir_common.max_unit_locals;
+
+pub fn emit_const_and_pop(self: *Compiler, v: ValueId, span: ExprId) error{OutOfMemory}!void {
+    assert(v != value.none);
+    assert(self.tasks.items.len > 0);
+    const cid = (try self.intern_const(v)) orelse return;
+    _ = self.tasks.pop();
+    _ = try self.emit(.{ .op = .load_const, .a = cid }, span);
 }
 
-pub fn try_const_fold(self: *Compiler, t: Task) error{OutOfMemory}!bool {
-    assert(!t.primed);
-    assert(self.allow_const_fold);
-    if (self.env.cells.items.len > self.env.cells_frozen or
-        self.env.scopes.items.len > self.env.scopes_frozen) return false;
-    if (!const_fold_candidate(self.env.node(t.node))) return false;
-    const mark = self.env.mark_scratch();
-    const eff_env = if (t.bind_limit != 0)
-        (try self.push_const_binds_to_env(t.env, t.bind_limit)) orelse {
-            self.env.restore_scratch_env(mark);
-            return false;
-        }
-    else
-        t.env;
-    const mi = self.note_mask(MaskAnalyzer.analyze(self.env, t.node, eff_env, false));
-    if (!mi.parallel_safe or !mi.closed or mi.read_cur != 0 or mi.read_nxt != 0) {
-        self.env.restore_scratch_env(mark);
-        return false;
-    }
-    var v = self.env.eval_const_bounded(
-        t.node,
-        eff_env,
-        t.lazy,
-        const_fold_budget,
-    ) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        self.env.pool.err_msg.clearRetainingCapacity();
-        self.env.reset_scratch();
-        return false;
-    };
-    if (t.enum_const_set and !t.lazy and self.env.pool.is_set(v) and
-        self.env.pool.get(v).tag != .set_enum and
-        self.env.pool.get(v).tag != .interval and
-        bounded_set_upper(&self.env.pool, v, 64) != null)
-    {
-        const en = self.env.pool.elems(v) catch |err| blk: {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            self.env.pool.err_msg.clearRetainingCapacity();
-            break :blk v;
-        };
-        if (self.env.pool.elem_count(en) <= 64) v = en;
-    }
-    if (!safe_to_promote_const(&self.env.pool, v, t.lazy)) {
-        self.env.reset_scratch();
-        return false;
-    }
-    const p = (if (t.lazy)
-        self.env.pool.promote_keep_lazy(v)
-    else
-        self.env.pool.promote(v)) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        self.env.pool.err_msg.clearRetainingCapacity();
-        self.env.reset_scratch();
-        return false;
-    };
-    if (t.lazy and self.env.pool.is_set(p)) {
-        self.env.pool.ensure(.prep, p) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            self.env.pool.err_msg.clearRetainingCapacity();
-            self.env.reset_scratch();
-            return false;
+pub fn try_const_fold(
+    self: *Compiler,
+    expr: ExprId,
+    lazy: bool,
+    allow_set_enum: bool,
+) error{OutOfMemory}!bool {
+    assert(expr < self.ir().tags.len);
+    assert(self.pool.consistent());
+    if (!self.allow_const_fold) return false;
+    const saved_err = self.pool.err_msg.items.len;
+    defer self.pool.restore_err_len(saved_err);
+    const raw = (core_eval.eval_const_bounded(
+        self.gpa,
+        self.model,
+        self.pool,
+        &self.ctx,
+        expr,
+        ir_common.const_fold_budget,
+    ) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.MayErrorSoundnessViolation => false,
+    }) orelse return false;
+    if (!self.safe_to_promote_const(raw, lazy or allow_set_enum)) return false;
+    const prom = (try self.promote_const_or_null_mode(raw, lazy)) orelse return false;
+    if (lazy and self.pool.is_set(prom)) {
+        self.pool.ensure(.prep, prom) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.EvalFailed => {
+                self.pool.err_msg.clearRetainingCapacity();
+                return false;
+            },
         };
     }
-    self.env.reset_scratch();
-    try self.emit_const_and_pop(p, t.node);
+    const cid = (try self.intern_const(prom)) orelse return false;
+    _ = try self.emit(.{ .op = .load_const, .a = cid }, expr);
     return true;
 }
 
-pub fn emit_const_and_pop(self: *Compiler, v: ValueId, span: NodeId) error{OutOfMemory}!void {
-    assert(v != none);
-    assert(self.tasks.items.len > 0);
-    _ = self.tasks.pop();
-    const ci = (try self.intern_const(v)) orelse return;
-    _ = try self.emit(.{ .op = .load_const, .a = ci }, span);
-}
-
-pub fn compile_bind(self: *Compiler, lb: LexBind, t: Task) error{OutOfMemory}!void {
-    assert(lb.name != invalid);
-    assert(self.tasks.items.len > 0);
-    _ = self.tasks.pop();
+pub fn compile_local_ref(self: *Compiler, ti: usize) error{OutOfMemory}!void {
+    const t = self.task_at(ti);
+    const ci = self.ir();
+    assert(ci.tags[t.expr] == .local_ref);
+    const sym = ci.a[t.expr];
+    if (ci.syms[sym].nxt_phase_lost) {
+        self.aborted = true;
+        return;
+    }
+    const lb = self.lookup_bind(sym, t.bind_limit) orelse {
+        self.aborted = true;
+        return;
+    };
     switch (lb.kind) {
-        .slot => _ = try self.emit(.{ .op = .load_local, .a = lb.slot }, t.node),
-        .const_val => {
-            const ci = (try self.intern_const(lb.val)) orelse return;
-            _ = try self.emit(.{ .op = .load_const, .a = ci }, t.node);
+        .slot => {
+            _ = self.tasks.pop();
+            _ = try self.emit_loc(.load_local, lb.slot, t.expr);
         },
+        .const_val => try self.emit_const_and_pop(lb.val, t.expr),
         .thunk => {
             const use_cache = lb.cache_slot != invalid_u16 and !t.primed and
-                (!t.lazy or self.is_always_eager_let(lb.node, lb.env));
+                (!t.lazy or self.is_always_eager_let(lb.expr));
             if (use_cache) {
                 const pc = try self.emit(
                     .{ .op = .load_or_call_thunk, .a = lb.cache_slot, .b = 0 },
-                    t.node,
+                    t.expr,
                 );
                 try self.thunk_patches.append(self.gpa, .{ .slot = lb.cache_slot, .pc = pc });
+                _ = self.tasks.pop();
                 return;
             }
             if (self.inline_depth >= max_inline_depth) {
@@ -176,493 +102,359 @@ pub fn compile_bind(self: *Compiler, lb: LexBind, t: Task) error{OutOfMemory}!vo
                 return;
             }
             self.inline_depth += 1;
+            _ = self.tasks.pop();
             try self.push_task(.{ .kind = .pop_depth });
-            try self.push_expr_lazy(lb.node, lb.env, t.primed, t.lazy, lb.bind_base);
+            try self.push_expr_lazy(lb.expr, t.primed, t.lazy, lb.bind_base);
         },
-        .let_def, .op_lambda, .op_def, .op_bin, .rec_fcn => self.aborted = true,
+        .rec_fcn, .op_lambda, .op_def => self.aborted = true,
     }
 }
 
-pub fn compile_ref(
+fn finish_thunk_bind_scope(
     self: *Compiler,
-    ti: usize,
-    name: StrId,
-    alias: StrId,
-    args: []const NodeId,
+    bbase: u32,
+    bend: u32,
+    cbase_opt: ?u16,
+    body: ExprId,
+    is_action: bool,
+    t: Task,
+    head: u16,
 ) error{OutOfMemory}!void {
-    const t = self.task_at(ti);
-    assert(name != invalid);
-    assert(t.kind == .expr);
-    assert(t.env < self.env.cells.items.len);
-    if (alias == invalid) {
-        if (self.lookup_bind(name, t.bind_limit)) |lb| {
-            if (try self.compile_ref_bind(lb, args, t)) return;
-        }
-    }
-    if (try self.try_inline_call(ti, false)) return;
-    const res = self.env.resolve_ref(name, alias, t.env, args) catch {
-        self.aborted = true;
-        return;
-    };
-    const eff_args = args[res.skip..];
-    switch (res.kind) {
-        .local => {
-            const cell = self.env.cells.items[res.cell];
-            if (cell.kind == .val and eff_args.len == 0) {
-                try self.emit_const_and_pop(cell.a, t.node);
-                return;
-            }
-            if (cell.kind == .thunk and eff_args.len == 0) {
-                if (try self.try_compile_env_thunk(res.cell, cell.a, cell.b, t)) return;
-                return self.inline_expr_task(cell.a, cell.b, t);
-            }
-            self.aborted = true;
-        },
-        .value => if (eff_args.len == 0) {
-            try self.emit_const_and_pop(res.node, t.node);
-        } else {
-            self.aborted = true;
-        },
-        .sym => try self.compile_sym_ref(ti, res, eff_args),
-        .builtin => try self.compile_builtin(ti, res.builtin, eff_args),
-        .expr => if (eff_args.len == 0) {
-            if (self.inst_cache_enabled and self.env.node(res.node) != .set_filter) {
-                if (try self.try_compile_inst_cached(res.node, res.env, t)) return;
-            }
-            try self.inline_expr_task(res.node, res.env, t);
-        } else {
-            self.aborted = true;
-        },
-        else => self.aborted = true,
-    }
-}
-
-pub fn compile_ref_bind(
-    self: *Compiler,
-    lb: LexBind,
-    args: []const NodeId,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(lb.name != invalid);
-    assert(self.tasks.items.len > 0);
-    if (lb.kind == .let_def or lb.kind == .op_def) {
-        if (!(try self.inline_def_body(lb.def_id, lb.env, args, lb.bind_base, false, t))) {
-            self.aborted = true;
-        }
-        return true;
-    }
-    if (lb.kind == .op_lambda) {
-        if (!(try self.inline_lambda_body(lb.node, lb.env, args, lb.bind_base, false, t))) {
-            self.aborted = true;
-        }
-        return true;
-    }
-    if (lb.kind == .op_bin) {
-        if (args.len != 2) {
-            self.aborted = true;
-            return true;
-        }
-        _ = self.tasks.pop();
-        try self.push_task(.{ .kind = .emit_bin_op, .node = t.node, .aux1 = lb.aux });
-        try self.push_child(t, .{ .kind = .expr, .node = args[1] });
-        try self.push_child(t, .{ .kind = .expr, .node = args[0] });
-        return true;
-    }
-    if (args.len == 0) {
-        try self.compile_bind(lb, t);
-        return true;
-    }
-    return false;
-}
-
-pub fn emit_env_thunk(
-    self: *Compiler,
-    key: u32,
-    node: NodeId,
-    env_id: u32,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(node != invalid);
-    assert(env_id < self.env.cells.items.len);
-    if (!try self.expr_is_pure_guard(node, env_id, 0)) return false;
-    const slot = self.alloc_env_thunk_slot(key, node, env_id) orelse return false;
+    const pbase: u32 = @intCast(self.thunk_patches.items.len);
     _ = self.tasks.pop();
-    const pc = try self.emit(.{ .op = .load_or_call_thunk, .a = slot, .b = 0 }, t.node);
-    try self.thunk_patches.append(self.gpa, .{ .slot = slot, .pc = pc });
-    return true;
+    try self.push_apply_cleanup(bbase);
+    if (cbase_opt) |cbase| {
+        try self.push_task(.{ .kind = .pop_local, .slot = cbase });
+        try self.push_task(.{
+            .kind = .emit_let_thunks,
+            .expr = t.expr,
+            .slot = cbase,
+            .aux1 = bbase,
+            .aux2 = bend,
+            .aux3 = pbase,
+            .aux4 = invalid,
+        });
+    }
+    try self.push_at(if (is_action) .action else .expr, body, t.primed, head);
 }
 
-pub fn try_compile_env_thunk(
+fn push_lazy_let_bind(
     self: *Compiler,
-    cell_id: u32,
-    node: NodeId,
-    env_id: u32,
+    sym: core_ir.SymId,
+    val_expr: ExprId,
+    body_expr: ExprId,
+    val_refs: bool,
+    is_action: bool,
     t: Task,
-) error{OutOfMemory}!bool {
-    assert(node != invalid);
-    assert(env_id < self.env.cells.items.len);
-    if (!self.env_thunk_enabled or t.primed or cell_id >= self.env.cells_frozen) return false;
-    if (t.lazy and !self.is_always_eager_let(node, env_id)) return false;
-    if (!self.is_let_cache_worthy(node, env_id, true)) return false;
-    return self.emit_env_thunk(cell_id, node, env_id, t);
-}
-
-pub fn try_compile_def_thunk(
-    self: *Compiler,
-    def_id: DefId,
-    node: NodeId,
-    env_id: u32,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(node != invalid);
-    assert(def_id < self.env.store.defs.items.len);
-    if (!self.env_thunk_enabled or t.primed) return false;
-    return self.emit_env_thunk(def_id | 0x8000_0000, node, env_id, t);
-}
-
-pub fn try_compile_inst_cached(
-    self: *Compiler,
-    node: NodeId,
-    env_id: u32,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(node != invalid);
-    assert(env_id < self.env.cells.items.len);
-    if (self.inline_depth >= max_inline_depth) return false;
-    if ((self.is_action_unit and t.primed) or env_id >= self.env.cells_frozen) return false;
-    const cslot = self.alloc_inst_cache_slot(node, env_id, t.primed) orelse return false;
-    _ = self.tasks.pop();
-    const jpc = try self.emit(.{ .op = .jmp_if_cached, .a = cslot, .b = 0 }, t.node);
-    self.inline_depth += 1;
-    try self.push_task(.{
-        .kind = .finish_inst_cache,
-        .node = t.node,
-        .slot = cslot,
-        .aux1 = jpc,
-    });
-    try self.push_task(.{ .kind = .pop_depth });
-    try self.push_expr_lazy(node, env_id, t.primed, false, 0);
-    return true;
-}
-
-pub fn inline_expr_task(self: *Compiler, node: NodeId, env: u32, t: Task) error{OutOfMemory}!void {
-    assert(node != invalid);
-    assert(env < self.env.cells.items.len);
+) error{OutOfMemory}!void {
+    const ci = self.ir();
     if (self.inline_depth >= max_inline_depth) {
         self.aborted = true;
         return;
     }
-    self.inline_depth += 1;
-    _ = self.tasks.pop();
-    try self.push_task(.{ .kind = .pop_depth });
-    try self.push_expr_lazy(node, env, t.primed, t.lazy, t.bind_limit);
-}
-
-pub fn compile_sym_ref(
-    self: *Compiler,
-    ti: usize,
-    res: ModelEnv.Res,
-    args: []const NodeId,
-) error{OutOfMemory}!void {
-    const t = self.task_at(ti);
-    assert(res.kind == .sym);
-    assert(t.kind == .expr);
-    assert(t.bind_limit <= self.binds.items.len);
-    switch (res.sym.kind) {
-        .variable => {
-            if (args.len != 0) {
-                self.aborted = true;
-                return;
-            }
-            const vi = self.env.var_index.get(res.name) orelse {
-                self.aborted = true;
-                return;
-            };
-            if (t.primed and !self.allow_nxt_reads) {
-                self.aborted = true;
-                return;
-            }
-            _ = self.tasks.pop();
-            const op: Op = if (t.primed) .load_nxt_var else .load_cur_var;
-            _ = try self.emit(.{ .op = op, .a = @intCast(vi) }, t.node);
-        },
-        .constant => {
-            if (args.len != 0) {
-                self.aborted = true;
-                return;
-            }
-            const ov = self.env.const_vals.get(res.name) orelse {
-                self.aborted = true;
-                return;
-            };
-            var cval = ov.val;
-            if (cval == none and ov.def != invalid and
-                self.env.def_params(ov.def).len == 0 and !self.env.def_impure.items[ov.def])
-            {
-                const key = (@as(u64, ov.def) << 32) | self.env.over_scope(ov);
-                cval = self.env.def_cache.get(key) orelse none;
-            }
-            if (cval == none) {
-                self.aborted = true;
-                return;
-            }
-            try self.emit_const_and_pop(cval, t.node);
-        },
-        else => self.aborted = true,
-    }
-}
-
-const ResolvedOpArg = struct {
-    kind: enum(u8) { lambda, def_ref, bin_op },
-    node: NodeId = invalid,
-    def_id: DefId = invalid,
-    scope: u32 = invalid,
-    env: u32 = invalid,
-    bl: u16 = 0,
-    bin_op: Op = .add,
-};
-
-pub fn resolve_op_arg(
-    self: *Compiler,
-    arg: NodeId,
-    env: u32,
-    bl: u16,
-    arity: u8,
-) ?ResolvedOpArg {
-    assert(arg != invalid);
-    assert(arity > 0);
-    assert(env < self.env.cells.items.len);
-    switch (self.env.node(arg)) {
-        .lambda => |lb| {
-            const prms = AstStore.get_slice(ast.Param, &self.env.store.params, lb.params);
-            if (prms.len != arity) return null;
-            for (prms) |p| if (p.arity != 0) return null;
-            if (arity == 2) {
-                if (fold_bin_op(self.env, arg)) |op| {
-                    return .{ .kind = .bin_op, .bin_op = op };
-                }
-            }
-            return .{ .kind = .lambda, .node = arg, .env = env, .bl = bl };
-        },
-        .ident => |id| {
-            if (id.module_alias == invalid) {
-                if (self.lookup_bind(id.name, bl)) |lb| {
-                    return self.resolve_op_bind(lb, arity);
-                }
-            }
-            const res = self.resolve_ref_or_flag(id.name, id.module_alias, env, &.{}) orelse {
-                if (arity == 2 and id.module_alias == invalid) {
-                    if (fold_bin_op_name(self.env, id.name)) |op| {
-                        return .{ .kind = .bin_op, .bin_op = op };
-                    }
-                }
-                return null;
-            };
-            if (res.kind == .builtin) {
-                if (arity == 2 and id.module_alias == invalid) {
-                    if (fold_bin_op_name(self.env, id.name)) |op| {
-                        return .{ .kind = .bin_op, .bin_op = op };
-                    }
-                }
-                return null;
-            }
-            if (res.kind != .sym or res.sym.kind != .def) return null;
-            const d = res.sym.id;
-            const def = self.env.def_of(d);
-            if (def.body == invalid or def.is_recursive or self.env.def_impure.items[d] or
-                self.env.def_over.contains(d)) return null;
-            const ps = self.env.def_params(d);
-            if (ps.len != arity) return null;
-            for (ps) |p| if (p.arity != 0) return null;
-            return .{
-                .kind = .def_ref,
-                .def_id = d,
-                .scope = res.scope,
-                .env = self.env.scopes.items[res.scope].root,
-                .bl = 0,
-            };
-        },
-        else => return null,
-    }
-}
-
-pub fn resolve_op_bind(self: *const Compiler, lb: LexBind, arity: u8) ?ResolvedOpArg {
-    assert(lb.name != invalid);
-    assert(arity > 0);
-    if (lb.kind == .op_bin) {
-        if (arity != 2) return null;
-        return .{ .kind = .bin_op, .bin_op = @fromBackingInt(lb.aux) };
-    }
-    if (lb.kind == .op_lambda) {
-        const lm = self.env.node(lb.node).lambda;
-        const ps = AstStore.get_slice(ast.Param, &self.env.store.params, lm.params);
-        if (ps.len != arity) return null;
-        return .{ .kind = .lambda, .node = lb.node, .env = lb.env, .bl = lb.bind_base };
-    }
-    if (lb.kind == .let_def or lb.kind == .op_def) {
-        const ps = self.env.def_params(lb.def_id);
-        if (ps.len != arity) return null;
-        for (ps) |p| if (p.arity != 0) return null;
-        return .{ .kind = .def_ref, .def_id = lb.def_id, .env = lb.env, .bl = lb.bind_base };
-    }
-    return null;
-}
-
-pub fn finish_inline_body(
-    self: *Compiler,
-    bbase: u32,
-    body: NodeId,
-    body_env: u32,
-    head: u16,
-    is_action: bool,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(body != invalid);
-    assert(body_env < self.env.cells.items.len);
-    const cbase_opt: ?u16 = if (!is_action and !t.primed)
-        try self.alloc_let_caches(bbase, t.node, false)
+    const bbase: u32 = @intCast(self.binds.items.len);
+    const kind: ir_comp_ctx.LexBindKind = if (ci.tags[val_expr] == .lambda) .op_lambda else .thunk;
+    const head = (try self.push_bind(.{
+        .sym = sym,
+        .kind = kind,
+        .prev = t.bind_limit,
+        .expr = val_expr,
+        .bind_base = t.bind_limit,
+    })) orelse return;
+    const bend: u32 = @intCast(self.binds.items.len);
+    const cbase_opt: ?u16 = if (!t.primed and kind == .thunk and val_refs)
+        try self.alloc_let_caches(bbase, t.expr, true)
     else
         null;
-    try self.push_scoped_body(bbase, cbase_opt, body, body_env, head, is_action, t);
-    return true;
+    try finish_thunk_bind_scope(self, bbase, bend, cbase_opt, body_expr, is_action, t, head);
 }
 
-pub fn inline_lambda_body(
-    self: *Compiler,
-    lam_node: NodeId,
-    lam_env: u32,
-    args: []const NodeId,
-    base_bind: u16,
-    is_action: bool,
-    t: Task,
-) error{OutOfMemory}!bool {
-    assert(lam_node != invalid);
-    assert(lam_env < self.env.cells.items.len);
-    const lm = self.env.node(lam_node).lambda;
-    const prms = AstStore.get_slice(ast.Param, &self.env.store.params, lm.params);
-    if (prms.len != args.len or self.inline_depth >= max_inline_depth) return false;
-    const bbase: u32 = @intCast(self.binds.items.len);
-    var head = base_bind;
-    for (prms, args) |p, a| {
-        head = (try self.push_bind(.{
-            .name = p.name,
-            .kind = .thunk,
-            .prev = head,
-            .node = a,
-            .env = t.env,
-            .bind_base = t.bind_limit,
-        })) orelse return false;
+pub fn compile_let_bind(self: *Compiler, ti: usize, is_action: bool) error{OutOfMemory}!void {
+    const t = self.task_at(ti);
+    const ci = self.ir();
+    assert(ci.tags[t.expr] == .let_bind);
+    const sym = ci.a[t.expr];
+    const val_expr = ci.b[t.expr];
+    const body_expr = ci.c[t.expr];
+    if (ci.syms[sym].nxt_phase_lost) {
+        self.aborted = true;
+        return;
     }
-    return self.finish_inline_body(bbase, lm.body, lam_env, head, is_action, t);
+    if (t.step == 0 and ci.tags[val_expr] == .fcn_def) {
+        if (!is_action and try self.compile_rec_set_extrema(ti)) return;
+        if (!is_action and try self.try_compile_rec_set_fold(ti)) return;
+        const fd = ci.fcn_defs[ci.a[val_expr]];
+        if (fd.rec_sym != invalid and self.expr_refs_sym(fd.body, fd.rec_sym) and
+            try self.try_compile_rec_fcn_let(ti, val_expr, body_expr, is_action))
+        {
+            return;
+        }
+    }
+    const val_mi = self.analyze_mask(val_expr, self.allow_nxt_reads);
+    const val_refs = self.expr_refs_sym(body_expr, sym);
+    const eager = !is_action and val_refs and val_mi.parallel_safe and
+        !self.ir().meta[val_expr].flags.may_error and !val_mi.nxt_loss and
+        ci.tags[val_expr] != .lambda;
+    if (eager and t.step == 0) {
+        const saved = self.next_local;
+        const slot = self.alloc_locals(1) orelse return;
+        self.tasks.items[ti].step = 1;
+        self.tasks.items[ti].slot = slot;
+        self.tasks.items[ti].aux1 = saved;
+        try self.push_expr_lazy(val_expr, t.primed, false, t.bind_limit);
+        return;
+    }
+    if (eager and t.step == 1) {
+        const slot = t.slot;
+        const saved: u16 = @intCast(t.aux1);
+        const bbase: u32 = @intCast(self.binds.items.len);
+        _ = try self.emit_loc(.store_local, slot, val_expr);
+        const head = (try self.bind_slot(sym, t.bind_limit, slot)) orelse return;
+        _ = self.tasks.pop();
+        try self.push_task(.{ .kind = .pop_local, .slot = saved });
+        try self.push_task(.{ .kind = .pop_binds, .aux1 = bbase });
+        try self.push_at(if (is_action) .action else .expr, body_expr, t.primed, head);
+        return;
+    }
+    try push_lazy_let_bind(self, sym, val_expr, body_expr, val_refs, is_action, t);
 }
 
 pub fn inline_def_body(
     self: *Compiler,
-    d: DefId,
-    body_env: u32,
-    args: []const NodeId,
-    base_bind: u16,
+    def_idx: u32,
+    args: []const ExprId,
     is_action: bool,
     t: Task,
 ) error{OutOfMemory}!bool {
-    assert(d < self.env.store.defs.items.len);
-    assert(body_env < self.env.cells.items.len);
-    const def = self.env.def_of(d);
-    if (def.body == invalid or def.is_recursive or self.env.def_impure.items[d]) return false;
-    const prms = self.env.def_params(d);
-    if (prms.len != args.len or self.inline_depth >= max_inline_depth) return false;
-    const bbase: u32 = @intCast(self.binds.items.len);
-    var head = base_bind;
-    for (prms, args) |p, a| {
-        if (p.arity > 0) {
-            const ro = self.resolve_op_arg(a, t.env, t.bind_limit, p.arity) orelse {
-                self.binds.shrinkRetainingCapacity(bbase);
-                return false;
-            };
-            head = (try self.push_bind(switch (ro.kind) {
-                .lambda => .{
-                    .name = p.name,
-                    .kind = .op_lambda,
-                    .prev = head,
-                    .node = ro.node,
-                    .env = ro.env,
-                    .bind_base = ro.bl,
-                },
-                .def_ref => .{
-                    .name = p.name,
-                    .kind = .op_def,
-                    .prev = head,
-                    .def_id = ro.def_id,
-                    .env = ro.env,
-                    .bind_base = ro.bl,
-                },
-                .bin_op => .{
-                    .name = p.name,
-                    .kind = .op_bin,
-                    .prev = head,
-                    .aux = @backingInt(ro.bin_op),
-                },
-            })) orelse return false;
-        } else {
-            head = (try self.push_bind(.{
-                .name = p.name,
-                .kind = .thunk,
-                .prev = head,
-                .node = a,
-                .env = t.env,
-                .bind_base = t.bind_limit,
-            })) orelse return false;
-        }
-    }
-    return self.finish_inline_body(bbase, def.body, body_env, head, is_action, t);
+    assert(def_idx < self.model.defs.len);
+    assert(self.tasks.items.len > 0);
+    const def = self.def_of(def_idx);
+    const params = self.def_params(def_idx);
+    if (def.is_recursive or params.len != args.len) return false;
+    return inline_params_body(self, params, args, 0, def.body, is_action, t);
 }
 
-const InlineSymRes = struct {
-    def_id: DefId = invalid,
-    scope: u32 = 0,
-    const_val: ValueId = none,
-};
-
-pub fn resolve_inline_sym_def(
-    self: *const Compiler,
-    res: ModelEnv.Res,
+pub fn inline_lambda_body(
+    self: *Compiler,
+    lam_expr: ExprId,
+    args: []const ExprId,
+    lam_bl: u16,
     is_action: bool,
-    arity: usize,
-    caller_scope: u32,
-    qualified: bool,
-) ?InlineSymRes {
-    assert(self.env.frozen);
-    assert(arity <= std.math.maxInt(u32));
-    if (res.kind != .sym) return null;
-    var d: DefId = undefined;
-    var scope: u32 = undefined;
-    var cur_caller = caller_scope;
-    var cur_qual = qualified;
-    if (res.sym.kind == .def) {
-        d = res.sym.id;
-        scope = res.scope;
-    } else if (res.sym.kind == .constant) {
-        const ov = self.env.const_vals.get(res.name) orelse return null;
-        if (ov.val != none or ov.table_len > 0 or ov.builtin != invalid or
-            ov.def == invalid) return null;
-        d = ov.def;
-        scope = self.env.over_scope(ov);
-        cur_caller = scope;
-        cur_qual = false;
-    } else return null;
-    var hops: u8 = 0;
-    while (hops < 16) : (hops += 1) {
-        if (self.env.def_impure.items[d]) return null;
-        const ov = self.env.def_over.get(d) orelse break;
-        if (!self.env.override_applies(ov, cur_caller, cur_qual)) break;
-        if (ov.val != none) {
-            return if (!is_action and arity == 0) .{ .const_val = ov.val } else null;
+    t: Task,
+) error{OutOfMemory}!bool {
+    const ci = self.ir();
+    assert(lam_expr < ci.tags.len);
+    assert(ci.tags[lam_expr] == .lambda);
+    const params = ci.syms_slice(ci.a[lam_expr], ci.b[lam_expr]);
+    if (params.len != args.len) return false;
+    return inline_params_body(self, params, args, lam_bl, ci.c[lam_expr], is_action, t);
+}
+
+fn inline_params_body(
+    self: *Compiler,
+    params: []const core_ir.SymId,
+    args: []const ExprId,
+    base_head: u16,
+    body: ExprId,
+    is_action: bool,
+    t: Task,
+) error{OutOfMemory}!bool {
+    assert(params.len == args.len);
+    if (self.inline_depth >= max_inline_depth) {
+        self.aborted = true;
+        return true;
+    }
+    const bbase: u32 = @intCast(self.binds.items.len);
+    var head = base_head;
+    for (params, args) |psym, arg| {
+        const kind: ir_comp_ctx.LexBindKind = if (self.tag_of(arg) == .lambda)
+            .op_lambda
+        else
+            .thunk;
+        head = (try self.push_bind(.{
+            .sym = psym,
+            .kind = kind,
+            .prev = head,
+            .expr = arg,
+            .bind_base = t.bind_limit,
+        })) orelse return true;
+    }
+    const bend: u32 = @intCast(self.binds.items.len);
+    const cbase_opt: ?u16 = if (!t.primed and bend > bbase)
+        try self.alloc_let_caches(bbase, t.expr, false)
+    else
+        null;
+    try finish_thunk_bind_scope(self, bbase, bend, cbase_opt, body, is_action, t, head);
+    return true;
+}
+
+pub fn is_always_eager_let(self: *const Compiler, expr0: ExprId) bool {
+    const ci = self.ir();
+    const expr = self.unwrap_pure_expr(expr0);
+    return switch (ci.tags[expr]) {
+        .set_filter, .set_map, .choose, .quant_all, .quant_ex, .let_bind => true,
+        .if_expr, .int_lit, .bool_lit, .str_lit, .const_val => true,
+        .builtin_call => blk: {
+            const bi = ci.a[expr];
+            if (bi >= stdlib.table.len) break :blk false;
+            break :blk switch (stdlib.table[bi].info.id) {
+                .fold_set, .fold_function, .fold_function_on_set, .sort_seq => true,
+                else => false,
+            };
+        },
+        .op => switch (ci.op_of(expr)) {
+            .cup, .cap, .set_diff, .big_union, .seq_cat => true,
+            .fcn_combine, .tuple, .set_enum => true,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+pub fn is_let_cache_worthy(self: *const Compiler, expr0: ExprId, is_let: bool) bool {
+    const ci = self.ir();
+    const expr = self.unwrap_pure_expr(expr0);
+    return switch (ci.tags[expr]) {
+        .set_filter, .set_map, .choose, .quant_all, .quant_ex, .let_bind, .if_expr => true,
+        .fcn_apply, .fcn_def, .record_set => is_let,
+        .op_call => blk: {
+            if (is_let) break :blk true;
+            const sinfo = ci.syms[ci.a[expr]];
+            break :blk sinfo.def_idx != invalid and sinfo.def_idx < self.model.defs.len;
+        },
+        .builtin_call => blk: {
+            const bi = ci.a[expr];
+            if (bi >= stdlib.table.len) break :blk false;
+            if (is_let) break :blk true;
+            break :blk switch (stdlib.table[bi].info.id) {
+                .fold_set, .fold_function, .fold_function_on_set, .sort_seq => true,
+                else => false,
+            };
+        },
+        .op => switch (ci.op_of(expr)) {
+            .cup, .cap, .set_diff, .big_union, .powerset, .seq_cat, .fcn_combine => true,
+            .set_enum => ci.c[expr] >= 2,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+pub fn alloc_let_caches(
+    self: *Compiler,
+    bbase: u32,
+    span: ExprId,
+    is_let: bool,
+) error{OutOfMemory}!?u16 {
+    assert(bbase <= self.binds.items.len);
+    assert(span < self.ir().tags.len);
+    const slice = self.binds.items[bbase..];
+    const n_chk: usize = @min(slice.len, 32);
+    var count: u16 = 0;
+    for (slice[0..n_chk], 0..) |b, idx| {
+        if (b.kind != .thunk or !self.is_let_cache_worthy(b.expr, is_let)) continue;
+        if (!self.expr_is_pure_guard(b.expr, self.allow_nxt_reads)) continue;
+        const mi = self.analyze_mask(b.expr, self.allow_nxt_reads);
+        if (mi.nxt_loss or (self.is_action_unit and mi.read_nxt != 0)) continue;
+        self.binds.items[bbase + idx].cache_slot = 0;
+        count += 1;
+    }
+    if (count == 0) return null;
+    if (@as(usize, self.next_local) + count + self.def_thunk_len > max_unit_locals) {
+        for (self.binds.items[bbase..][0..n_chk]) |*b| b.cache_slot = invalid_u16;
+        return null;
+    }
+    const cbase = self.alloc_locals(count).?;
+    var off: u16 = 0;
+    for (self.binds.items[bbase..][0..n_chk]) |*b| {
+        if (b.cache_slot == invalid_u16) continue;
+        b.cache_slot = cbase + off;
+        off += 1;
+    }
+    assert(off == count);
+    _ = try self.emit(.{ .op = .clear_locals, .a = cbase, .b = count }, span);
+    return cbase;
+}
+
+pub fn step_emit_let_thunks(self: *Compiler, ti: usize) error{OutOfMemory}!void {
+    const t = self.task_at(ti);
+    const bbase: usize = t.aux1;
+    const bend: usize = t.aux2;
+    const pbase: usize = t.aux3;
+    assert(bbase <= bend);
+    assert(bend <= self.binds.items.len);
+    assert(pbase <= self.thunk_patches.items.len);
+    const patches = self.thunk_patches.items[pbase..];
+    for (self.binds.items[bbase..bend], bbase..) |b, bi| {
+        if (b.cache_slot == invalid_u16 or b.val != value.none) continue;
+        var used = false;
+        for (patches) |p| {
+            if (p.slot == b.cache_slot) {
+                used = true;
+                break;
+            }
         }
-        if (ov.def == invalid or ov.table_len > 0 or ov.builtin != invalid) return null;
-        d = ov.def;
-        scope = self.env.over_scope(ov);
-        cur_caller = scope;
-        cur_qual = false;
-    } else return null;
-    return .{ .def_id = d, .scope = scope };
+        if (!used) continue;
+        if (t.step == 0) {
+            const jpc = try self.emit(.{ .op = .jmp }, t.expr);
+            self.tasks.items[ti].aux4 = jpc;
+            self.tasks.items[ti].step = 1;
+        }
+        const next_l = @max(self.next_local, self.max_unit_local);
+        if (@as(usize, next_l) + self.def_thunk_len > max_unit_locals) {
+            self.aborted = true;
+            return;
+        }
+        self.next_local = next_l;
+        self.binds.items[bi].val = self.rel_pc();
+        try self.push_task(.{
+            .kind = .finish_thunk_ret,
+            .expr = t.expr,
+            .slot = b.cache_slot,
+        });
+        try self.push_expr_lazy(b.expr, false, false, b.bind_base);
+        return;
+    }
+    if (t.step == 1) {
+        self.code.items[t.aux4].a = self.rel_pc();
+        var write_idx: usize = pbase;
+        for (self.thunk_patches.items[pbase..]) |p| {
+            var matched = false;
+            for (self.binds.items[bbase..bend]) |b| {
+                if (b.cache_slot == p.slot) {
+                    assert(b.val != value.none);
+                    self.code.items[p.pc].b = @intCast(b.val);
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                self.thunk_patches.items[write_idx] = p;
+                write_idx += 1;
+            }
+        }
+        self.thunk_patches.shrinkRetainingCapacity(write_idx);
+    }
+    _ = self.tasks.pop();
+}
+
+pub fn try_compile_def_thunk(
+    self: *Compiler,
+    def_idx: u32,
+    expr: ExprId,
+    t: Task,
+) error{OutOfMemory}!bool {
+    assert(def_idx < self.model.defs.len);
+    assert(expr < self.ir().tags.len);
+    if (!self.def_thunk_enabled or t.primed) return false;
+    const tg = self.tag_of(expr);
+    if (tg != .set_filter and tg != .set_map) return false;
+    const mi = self.analyze_mask(expr, self.allow_nxt_reads);
+    if (!mi.parallel_safe or mi.write != 0 or mi.nxt_loss) return false;
+    if (self.is_action_unit and mi.read_nxt != 0) return false;
+    const slot = self.alloc_def_thunk_slot(def_idx, expr) orelse return false;
+    _ = self.tasks.pop();
+    const pc = try self.emit(.{ .op = .load_or_call_thunk, .a = slot, .b = 0 }, t.expr);
+    try self.thunk_patches.append(self.gpa, .{ .slot = slot, .pc = pc });
+    return true;
 }

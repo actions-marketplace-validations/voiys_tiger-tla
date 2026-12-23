@@ -7,12 +7,14 @@ const eval_cold = @import("eval_cold.zig");
 const general_ir = @import("general_ir.zig");
 const intern = @import("intern.zig");
 const packed_row = @import("packed_row.zig");
+const plan_mod = @import("plan.zig");
 const value = @import("value.zig");
 const ValueId = value.ValueId;
 const none = value.none;
 const node_all_direct_leaves = dispatch_mod.node_all_direct_leaves;
 
 const gb_checker = @import("general_bfs_checker.zig");
+const gb_ck_par_init = @import("general_bfs_ck_par_init.zig");
 const gb_psym = @import("general_bfs_psym.zig");
 const general_bfs = @import("general_bfs.zig");
 const Checker = gb_checker.Checker;
@@ -453,6 +455,12 @@ pub fn try_init_dense_bitmap(self: *Checker, n_inits: u32) BfsError!void {
         self.clear_dense_plan();
         return;
     }
+    const dense_bytes = plan_mod.dense_bitmap_bytes(total);
+    if (!self.mem.try_reserve(.seen, dense_bytes)) {
+        self.clear_dense_plan();
+        return;
+    }
+    errdefer self.mem.release(.seen, dense_bytes);
     try self.activate_dense_bitmap(total, n_inits);
 }
 
@@ -496,6 +504,7 @@ pub fn activate_dense_bitmap(self: *Checker, total: u64, n_inits: u32) BfsError!
                 self.dense_flat_table = &.{};
             }
             self.clear_dense_plan();
+            self.mem.release(.seen, plan_mod.dense_bitmap_bytes(total));
             return;
         };
         self.dense_bits[idx >> 6] |= @as(u64, 1) << @intCast(idx & 63);
@@ -565,6 +574,9 @@ pub fn pack_init_rows(
 ) BfsError!bool {
     assert(schema.active);
     assert(n_inits > 0);
+    if (leaves.count() == 0 and gb_ck_par_init.can_parallel_init(self, n_inits)) {
+        return gb_ck_par_init.parallel_pack_init_rows(self, schema, leaves, dst_list, n_inits);
+    }
     const stride: usize = schema.total_slots;
     assert(stride > 0);
     try dst_list.resize(self.gpa, n_inits * stride);

@@ -1,231 +1,27 @@
-//! Compiler quantifier hoisted guards, one-point rule and quant loops.
+//! CoreIR quantifier compilation, hoisted loop-invariant guards and one-point elimination.
+//! Zero imports of `ast.zig` or `eval.zig`.
 const std = @import("std");
 const assert = std.debug.assert;
-const ast = @import("ast.zig");
-const AstStore = ast.AstStore;
-const NodeId = ast.NodeId;
-const DefId = ast.DefId;
-const intern = @import("intern.zig");
-const StrId = intern.StrId;
-const invalid = intern.invalid_id;
-const value = @import("value.zig");
-const none = value.none;
-const ir_match = @import("general_ir_match.zig");
-const is_plain_ident = ir_match.is_plain_ident;
-const ir_types = @import("general_ir_types.zig");
-const Op = ir_types.Op;
-const general_ir = @import("general_ir.zig");
-const eval_const_node = general_ir.eval_const_node;
-const max_mask_vars = general_ir.max_mask_vars;
-const ir_common = @import("general_ir_common.zig");
-const false_unless_oom = ir_common.false_unless_oom;
+const core_ir = @import("core_ir.zig");
 const ir_comp = @import("general_ir_comp.zig");
-const Compiler = ir_comp.Compiler;
 const ir_comp_ctx = @import("general_ir_comp_ctx.zig");
-const QuantHoistGuard = ir_comp_ctx.QuantHoistGuard;
-const Task = ir_comp_ctx.Task;
-const ir_mask = @import("general_ir_mask.zig");
-const MaskAnalyzer = ir_mask.MaskAnalyzer;
-const str_in_slice = Compiler.str_in_slice;
+const ir_types = @import("general_ir_types.zig");
+const value = @import("value.zig");
 
-/// Node shapes `is_error_free_walk` accepts: hoistable guards, primed values or unprimed values.
-pub const WalkMode = enum { guard, val, unprimed_val };
+const Compiler = ir_comp.Compiler;
+const ExprId = core_ir.ExprId;
+const SymId = core_ir.SymId;
+const Op = ir_types.Op;
+const invalid = core_ir.invalid_id;
 
-/// Walks `root` accepting only error-free nodes: the hoistable guard shapes for `.guard`, else the
-/// value shapes (`tuple` / `{}` / `{x}` over error-free identifiers and literals, plus `prime`
-/// for `.val`).
-pub fn is_error_free_walk(
-    self: *const Compiler,
-    comptime mode: WalkMode,
-    root: NodeId,
-    root_env: u32,
-    forbid: []const StrId,
-    bind_limit: u16,
-) error{OutOfMemory}!bool {
-    assert(root != invalid);
-    assert(root_env < self.env.cells.items.len);
-    const guard = mode == .guard;
-    if (guard) switch (self.env.node(root)) {
-        .op => |o| switch (o.kind) {
-            .eq, .ne, .unchanged, .lt, .le, .gt, .ge, .not_op, .and_op, .conj_list => {},
-            else => return false,
-        },
-        .ident => {},
-        else => return false,
-    };
-    const Frame = struct { node: NodeId, env: u32 };
-    var stk: [if (guard) 64 else 32]Frame = undefined;
-    var sp: usize = 1;
-    stk[0] = .{ .node = root, .env = root_env };
-    var steps: u32 = 0;
-    while (sp > 0 and steps < (if (guard) 96 else 48)) : (steps += 1) {
-        sp -= 1;
-        const fr = stk[sp];
-        switch (self.env.node(fr.node)) {
-            .bool_lit, .int_lit, .str_lit => {},
-            .ident => |id| {
-                var dn: NodeId = invalid;
-                var de: u32 = 0;
-                if (!try self.is_error_free_ident(id, fr.env, forbid, bind_limit, &dn, &de)) {
-                    return false;
-                }
-                if (dn != invalid) {
-                    if (sp >= stk.len) return false;
-                    stk[sp] = .{ .node = dn, .env = de };
-                    sp += 1;
-                }
-            },
-            .op => |o| {
-                const args = self.env.node_ids(o.args);
-                const safe = switch (mode) {
-                    .guard => is_safe_hoist_op(o.kind),
-                    .val => o.kind == .prime or o.kind == .tuple or
-                        (o.kind == .set_enum and args.len <= 1),
-                    .unprimed_val => o.kind == .tuple or
-                        (o.kind == .set_enum and args.len <= 1),
-                };
-                if (!safe) return false;
-                if (sp + args.len > stk.len) return false;
-                for (args) |a| {
-                    stk[sp] = .{ .node = a, .env = fr.env };
-                    sp += 1;
-                }
-            },
-            else => return false,
-        }
-    }
-    return sp == 0;
-}
-
-pub fn is_error_free_hoist_guard(
-    self: *const Compiler,
-    root: NodeId,
-    root_env: u32,
-    forbid: []const StrId,
-    bind_limit: u16,
-) error{OutOfMemory}!bool {
-    assert(root != invalid);
-    assert(root_env < self.env.cells.items.len);
-    assert(bind_limit <= self.binds.items.len);
-    return self.is_error_free_walk(.guard, root, root_env, forbid, bind_limit);
-}
-
-pub fn collect_quant_hoist_guards(
-    self: *const Compiler,
-    guard_root: NodeId,
-    root_env: u32,
-    bind_limit: u16,
-    forbid_init: []const StrId,
-    out: *[4]QuantHoistGuard,
-) error{OutOfMemory}!u8 {
-    assert(guard_root != invalid);
-    assert(root_env < self.env.cells.items.len);
-    const Work = struct { node: NodeId, env: u32, bl: u16 };
-    var work: [32]Work = undefined;
-    var wp: usize = 1;
-    work[0] = .{ .node = guard_root, .env = root_env, .bl = bind_limit };
-    var forbid: [32]StrId = undefined;
-    var nf: usize = @min(forbid_init.len, forbid.len);
-    @memcpy(forbid[0..nf], forbid_init[0..nf]);
-    var ng: u8 = 0;
-    var steps: u32 = 0;
-    while (wp > 0 and ng < out.len and steps < 64) : (steps += 1) {
-        wp -= 1;
-        const w = work[wp];
-        switch (self.env.node(w.node)) {
-            .op => |o| {
-                if (o.kind == .and_op or o.kind == .conj_list) {
-                    const args = self.env.node_ids(o.args);
-                    var k: usize = args.len;
-                    while (k > 0 and wp < work.len) {
-                        k -= 1;
-                        work[wp] = .{ .node = args[k], .env = w.env, .bl = w.bl };
-                        wp += 1;
-                    }
-                    continue;
-                }
-            },
-            .let_in => |l| {
-                if (l.insts.len == 0 and wp < work.len) {
-                    const dids = AstStore.get_slice(DefId, &self.env.store.def_ids, l.defs);
-                    if (nf + dids.len <= forbid.len) {
-                        for (dids) |did| {
-                            forbid[nf] = self.env.def_of(did).name;
-                            nf += 1;
-                        }
-                        work[wp] = .{ .node = l.body, .env = w.env, .bl = w.bl };
-                        wp += 1;
-                        continue;
-                    }
-                }
-            },
-            .ident, .apply => {
-                if (try self.push_hoist_def_body(w, &forbid, &nf, &work, &wp)) {
-                    continue;
-                }
-            },
-            else => {},
-        }
-        if (try self.is_error_free_hoist_guard(w.node, w.env, forbid[0..nf], w.bl)) {
-            out[ng] = .{ .node = w.node, .env = w.env, .bind_limit = w.bl };
-            ng += 1;
-        } else break;
-    }
-    return ng;
-}
-
-pub fn push_hoist_def_body(
-    self: *const Compiler,
-    w: anytype,
-    forbid: *[32]StrId,
-    nf: *usize,
-    work: anytype,
-    wp: *usize,
-) error{OutOfMemory}!bool {
-    const nid: NodeId = w.node;
-    const env_id: u32 = w.env;
-    const bl: u16 = w.bl;
-    assert(nid != invalid);
-    assert(env_id < self.env.cells.items.len);
-    if (wp.* >= work.len) return false;
-    const nm, const alias, const args = switch (self.env.node(nid)) {
-        .ident => |i| .{ i.name, i.module_alias, @as([]const NodeId, &.{}) },
-        .apply => |a| .{ a.op_name, a.module_alias, self.env.node_ids(a.args) },
-        else => return false,
-    };
-    if (alias != invalid or str_in_slice(forbid[0..nf.*], nm)) return false;
-    if (bl != 0 and self.lookup_bind(nm, bl) != null) return false;
-    const res = self.env.resolve_ref(nm, alias, env_id, args) catch |err|
-        return false_unless_oom(err);
-    if (res.kind != .sym or res.sym.kind != .def or res.scope == invalid) return false;
-    const d = self.env.def_of(res.sym.id);
-    const prms = self.env.def_params(res.sym.id);
-    if (d.is_recursive or d.body == invalid or prms.len != args.len or
-        self.env.def_impure.items[res.sym.id]) return false;
-    if (nf.* + prms.len > forbid.len) return false;
-    for (prms) |p| {
-        if (p.arity != 0) return false;
-        forbid[nf.*] = p.name;
-        nf.* += 1;
-    }
-    work[wp.*] = .{ .node = d.body, .env = self.env.scopes.items[res.scope].root, .bl = 0 };
-    wp.* += 1;
-    return true;
-}
-
-pub fn is_safe_hoist_bound_set(
-    self: *Compiler,
-    set_node: NodeId,
-    env_id: u32,
-) error{OutOfMemory}!bool {
-    assert(set_node != invalid);
-    assert(env_id < self.env.cells.items.len);
+pub fn is_safe_hoist_bound_set(self: *Compiler, set_expr: ExprId) error{OutOfMemory}!bool {
+    assert(set_expr < self.ir().tags.len);
     if (!self.allow_const_fold) return false;
-    const smi = self.note_mask(MaskAnalyzer.analyze(self.env, set_node, env_id, false));
+    const smi = self.analyze_mask(set_expr, false);
     if (!smi.parallel_safe or !smi.closed or !smi.pure_total or
         smi.read_cur != 0 or smi.read_nxt != 0) return false;
-    const raw = (try eval_const_node(self.env, set_node, env_id)) orelse return false;
-    const pool = &self.env.pool;
+    const raw = (try self.eval_pure_const_expr(set_expr)) orelse return false;
+    const pool = self.pool;
     if (!pool.is_set(raw) or !pool.enumerable(raw)) return false;
     const sz = (pool.finite_size(raw) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -237,130 +33,154 @@ pub fn is_safe_hoist_bound_set(
     return sz > 0 and sz <= value.tlc_int_max;
 }
 
-pub fn peel_quant_bounds(
+fn peel_quant_bounds(
     self: *Compiler,
     is_forall: bool,
-    bounds: []const ast.Bound,
-    body: NodeId,
-    env_id: u32,
-    forbid: *[16]StrId,
+    q_sym: SymId,
+    set_expr: ExprId,
+    body: ExprId,
+    forbid: *[16]SymId,
     nf: *usize,
-) error{OutOfMemory}!?NodeId {
-    assert(body != invalid);
-    assert(env_id < self.env.cells.items.len);
-    var cur_bounds = bounds;
+) error{OutOfMemory}!?ExprId {
+    const ci = self.ir();
+    assert(body < ci.tags.len);
+    var cur_sym = q_sym;
+    var cur_set = set_expr;
     var cur_body = body;
+    const want_tag: core_ir.ExprTag = if (is_forall) .quant_all else .quant_ex;
     var depth: u8 = 0;
     while (depth < 3) : (depth += 1) {
-        for (cur_bounds) |b| {
-            if (b.set_node == invalid or
-                !try self.is_safe_hoist_bound_set(b.set_node, env_id)) return null;
-            const nms = self.env.str_ids(b.names);
-            if (nf.* + nms.len > forbid.len) return null;
-            for (nms) |nm| {
-                forbid[nf.*] = nm;
-                nf.* += 1;
-            }
-        }
-        switch (self.env.node(cur_body)) {
-            .quant => |q| if (q.is_forall == is_forall) {
-                cur_bounds = AstStore.get_slice(ast.Bound, &self.env.store.bounds, q.bounds);
-                cur_body = q.body;
-                continue;
-            },
-            else => {},
+        if (!try is_safe_hoist_bound_set(self, cur_set)) return null;
+        if (nf.* >= forbid.len) return null;
+        forbid[nf.*] = cur_sym;
+        nf.* += 1;
+        if (ci.tags[cur_body] == want_tag) {
+            cur_sym = ci.a[cur_body];
+            cur_set = ci.b[cur_body];
+            cur_body = ci.c[cur_body];
+            continue;
         }
         break;
     }
     return cur_body;
 }
 
+fn collect_hoist_guards(
+    self: *const Compiler,
+    guard_root: ExprId,
+    bind_limit: u16,
+    forbid: []const SymId,
+    out: *[4]ir_comp_ctx.QuantHoistGuard,
+) u8 {
+    const ci = self.ir();
+    var work: [32]ExprId = undefined;
+    var wp: usize = 1;
+    work[0] = guard_root;
+    var ng: u8 = 0;
+    var steps: u32 = 0;
+    while (wp > 0 and ng < out.len and steps < 64) : (steps += 1) {
+        wp -= 1;
+        const e = work[wp];
+        if (ci.tags[e] == .op and ci.op_of(e) == .and_) {
+            const args = ci.ids_slice(ci.b[e], ci.c[e]);
+            var k = args.len;
+            while (k > 0 and wp < work.len) {
+                k -= 1;
+                work[wp] = args[k];
+                wp += 1;
+            }
+            continue;
+        }
+        if (self.expr_refs_any_sym(e, forbid)) break;
+        if (ci.meta[e].flags.may_error) break;
+        const mi = self.analyze_mask(e, self.allow_nxt_reads);
+        if (!mi.parallel_safe or mi.write != 0 or mi.nxt_loss) break;
+        out[ng] = .{ .expr = e, .bind_limit = bind_limit };
+        ng += 1;
+    }
+    return ng;
+}
+
 pub fn try_compile_quant_hoisted_guard(
     self: *Compiler,
     ti: usize,
     is_forall: bool,
-    bounds: []const ast.Bound,
-    body: NodeId,
+    q_sym: SymId,
+    body: ExprId,
 ) error{OutOfMemory}!bool {
+    const ci = self.ir();
     assert(ti < self.tasks.items.len);
-    assert(body != invalid);
     const t = self.tasks.items[ti];
     if (t.primed or t.aux4 != 0) return false;
-    var forbid: [16]StrId = undefined;
+    var forbid: [16]SymId = undefined;
     var nf: usize = 0;
-    const cur_body = (try self.peel_quant_bounds(
+    const set_expr = ci.b[t.expr];
+    const cur_body = (try peel_quant_bounds(
+        self,
         is_forall,
-        bounds,
+        q_sym,
+        set_expr,
         body,
-        t.env,
         &forbid,
         &nf,
     )) orelse return false;
-    const guard_root: NodeId = if (is_forall) blk: {
-        const o = switch (self.env.node(cur_body)) {
-            .op => |op| op,
-            else => return false,
-        };
-        if (o.kind != .imp) return false;
-        break :blk self.env.node_ids(o.args)[0];
+    const guard_root: ExprId = if (is_forall) blk: {
+        if (ci.tags[cur_body] != .op or ci.op_of(cur_body) != .imp) return false;
+        const args = ci.ids_slice(ci.b[cur_body], ci.c[cur_body]);
+        if (args.len != 2) return false;
+        break :blk args[0];
     } else cur_body;
-    var guards: [4]QuantHoistGuard = undefined;
-    const ng = try self.collect_quant_hoist_guards(
-        guard_root,
-        t.env,
-        t.bind_limit,
-        forbid[0..nf],
-        &guards,
-    );
+    var guards: [4]ir_comp_ctx.QuantHoistGuard = undefined;
+    const ng = collect_hoist_guards(self, guard_root, t.bind_limit, forbid[0..nf], &guards);
     if (ng == 0) return false;
-    const ci: u32 = @intCast(self.qh_ctxs.items.len);
+    const cidx: u32 = @intCast(self.qh_ctxs.items.len);
     try self.qh_ctxs.append(self.gpa, .{
         .guards = guards,
         .n_guards = ng,
         .is_forall = is_forall,
-        .quant_node = t.node,
-        .quant_env = t.env,
+        .quant_expr = t.expr,
         .bind_limit = t.bind_limit,
     });
-    self.tasks.items[ti] = t.child(.{
+    self.tasks.items[ti] = .{
         .kind = .quant_hoist,
-        .node = t.node,
+        .expr = t.expr,
         .primed = false,
-        .aux1 = ci,
-    });
+        .aux1 = cidx,
+    };
     return true;
 }
 
 pub fn step_quant_hoist(self: *Compiler, ti: usize) error{OutOfMemory}!void {
     const t = self.task_at(ti);
-    const ci: usize = t.aux1;
-    assert(ci < self.qh_ctxs.items.len);
-    const ctx = self.qh_ctxs.items[ci];
+    const cidx: usize = t.aux1;
+    assert(t.kind == .quant_hoist);
+    assert(cidx < self.qh_ctxs.items.len);
+    const ctx = self.qh_ctxs.items[cidx];
     if (t.step == 0) {
         self.tasks.items[ti].aux2 = @intCast(self.patches.items.len);
         self.tasks.items[ti].aux3 = 0;
         self.tasks.items[ti].step = 1;
         const g0 = ctx.guards[0];
-        try self.push_at(.expr, g0.node, g0.env, false, g0.bind_limit);
+        try self.push_expr_lazy(g0.expr, false, false, g0.bind_limit);
         return;
     }
     if (t.step == 1) {
         const jpc = try self.emit(.{
             .op = if (ctx.is_forall) .imp_check else .jmp_false_keep,
-        }, ctx.quant_node);
+        }, ctx.quant_expr);
         try self.patches.append(self.gpa, jpc);
         const nxt = t.aux3 + 1;
         if (nxt < ctx.n_guards) {
             self.tasks.items[ti].aux3 = nxt;
             const g = ctx.guards[nxt];
-            try self.push_at(.expr, g.node, g.env, false, g.bind_limit);
+            try self.push_expr_lazy(g.expr, false, false, g.bind_limit);
             return;
         }
         self.tasks.items[ti].step = 2;
         try self.push_task(.{
             .kind = .expr,
-            .node = ctx.quant_node,
-            .env = ctx.quant_env,
+            .expr = ctx.quant_expr,
+            .primed = false,
             .aux4 = 1,
             .bind_limit = ctx.bind_limit,
         });
@@ -370,297 +190,340 @@ pub fn step_quant_hoist(self: *Compiler, ti: usize) error{OutOfMemory}!void {
     const done_rel = self.rel_pc();
     for (self.patches.items[pbase..]) |jpc| self.code.items[jpc].a = done_rel;
     self.patches.shrinkRetainingCapacity(pbase);
-    assert(ci + 1 == self.qh_ctxs.items.len);
-    _ = self.qh_ctxs.pop();
-    _ = self.tasks.pop();
+    self.pop_ctx_task(&self.qh_ctxs, cidx, self.next_local);
 }
 
-pub fn is_safe_hoist_op(kind: ast.OpKind) bool {
-    assert(@backingInt(kind) <= 255);
-    assert(@sizeOf(ast.OpKind) == 1);
-    return switch (kind) {
-        .prime, .unchanged, .eq, .ne, .lt, .le, .gt, .ge, .add, .sub => true,
-        .mul, .neg, .not_op, .and_op, .or_op, .conj_list, .disj_list, .tuple => true,
-        else => false,
-    };
-}
-
-pub fn is_error_free_val_expr(
+fn is_safe_one_point_rhs(
     self: *const Compiler,
-    comptime allow_prime: bool,
-    root: NodeId,
-    root_env: u32,
-    forbid: []const StrId,
-    bind_limit: u16,
-) error{OutOfMemory}!bool {
-    assert(root != invalid);
-    assert(root_env < self.env.cells.items.len);
-    assert(bind_limit <= self.binds.items.len);
-    const mode: WalkMode = if (allow_prime) .val else .unprimed_val;
-    return self.is_error_free_walk(mode, root, root_env, forbid, bind_limit);
+    rhs: ExprId,
+    q_sym: SymId,
+    allow_prime: bool,
+) bool {
+    const ci = self.ir();
+    if (self.expr_refs_sym(rhs, q_sym)) return false;
+    if (ci.meta[rhs].flags.may_error) return false;
+    const mi = self.analyze_mask(rhs, allow_prime);
+    return mi.parallel_safe and !mi.nxt_loss and
+        (allow_prime or mi.read_nxt == 0) and mi.write == 0;
 }
 
-pub const OnePointEq = struct { node: NodeId, env: u32, bl: u16 };
-
-pub fn find_one_point_eq(
-    self: *Compiler,
-    comptime allow_prime: bool,
-    root: NodeId,
-    root_env: u32,
-    bname: StrId,
-    bind_limit: u16,
-) error{OutOfMemory}!?OnePointEq {
-    assert(root != invalid);
-    assert(bname != invalid);
-    assert(root_env < self.env.cells.items.len);
-    var cur = root;
-    var cur_env = root_env;
-    var cur_name = bname;
-    var cur_bl = bind_limit;
-    var hops: u8 = 0;
-    while (hops < 3) : (hops += 1) {
-        switch (self.env.node(cur)) {
-            .label => |lb| cur = lb.body,
-            .let_in => |l| if (l.insts.len == 0) {
-                cur = l.body;
-            } else break,
-            .apply => |ap| {
-                const mapped = self.peel_def_with_param(ap, cur_env, cur_name) orelse break;
-                cur = mapped.body;
-                cur_env = mapped.body_env;
-                cur_name = mapped.param;
-                cur_bl = 0;
-            },
-            else => break,
+fn find_one_point_eq(
+    self: *const Compiler,
+    root: ExprId,
+    q_sym: SymId,
+    allow_prime: bool,
+) ?ExprId {
+    const ci = self.ir();
+    var work: [16]ExprId = undefined;
+    var wp: usize = 1;
+    work[0] = root;
+    var steps: u32 = 0;
+    while (wp > 0 and steps < 32) : (steps += 1) {
+        wp -= 1;
+        const e = work[wp];
+        if (ci.tags[e] == .op and ci.op_of(e) == .and_) {
+            const args = ci.ids_slice(ci.b[e], ci.c[e]);
+            if (wp + args.len > work.len) return null;
+            var k = args.len;
+            while (k > 0) : (wp += 1) {
+                k -= 1;
+                work[wp] = args[k];
+            }
+            continue;
         }
-    }
-    const ce = self.env.node(cur);
-    const cargs: []const NodeId = if (ce == .op and
-        (ce.op.kind == .conj_list or ce.op.kind == .and_op))
-        self.env.node_ids(ce.op.args)
-    else
-        &.{cur};
-    const forbid = [_]StrId{cur_name};
-    for (cargs) |ca| {
-        const e = self.env.node(ca);
-        if (e == .op and e.op.kind == .eq) {
-            const ea = self.env.node_ids(e.op.args);
-            if (ea.len == 2) {
-                const rhs: ?NodeId = if (is_plain_ident(self.env, ea[0], cur_name))
-                    ea[1]
-                else if (is_plain_ident(self.env, ea[1], cur_name))
-                    ea[0]
+        if (ci.tags[e] == .op and ci.op_of(e) == .eq) {
+            const args = ci.ids_slice(ci.b[e], ci.c[e]);
+            if (args.len == 2) {
+                const rhs: ?ExprId = if (ci.tags[args[0]] == .local_ref and
+                    ci.a[args[0]] == q_sym)
+                    args[1]
+                else if (ci.tags[args[1]] == .local_ref and ci.a[args[1]] == q_sym)
+                    args[0]
                 else
                     null;
                 if (rhs) |r| {
-                    if (try self.is_error_free_val_expr(allow_prime, r, cur_env, &forbid, cur_bl)) {
-                        return .{ .node = r, .env = cur_env, .bl = cur_bl };
-                    }
+                    if (is_safe_one_point_rhs(self, r, q_sym, allow_prime)) return r;
                 }
             }
         }
-        if (!try self.is_error_free_hoist_guard(ca, cur_env, &forbid, cur_bl)) break;
+        if (!is_total_bool_conj(ci, e)) break;
     }
     return null;
 }
 
-pub fn try_compile_quant_one_point(
-    self: *Compiler,
-    ti: usize,
-    is_forall: bool,
-    bounds: []const ast.Bound,
-    body: NodeId,
-) error{OutOfMemory}!bool {
-    assert(ti < self.tasks.items.len);
-    assert(body != invalid);
-    const t = self.tasks.items[ti];
-    if (t.primed or bounds.len != 1 or bounds[0].is_tuple or
-        bounds[0].names.len != 1 or bounds[0].set_node == invalid) return false;
-    const bname = self.env.str_ids(bounds[0].names)[0];
-    const guard_root: NodeId = if (is_forall) blk: {
-        const be = self.env.node(body);
-        if (be != .op or be.op.kind != .imp) return false;
-        break :blk self.env.node_ids(be.op.args)[0];
-    } else body;
-    const eq_hit = (try self.find_one_point_eq(true, guard_root, t.env, bname, t.bind_limit)) orelse
-        return false;
-    try push_one_point_task(self, ti, is_forall, false, bounds[0], eq_hit, body);
-    return true;
+fn is_total_bool_conj(ci: *const core_ir.CoreIr, e: ExprId) bool {
+    if (ci.meta[e].flags.may_error) return false;
+    return switch (ci.tags[e]) {
+        .bool_lit => true,
+        .op => switch (ci.op_of(e)) {
+            .eq, .ne => true,
+            else => false,
+        },
+        else => false,
+    };
 }
 
-/// Action-level `\E s \in SUBSET base : s = e /\ ...` where `e` is error-free and unprimed:
-/// binds `s` to `e` (checked against `SUBSET base`) instead of enumerating the powerset.
-pub fn try_compile_action_powerset_one_point(
-    self: *Compiler,
-    ti: usize,
-    bounds: []const ast.Bound,
-    body: NodeId,
-) error{OutOfMemory}!bool {
-    assert(ti < self.tasks.items.len);
-    assert(body != invalid);
-    if (bounds.len != 1 or bounds[0].is_tuple or
-        bounds[0].names.len != 1 or bounds[0].set_node == invalid) return false;
-    if (self.unwrap_powerset_base(bounds[0].set_node) == null) return false;
-    const t = self.tasks.items[ti];
-    const bname = self.env.str_ids(bounds[0].names)[0];
-    const eq_hit = (try self.find_one_point_eq(false, body, t.env, bname, t.bind_limit)) orelse
-        return false;
-    try push_one_point_task(self, ti, false, true, bounds[0], eq_hit, body);
-    return true;
-}
-
-/// Records the one-point binding context and rewrites task `ti` into `.quant_one_point`.
-fn push_one_point_task(
+fn push_one_point(
     self: *Compiler,
     ti: usize,
     is_forall: bool,
     is_action: bool,
-    bound: ast.Bound,
-    eq_hit: OnePointEq,
-    body: NodeId,
+    q_sym: SymId,
+    set_expr: ExprId,
+    eq_expr: ExprId,
+    body: ExprId,
 ) error{OutOfMemory}!void {
-    assert(ti < self.tasks.items.len);
-    assert(!(is_forall and is_action));
     const t = self.tasks.items[ti];
-    const ci: u32 = @intCast(self.op_ctxs.items.len);
+    const cidx: u32 = @intCast(self.op_ctxs.items.len);
     try self.op_ctxs.append(self.gpa, .{
         .is_forall = is_forall,
         .is_action = is_action,
-        .bound_name = self.env.str_ids(bound.names)[0],
-        .set_node = bound.set_node,
-        .eq_node = eq_hit.node,
-        .eq_env = eq_hit.env,
-        .eq_bind = eq_hit.bl,
-        .body_node = body,
-        .body_env = t.env,
+        .bound_sym = q_sym,
+        .set_expr = set_expr,
+        .eq_expr = eq_expr,
+        .eq_bind = t.bind_limit,
+        .body_expr = body,
         .bind_limit = t.bind_limit,
     });
-    self.tasks.items[ti] = t.child(.{
+    self.tasks.items[ti] = .{
         .kind = .quant_one_point,
-        .node = t.node,
+        .expr = t.expr,
         .primed = false,
-        .aux1 = ci,
-    });
+        .aux1 = cidx,
+    };
+}
+
+pub fn try_compile_quant_one_point(self: *Compiler, ti: usize) error{OutOfMemory}!bool {
+    const ci = self.ir();
+    assert(ti < self.tasks.items.len);
+    const t = self.tasks.items[ti];
+    if (t.primed) return false;
+    const is_forall = ci.tags[t.expr] == .quant_all;
+    const q_sym = ci.a[t.expr];
+    const set_expr = ci.b[t.expr];
+    const body = ci.c[t.expr];
+    const guard_root: ExprId = if (is_forall) blk: {
+        if (ci.tags[body] != .op or ci.op_of(body) != .imp) return false;
+        const args = ci.ids_slice(ci.b[body], ci.c[body]);
+        if (args.len != 2) return false;
+        break :blk args[0];
+    } else body;
+    const eq_expr = find_one_point_eq(self, guard_root, q_sym, self.allow_nxt_reads) orelse
+        return false;
+    try push_one_point(self, ti, is_forall, false, q_sym, set_expr, eq_expr, body);
+    return true;
+}
+
+pub fn try_compile_action_powerset_one_point(self: *Compiler, ti: usize) error{OutOfMemory}!bool {
+    const ci = self.ir();
+    assert(ti < self.tasks.items.len);
+    const t = self.tasks.items[ti];
+    assert(ci.tags[t.expr] == .quant_ex);
+    const q_sym = ci.a[t.expr];
+    const set_expr = ci.b[t.expr];
+    const body = ci.c[t.expr];
+    if (self.unwrap_powerset_base(set_expr) == null) return false;
+    const eq_expr = find_one_point_eq(self, body, q_sym, false) orelse return false;
+    try push_one_point(self, ti, false, true, q_sym, set_expr, eq_expr, body);
+    return true;
 }
 
 pub fn step_quant_one_point(self: *Compiler, ti: usize) error{OutOfMemory}!void {
     const t = self.task_at(ti);
-    const ci: usize = t.aux1;
-    assert(ci < self.op_ctxs.items.len);
-    const ctx = &self.op_ctxs.items[ci];
+    const cidx: usize = t.aux1;
+    assert(t.kind == .quant_one_point);
+    assert(cidx < self.op_ctxs.items.len);
+    const ctx = &self.op_ctxs.items[cidx];
     switch (t.step) {
         0 => {
             ctx.saved_local = self.next_local;
             ctx.set_slot = self.alloc_locals(2) orelse return;
             ctx.val_slot = ctx.set_slot + 1;
             self.tasks.items[ti].step = 1;
-            try self.push_at(.expr, ctx.set_node, ctx.body_env, false, ctx.bind_limit);
+            try self.push_expr_lazy(ctx.set_expr, false, false, ctx.bind_limit);
         },
         1 => {
-            _ = try self.emit(.{ .op = .check_set, .flags = 3 }, t.node);
-            _ = try self.emit(.{ .op = .store_local, .a = ctx.set_slot }, t.node);
+            _ = try self.emit(.{ .op = .check_set, .flags = 3 }, t.expr);
+            _ = try self.emit(.{ .op = .store_local, .a = ctx.set_slot }, t.expr);
             self.tasks.items[ti].step = 2;
-            try self.push_at(.expr, ctx.eq_node, ctx.eq_env, false, ctx.eq_bind);
+            try self.push_expr_lazy(ctx.eq_expr, false, false, ctx.eq_bind);
         },
         2 => {
-            _ = try self.emit(.{ .op = .dup }, t.node);
-            _ = try self.emit(.{ .op = .store_local, .a = ctx.val_slot }, t.node);
-            _ = try self.emit(.{ .op = .load_local, .a = ctx.set_slot }, t.node);
-            _ = try self.emit(.{ .op = .in_set, .a = 2 }, t.node);
+            _ = try self.emit(.{ .op = .dup }, t.expr);
+            _ = try self.emit(.{ .op = .store_local, .a = ctx.val_slot }, t.expr);
+            _ = try self.emit(.{ .op = .load_local, .a = ctx.set_slot }, t.expr);
+            _ = try self.emit(.{ .op = .in_set, .a = 2 }, t.expr);
             if (ctx.is_action) {
-                _ = try self.emit(.{ .op = .guard_check }, t.node);
+                _ = try self.emit(.{ .op = .guard_check }, t.expr);
             } else {
                 const skip_op: Op = if (ctx.is_forall) .imp_check else .jmp_false_keep;
-                ctx.skip_pc = try self.emit(.{ .op = skip_op }, t.node);
+                ctx.skip_pc = try self.emit(.{ .op = skip_op }, t.expr);
             }
             ctx.bind_base = @intCast(self.binds.items.len);
             const head = (try self.bind_slot(
-                ctx.bound_name,
+                ctx.bound_sym,
                 ctx.bind_limit,
                 ctx.val_slot,
             )) orelse return;
             self.tasks.items[ti].step = 3;
-            const body_kind: ir_comp_ctx.TaskKind = if (ctx.is_action) .action else .expr;
-            try self.push_at(body_kind, ctx.body_node, ctx.body_env, false, head);
+            const kind: ir_comp_ctx.TaskKind = if (ctx.is_action) .action else .expr;
+            try self.push_at(kind, ctx.body_expr, false, head);
         },
         else => {
             self.binds.shrinkRetainingCapacity(ctx.bind_base);
             if (!ctx.is_action) {
-                _ = try self.emit(.{ .op = .to_bool }, t.node);
+                _ = try self.emit(.{ .op = .to_bool }, t.expr);
                 self.code.items[ctx.skip_pc].a = self.rel_pc();
             }
-            self.release_locals(ctx.saved_local);
-            assert(ci + 1 == self.op_ctxs.items.len);
-            _ = self.op_ctxs.pop();
-            _ = self.tasks.pop();
+            self.pop_ctx_task(&self.op_ctxs, cidx, ctx.saved_local);
         },
     }
 }
 
-pub fn compile_quant(
+fn push_child_slice(
+    stk: *[32][2]ExprId,
+    sp: *usize,
+    xs: []const ExprId,
+    ys: []const ExprId,
+) bool {
+    if (xs.len != ys.len or sp.* + xs.len > stk.len) return false;
+    for (xs, ys) |x, y| {
+        stk[sp.*] = .{ x, y };
+        sp.* += 1;
+    }
+    return true;
+}
+
+fn same_core_expr(ci: *const core_ir.CoreIr, a: ExprId, b: ExprId) bool {
+    var stk: [32][2]ExprId = undefined;
+    var sp: usize = 1;
+    stk[0] = .{ a, b };
+    var steps: u32 = 0;
+    while (sp > 0 and steps < 64) : (steps += 1) {
+        sp -= 1;
+        const x = stk[sp][0];
+        const y = stk[sp][1];
+        if (x == y) {
+            if (ci.meta[x].flags.impure) return false;
+            continue;
+        }
+        if (ci.tags[x] != ci.tags[y]) return false;
+        if (ci.meta[x].flags.impure or ci.meta[y].flags.impure) return false;
+        switch (ci.tags[x]) {
+            .bool_lit, .str_lit, .const_val, .local_ref => if (ci.a[x] != ci.a[y]) return false,
+            .int_lit, .state_var => if (ci.a[x] != ci.a[y] or ci.b[x] != ci.b[y]) return false,
+            .field_get, .tuple_proj => {
+                if (ci.b[x] != ci.b[y] or sp >= stk.len) return false;
+                stk[sp] = .{ ci.a[x], ci.a[y] };
+                sp += 1;
+            },
+            .op, .builtin_call, .op_call => {
+                if (ci.a[x] != ci.a[y]) return false;
+                const xs = ci.ids_slice(ci.b[x], ci.c[x]);
+                const ys = ci.ids_slice(ci.b[y], ci.c[y]);
+                if (!push_child_slice(&stk, &sp, xs, ys)) return false;
+            },
+            .fcn_apply => {
+                if (sp >= stk.len) return false;
+                stk[sp] = .{ ci.a[x], ci.a[y] };
+                sp += 1;
+                const xs = ci.ids_slice(ci.b[x], ci.c[x]);
+                const ys = ci.ids_slice(ci.b[y], ci.c[y]);
+                if (!push_child_slice(&stk, &sp, xs, ys)) return false;
+            },
+            .if_expr => {
+                if (sp + 3 > stk.len) return false;
+                stk[sp] = .{ ci.a[x], ci.a[y] };
+                stk[sp + 1] = .{ ci.b[x], ci.b[y] };
+                stk[sp + 2] = .{ ci.c[x], ci.c[y] };
+                sp += 3;
+            },
+            else => return false,
+        }
+    }
+    return sp == 0;
+}
+
+fn try_quant_opts(
     self: *Compiler,
     ti: usize,
     is_forall: bool,
-    bounds_r: ast.RangeSlice,
-    body: NodeId,
-) error{OutOfMemory}!void {
-    const t = self.task_at(ti);
-    const bounds = AstStore.get_slice(ast.Bound, &self.env.store.bounds, bounds_r);
-    assert(t.kind == .expr or t.kind == .enabled_guard);
-    assert(bounds.len > 0);
-    assert(body != invalid);
-    if (t.step == 0) {
-        if (t.kind != .enabled_guard) {
-            if (try self.try_compile_quant_hoisted_guard(ti, is_forall, bounds, body)) return;
-            if (try self.try_compile_quant_one_point(ti, is_forall, bounds, body)) return;
-            if (try self.try_compile_quant_filter(ti, is_forall, bounds, body)) return;
-            if (try self.try_compile_quant_diff(ti, is_forall, bounds, body)) return;
-            if (try self.try_unroll_bitset_quant(ti, is_forall, false, bounds, body)) return;
-            if (try self.try_unroll_const_dep_quant(ti, is_forall, false, bounds, body)) return;
-        }
-        _ = (try self.prepare_and_bind_flat_bounds(ti, bounds)) orelse return;
-        try self.push_task_set_arg(ti, 1, t, bounds[0].set_node, true);
-        return;
+    q_sym: SymId,
+    set_expr: ExprId,
+    body: ExprId,
+) error{OutOfMemory}!bool {
+    const unroll = @import("general_ir_comp_unroll.zig");
+    if (try self.try_compile_quant_hoisted_guard(ti, is_forall, q_sym, body)) return true;
+    if (try self.try_compile_quant_one_point(ti)) return true;
+    if (try self.try_compile_quant_filter(ti, is_forall, q_sym, set_expr, body)) return true;
+    if (try unroll.try_unroll_bitset_quant(self, ti, is_forall, false, q_sym, set_expr, body)) {
+        return true;
     }
-    if (t.step <= bounds.len) {
-        const direct = bounds.len == 1 and t.aux2 == 1;
-        if (!direct and try self.step_flat_bounds(ti, t, bounds, true)) return;
-        return self.compile_quant_body(ti, is_forall, body, direct);
-    }
-    try self.finish_quant_loops(t, is_forall);
+    return unroll.try_unroll_const_dep_quant(self, ti, is_forall, false, q_sym, set_expr, body);
 }
 
-pub fn finish_quant_loops(self: *Compiler, t: Task, is_forall: bool) error{OutOfMemory}!void {
-    assert(self.tasks.items.len > 0);
-    assert(t.node != invalid);
-    self.binds.shrinkRetainingCapacity(t.aux3);
-    const pbase = t.aux4;
-    var k: usize = t.aux2;
-    while (k > 0) {
-        k -= 1;
-        const init_pc = self.patches.items[pbase + 2 * k];
-        const body_rel: u16 = @intCast(self.patches.items[pbase + 2 * k + 1]);
-        const next_pc = try self.emit(.{
-            .op = .quant_next,
-            .flags = @intFromBool(is_forall),
-            .b = body_rel,
-        }, t.node);
-        const end_rel = self.rel_pc();
-        self.code.items[init_pc].b = end_rel;
-        self.code.items[next_pc].a = end_rel;
+pub fn compile_quant(self: *Compiler, ti: usize) error{OutOfMemory}!void {
+    const t = self.task_at(ti);
+    const ci = self.ir();
+    assert(ci.tags[t.expr] == .quant_all or ci.tags[t.expr] == .quant_ex);
+    const is_forall = ci.tags[t.expr] == .quant_all;
+    const qflag: u8 = @intFromBool(is_forall);
+    const q_sym = ci.a[t.expr];
+    const set_expr = ci.b[t.expr];
+    const body = ci.c[t.expr];
+    if (t.step == 0) {
+        if (ci.tags[body] == ci.tags[t.expr] and !self.expr_refs_sym(ci.b[body], q_sym) and
+            ci.meta[ci.b[body]].flags.may_error and
+            !same_core_expr(ci, set_expr, ci.b[body]) and
+            !try is_safe_hoist_bound_set(self, set_expr))
+        {
+            self.aborted = true;
+            return;
+        }
+        if (try try_quant_opts(self, ti, is_forall, q_sym, set_expr, body)) return;
+        const is_dom = ci.tags[set_expr] == .op and ci.op_of(set_expr) == .domain and
+            ci.ids_slice(ci.b[set_expr], ci.c[set_expr]).len == 1;
+        const saved = self.next_local;
+        const slot = self.alloc_locals(1) orelse return;
+        self.tasks.items[ti].slot = slot;
+        self.tasks.items[ti].aux1 = saved;
+        self.tasks.items[ti].aux2 = @intFromBool(is_dom);
+        self.tasks.items[ti].step = 1;
+        try self.push_expr_lazy(
+            if (is_dom) ci.ids_slice(ci.b[set_expr], ci.c[set_expr])[0] else set_expr,
+            t.primed,
+            is_dom,
+            t.bind_limit,
+        );
+        return;
     }
-    self.patches.shrinkRetainingCapacity(pbase);
-    self.flat_bounds.shrinkRetainingCapacity(t.aux1);
-    self.release_locals(t.slot);
+    if (t.step == 1) {
+        const is_dom = t.aux2 != 0;
+        const flags: u8 = qflag | (if (is_dom) @as(u8, 0x80) else 0);
+        const ipc = try self.emit(.{ .op = .quant_init, .flags = flags, .a = t.slot }, t.expr);
+        const body_rel = self.rel_pc();
+        const bbase: u32 = @intCast(self.binds.items.len);
+        const head = (try self.bind_slot(q_sym, t.bind_limit, t.slot)) orelse return;
+        self.tasks.items[ti].aux2 = ipc;
+        self.tasks.items[ti].aux3 = body_rel;
+        self.tasks.items[ti].aux4 = bbase;
+        self.tasks.items[ti].step = 2;
+        try self.push_expr_lazy(body, t.primed, false, head);
+        return;
+    }
+    self.binds.shrinkRetainingCapacity(t.aux4);
+    const npc = try self.emit(
+        .{ .op = .quant_next, .flags = qflag, .b = @intCast(t.aux3) },
+        t.expr,
+    );
+    const end_rel = self.rel_pc();
+    self.code.items[t.aux2].b = end_rel;
+    self.code.items[npc].a = end_rel;
+    self.release_locals(@intCast(t.aux1));
     _ = self.tasks.pop();
 }
 
-pub fn has_bitset_var(self: *const Compiler) bool {
-    assert(self.var_subset_univ.len == max_mask_vars);
-    const nv = @min(self.env.var_count(), max_mask_vars);
-    var i: usize = 0;
-    while (i < nv) : (i += 1) {
-        if (self.var_subset_univ[i] != none) return true;
-    }
-    return false;
+comptime {
+    _ = invalid;
+    _ = ir_types;
 }

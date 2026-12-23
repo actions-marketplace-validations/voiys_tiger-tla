@@ -5,6 +5,7 @@ const disk_store = @import("disk_store.zig");
 const eval = @import("eval.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
 const intern = @import("intern.zig");
+const plan = @import("plan.zig");
 const simulate = @import("simulate.zig");
 const types = @import("types.zig");
 const value = @import("value.zig");
@@ -14,6 +15,7 @@ const invalid = intern.invalid_id;
 const no_parent = fpset_mod.no_parent;
 
 const gb_checker = @import("general_bfs_checker.zig");
+const gb_ck_par_init = @import("general_bfs_ck_par_init.zig");
 const gb_common = @import("general_bfs_common.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
 const gb_worker = @import("general_bfs_worker.zig");
@@ -212,7 +214,7 @@ pub fn add_edge_from_worker(
 
 pub fn maybe_periodic_live(self: *Checker) BfsError!?Failure {
     assert(self.metadata_valid());
-    assert(self.live_interval_ms >= 5_000);
+    assert(self.live_interval_ms >= plan.GeneralThresholds.live_interval_ms);
     const h = self.hooks orelse return null;
     const cb = h.periodic_live_fn orelse return null;
     const hit_distinct = self.count() >= self.next_live_check;
@@ -262,9 +264,58 @@ pub fn maybe_periodic_live(self: *Checker) BfsError!?Failure {
     res.deinit(self.gpa);
     if (gate_time) {
         self.last_live_ms = self.now_ms();
-        self.live_interval_ms = @min(self.live_interval_ms * 2, 30_000);
+        self.live_interval_ms = @min(
+            self.live_interval_ms * 2,
+            plan.GeneralThresholds.live_interval_max_ms,
+        );
     }
     return null;
+}
+
+pub fn maybe_level_commit_hook(self: *Checker, lvl: u32, level_end: u32) BfsError!?Failure {
+    assert(self.metadata_valid());
+    assert(self.head == level_end);
+    const h = &(self.hooks orelse return null);
+    const cb = h.on_level_commit_fn orelse return null;
+    assert(self.record);
+    assert(self.frontier == null);
+    assert(self.hook_lvl_start <= level_end);
+    assert(self.hook_lvl_edge_start <= self.edge_to.items.len);
+    const pg: PackedGraph = if (self.packed_active) .{
+        .schema = self.packed_schema,
+        .leaves = self.packed_leaves,
+        .store = self.packed_all,
+    } else .empty;
+    const view: general_bfs.LevelView = .{
+        .lvl = lvl,
+        .lvl_start = self.hook_lvl_start,
+        .lvl_end = level_end,
+        .state_count = self.count(),
+        .edge_count = self.edge_to.items.len,
+        .edge_deg = self.edge_deg.items,
+        .edge_to = self.edge_to.items,
+        .edge_act = self.edge_act.items,
+        .lvl_edge_start = self.hook_lvl_edge_start,
+        .all_rows = if (self.packed_active) &.{} else self.states.items,
+        .packed_graph = if (self.packed_active) &pg else null,
+        .n = self.n,
+    };
+    self.hook_lvl_start = level_end;
+    self.hook_lvl_edge_start = self.edge_to.items.len;
+    switch (try cb(h.ctx, view)) {
+        .ok => return null,
+        .fallback => {
+            h.on_level_commit_fn = null;
+            return null;
+        },
+        .hit => |hit| {
+            if (!self.opts.continue_on_error) {
+                return try self.temporal_hit_failure(hit, &.{}, -1, false);
+            }
+            hit.deinit(self.gpa);
+            return null;
+        },
+    }
 }
 
 pub fn finish_ok(self: *Checker) BfsError!Failure {
@@ -484,6 +535,9 @@ pub fn initial(self: *Checker) BfsError!?Failure {
     const n = self.n;
     assert(self.rows.items.len % @max(n, 1) == 0);
     const total = if (n == 0) 0 else self.rows.items.len / n;
+    if (gb_ck_par_init.can_parallel_init(self, total)) {
+        return gb_ck_par_init.parallel_initial(self, total);
+    }
     var k: usize = 0;
     while (k < total) : (k += 1) {
         const r = self.rows.items[k * n .. (k + 1) * n];

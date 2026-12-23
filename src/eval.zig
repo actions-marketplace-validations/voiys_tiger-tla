@@ -33,6 +33,7 @@ const m_init = @import("eval_init.zig");
 const m_setup = @import("eval_setup.zig");
 const m_setup_syms = @import("eval_setup_syms.zig");
 const stdlib = @import("stdlib.zig");
+const typecheck = @import("typecheck.zig");
 const m_sany_a = @import("eval_sany_a.zig");
 const value = @import("value.zig");
 const m_sany_b = @import("eval_sany_b.zig");
@@ -243,6 +244,8 @@ pub const ModelEnv = struct {
     auto_sym_alias: StrId = invalid,
     /// Original unsplit next-state relation root (preserved for static analyses like auto-sym).
     next_root: ?Pred = null,
+    /// Optional Snowcat variable type hints (null when untyped or typecheck had errors).
+    var_type_hints: ?typecheck.TypedHints = null,
 
     const LvlBind = eval_levels.LvlBind;
     const lvl_lookup = eval_levels.lvl_lookup;
@@ -269,11 +272,22 @@ pub const ModelEnv = struct {
 
     /// The declarations of module `m` in the table of `into` (`own`: `m` is `into`; otherwise
     /// `into` extends `m` and LOCAL members are hidden).
-    pub fn check_dup_sym(self: *ModelEnv, into: ModuleId, name: StrId) SetupError!void {
+    /// Matches SANY `SymbolTable.java`: same-kind, same-arity duplicate `VARIABLE`/`CONSTANT`
+    /// declarations are accepted; kind/arity mismatches and operator redefinitions fail.
+    pub fn check_dup_sym(
+        self: *ModelEnv,
+        into: ModuleId,
+        name: StrId,
+        kind: et.SymKind,
+        arity: u8,
+    ) SetupError!void {
         assert(into < self.mod_syms.items.len);
         assert(name != invalid);
         if (self.mod_syms.items[into].get(name)) |prev| {
-            if (!prev.hidden) return self.parse_fail(
+            if (prev.hidden) return;
+            if ((kind == .variable or kind == .constant) and
+                prev.kind == kind and prev.arity == arity) return;
+            return self.parse_fail(
                 "Multiply-defined symbol {s}.",
                 .{self.name_text(name)},
             );
@@ -629,6 +643,7 @@ pub const ModelEnv = struct {
     pub const freeze = m_setup_props.freeze;
     pub const bind_frozen_val = m_setup_props.bind_frozen_val;
     pub const sync_node_cache = m_setup_props.sync_node_cache;
+    pub const install_auto_symmetry = m_setup_props.install_auto_symmetry;
     pub const reset_scratch = m_setup_props.reset_scratch;
     pub const ReuseSnapshot = m_setup_props.ReuseSnapshot;
     pub const capture_reuse_snapshot = m_setup_props.capture_reuse_snapshot;
@@ -936,6 +951,7 @@ pub const ModelEnv = struct {
     pub const load_state = m_entry.load_state;
     pub const begin_eval = m_entry.begin_eval;
     pub const eval_init = m_entry.eval_init;
+    pub const eval_init_limit = m_entry.eval_init_limit;
     pub const eval_next = m_entry.eval_next;
     pub const eval_next_one = m_entry.eval_next_one;
     pub const collect_solutions = m_entry.collect_solutions;
