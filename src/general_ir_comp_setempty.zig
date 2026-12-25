@@ -4,6 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const core_ir = @import("core_ir.zig");
 const ir_comp = @import("general_ir_comp.zig");
+const ir_comp_infilter = @import("general_ir_comp_infilter.zig");
 const ir_types = @import("general_ir_types.zig");
 
 const Compiler = ir_comp.Compiler;
@@ -59,6 +60,32 @@ pub fn try_compile_eq_fcn_except1(
     return true;
 }
 
+fn set_scalar_elem_kind(ci: *const core_ir.CoreIr, expr0: ExprId) ?u8 {
+    assert(expr0 < ci.tags.len);
+    assert(ci.doms.nodes.items.len >= 4);
+    var cur = expr0;
+    var hops: u8 = 0;
+    while (hops < 8 and ci.tags[cur] == .set_filter) : (hops += 1) cur = ci.b[cur];
+    const d = ci.meta[cur].dom;
+    const doms = &ci.doms;
+    const n = doms.nodes.items[d];
+    if (n.kind != .fin_set or n.a == invalid or n.a >= doms.nodes.items.len) return null;
+    return switch (doms.nodes.items[n.a].kind) {
+        .boolean => 1,
+        .int_range, .int_any => 2,
+        .str_enum => 3,
+        else => null,
+    };
+}
+
+fn cup_doms_compatible(ci: *const core_ir.CoreIr, a: ExprId, b: ExprId) bool {
+    assert(a < ci.meta.len);
+    assert(b < ci.meta.len);
+    const ka = set_scalar_elem_kind(ci, a) orelse return false;
+    const kb = set_scalar_elem_kind(ci, b) orelse return false;
+    return ka == kb;
+}
+
 pub fn try_compile_set_empty_op(
     self: *Compiler,
     ti: usize,
@@ -81,7 +108,7 @@ pub fn try_compile_set_empty_op(
         };
         return true;
     }
-    if (op == .cup) {
+    if (op == .cup and cup_doms_compatible(self.ir(), args[0], args[1])) {
         self.tasks.items[ti] = .{
             .kind = .set_empty_cup,
             .expr = t.expr,
@@ -143,25 +170,27 @@ pub fn try_compile_set_empty_cmp(
 ) error{OutOfMemory}!bool {
     const ci = self.ir();
     assert(ti < self.tasks.items.len);
+    assert(lhs < ci.tags.len);
+    assert(rhs < ci.tags.len);
     const set_arg0 = if (self.is_empty_set_lit(rhs))
         lhs
     else if (self.is_empty_set_lit(lhs))
         rhs
     else
         return false;
-    const set_arg = unwrap_nonrec_def0(self, set_arg0);
     const t = self.tasks.items[ti];
-    if (ci.tags[set_arg] == .set_filter) {
+    if (ir_comp_infilter.resolve_set_filter_thunk(self, set_arg0, t.bind_limit, false)) |tf| {
         self.tasks.items[ti] = .{
             .kind = .set_empty_cmp,
-            .expr = set_arg,
+            .expr = tf.sf,
             .primed = t.primed,
-            .bind_limit = t.bind_limit,
+            .bind_limit = tf.bl,
             .aux1 = @intFromBool(want_eq),
             .aux4 = invalid,
         };
         return true;
     }
+    const set_arg = unwrap_nonrec_def0(self, set_arg0);
     if (try_match_set_empty_fcn_apply(self, ti, set_arg, want_eq)) return true;
     if (ci.tags[set_arg] == .op) {
         return self.try_compile_set_empty_op(

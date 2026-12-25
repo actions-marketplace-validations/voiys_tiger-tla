@@ -452,6 +452,13 @@ const Machine = struct {
                 }
                 break :blk p.mk_bool(true);
             },
+            .check_enum_seq => blk: {
+                for (xs) |xv| {
+                    if (!p.is_set(xv)) return .{ .err = .bad_type };
+                    _ = p.elems(xv) catch |e| return self.map_err(e, .other);
+                }
+                break :blk xs[0];
+            },
             .add,
             .sub,
             .mul,
@@ -541,12 +548,28 @@ const Machine = struct {
         const ir = &self.model.ir;
         assert(f.expr < ir.tags.len);
         assert(ir.tags[f.expr] == .op_call);
-        const sinfo = ir.syms[ir.a[f.expr]];
+        const sym = ir.a[f.expr];
+        const sinfo = ir.syms[sym];
+        const args = ir.ids_slice(ir.b[f.expr], ir.c[f.expr]);
         if (sinfo.def_idx == invalid or sinfo.def_idx >= self.model.defs.len) {
-            return .{ .err = .other };
+            const idx = self.lookup(f.env, sym) orelse return .{ .err = .other };
+            const ent = self.envs.items[idx];
+            if (!ent.is_thunk or ir.tags[ent.expr] != .lambda) return .{ .err = .other };
+            const ps = ir.syms_slice(ir.a[ent.expr], ir.b[ent.expr]);
+            if (ps.len != args.len) return .{ .err = .bad_type };
+            var nenv = ent.env;
+            for (ps, args) |psym, a_expr| {
+                nenv = try self.bind_env(nenv, psym, true, value.none, a_expr, f.env);
+            }
+            try self.frames.append(self.gpa, .{
+                .kind = .apply_lambda,
+                .expr = f.expr,
+                .env = nenv,
+            });
+            try self.push_eval(ir.c[ent.expr], nenv);
+            return .cont;
         }
         const def = self.model.defs[sinfo.def_idx];
-        const args = ir.ids_slice(ir.b[f.expr], ir.c[f.expr]);
         if (args.len != def.params.len) return .{ .err = .bad_type };
         var nenv: u32 = invalid;
         for (ir.syms_slice(def.params.start, def.params.len), args) |psym, a_expr| {

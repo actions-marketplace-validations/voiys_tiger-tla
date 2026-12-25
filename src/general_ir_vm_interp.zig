@@ -435,7 +435,12 @@ pub inline fn cleanup_run(
     }
     ir_vm_choice.pop_all_ps_marks(self, rc.pool);
     if (rc.packed_ctx) |pctx| {
-        pctx.cur_slots = orig_cur_slots;
+        if (pctx.cur_slots.ptr != orig_cur_slots.ptr or
+            pctx.cur_slots.len != orig_cur_slots.len)
+        {
+            pctx.cur_slots = orig_cur_slots;
+            pctx.state_fp_len = 0;
+        }
     } else {
         var n_asg = n_assigned_in;
         while (n_asg > 0) {
@@ -546,7 +551,16 @@ pub inline fn exec_check_set(
     const ok = switch (flags) {
         0 => pool.is_set(top),
         1 => pool.is_fcn_like(top),
-        3 => pool.is_set(top) and pool.enumerable(top),
+        3 => blk: {
+            if (!pool.is_set(top) or !pool.enumerable(top)) break :blk false;
+            if (pool.is_raw_set(top)) {
+                _ = pool.elems(top) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.EvalFailed => break :blk false,
+                };
+            }
+            break :blk true;
+        },
         else => unreachable,
     };
     return if (ok) .ok else .eval_failed;
