@@ -5,6 +5,7 @@ message: "Empty catch block swallows an error."
 note: "Handle the error, rethrow it, or report it explicitly. If ignoring is truly intended, put a comment in the block saying why."
 files:
   - "sdk/js/**"
+  - "sdk/xstate/**"
   - "site/src/**"
 ignores:
   - "**/node_modules/**"
@@ -14,6 +15,7 @@ ignores:
   - "**/*.build.ts"
   - "**/gen*.ts"
   - "**/smoke_test.mjs"
+  - "**/xstate_test.mjs"
   - "tools/ast-grep/**"
 rule:
   kind: catch_clause
@@ -29,6 +31,7 @@ message: "Empty catch block swallows an error."
 note: "Handle the error, rethrow it, or report it explicitly. If ignoring is truly intended, put a comment in the block saying why."
 files:
   - "sdk/js/**"
+  - "sdk/xstate/**"
   - "site/src/**"
 ignores:
   - "**/node_modules/**"
@@ -38,6 +41,7 @@ ignores:
   - "**/*.build.ts"
   - "**/gen*.ts"
   - "**/smoke_test.mjs"
+  - "**/xstate_test.mjs"
   - "tools/ast-grep/**"
 rule:
   kind: catch_clause

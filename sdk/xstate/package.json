@@ -1,0 +1,59 @@
+{
+  "name": "@tiger-tla/xstate",
+  "version": "0.17.0",
+  "description": "XState v6 <-> tiger-tla closed loop: live inspect oracle, ITF counterexample replay, and machineToJSON drift checking",
+  "license": "SEE LICENSE IN LICENSE",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "oracle.mjs",
+    "replay.mjs",
+    "drift.mjs",
+    "LICENSE",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@tiger-tla/core": "^0.17.0",
+    "xstate": ">=6.0.0-beta.1",
+    "@statelyai/test": ">=2.0.0-beta.1"
+  },
+  "peerDependenciesMeta": {
+    "xstate": {
+      "optional": true
+    },
+    "@statelyai/test": {
+      "optional": true
+    }
+  },
+  "keywords": [
+    "tla",
+    "tlaplus",
+    "xstate",
+    "state-machine",
+    "model-checking",
+    "trace-validation",
+    "formal-verification",
+    "tiger-tla"
+  ],
+  "homepage": "https://tiger-tla.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voiys/tiger-tla.git",
+    "directory": "sdk/xstate"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

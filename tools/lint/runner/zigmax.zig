@@ -33,6 +33,7 @@ const allowed_prefixes = [_][]const u8{
     "packaging/npm/", // Published npm CLI launcher
     "packaging/npm-ttla/", // Published npm `ttla` CLI launcher
     "sdk/js/", // Published JS/TS WASM SDK wrapper & smoke test
+    "sdk/xstate/", // Published XState v6 <-> tiger-tla JS/TS adapter & tests
     "tools/editor/", // Browser playground editor bundle
 };
 
