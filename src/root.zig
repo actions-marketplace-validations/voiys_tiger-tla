@@ -27,13 +27,17 @@ pub const VarDiff = api.VarDiff;
 pub const TraceResult = api.TraceResult;
 pub const StepResult = api.StepResult;
 pub const PrepareResult = api.PrepareResult;
+pub const ModelMetadata = internal.api_meta.ModelMetadata;
+pub const MetadataResult = internal.api.MetadataResult;
 pub const Model = api.Model;
 pub const TraceSession = api.TraceSession;
 
 pub const prepare = api.prepare;
 pub const check = api.check;
+pub const metadata = internal.api.metadata;
 pub const validateTrace = api.validateTrace;
 pub const formatCheckJson = json_v1.format_check_json;
+pub const formatMetadataJson = internal.json_v1.format_metadata_json;
 pub const formatTraceJson = json_v1.format_trace_json;
 pub const formatStepJson = json_v1.format_step_json;
 pub const formatDiagnosticJson = json_v1.format_diagnostic_json;

@@ -53,7 +53,7 @@ fn parse_conform_opt(
     } else if (std.mem.eql(u8, arg, "--trace-format") or std.mem.eql(u8, arg, "-trace-format")) {
         i.* += 1;
         if (i.* == argv.len) {
-            try w.writeAll("Error: --trace-format requires auto, ndjson, or itf.\n");
+            try w.writeAll("Error: --trace-format requires auto, ndjson, itf, or xstate.\n");
             return exit_usage;
         }
         st.trace_fmt = parse_trace_format(argv[i.*]) catch {
@@ -172,7 +172,7 @@ pub fn run_conform_cli(
     var i: usize = 0;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
-        if (arg.len > 0 and arg[0] == '-') {
+        if (arg.len > 1 and arg[0] == '-') {
             if (try parse_conform_opt(argv, &i, &st, w)) |rc| return rc;
         } else if (arg.len == 0) {
             try w.writeAll("Error: empty path argument for conform.\n");
@@ -207,14 +207,13 @@ fn execute_conform(
     assert(trace_path.len > 0);
     var paths = try resolve_paths(gpa, spec_arg, st.cfg_arg);
     defer paths.deinit(gpa);
-    const limit: std.Io.Limit = .limited(64 * 1024 * 1024);
-    const raw = std.Io.Dir.cwd().readFileAlloc(io, trace_path, gpa, limit) catch |err| {
+    const raw = cli_trace.read_trace_input(gpa, io, trace_path) catch |err| {
         try w.print("Error: cannot read trace {s}: {s}\n", .{ trace_path, @errorName(err) });
         return tiger_tla.conform.exit_trace_error;
     };
     defer gpa.free(raw);
     const prepared = prepare_trace_input(gpa, raw, st.trace_fmt, .conform) catch |err| {
-        try w.print("Error: invalid ITF trace {s}: {s}\n", .{ trace_path, @errorName(err) });
+        try w.print("Error: invalid trace {s}: {s}\n", .{ trace_path, @errorName(err) });
         return tiger_tla.conform.exit_trace_error;
     };
     defer if (prepared.owned) gpa.free(prepared.data);

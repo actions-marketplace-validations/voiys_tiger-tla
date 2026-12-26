@@ -5,6 +5,7 @@ message: "console.log left in production code."
 note: "Remove it, or route through the module's real error/reporting path. Use console.error/warn only for genuine failures."
 files:
   - "sdk/js/**"
+  - "sdk/xstate/**"
   - "site/src/**"
 ignores:
   - "**/node_modules/**"
@@ -14,6 +15,7 @@ ignores:
   - "**/*.build.ts"
   - "**/gen*.ts"
   - "**/smoke_test.mjs"
+  - "**/xstate_test.mjs"
   - "tools/ast-grep/**"
 rule:
   pattern: console.log($$$ARGS)
@@ -25,6 +27,7 @@ message: "console.log left in production code."
 note: "Remove it, or route through the module's real error/reporting path. Use console.error/warn only for genuine failures."
 files:
   - "sdk/js/**"
+  - "sdk/xstate/**"
   - "site/src/**"
 ignores:
   - "**/node_modules/**"
@@ -34,6 +37,7 @@ ignores:
   - "**/*.build.ts"
   - "**/gen*.ts"
   - "**/smoke_test.mjs"
+  - "**/xstate_test.mjs"
   - "tools/ast-grep/**"
 rule:
   pattern: console.log($$$ARGS)

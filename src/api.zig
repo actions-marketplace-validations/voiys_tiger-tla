@@ -6,12 +6,17 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const api_meta = @import("api_meta.zig");
 const module_loader = @import("module_loader.zig");
 const pipeline = @import("pipeline.zig");
 const trace_mod = @import("trace.zig");
 const types = @import("types.zig");
 
 const Allocator = std.mem.Allocator;
+const dupe_strs = api_meta.dupe_strs;
+const free_owned_strs = api_meta.free_owned_strs;
+
+pub const ModelMetadata = api_meta.ModelMetadata;
 
 pub const abi_version: u32 = 1;
 pub const max_workspace_modules: usize = 4096;
@@ -263,6 +268,11 @@ pub const StepResult = struct {
 
 pub const PrepareResult = union(enum) {
     ready: *Model,
+    rejected: Diagnostic,
+};
+
+pub const MetadataResult = union(enum) {
+    ready: ModelMetadata,
     rejected: Diagnostic,
 };
 
@@ -643,6 +653,13 @@ pub const Model = opaque {
         return h.prepared.attach_wasm_jit(h.budget.allocator(), slots);
     }
 
+    pub fn metadata(self: *Model) Error!ModelMetadata {
+        const h = self.impl();
+        if (h.active.swap(true, .acq_rel)) return error.Busy;
+        defer h.active.store(false, .release);
+        return api_meta.extract_metadata(h.gpa, &h.prepared.model.env);
+    }
+
     pub fn deinit(self: *Model) void {
         const h = self.impl();
         assert(!h.active.load(.acquire));
@@ -703,6 +720,17 @@ pub fn check(gpa: Allocator, ws: Workspace, opts: CheckOptions) Error!CheckResul
             break :blk try model.check(opts);
         },
         .rejected => |diag| try check_result_from_diag(gpa, diag),
+    };
+}
+
+/// One-shot convenience wrapper over `prepare` + `Model.metadata`.
+pub fn metadata(gpa: Allocator, ws: Workspace) Error!MetadataResult {
+    return switch (try prepare(gpa, ws)) {
+        .ready => |model| blk: {
+            defer model.deinit();
+            break :blk .{ .ready = try model.metadata() };
+        },
+        .rejected => |diag| .{ .rejected = diag },
     };
 }
 
@@ -963,30 +991,7 @@ fn dupe_diffs(gpa: Allocator, src: []const trace_mod.VarDiff) Error![]VarDiff {
     return out;
 }
 
-fn dupe_strs(gpa: Allocator, src: []const []const u8) Error![][]u8 {
-    assert(src.len <= std.math.maxInt(u32));
-    if (src.len == 0) return &.{};
-    const out = try gpa.alloc([]u8, src.len);
-    var filled: usize = 0;
-    errdefer {
-        for (out[0..filled]) |s| gpa.free(s);
-        gpa.free(out);
-    }
-    for (src) |s| {
-        out[filled] = try gpa.dupe(u8, s);
-        filled += 1;
-    }
-    assert(filled == src.len);
-    return out;
-}
-
-fn free_owned_strs(gpa: Allocator, list: [][]u8) void {
-    assert(list.len <= std.math.maxInt(u32));
-    for (list) |s| gpa.free(s);
-    if (list.len > 0) gpa.free(list);
-    assert(list.len <= std.math.maxInt(u32));
-}
-
 test {
     _ = @import("api_tests.zig");
+    _ = @import("api_meta.zig");
 }

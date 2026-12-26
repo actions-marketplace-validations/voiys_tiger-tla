@@ -77,7 +77,7 @@ pub const usage =
     \\  -dump [dot] FILE      write reachable state graph (TLC text or Graphviz DOT)
     \\  -dumpTrace FMT FILE   dump counterexample trace (json, tla, cbor, dot, tlcaction, tlc)
     \\  -loadTrace FMT FILE   constrain BFS to a loaded trace (json, tlc)
-    \\  --dump-itf FILE       write counterexample trace in ADR-015 ITF JSON format
+    \\  --dump-itf FILE|-     write counterexample trace in ADR-015 ITF JSON format
     \\  --dump-mermaid FILE   export counterexample trace as Mermaid diagram
     \\  --mermaid-style S     Mermaid diagram style: state|sequence (default: state)
     \\  --dump-svg FILE       export counterexample trace (or AnimView) as standalone SVG
@@ -114,8 +114,8 @@ pub const usage =
     \\  --triage-depth N      bounded CTI reachability triage depth for --prove (default: 8)
     \\  --vacuity             detect dead Init, vacuous invariants, and dead Next actions
     \\  --observation OP      verify state predicate OP is reachable (repeatable witness check)
-    \\  --trace FILE|-        validate an execution trace (NDJSON or ITF) against SPEC
-    \\  --trace-format FMT    trace input format: auto (default), ndjson, or itf
+    \\  --trace FILE|-        validate an execution trace (NDJSON, ITF, or XState) against SPEC
+    \\  --trace-format FMT    trace input format: auto (default), ndjson, itf, or xstate
     \\  --max-hidden-steps N  allow up to N hidden BFS steps between trace observations
     \\  --require-all-actions fail trace coverage if any spec Next disjunct is uncovered
     \\  --require-all-fields  fail trace if any observed state misses a spec variable

@@ -509,3 +509,85 @@ test "cli --perf-json emits additive perf block without breaking plain -json" {
     try testing.expect(perf.get("ir_actions_total").?.integer >= 1);
     try testing.expect(perf.get("peak_table_bytes").?.integer > 0);
 }
+
+test "cli: --trace-format xstate and auto detect work for --trace, conform, and --dump-itf -" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const env = test_env(io);
+    var tio = tiger_tla.test_support.TmpIo.init(gpa);
+    defer tio.deinit();
+    try tio.write_file("DoorX.tla",
+        \\---- MODULE DoorX ----
+        \\EXTENDS Naturals
+        \\VARIABLES value, opens
+        \\Init == value = "closed" /\ opens = 0
+        \\Open == value = "closed" /\ value' = "open" /\ opens' = opens + 1
+        \\Close == value = "open" /\ value' = "closed" /\ UNCHANGED opens
+        \\Next == Open \/ Close
+        \\Small == opens < 2
+        \\====
+    );
+    try tio.write_file("DoorX.cfg",
+        \\INIT Init
+        \\NEXT Next
+        \\INVARIANT Small
+        \\CHECK_DEADLOCK FALSE
+    );
+    try tio.write_file(
+        "xstate.ndjson",
+        "{\"type\":\"@xstate.actor\",\"rootId\":\"x:0\",\"id\":\"door\"," ++
+            "\"actorRef\":{\"id\":\"door\",\"sessionId\":\"x:0\"},\"parentRef\":null," ++
+            "\"snapshot\":{\"status\":\"active\",\"value\":\"closed\"," ++
+            "\"context\":{\"opens\":0}}}\n" ++
+            "{\"type\":\"@xstate.transition\",\"rootId\":\"x:0\"," ++
+            "\"actorRef\":{\"id\":\"door\",\"sessionId\":\"x:0\"},\"eventType\":\"xstate.init\"," ++
+            "\"event\":{\"type\":\"xstate.init\"},\"snapshot\":{\"status\":\"active\"," ++
+            "\"value\":\"closed\",\"context\":{\"opens\":0}}}\n" ++
+            "{\"type\":\"@xstate.transition\",\"rootId\":\"x:0\"," ++
+            "\"actorRef\":{\"id\":\"door\",\"sessionId\":\"x:0\"},\"eventType\":\"Open\"," ++
+            "\"event\":{\"type\":\"Open\"},\"snapshot\":{\"status\":\"active\"," ++
+            "\"value\":\"open\",\"context\":{\"opens\":1}}}\n",
+    );
+    const spec_p = try tio.join(gpa, "DoorX.tla");
+    defer gpa.free(spec_p);
+    const xs_p = try tio.join(gpa, "xstate.ndjson");
+    defer gpa.free(xs_p);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+
+    const t_rc = try run_cli(
+        gpa,
+        env,
+        &.{ "--trace", xs_p, "--trace-format", "xstate", "-json", spec_p },
+        pipeline_runner,
+        &aw.writer,
+    );
+    try testing.expectEqual(@as(u8, 0), t_rc);
+    try testing.expect(has(aw.written(), "\"status\":\"ok\""));
+
+    aw.clearRetainingCapacity();
+    const c_rc = try run_cli(
+        gpa,
+        env,
+        &.{ "conform", "--trace-format", "auto", "-json", spec_p, xs_p },
+        pipeline_runner,
+        &aw.writer,
+    );
+    try testing.expectEqual(@as(u8, 0), c_rc);
+    try testing.expect(has(aw.written(), "\"kind\":\"ok\""));
+
+    aw.clearRetainingCapacity();
+    const d_rc = try run_cli(
+        gpa,
+        env,
+        &.{ "--dump-itf", "-", "-workers", "1", spec_p },
+        pipeline_runner,
+        &aw.writer,
+    );
+    try testing.expectEqual(@as(u8, 12), d_rc);
+    const itf_parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer itf_parsed.deinit();
+    const itf_meta = itf_parsed.value.object.get("#meta").?.object;
+    try testing.expectEqualStrings("ITF", itf_meta.get("format").?.string);
+    try testing.expectEqualStrings("Small", itf_meta.get("violated").?.string);
+}

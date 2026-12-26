@@ -16,6 +16,7 @@ const manifest_paths = [_][]const u8{
     "packaging/npm/package.json",
     "packaging/npm-ttla/package.json",
     "sdk/js/package.json",
+    "sdk/xstate/package.json",
 };
 const checksum_paths = [_][]const u8{
     "packaging/npm/checksums.json",
