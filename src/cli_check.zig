@@ -40,9 +40,10 @@ pub fn run_check(
     assert(opts.spec != null);
     assert(paths.spec_path.len > 0);
     const start = std.Io.Timestamp.now(env.io, .awake);
+    const itf_stdout = if (opts.dump_itf) |p| std.mem.eql(u8, p, "-") else false;
     const rep: Reporter = .{ .w = w, .tool = opts.tool };
     var ts_buf: [19]u8 = undefined;
-    try write_starting(env, opts, rep, &ts_buf);
+    if (!itf_stdout) try write_starting(env, opts, rep, &ts_buf);
     var check_opts = opts.check_options();
     check_opts.skip_teardown = env.skip_teardown;
     check_opts.library_dirs = library_dirs;
@@ -56,9 +57,10 @@ pub fn run_check(
     defer if (!env.skip_teardown) result.deinit(gpa);
     try execute_check_request(gpa, env, opts, &request, runner, &result);
     if (opts.dump_itf) |itf_path| {
-        try write_dump_itf(gpa, env.io, itf_path, paths.spec_path, &result);
+        try write_dump_itf(gpa, env.io, itf_path, paths.spec_path, &result, w);
     }
     try export_trace_viz(gpa, env.io, opts, paths, library_dirs, &result);
+    if (itf_stdout) return result.exit_code();
     if (opts.json) {
         try write_json_opts(w, &result, opts.perf_report, elapsed_since(env.io, start));
         return result.exit_code();
@@ -221,6 +223,7 @@ fn write_dump_itf(
     out_path: []const u8,
     spec_path: []const u8,
     res: *const types.CheckResult,
+    w: *std.Io.Writer,
 ) !void {
     assert(out_path.len > 0);
     assert(spec_path.len > 0);
@@ -236,5 +239,10 @@ fn write_dump_itf(
         .loop_to = loop_idx,
     }, .{ .pretty = true });
     defer gpa.free(itf_json);
+    if (std.mem.eql(u8, out_path, "-")) {
+        try w.writeAll(itf_json);
+        if (itf_json.len > 0 and itf_json[itf_json.len - 1] != '\n') try w.writeByte('\n');
+        return;
+    }
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = itf_json });
 }

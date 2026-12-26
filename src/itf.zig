@@ -33,6 +33,7 @@ pub const TraceFormat = enum(u8) {
     auto,
     ndjson,
     itf,
+    xstate,
 };
 
 pub const NdjsonStyle = itf_ndjson.NdjsonStyle;

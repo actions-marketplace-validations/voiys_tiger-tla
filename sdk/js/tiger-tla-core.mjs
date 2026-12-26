@@ -329,6 +329,10 @@ export class Model {
     return this.#run({ version: 1, op: "check", ...norm }, "Model.check");
   }
 
+  metadata() {
+    return this.#run({ version: 1, op: "metadata" }, "Model.metadata");
+  }
+
   validateTrace(ndjson, options = {}) {
     return this.#run(
       { version: 1, op: "trace", ndjson, ...normalizeTraceOpts(options) },
@@ -447,6 +451,13 @@ export class TigerTla {
     return this.#runOneShot(
       { version: 1, op: "check", ...normalizeWorkspace(workspace), ...normalizeCheckOpts(options) },
       "TigerTla.check",
+    );
+  }
+
+  metadata(workspace) {
+    return this.#runOneShot(
+      { version: 1, op: "metadata", ...normalizeWorkspace(workspace) },
+      "TigerTla.metadata",
     );
   }
 

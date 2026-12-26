@@ -19,7 +19,7 @@ const resolve_paths = cli_opts.resolve_paths;
 const is_one_of = cli_parse.is_one_of;
 const merge_library_dirs = cli_parse.merge_library_dirs;
 
-fn read_trace_input(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
+pub fn read_trace_input(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
     assert(path.len > 0);
     assert(path.len <= std.fs.max_path_bytes);
     const limit: std.Io.Limit = .limited(64 * 1024 * 1024);
@@ -48,7 +48,7 @@ pub fn run_trace_cli(
     };
     defer if (!env.skip_teardown) gpa.free(raw_trace);
     const prepared = prepare_trace_input(gpa, raw_trace, opts.trace_format, .trace) catch |err| {
-        try w.print("Error: invalid ITF trace {s}: {s}\n", .{ trace_path, @errorName(err) });
+        try w.print("Error: invalid trace {s}: {s}\n", .{ trace_path, @errorName(err) });
         return tiger_tla.trace.exit_parse_error;
     };
     defer if (!env.skip_teardown and prepared.owned) gpa.free(prepared.data);
@@ -276,20 +276,31 @@ fn execute_fix(
 
 const PreparedTrace = struct { data: []const u8, owned: bool };
 
+pub const PrepareTraceError = tiger_tla.itf.DecodeError || tiger_tla.xstate_ndjson.DecodeError;
+
 pub fn prepare_trace_input(
     gpa: std.mem.Allocator,
     raw: []const u8,
     fmt: tiger_tla.itf.TraceFormat,
     style: tiger_tla.itf.NdjsonStyle,
-) tiger_tla.itf.DecodeError!PreparedTrace {
+) PrepareTraceError!PreparedTrace {
     assert(raw.len <= 1 << 28);
-    const use_itf = switch (fmt) {
-        .ndjson => false,
-        .itf => true,
-        .auto => tiger_tla.itf.is_itf_json(raw),
+    const kind: enum { raw, itf, xstate } = switch (fmt) {
+        .ndjson => .raw,
+        .itf => .itf,
+        .xstate => .xstate,
+        .auto => if (tiger_tla.itf.is_itf_json(raw))
+            .itf
+        else if (tiger_tla.xstate_ndjson.is_xstate_ndjson(raw))
+            .xstate
+        else
+            .raw,
     };
-    if (!use_itf) return .{ .data = raw, .owned = false };
-    const converted = try tiger_tla.itf.decode_to_ndjson(gpa, raw, style);
+    const converted = switch (kind) {
+        .raw => return .{ .data = raw, .owned = false },
+        .itf => try tiger_tla.itf.decode_to_ndjson(gpa, raw, style),
+        .xstate => try tiger_tla.xstate_ndjson.decode_to_ndjson(gpa, raw),
+    };
     assert(converted.len <= 1 << 28);
     return .{ .data = converted, .owned = true };
 }

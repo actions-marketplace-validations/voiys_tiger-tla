@@ -28,6 +28,36 @@ const model = ttla.prepare({
 const chk = model.check({ maxStates: 100, maxBytes: 16 * 1024 * 1024 });
 assert.equal(chk.status, "ok");
 assert.equal(chk.distinct, 4);
+assert.equal(chk.trace_itf, null);
+
+const meta = model.metadata();
+assert.equal(meta.kind, "metadata");
+assert.equal(meta.module, "Counter");
+assert.deepEqual(meta.variables, ["x"]);
+assert.deepEqual(meta.invariants, ["Inv"]);
+
+const viol = ttla.check({
+  root: {
+    name: "CounterBad",
+    source: [
+      "---- MODULE CounterBad ----",
+      "EXTENDS Naturals",
+      "VARIABLE x",
+      "Init == x = 0",
+      "Inc == x < 3 /\\ x' = x + 1",
+      "Next == Inc",
+      "Small == x < 2",
+      "====",
+    ].join("\n"),
+  },
+  config: "INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n",
+});
+assert.equal(viol.status, "invariant");
+assert.equal(viol.violated_name, "Small");
+assert.ok(viol.trace_itf && viol.trace_itf["#meta"].format === "ITF");
+assert.deepEqual(viol.trace_itf.vars, ["x"]);
+assert.equal(viol.trace_itf.states.length, 3);
+assert.deepEqual(viol.trace_itf.states[2].x, { "#bigint": "2" });
 
 const sess = model.startTraceSession({ maxBytes: 8 * 1024 * 1024 });
 assert.equal(sess.push({ x: 0 }).status, "ok");

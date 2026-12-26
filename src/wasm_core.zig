@@ -222,6 +222,8 @@ fn run_op(req: anytype, target: Target, out_desc: [*]u32) i32 {
         run_check(req, target)
     else if (std.mem.eql(u8, req.op, "trace"))
         run_trace(req, target)
+    else if (std.mem.eql(u8, req.op, "metadata"))
+        run_metadata(req, target)
     else
         return rc_invalid;
     const bytes = json_bytes catch |err| return map_err(err);
@@ -239,6 +241,30 @@ fn run_check(req: anytype, target: Target) api.Error![]u8 {
     };
     defer res.deinit();
     return try api.formatCheckJson(allocator, &res);
+}
+
+fn run_metadata(req: anytype, target: Target) api.Error![]u8 {
+    assert(req.version == 1);
+    assert(std.mem.eql(u8, req.op, "metadata"));
+    switch (target) {
+        .ws => |ws| switch (try api.metadata(allocator, ws)) {
+            .ready => |m_in| {
+                var meta = m_in;
+                defer meta.deinit();
+                return try api.formatMetadataJson(allocator, &meta);
+            },
+            .rejected => |d_in| {
+                var diag = d_in;
+                defer diag.deinit();
+                return try api.formatDiagnosticJson(allocator, &diag);
+            },
+        },
+        .model => |model| {
+            var meta = try model.metadata();
+            defer meta.deinit();
+            return try api.formatMetadataJson(allocator, &meta);
+        },
+    }
 }
 
 fn run_trace(req: anytype, target: Target) api.Error![]u8 {
@@ -551,15 +577,24 @@ test "wasm_core: run_request handles multi-module check and trace via json_v1" {
     try testing.expect(std.mem.indexOf(u8, chk_json, "\"schema_version\":1") != null);
     try testing.expect(std.mem.indexOf(u8, chk_json, "\"status\":\"invariant\"") != null);
     try testing.expect(std.mem.indexOf(u8, chk_json, "\"violated_name\":\"Safe\"") != null);
+    try testing.expect(std.mem.indexOf(u8, chk_json, "\"trace_itf\":{\"#meta\":") != null);
 
-    const req_trace: WasmRequestV1 = .{
-        .op = "trace",
-        .root = req_check.root,
-        .modules = req_check.modules,
-        .config = req_check.config,
-        .ndjson = "{\"x\":0}\n{\"x\":1}\n",
-    };
-    const tr_json = try run_trace(&req_trace, .{ .ws = ws });
+    var req = req_check;
+    req.op = "metadata";
+    const meta_json = try run_metadata(&req, .{ .ws = ws });
+    defer allocator.free(meta_json);
+    for ([_][]const u8{
+        "\"kind\":\"metadata\"",
+        "\"module\":\"Main\"",
+        "\"variables\":[\"x\"]",
+        "\"invariants\":[\"Safe\"]",
+    }) |needle| {
+        try testing.expect(std.mem.indexOf(u8, meta_json, needle) != null);
+    }
+
+    req.op = "trace";
+    req.ndjson = "{\"x\":0}\n{\"x\":1}\n";
+    const tr_json = try run_trace(&req, .{ .ws = ws });
     defer allocator.free(tr_json);
     try testing.expect(std.mem.indexOf(u8, tr_json, "\"status\":\"ok\"") != null);
     try testing.expect(std.mem.indexOf(u8, tr_json, "\"states_matched\":2") != null);

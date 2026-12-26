@@ -633,6 +633,7 @@ pub fn parse_trace_format(raw: []const u8) ParseError!tiger_tla.itf.TraceFormat 
     if (std.mem.eql(u8, raw, "auto")) return .auto;
     if (std.mem.eql(u8, raw, "ndjson")) return .ndjson;
     if (std.mem.eql(u8, raw, "itf")) return .itf;
-    assert(!std.mem.eql(u8, raw, "itf"));
+    if (std.mem.eql(u8, raw, "xstate")) return .xstate;
+    assert(!std.mem.eql(u8, raw, "xstate"));
     return error.BadTraceFormat;
 }

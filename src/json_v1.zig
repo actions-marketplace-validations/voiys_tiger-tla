@@ -6,10 +6,22 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const api = @import("api.zig");
+const api_meta = @import("api_meta.zig");
 
 const Allocator = std.mem.Allocator;
 
 pub const schema_version: u32 = 1;
+
+const RawJson = struct {
+    bytes: []const u8,
+
+    pub fn jsonStringify(self: RawJson, jw: anytype) !void {
+        assert(self.bytes.len >= 2);
+        try jw.beginWriteRaw();
+        try jw.writer.writeAll(self.bytes);
+        jw.endWriteRaw();
+    }
+};
 
 const DiagJson = struct {
     code: []const u8,
@@ -42,7 +54,23 @@ const CheckPayloadJson = struct {
     violated_name: ?[]const u8,
     message: ?[]const u8,
     trace_text: ?[]const u8,
+    trace_itf: ?RawJson,
     diagnostic: ?DiagJson,
+};
+
+const MetadataPayloadJson = struct {
+    schema_version: u32,
+    kind: []const u8,
+    status: []const u8,
+    exit_code: u8,
+    module: []const u8,
+    variables: []const []u8,
+    actions: []const []u8,
+    constants: []const []u8,
+    invariants: []const []u8,
+    properties: []const []u8,
+    has_next: bool,
+    check_deadlock: bool,
 };
 
 const DiagPayloadJson = struct {
@@ -122,6 +150,14 @@ pub fn format_check_json(gpa: Allocator, res: *const api.CheckResult) error{OutO
     var b_dis: [24]u8 = undefined;
     var b_igen: [24]u8 = undefined;
     var b_idis: [24]u8 = undefined;
+    const itf_bytes = try api_meta.encode_check_itf(
+        gpa,
+        res.trace_text,
+        res.status.label(),
+        res.violated_name,
+        res.loop_to,
+    );
+    defer if (itf_bytes) |b| gpa.free(b);
     const payload: CheckPayloadJson = .{
         .schema_version = schema_version,
         .kind = "check",
@@ -143,7 +179,32 @@ pub fn format_check_json(gpa: Allocator, res: *const api.CheckResult) error{OutO
         .violated_name = res.violated_name,
         .message = res.message,
         .trace_text = res.trace_text,
+        .trace_itf = if (itf_bytes) |b| .{ .bytes = b } else null,
         .diagnostic = diag_view(res.diagnostic),
+    };
+    return std.json.Stringify.valueAlloc(gpa, payload, .{});
+}
+
+/// Serializes an `api.ModelMetadata` into canonical v1 JSON owned by `gpa`.
+pub fn format_metadata_json(
+    gpa: Allocator,
+    meta: *const api.ModelMetadata,
+) error{OutOfMemory}![]u8 {
+    assert(meta.module.len > 0);
+    assert(meta.variables.len <= std.math.maxInt(u32));
+    const payload: MetadataPayloadJson = .{
+        .schema_version = schema_version,
+        .kind = "metadata",
+        .status = "ok",
+        .exit_code = 0,
+        .module = meta.module,
+        .variables = meta.variables,
+        .actions = meta.actions,
+        .constants = meta.constants,
+        .invariants = meta.invariants,
+        .properties = meta.properties,
+        .has_next = meta.has_next,
+        .check_deadlock = meta.check_deadlock,
     };
     return std.json.Stringify.valueAlloc(gpa, payload, .{});
 }
@@ -241,6 +302,25 @@ test "json_v1: serializes check counterexample trace and trace diffs losslessly"
     try testing.expect(std.mem.indexOf(u8, chk_json, "\"status\":\"invariant\"") != null);
     try testing.expect(std.mem.indexOf(u8, chk_json, "\"violated_name\":\"Small\"") != null);
     try testing.expect(std.mem.indexOf(u8, chk_json, "\"trace_text\":\"State 1:") != null);
+    try testing.expect(std.mem.indexOf(u8, chk_json, "\"trace_itf\":{\"#meta\":") != null);
+
+    const meta_res = try api.metadata(gpa, ws);
+    switch (meta_res) {
+        .ready => |m_in| {
+            var meta = m_in;
+            defer meta.deinit();
+            const meta_json = try format_metadata_json(gpa, &meta);
+            defer gpa.free(meta_json);
+            try testing.expect(std.mem.indexOf(u8, meta_json, "\"kind\":\"metadata\"") != null);
+            try testing.expect(std.mem.indexOf(u8, meta_json, "\"module\":\"JSpec\"") != null);
+            try testing.expect(std.mem.indexOf(u8, meta_json, "\"variables\":[\"x\"]") != null);
+        },
+        .rejected => |d_in| {
+            var d = d_in;
+            d.deinit();
+            return error.TestUnexpectedResult;
+        },
+    }
 
     var tr = try api.validateTrace(gpa, ws, "{\"x\":0}\n{\"x\":9}\n", .{});
     defer tr.deinit();

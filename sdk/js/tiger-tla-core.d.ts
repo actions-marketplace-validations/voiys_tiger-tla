@@ -64,6 +64,48 @@ export type CheckStatus =
   | "memory_limit"
   | "cancelled";
 
+export interface ItfTraceMeta {
+  format: "ITF";
+  "format-description": string;
+  source?: string;
+  status?: string;
+  violated?: string;
+  description?: string;
+  varTypes?: Record<string, string>;
+}
+
+export interface ItfStateMeta {
+  index: number;
+  action?: string;
+}
+
+export interface ItfState {
+  "#meta": ItfStateMeta;
+  [variable: string]: unknown;
+}
+
+export interface ItfTrace {
+  "#meta": ItfTraceMeta;
+  vars: string[];
+  states: ItfState[];
+  loop?: number;
+}
+
+export interface ModelMetadata {
+  schema_version: 1;
+  kind: "metadata";
+  status: "ok";
+  exit_code: 0;
+  module: string;
+  variables: string[];
+  actions: string[];
+  constants: string[];
+  invariants: string[];
+  properties: string[];
+  has_next: boolean;
+  check_deadlock: boolean;
+}
+
 export interface CheckResult {
   schema_version: 1;
   kind: "check";
@@ -85,6 +127,7 @@ export interface CheckResult {
   violated_name: string | null;
   message: string | null;
   trace_text: string | null;
+  trace_itf: ItfTrace | null;
   diagnostic: DiagnosticDetail | null;
 }
 
@@ -165,6 +208,7 @@ export declare class TraceSession {
 export declare class Model {
   readonly closed: boolean;
   check(options?: CheckOptions): CheckResult;
+  metadata(): ModelMetadata;
   validateTrace(ndjson: string, options?: TraceOptions): TraceResult;
   startTraceSession(options?: TraceOptions | null): TraceSession;
   close(): void;
@@ -178,6 +222,7 @@ export type PrepareOutcome =
 export declare class TigerTla {
   readonly abiVersion: number;
   check(workspace: Workspace, options?: CheckOptions): CheckResult;
+  metadata(workspace: Workspace): ModelMetadata | PrepareDiagnostic;
   validateTrace(workspace: Workspace, ndjson: string, options?: TraceOptions): TraceResult;
   tryPrepare(workspace: Workspace): PrepareOutcome;
   prepare(workspace: Workspace): Model;
