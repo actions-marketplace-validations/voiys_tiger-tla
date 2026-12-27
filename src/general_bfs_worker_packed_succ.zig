@@ -35,6 +35,7 @@ pub inline fn eval_packed_pred_pair_ok(
 ) if (err_as_null) BfsError!?bool else value.Error!bool {
     if (state.preds.len > 0) {
         var sctx = ck.make_pred_pctx(t_slots, null, &self.leaf_buf, &self.op_cache);
+        sctx.parent_invariant_verified = state.parent_invariant_verified;
         const bad = self.any_false_packed(
             state.preds,
             state.compiled,
@@ -258,6 +259,38 @@ pub fn process_succ_packed(
         (try self.check_constraints_packed(ck, s_slots, t_slots, cm, dmask)) orelse
             return false;
     if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true);
+    return finish_admitted(
+        self,
+        ck,
+        afps,
+        afps_fast,
+        sid,
+        s_slots,
+        t_slots,
+        key,
+        cm,
+        dmask,
+        ai,
+        ordinal,
+    );
+}
+
+pub inline fn finish_admitted(
+    self: *GeneralWorker,
+    ck: *const Checker,
+    afps: ?*FpSet128,
+    afps_fast: ?*FastFpSet128,
+    sid: u32,
+    s_slots: []const packed_row.LeafId,
+    t_slots: []const packed_row.LeafId,
+    key: PackedFpKey,
+    cm: u64,
+    dmask: packed_row.SlotMask,
+    ai: i32,
+    ordinal: u32,
+) value.Error!bool {
+    assert(!ck.record);
+    assert((afps != null) != (afps_fast != null));
     if (afps_fast) |ff| {
         return finish_fast_succ_packed(self, ck, ff, s_slots, t_slots, key, cm, dmask, ai, ordinal);
     }
@@ -298,6 +331,7 @@ pub fn check_succ_preds_packed(
         changed_mask,
         dirty_mask,
         .{
+            .parent_invariant_verified = !ck.opts.continue_on_error,
             .preds = invs,
             .compiled = env.compiled.invariants,
             .entries = ck.packed_code.inv_entries,

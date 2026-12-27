@@ -52,6 +52,9 @@ pub fn prepare_parallel_packed_pool(
     pool.leaf_grow_flag.store(false, .monotonic);
     if (self.fast_fps_active) {
         assert(!self.record);
+        if (batch_end == level_end and !self.disk_frontier_active()) {
+            reserve_packed_growth(self, pool, batch_len, wcount);
+        }
         try self.fast_fps.prepare_atomic(self.gpa, batch_len, wcount);
         pool.atomic_fast_fps = &self.fast_fps;
         pool.atomic_fps = null;
@@ -80,6 +83,40 @@ pub fn prepare_parallel_packed_pool(
         true,
     );
     return pool;
+}
+
+// Only the coordinator may rehash, before prepare_atomic publishes the next level.
+// A failed speculative allocation leaves the normal table-full recovery available.
+fn reserve_packed_growth(
+    self: *gb_checker.Checker,
+    pool: *const gb_pool.GeneralWorkerPool,
+    parents: u32,
+    workers: u32,
+) void {
+    assert(self.fast_fps_active);
+    assert(!self.record);
+    const last = pool.packed_growth;
+    if (last.parents == 0 or last.end != self.head or last.fresh != parents) return;
+    if (self.mem.pressure() != .ok or self.disk_fp != null) return;
+    const ratio_estimate = @as(u64, parents) *| last.fresh / last.parents;
+    // Branching can accelerate between levels. Leave 12.5% slack on growing
+    // frontiers, doubling that margin after an overflow.
+    const slack = if (last.full) ratio_estimate / 4 else if (last.fresh > last.parents)
+        ratio_estimate / 8
+    else
+        0;
+    const estimate = ratio_estimate +| slack;
+    const guard = workers * (@import("general_bfs_fast_fpset.zig").atomic_batch_sz + 1);
+    const fps = &self.fast_fps;
+    const target = fps.size +| @min(estimate +| guard, 1 << 20);
+    if (fps.buckets.len != 0 and target <= fps.max_load()) return;
+    // At 75% load the replacement rounds up to a power of two. Charge its full
+    // size against available memory while the old table is still live.
+    const capacity = std.math.ceilPowerOfTwo(u64, (target * 4 + 2) / 3) catch return;
+    const bytes = capacity * @sizeOf(value.Fp128);
+    if (bytes > @min(self.mem.headroom(.seen), 32 * 1024 * 1024)) return;
+    fps.ensureTotalCapacity(self.gpa, target) catch return;
+    self.mem.set_usage(.seen, fps.byte_len());
 }
 
 pub fn run_parallel_level_packed(
@@ -292,6 +329,14 @@ pub fn commit_parallel_packed_level(
     }
     if (self.fast_fps_active and pool.workers.len > 1) self.fast_fps_reordered = true;
     assert(self.head == batch_end);
+    if (self.fast_fps_active and batch_end == level_end and !self.disk_frontier_active()) {
+        pool.packed_growth = .{
+            .end = level_end,
+            .parents = level_end - pool.level_start,
+            .fresh = self.count() - level_end,
+            .full = any_full,
+        };
+    }
     if (self.head == level_end) self.advance_packed_level_if_done(level_end);
     return null;
 }

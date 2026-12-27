@@ -579,3 +579,81 @@ test "pipeline issues #3/#4: parallel -store, forced fp spill traces, and checkp
     try testing.expectEqual(types.CheckStatus.runtime_error, bad_tr.status);
     try testing.expect(std.mem.indexOf(u8, bad_tr.message.?, "CorruptChunk") != null);
 }
+
+test "initial predicates replay from stored compound values after temporal evaluation fails" {
+    const spec =
+        \\---- MODULE CompoundReplay2 ----
+        \\EXTENDS Naturals
+        \\VARIABLE x, y
+        \\Init == x = {0, 1} /\ y \in {0, 1}
+        \\Next == UNCHANGED <<x, y>>
+        \\Inv == (0 \in x) /\ (1 \in x) /\ ENABLED (x' # x)
+        \\Bad == (0 \in x) /\ FALSE
+        \\Prop == <>~ENABLED (x' # x)
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nPROPERTY Prop\n";
+    for ([_]u32{ 0, 8 }) |limit| {
+        // Graph capture excludes compact init, forcing the permanent row path.
+        const opts: types.CheckOptions = .{ .capture_graph_max = limit };
+        var r = check_text(spec, cfg ++ "INVARIANT Inv\n", opts);
+        defer r.deinit(testing.allocator);
+        try testing.expectEqual(@as(u8, 75), r.exit_code());
+        const is_packed = r.perf.subtier == .general_packed_vm or
+            r.perf.subtier == .general_packed_jit;
+        try testing.expectEqual(limit == 0, is_packed);
+        try expect_text_exit(spec, cfg ++ "PROPERTY Inv\n", opts, .runtime_error, 75);
+        try expect_text_exit(spec, cfg ++ "INVARIANT Bad\n", opts, .config_error, 151);
+    }
+}
+
+test "CoreIR declines lazy initial functions without querying the set enumeration cache" {
+    const spec =
+        \\---- MODULE LazyInit ----
+        \\EXTENDS Sequences, Naturals
+        \\VARIABLE f, step
+        \\Init == f = [s \in Seq({FALSE}) |-> FALSE] /\ step = 0
+        \\Next == (step < 5 /\ f' = [s \in {<<TRUE>>, <<FALSE>>} |-> FALSE] /\ step' = step + 1)
+        \\        \/ UNCHANGED <<f, step>>
+        \\Inv == f[<<TRUE>>]
+        \\====
+    ;
+    try expect_text_exit(spec, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .{}, .runtime_error, 75);
+}
+
+test "ASSUME follows nullary and parameterized INSTANCE substitutions through wrappers" {
+    const head =
+        \\---- MODULE LevelChain ----
+        \\VARIABLE x
+        \\---- MODULE Inner ----
+        \\VARIABLE a
+        \\Val == a
+        \\Test(b) == a = b
+        \\====
+        \\Init == x = TRUE
+        \\Next == UNCHANGED x
+        \\M == INSTANCE Inner WITH a <-
+    ;
+    const body = "\nAlias == M!Val\nWrapper == Alias\nCheck(b) == M!Test(b)\nASSUME ";
+    const cfg = "INIT Init\nNEXT Next\n";
+    inline for (.{ "Wrapper", "Check(TRUE)" }) |expr| {
+        const tail = body ++ expr ++ "\n====\n";
+        try expect_text_exit(head ++ " TRUE" ++ tail, cfg, .{}, .ok, 0);
+        try expect_text_exit(head ++ " x" ++ tail, cfg, .{}, .parse_error, 150);
+    }
+}
+
+test "boolean config overrides replace parameterized definitions in ASSUME and Init" {
+    const head =
+        \\---- MODULE OverrideEval ----
+        \\VARIABLE x
+        \\Guard(i, j) == i = j
+        \\Next == UNCHANGED x
+        \\ASSUME Guard(1, 1) =
+    ;
+    inline for (.{ "FALSE", "TRUE" }, .{ "~Guard(0, 0)", "Guard(0, 1)" }) |lit, call| {
+        const spec = head ++ " " ++ lit ++ "\nInit == x = 0 /\\ " ++ call ++ "\n====\n";
+        const cfg = "INIT Init\nNEXT Next\nCONSTANT Guard <- " ++ lit ++ "\n";
+        try expect_text_exit(spec, cfg, .{}, .ok, 0);
+    }
+}

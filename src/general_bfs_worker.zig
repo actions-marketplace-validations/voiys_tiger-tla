@@ -130,6 +130,7 @@ pub const GeneralWorker = struct {
     pub const WorkerInternCtx = struct {
         w: *GeneralWorker,
         leaves: *const packed_row.PackedLeafPool,
+        defer_orbits: bool = false,
     };
 
     pub const seen_cache_len: usize = plan.GeneralThresholds.seen_cache_len;
@@ -142,6 +143,7 @@ pub const GeneralWorker = struct {
     };
 
     pub const PackedPredGroup = struct {
+        parent_invariant_verified: bool = false,
         preds: []const Pred,
         compiled: []const general_ir.CompiledPred,
         entries: []const u32,

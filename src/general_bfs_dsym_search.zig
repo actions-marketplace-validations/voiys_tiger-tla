@@ -25,6 +25,7 @@ const SymBranch = gb_sym_util.SymBranch;
 const block_full_mask = gb_sym_util.block_full_mask;
 const max_flat_nodes = gb_sym_util.max_flat_nodes;
 
+const full_fcn = @import("general_bfs_dsym_full.zig");
 const norm_value = DirectSym.norm_value;
 
 pub fn refine_fcn_step(
@@ -40,6 +41,10 @@ pub fn refine_fcn_step(
     assert(e.tag == .fcn);
     assert(e.n > 0);
     assert(wp.* <= walk.len);
+    if (full_fcn.block(self, pool, f)) |b| {
+        saw_sym.* = true;
+        return refine_full(self, checker, f, b, walk, wp, saw_sym);
+    }
     var dom_sym = false;
     var dom_hit: ?SymBranch = null;
     var best_sz: u32 = std.math.maxInt(u32);
@@ -58,6 +63,54 @@ pub fn refine_fcn_step(
         return dh;
     }
     return self.push_fixed_dom_fcn_vals(checker, f, dom_sym, walk, wp, saw_sym);
+}
+
+fn refine_full(
+    self: *DirectSym,
+    checker: anytype,
+    f: ValueId,
+    b: u8,
+    walk: *[64]ValueId,
+    wp: *usize,
+    saw_sym: *bool,
+) value.Error!?SymBranch {
+    assert(b < self.block_count);
+    assert(saw_sym.*);
+    const pool = &checker.env.pool;
+    const n = self.block_len[b];
+    var hit: ?SymBranch = null;
+    var size: u32 = std.math.maxInt(u32);
+    // Match the generic scan's first sorted key among minimum-size cells.
+    for (self.cells[0..self.cell_count], 0..) |cell, ci| {
+        if (cell.block != b) continue;
+        const count = @popCount(cell.src);
+        if (count <= 1 or count > size) continue;
+        const u: u8 = @intCast(@ctz(cell.src));
+        if (count == size and hit.?.u < u) continue;
+        hit = .{ .ci = @intCast(ci), .u = u };
+        size = count;
+    }
+    if (hit) |branch| {
+        const off = self.block_off[b];
+        var vals: [max_sym_elems]ValueId = undefined;
+        for (0..n) |i| {
+            const v = pool.kid(f, @intCast(n + i));
+            var moving = false;
+            _ = try self.scan_sym(checker, &.{v}, &moving, false);
+            if (moving) return branch;
+            vals[off + i] = v;
+        }
+        try self.refine_block_by_values(checker, b, &vals);
+    } else {
+        if (wp.* + n > walk.len) return self.scan_sym(checker, &.{f}, saw_sym, true);
+        for (self.cells[0..self.cell_count]) |cell| {
+            if (cell.block != b) continue;
+            const dst = wp.* + n - 1 - @ctz(cell.dst);
+            walk[dst] = pool.kid(f, n + @as(u32, @ctz(cell.src)));
+        }
+        wp.* += n;
+    }
+    return null;
 }
 
 pub fn push_fixed_dom_fcn_vals(
@@ -174,13 +227,15 @@ pub fn seed_from_last_win(
     assert(base.len == checker.n);
     assert(self.has_last_win);
     const order = checker.perm_order.items;
-    const pool = &checker.env.pool;
     for (order, 0..) |slot, k| {
-        const img = try self.permute_fwd(checker, base[slot], &self.last_win_fwd);
-        checker.perm_candidate.items[slot] = img;
-        const best = checker.perm_best.items[slot];
-        if (img == best and pool.get(img).deep) continue;
-        const cmp = try pool.value_cmp(img, best);
+        const cmp = try full_fcn.candidate(
+            self,
+            checker,
+            base[slot],
+            checker.perm_best.items[slot],
+            &self.last_win_fwd,
+            &checker.perm_candidate.items[slot],
+        );
         if (cmp == .gt) return;
         if (cmp == .lt) {
             for (order[k + 1 ..]) |rem| {
@@ -209,7 +264,6 @@ pub fn canonicalize(
     try checker.perm_order.resize(checker.gpa, base.len);
     for (checker.perm_order.items, 0..) |*slot, i| slot.* = @intCast(i);
     checker.canonical_order(base);
-    if (self.has_last_win) try self.seed_from_last_win(checker, base);
     for (0..self.block_count) |b| {
         const full = block_full_mask(self.block_len[b]);
         self.cells[b] = .{ .block = @intCast(b), .src = full, .dst = full };
@@ -217,6 +271,10 @@ pub fn canonicalize(
     self.cell_count = self.block_count;
     self.undo.clearRetainingCapacity();
     self.frames.clearRetainingCapacity();
+    if (self.small_m > 0 and self.small_m <= self.small.forward.len) {
+        return self.small.canonical(self, checker, base);
+    }
+    if (self.has_last_win) try self.seed_from_last_win(checker, base);
     try self.frames.append(checker.gpa, .{
         .k = 0,
         .rel = .eq,
@@ -281,7 +339,12 @@ pub fn step_slot(self: *DirectSym, checker: anytype, base: []const ValueId) valu
     const slot = checker.perm_order.items[top.k];
     assert(slot < base.len);
     const v = base[slot];
-    const ref_res = try self.refine_value(checker, v);
+    // A partition of singletons already determines the entire permutation.
+    const ref_res: RefineResult = if (self.cell_count == self.elem_count and
+        checker.env.pool.get(v).deep)
+        .resolved
+    else
+        try self.refine_value(checker, v);
     switch (ref_res) {
         .need_branch => |br| {
             top.branch_ci = br.ci;
@@ -293,24 +356,27 @@ pub fn step_slot(self: *DirectSym, checker: anytype, base: []const ValueId) valu
         },
         .invariant, .resolved => {},
     }
-    const img = if (ref_res == .invariant) v else blk: {
-        var fwd: [max_sym_elems]u8 = @splat(0);
+    const out = &checker.perm_candidate.items[slot];
+    const best = checker.perm_best.items[slot];
+    var cmp: std.math.Order = .eq;
+    if (ref_res == .invariant) {
+        out.* = v;
+        if (top.rel == .eq) cmp = try checker.env.pool.value_cmp(v, best);
+    } else {
+        var fwd: [max_sym_elems]u8 = undefined;
         self.fill_completion(&fwd);
-        break :blk try self.permute_fwd(checker, v, &fwd);
-    };
-    if (top.rel == .eq) {
-        const best = checker.perm_best.items[slot];
-        if (!(img == best and checker.env.pool.get(img).deep)) {
-            const cmp = try checker.env.pool.value_cmp(img, best);
-            if (cmp == .gt) {
-                self.restore(top.undo_base, top.cell_count_base);
-                _ = self.frames.pop();
-                return;
-            }
-            if (cmp == .lt) top.rel = .lt;
+        if (top.rel == .eq) {
+            cmp = try full_fcn.candidate(self, checker, v, best, &fwd, out);
+        } else {
+            out.* = try self.permute_fwd(checker, v, &fwd);
         }
     }
-    checker.perm_candidate.items[slot] = img;
+    if (cmp == .gt) {
+        self.restore(top.undo_base, top.cell_count_base);
+        _ = self.frames.pop();
+        return;
+    }
+    if (cmp == .lt) top.rel = .lt;
     top.k += 1;
 }
 

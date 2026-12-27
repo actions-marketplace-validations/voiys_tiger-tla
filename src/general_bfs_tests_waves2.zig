@@ -647,3 +647,290 @@ test "T437: narrow 64..511 implied_actions parallel parity (ok, smallest sid/ord
         }
     }
 }
+
+const history_spec =
+    \\---- MODULE SymHistory ----
+    \\EXTENDS Naturals, Sequences, TLC
+    \\CONSTANT Nodes
+    \\VARIABLE h
+    \\Sym == Permutations(Nodes)
+    \\Init == h = <<>>
+    \\Next == \E n \in Nodes : h' = Append(h, n)
+    \\Bound == Len(h) <= 3
+    \\Different == Len(h) = 0 \/ h'[Len(h')] # h[Len(h)]
+    \\Safe == Len(h) <= 3
+    \\Step == [][Len(h') <= 3]_h
+    \\====
+;
+const history_cfg =
+    "CONSTANT Nodes = {a, b, c, d}\nINIT Init\nNEXT Next\nSYMMETRY Sym\nCONSTRAINT Bound\n";
+
+test "bounded symmetric history retains only admitted leaves and orbits" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, history_spec, history_cfg);
+    defer m.deinit();
+    for ([_]u32{ 1, 4 }) |workers| {
+        var ck = try th.init_checker(&m, .{ .workers = workers });
+        defer ck.deinit();
+        ck.parallel_min_frontier = 2;
+        const f = try ck.run();
+        try testing.expectEqual(types.CheckStatus.ok, f.status);
+        try testing.expect(ck.packed_sym.active);
+        try testing.expectEqual(9, ck.count());
+        try testing.expectEqual(37, ck.generated);
+        // Initial state plus four extensions of each of the four non-boundary parents.
+        try testing.expect(ck.packed_leaves.count() <= 17);
+        try testing.expect(ck.packed_sym.leaf_orbs.items.len <= 17);
+    }
+}
+
+test "bounded symmetric history reports rejected invariant before action property" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, history_spec, history_cfg ++ "INVARIANT Safe\nPROPERTY Step\n");
+    defer m.deinit();
+    try expect_history_failure(&m, .invariant);
+}
+
+test "bounded symmetric history includes rejected action in replayed trace" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, history_spec, history_cfg ++ "PROPERTY Step\n");
+    defer m.deinit();
+    try expect_history_failure(&m, .action_property);
+}
+
+fn expect_history_failure(m: *th.Model, status: types.CheckStatus) !void {
+    try th.expect_replayed_trace(m, status, 4);
+    for ([_]u32{ 1, 4 }) |workers| {
+        var result = try th.run_checker(m, .{ .workers = workers }, 2);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqual(status, result.status);
+        try testing.expectEqual(18, result.generated);
+        try testing.expectEqual(9, result.distinct);
+        try testing.expect(std.mem.indexOf(u8, result.trace_text.?, "h = <<a, a, a, a>>") != null);
+    }
+}
+
+test "bounded symmetric history mixes accepted and rejected rows of one parent" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, history_spec, history_cfg ++ "ACTION_CONSTRAINT Different\n");
+    defer m.deinit();
+    for ([_]u32{ 1, 4 }) |workers| {
+        var result = try th.run_checker(&m, .{ .workers = workers }, 1);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqual(types.CheckStatus.ok, result.status);
+        try testing.expectEqual(5, result.distinct);
+        try testing.expectEqual(21, result.generated);
+    }
+}
+
+const scoped_spec =
+    \\---- MODULE ScopedCache ----
+    \\EXTENDS Naturals, TLC
+    \\---- MODULE Inner ----
+    \\EXTENDS Naturals, TLC
+    \\VARIABLE v
+    \\Val == v
+    \\Shown == PrintT(v)
+    \\Printed == Print(v, v)
+    \\Level == TLCGet("level") + v
+    \\Pick == RandomElement({v})
+    \\====
+    \\VARIABLE x
+    \\One == INSTANCE Inner WITH v <- 1
+    \\Two == INSTANCE Inner WITH v <- 2
+    \\Live == INSTANCE Inner WITH v <- x
+    \\Init == x \in 0..127
+    \\Next == x' = (x + One!Val) % 256
+    \\Inv == One!Val = 1 /\ Two!Val = 2 /\ Live!Val = x
+    \\====
+;
+
+test "INSTANCE constants retain distinct permanent values while a sibling follows state" {
+    var m: th.Model = undefined;
+    const b = try m.init();
+    defer m.deinit();
+    try th.parse_test_model(&m, scoped_spec, test_support.cfg_init_next_inv);
+    const env = &m.env;
+    const root = env.root_env();
+    for ([_][]const u8{ "One", "Two", "Live" }, 1..) |alias, index| {
+        const ref = try env.resolve_ref(b.s("Val"), b.s(alias), root, &.{});
+        const key = (@as(u64, ref.sym.id) << 32) | ref.scope;
+        const node = b.qid(alias, "Val");
+        for ([_]i64{ 7, 9 }) |x| {
+            const state = [_]ValueId{value.ValuePool.mk_small_int(x)};
+            const v = try env.eval_value(.{
+                .name = ref.name,
+                .node = node,
+                .env = root,
+            }, &state, null);
+            const want = if (index == 3) x else @as(i64, @intCast(index));
+            try testing.expectEqual(value.ValuePool.mk_small_int(want), v);
+            if (index == 3) {
+                try testing.expect(!env.def_cache.contains(key));
+            } else {
+                try testing.expectEqual(v, env.def_cache.get(key).?);
+                try testing.expect(!value.ValuePool.is_scratch(v));
+            }
+            env.reset_scratch();
+        }
+    }
+}
+
+test "INSTANCE constants exclude effects even when all substitutions are literals" {
+    var m: th.Model = undefined;
+    const b = try m.init();
+    defer m.deinit();
+    try th.parse_test_model(&m, scoped_spec, test_support.cfg_init_next_inv);
+    const env = &m.env;
+    for ([_][]const u8{ "Shown", "Printed", "Level", "Pick" }) |name| {
+        const ref = try env.resolve_ref(b.s(name), b.s("One"), env.root_env(), &.{});
+        const key = (@as(u64, ref.sym.id) << 32) | ref.scope;
+        try testing.expect(!env.is_scope_constant(ref.sym.id, ref.scope));
+        _ = try env.eval_value(.{
+            .name = ref.name,
+            .node = b.qid("One", name),
+            .env = env.root_env(),
+        }, null, null);
+        try testing.expect(!env.def_cache.contains(key));
+    }
+}
+
+test "INSTANCE constant and variable substitutions agree across four BFS workers" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, scoped_spec, test_support.cfg_init_next_inv);
+    defer m.deinit();
+    var result = try th.run_checker(&m, .{ .workers = 4 }, 1);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, result.status);
+    try testing.expectEqual(@as(u64, 256), result.distinct);
+    try testing.expectEqual(@as(u64, 384), result.generated);
+}
+
+test "INSTANCE root wrappers check higher-order arguments and state-level overrides" {
+    const source =
+        \\---- MODULE ScopedOperators ----
+        \\EXTENDS Naturals
+        \\---- MODULE Apply ----
+        \\VARIABLE v
+        \\Call(F(_)) == F(v)
+        \\====
+        \\VARIABLE x
+        \\I == INSTANCE Apply WITH v <- 1
+        \\Inc(n) == n + 1
+        \\Read(n) == n + x
+        \\Alias(n) == n
+        \\Fixed == I!Call(Inc)
+        \\Dynamic == I!Call(Alias)
+        \\Init == x = 0
+        \\Next == x' = (x + 1) % 4
+        \\Inv == Fixed = 2 /\ Dynamic = x + 1
+        \\====
+    ;
+    var m: th.Model = undefined;
+    const b = try m.init();
+    defer m.deinit();
+    const cfg = "CONSTANT Alias <- Read\n" ++ test_support.cfg_init_next_inv;
+    try th.parse_test_model(&m, source, cfg);
+    const env = &m.env;
+    const fixed = try env.resolve_ref(b.s("Fixed"), value.none, env.root_env(), &.{});
+    const live = try env.resolve_ref(b.s("Dynamic"), value.none, env.root_env(), &.{});
+    try testing.expect(env.is_scope_constant(fixed.sym.id, fixed.scope));
+    try testing.expect(!env.is_scope_constant(live.sym.id, live.scope));
+    var result = try m.check(.{});
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, result.status);
+    try testing.expectEqual(@as(u64, 4), result.distinct);
+}
+
+const sequence_spec =
+    \\---- MODULE PackedSequence ----
+    \\EXTENDS Naturals, Sequences
+    \\VARIABLE h
+    \\Good == h \in Seq(1..2)
+    \\Init == h = <<1>>
+    \\BadInit == h = <<3>>
+    \\TailBad == h' = Append(Append(h, 2), 3)
+    \\PrefixBad == h' = Append([h EXCEPT ![1] = 3], 2)
+    \\ShortBad == h' = <<3>>
+    \\Scalar == h' = 1
+    \\Extend == Len(h) = 1 /\ h' = Append(h, 2)
+    \\Guard == Len(h) = 1 \/ Good
+    \\After == Len(h) = 1 \/ (1 \div (Len(h) - 2) = 0)
+    \\====
+;
+
+test "packed sequence rejects bad prefixes, tails, non-tuples and invalid initial states" {
+    const Case = struct { config: []const u8, initial: bool = false, excluded: bool = false };
+    const good = "\nINVARIANT Good\n";
+    for ([_]Case{
+        .{ .config = "INIT Init\nNEXT TailBad" ++ good },
+        .{ .config = "INIT Init\nNEXT PrefixBad" ++ good },
+        .{ .config = "INIT Init\nNEXT ShortBad" ++ good },
+        .{ .config = "INIT Init\nNEXT Scalar" ++ good },
+        .{ .config = "INIT BadInit\nNEXT Extend" ++ good, .initial = true },
+        .{ .config = "INIT BadInit\nNEXT Extend\nINVARIANT Guard\n" },
+        .{ .config = "INIT Init\nNEXT TailBad\nCONSTRAINT Good\n", .excluded = true },
+    }) |case| {
+        var m: th.Model = undefined;
+        try th.open_model(&m, sequence_spec, case.config);
+        defer m.deinit();
+        for ([_]u32{ 1, 4 }) |workers| {
+            var result = try th.run_checker(&m, .{ .workers = workers }, 1);
+            defer result.deinit(testing.allocator);
+            if (case.excluded) {
+                try testing.expectEqual(types.CheckStatus.ok, result.status);
+                try testing.expectEqual(1, result.distinct);
+                try testing.expectEqual(2, result.generated);
+            } else {
+                try testing.expectEqual(types.CheckStatus.invariant, result.status);
+                try testing.expectEqual(case.initial, result.initial_violation);
+            }
+        }
+    }
+}
+
+test "packed sequence continue mode rechecks an invalid parent after a valid append" {
+    // A missed violation would evaluate After on the successor and divide by zero.
+    var m: th.Model = undefined;
+    const cfg = "INIT BadInit\nNEXT Extend\nINVARIANT Good\nINVARIANT After\n";
+    try th.open_model(&m, sequence_spec, cfg);
+    defer m.deinit();
+    var ck = try th.init_checker(&m, .{ .continue_on_error = true });
+    defer ck.deinit();
+    var result = try ck.result(try ck.run());
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, result.status);
+    try testing.expectEqual(2, result.distinct);
+    try testing.expect(!ck.packed_active);
+}
+
+test "packed sequence explosive frontier matches serial search" {
+    const spec =
+        \\---- MODULE BranchingHistory ----
+        \\EXTENDS Naturals, Sequences, TLC
+        \\CONSTANT Nodes
+        \\VARIABLE h
+        \\Sym == Permutations(Nodes)
+        \\Init == h = <<>>
+        \\Next == Len(h) < 4 /\ \E i \in 1..10 : h' = Append(h, i)
+        \\Good == h \in Seq(1..10)
+        \\====
+    ;
+    const cfg = "CONSTANT Nodes = {a,b}\nSYMMETRY Sym\nINIT Init\nNEXT Next\nINVARIANT Good\n";
+    var m: th.Model = undefined;
+    try th.open_model(&m, spec, cfg);
+    defer m.deinit();
+    var serial = try th.run_checker(&m, .{ .check_deadlock = false }, 1);
+    defer serial.deinit(testing.allocator);
+    var ck = try th.init_checker(&m, .{ .workers = 4, .check_deadlock = false });
+    defer ck.deinit();
+    ck.parallel_min_frontier = 1;
+    var parallel = try ck.result(try ck.run());
+    defer parallel.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, serial.status);
+    try testing.expectEqual(11111, serial.distinct);
+    try th.expect_results_exact(&serial, &parallel);
+    try testing.expect(ck.fast_fps_active);
+    try testing.expectEqual(10000, ck.worker_pool.?.packed_growth.parents);
+    try testing.expectEqual(0, ck.fast_fps.table_grows);
+}

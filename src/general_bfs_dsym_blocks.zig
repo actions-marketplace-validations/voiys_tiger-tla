@@ -13,6 +13,7 @@ const no_parent = fpset_mod.no_parent;
 const mix128 = fast_fpset_mod.mix128;
 const StoredValue = frontier_mod.StoredValue;
 
+const full = @import("general_bfs_dsym_full.zig");
 const gb_dsym = @import("general_bfs_dsym.zig");
 const gb_shared_eval = @import("general_bfs_shared_eval.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
@@ -68,12 +69,8 @@ pub fn clone_config(src: *const DirectSym, gpa: std.mem.Allocator) BfsError!Dire
         .elem_block = src.elem_block,
         .elem_local = src.elem_local,
         .elem_fps = src.elem_fps,
-        .small_m = src.small_m,
-        .small_elem_fps = src.small_elem_fps,
-        .small_elem_img = src.small_elem_img,
-        .small_elem_pm_lo = src.small_elem_pm_lo,
-        .small_elem_pm_hi = src.small_elem_pm_hi,
     };
+    if (out.block_count > 0) out.rebuild_small_group();
     errdefer out.deinit(gpa);
     try out.model_lut.appendSlice(gpa, src.model_lut.items);
     return out;
@@ -83,6 +80,7 @@ pub fn deinit(self: *DirectSym, gpa: std.mem.Allocator) void {
     assert(self.block_count <= max_sym_blocks);
     assert(self.elem_count <= max_sym_elems);
     self.memo.deinit(gpa);
+    self.support.deinit(gpa);
     mem_util.deinit_fields(self, gpa);
     if (self.orbit_slots.len > 0) gpa.free(self.orbit_slots);
     if (self.orbit_fps.len > 0) gpa.free(self.orbit_fps);
@@ -113,6 +111,7 @@ pub fn begin_level(self: *DirectSym) void {
 pub fn reset(self: *DirectSym) void {
     assert(self.block_count <= max_sym_blocks);
     assert(self.elem_count <= max_sym_elems);
+    self.support.clear();
     self.block_count = 0;
     self.elem_count = 0;
     self.small_m = 0;
@@ -186,16 +185,26 @@ pub fn rebuild_small_group(self: *DirectSym) void {
             self.small_elem_pm_hi[e][q] = 0;
         }
     }
+    if (self.small_m <= self.small.forward.len) self.small.init(self);
 }
 
 pub fn add_block(
     self: *DirectSym,
     gpa: std.mem.Allocator,
-    strs: []const intern.StrId,
+    input: []const intern.StrId,
 ) BfsError!void {
-    assert(strs.len >= 2);
+    // Compatible model values compare by StrId. Normalize once so every cell bit
+    // and local index is also the sorted domain position, even for unordered input.
+    assert(input.len >= 2);
+    var sorted: [max_sym_elems]intern.StrId = undefined;
+    const strs = sorted[0..input.len];
+    @memcpy(strs, input);
+    std.mem.sort(intern.StrId, strs, {}, std.sort.asc(intern.StrId));
     assert(strs.len <= max_sym_elems);
     assert(self.block_count < max_sym_blocks);
+    self.memo.clear();
+    self.support.clear();
+    self.memo_fwd[0] = 0xff; // Force recomputation after a configuration change.
     const b = self.block_count;
     const off = self.elem_count;
     assert(@as(usize, off) + strs.len <= max_sym_elems);
@@ -288,6 +297,42 @@ pub fn fill_completion(self: *const DirectSym, fwd: *[max_sym_elems]u8) void {
     }
 }
 
+// Both the inputs and the images can be scratch IDs, even for permanent roots.
+// Reset, rewind and worker arena rebinding all advance this pool-local epoch.
+fn sync_epoch(self: *DirectSym, pool: *const value.ValuePool) void {
+    assert(self.block_count > 0);
+    assert(self.elem_count >= 2);
+    if (self.memo_epoch == pool.scratch_epoch) return;
+    self.memo.clear();
+    self.support.clear();
+    self.memo_epoch = pool.scratch_epoch;
+}
+
+// Small permutations fit losslessly beside a ValueId. Larger groups keep only
+// the current completion. Evict between roots so pending children stay available.
+pub fn begin_fwd(
+    self: *DirectSym,
+    pool: *const value.ValuePool,
+    fwd: *const [max_sym_elems]u8,
+) void {
+    const n = self.elem_count;
+    assert(n >= 2);
+    assert(n <= max_sym_elems);
+    sync_epoch(self, pool);
+    if (self.memo.count() >= 4096) self.memo.clear();
+    if (std.mem.eql(u8, self.memo_fwd[0..n], fwd[0..n])) return;
+    @memcpy(self.memo_fwd[0..n], fwd[0..n]);
+    self.moved = 0;
+    self.memo_prefix = 0;
+    if (n > 8) self.memo.clear();
+    for (fwd[0..n], 0..) |t, i| {
+        self.inv_fwd[self.block_off[self.elem_block[i]] + t] = self.elem_local[i];
+        if (t != self.elem_local[i]) self.moved |= @as(u64, 1) << @intCast(i);
+        if (n <= 8) self.memo_prefix = (self.memo_prefix << 4) | t;
+    }
+    self.memo_prefix <<= 32;
+}
+
 pub fn permuted_fwd(
     self: *const DirectSym,
     pool: *value.ValuePool,
@@ -296,6 +341,8 @@ pub fn permuted_fwd(
 ) value.Error!?ValueId {
     assert(id != none);
     assert(self.block_count > 0);
+    assert(self.memo_epoch == pool.scratch_epoch);
+    assert(std.mem.eql(u8, self.memo_fwd[0..self.elem_count], fwd[0..self.elem_count]));
     return switch (pool.tag(id)) {
         .bool_v, .int_v, .str_v, .interval => id,
         .model_v => blk: {
@@ -305,7 +352,7 @@ pub fn permuted_fwd(
             if (t == ref.idx) break :blk id;
             break :blk try pool.mk_model(self.elem_strs[off + t]);
         },
-        else => self.memo.get(id),
+        else => self.memo.get(self.memo_prefix | id),
     };
 }
 
@@ -318,7 +365,13 @@ pub fn permute_fwd(
     assert(root != none);
     assert(self.block_count > 0);
     const pool = &checker.env.pool;
-    self.memo.clear();
+    begin_fwd(self, pool, fwd);
+    if (pool.get(root).deep) {
+        if (self.moved == 0) return root;
+        if (self.support.get(root)) |mask| {
+            if (mask & self.moved == 0) return root;
+        }
+    }
     if (try self.permuted_fwd(pool, root, fwd)) |hit| return hit;
     assert(checker.perm_work.items.len == 0);
     try checker.perm_work.append(checker.gpa, .{ .id = root });
@@ -338,7 +391,7 @@ pub fn permute_fwd(
         }
         const cur = checker.perm_work.items[top];
         const img = try self.permute_fwd_build(checker, cur.src, fwd);
-        try self.memo.put(checker.gpa, cur.id, img);
+        try self.memo.put(checker.gpa, self.memo_prefix | cur.id, img);
         value.truncate_list(&checker.perm_work, top);
     }
     return (try self.permuted_fwd(pool, root, fwd)).?;
@@ -369,7 +422,11 @@ pub fn permute_fwd_build(
     fwd: *const [max_sym_elems]u8,
 ) value.Error!ValueId {
     assert(self.block_count > 0);
-    return SharedEval.permute_build_with(checker, src, self, fwd, false, fwd_lookup);
+    const pool = &checker.env.pool;
+    if (full.block(self, pool, src)) |b| {
+        return full.scatter(self, pool, src, b, fwd);
+    }
+    return SharedEval.permute_build_with(checker, src, self, fwd, true, fwd_lookup);
 }
 
 pub fn norm_value(pool: *value.ValuePool, id: ValueId) value.Error!ValueId {
@@ -383,6 +440,23 @@ pub fn norm_value(pool: *value.ValuePool, id: ValueId) value.Error!ValueId {
     };
 }
 
+fn scan_leaf(
+    self: *const DirectSym,
+    e: value.Entry,
+    saw_sym: *bool,
+    need_branch: bool,
+) ?SymBranch {
+    assert(self.block_count > 0);
+    assert(e.tag != .undef);
+    if (e.tag != .model_v) return null;
+    const ref = self.lookup_ref(e.a) orelse return null;
+    saw_sym.* = true;
+    if (!need_branch) return null;
+    const ci = self.find_cell(ref.block, ref.idx);
+    if (@popCount(self.cells[ci].src) <= 1) return null;
+    return .{ .ci = ci, .u = ref.idx };
+}
+
 pub fn scan_sym(
     self: *DirectSym,
     checker: anytype,
@@ -393,6 +467,41 @@ pub fn scan_sym(
     assert(self.block_count > 0);
     assert(self.scan_work.items.len == 0);
     const pool = &checker.env.pool;
+    if (roots.len != 1) return scan_tree(self, checker, roots, saw_sym, need_branch);
+    const root = roots[0];
+    const entry = pool.get(root);
+    switch (entry.tag) {
+        .bool_v, .int_v, .str_v, .interval, .model_v => {
+            return scan_leaf(self, entry, saw_sym, need_branch);
+        },
+        else => {},
+    }
+    sync_epoch(self, pool);
+    if (self.support.get(root)) |mask| {
+        if (mask == 0) return null;
+        saw_sym.* = true;
+        if (!need_branch) return null;
+        // Preserve the original DFS tie order whenever branching is possible.
+        for (self.cells[0..self.cell_count]) |cell| {
+            if (@popCount(cell.src) <= 1) continue;
+            const off = self.block_off[cell.block];
+            if (mask & (cell.src << @intCast(off)) != 0) break;
+        } else return null;
+    }
+    return scan_tree(self, checker, roots, saw_sym, need_branch);
+}
+
+fn scan_tree(
+    self: *DirectSym,
+    checker: anytype,
+    roots: []const ValueId,
+    saw_sym: *bool,
+    need_branch: bool,
+) value.Error!?SymBranch {
+    assert(self.scan_work.items.len == 0);
+    assert(self.block_count > 0);
+    const pool = &checker.env.pool;
+    var support: u64 = 0;
     try self.scan_work.appendSlice(checker.gpa, roots);
     defer self.scan_work.clearRetainingCapacity();
     var best: ?SymBranch = null;
@@ -406,6 +515,8 @@ pub fn scan_sym(
                 const ref = self.lookup_ref(e.a) orelse continue;
                 saw_sym.* = true;
                 if (!need_branch) return null;
+                const idx = self.block_off[ref.block] + ref.idx;
+                support |= @as(u64, 1) << @intCast(idx);
                 const ci = self.find_cell(ref.block, ref.idx);
                 const sz = @popCount(self.cells[ci].src);
                 if (sz > 1 and sz < best_sz) {
@@ -417,12 +528,15 @@ pub fn scan_sym(
             .tuple, .set_enum, .record, .fcn => {
                 const kids = StoredValue.kid_count(e);
                 const first = if (e.tag == .record) e.n else 0;
-                for (first..kids) |k| {
-                    try self.scan_work.append(checker.gpa, pool.kid(id, @intCast(k)));
-                }
+                try self.scan_work.appendSlice(checker.gpa, pool.kids_slice(id)[first..kids]);
             },
             else => unreachable,
         }
+    }
+    // Early exits above only saw a prefix, which cannot prove invariance.
+    if (roots.len == 1) {
+        if (self.support.count() >= 4096) self.support.clear();
+        try self.support.put(checker.gpa, roots[0], support);
     }
     return best;
 }

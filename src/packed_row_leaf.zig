@@ -533,6 +533,8 @@ pub const WorkerLeafBuf = struct {
     live_shard_vids: std.ArrayList(ValueId) = .empty,
 
     pub const empty: WorkerLeafBuf = .{};
+    /// Bound the linear search for equivalent scratch values within a parent.
+    pub const ephem_limit = 256;
 
     pub fn deinit(self: *WorkerLeafBuf, gpa: std.mem.Allocator) void {
         assert(self.vals.items.len == self.fps.items.len);

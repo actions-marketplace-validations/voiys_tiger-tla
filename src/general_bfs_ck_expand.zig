@@ -104,7 +104,7 @@ pub fn temporal_hit_failure(
     }
 }
 
-fn temporal_hit_row(
+pub fn temporal_hit_row(
     self: *Checker,
     st: u32,
     extra_row: []const ValueId,

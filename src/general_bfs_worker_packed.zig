@@ -34,6 +34,7 @@ const SharedEval = gb_shared_eval.SharedEval;
 const GeneralWorker = gb_worker.GeneralWorker;
 
 const WorkerInternCtx = GeneralWorker.WorkerInternCtx;
+const OrbitMask = std.StaticBitSet(packed_row.WorkerLeafBuf.ephem_limit);
 const intern_leaf_worker_cb = GeneralWorker.intern_leaf_worker_cb;
 const seen_cache_len = GeneralWorker.seen_cache_len;
 const PackedBatchItem = GeneralWorker.PackedBatchItem;
@@ -94,7 +95,11 @@ pub fn expand_actions_packed(
     assert(cur_slots.len == ck.packed_schema.total_slots);
     const env = self.env;
     const cm = &env.compiled;
-    var ictx: WorkerInternCtx = .{ .w = self, .leaves = &ck.packed_leaves };
+    var ictx: WorkerInternCtx = .{
+        .w = self,
+        .leaves = &ck.packed_leaves,
+        .defer_orbits = defer_orbits(ck),
+    };
     const interner: packed_row.LeafInterner = .{
         .ctx = @ptrCast(&ictx),
         .leaves = &ck.packed_leaves,
@@ -290,6 +295,86 @@ pub fn prefetch_fp_lanes(
     }
 }
 
+fn defer_orbits(ck: *const Checker) bool {
+    return ck.packed_sym.active and !ck.record and
+        (ck.env.constraints.items.len != 0 or ck.env.action_constraints.items.len != 0);
+}
+
+// A parent may mix accepted and rejected rows. Only fill the orbit entries referenced
+// by accepted rows. Promotion and delta fingerprinting both index this lane by leaf ID.
+fn ensure_candidate_orbits(
+    self: *GeneralWorker,
+    ck: *const Checker,
+    slots: []const packed_row.LeafId,
+    ready: *OrbitMask,
+) value.Error!bool {
+    assert(ck.packed_sym.active);
+    const vals = self.leaf_buf.ephem_live_vals.items;
+    assert(vals.len <= packed_row.WorkerLeafBuf.ephem_limit);
+    const orbs = &self.local_sym.ephem_orbs;
+    for (slots, 0..) |lid, si| {
+        if (ck.packed_schema.slot_is_raw[si] or !packed_row.is_ephem_leaf(lid)) continue;
+        const i = lid & packed_row.leaf_idx_mask;
+        if (ready.isSet(i)) continue;
+        if (orbs.items.len == 0) try orbs.resize(self.gpa, vals.len);
+        if (!try self.local_sym.append_orbit(
+            true,
+            self.gpa,
+            &self.direct_sym,
+            &self.env.pool,
+            vals[i],
+        )) {
+            self.packed_shape_mismatch = true;
+            return false;
+        }
+        const orb = orbs.pop().?;
+        orbs.items[i] = orb;
+        ready.set(i);
+    }
+    return true;
+}
+
+fn process_constrained_sym(
+    self: *GeneralWorker,
+    ck: *const Checker,
+    afps: ?*FpSet128,
+    afps_fast: ?*FastFpSet128,
+    sid: u32,
+    cur: []const packed_row.LeafId,
+) value.Error!bool {
+    assert(defer_orbits(ck));
+    assert(cur.len == ck.packed_schema.total_slots);
+    var ready: OrbitMask = .empty;
+    for (self.acts.items, 0..) |ai, k| {
+        const slots = self.packed_rows.items[k * cur.len ..][0..cur.len];
+        const cm = ck.changed_var_mask_fast(cur, slots);
+        const dirty = packed_row.slot_mask_all;
+        const accepted = try self.check_constraints_packed(ck, cur, slots, cm, dirty) orelse
+            return false;
+        if (!accepted) {
+            if (!try self.check_succ_preds_packed(ck, cur, slots, cm, dirty, true)) return false;
+            continue;
+        }
+        if (!try ensure_candidate_orbits(self, ck, slots, &ready)) return false;
+        const item = try self.compute_packed_succ_key(ck, sid, cur, slots, .zero);
+        if (!try @import("general_bfs_worker_packed_succ.zig").finish_admitted(
+            self,
+            ck,
+            afps,
+            afps_fast,
+            sid,
+            cur,
+            slots,
+            item.key,
+            item.cm,
+            item.dmask,
+            @intCast(ai),
+            @intCast(k),
+        )) return false;
+    }
+    return true;
+}
+
 pub fn process_parent_packed_batch(
     self: *GeneralWorker,
     ck: *const Checker,
@@ -305,6 +390,9 @@ pub fn process_parent_packed_batch(
     assert(ck.packed_active);
     assert(cur_slots.len == ck.packed_schema.total_slots);
     const stride: usize = ck.packed_schema.total_slots;
+    if (defer_orbits(ck)) {
+        return process_constrained_sym(self, ck, afps, afps_fast, sid, cur_slots);
+    }
     const total = self.acts.items.len;
     const batch_cap: usize = self.packed_batch.len;
     const fast_safety = !ck.record and (afps != null or afps_fast != null) and

@@ -222,7 +222,7 @@ pub const Lowerer = struct {
                 try self.subscripted(kind, item.node, args, item.env),
             ),
             .always, .eventually, .leads_to => return self.descend(item, args),
-            .not_op, .and_op, .or_op, .conj_list, .disj_list, .imp, .eqv => {
+            .not_op, .and_op, .or_op, .conj_list, .disj_list, .imp => {
                 if (try self.level(item.node, item.env) < liveness.level_temporal) {
                     return self.enter_atom(item);
                 }
@@ -553,24 +553,24 @@ pub const Lowerer = struct {
     fn enter_atom(self: *Lowerer, item: Item) LowerError!void {
         assert(item.node != invalid);
         assert(!item.exit);
-        const lvl = try self.level(item.node, item.env);
+        var lvl = try self.level(item.node, item.env);
         if (lvl >= liveness.level_temporal) {
             return self.unsupported(item.node, "a temporal formula in this position");
         }
         if (lvl == liveness.level_constant) {
+            // Like TLC's getLevelBound, count unused LET definitions and ignored arguments
+            // before evaluating an apparently constant predicate without a state.
+            const mod = self.env.scopes.items[self.env.scope_of(item.env)].module;
+            const bound = self.env.eval_level_opts(item.node, item.env, mod, &.{}, true) catch |e|
+                return self.eval_failed(e);
+            lvl = bound.level;
+        }
+        if (lvl == liveness.level_constant) {
             const p: eval.Pred = .{ .name = self.name, .node = item.node, .env = item.env };
-            const maybe = self.env.eval_pred(p, null, null) catch |e| switch (e) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.EvalFailed => blk: {
-                    self.env.pool.msg_reset();
-                    break :blk null;
-                },
-            };
+            // TLC evaluates constant atoms before enumerating even an empty initial set.
+            const yes = self.env.eval_pred(p, null, null) catch |e| return self.eval_failed(e);
             self.env.reset_scratch();
-            if (maybe) |yes| {
-                try self.push(try self.pool.bool_const(self.gpa, yes));
-                return;
-            }
+            return self.push(try self.pool.bool_const(self.gpa, yes));
         }
         const is_state = lvl <= liveness.level_state;
         const kind: liveness.AtomKind = if (is_state) .state_pred else .action_pred;
@@ -716,7 +716,6 @@ pub const Lowerer = struct {
             .and_op, .conj_list => try p.junction(gpa, true, kids),
             .or_op, .disj_list => try p.junction(gpa, false, kids),
             .imp => try p.implies(gpa, kids[0], kids[1]),
-            .eqv => try p.equiv(gpa, kids[0], kids[1]),
             .always => try p.always(gpa, kids[0]),
             .eventually => try p.eventually(gpa, kids[0]),
             .leads_to => try p.leads_to(gpa, kids[0], kids[1]),

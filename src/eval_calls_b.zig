@@ -473,7 +473,7 @@ pub fn ev_def_call_no_over(
         "The operator {s} has no definition.",
         .{self.name_text(def.name)},
     );
-    const constant = self.def_level.items[d] == 0 and !self.def_impure.items[d];
+    const constant = self.is_scope_constant(d, scope);
     const persistent = self.consts_ready and (!self.frozen or scope < self.scopes_frozen);
     if (!persistent or !constant) return self.call_user_def(f, d, denv, args);
     if (!self.is_worker and !f.lazy and self.frozen and self.step_budget == null) {

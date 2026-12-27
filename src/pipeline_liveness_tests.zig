@@ -804,3 +804,81 @@ test "T437-2: safety temporal stack overflow keeps eval_code 0 (exit 255)" {
         try testing.expectEqual(@as(u8, 255), r.exit_code());
     }
 }
+
+const atom_spec =
+    \\---- MODULE M ----
+    \\VARIABLE x
+    \\Init == x = TRUE
+    \\Empty == x \in {}
+    \\Next == UNCHANGED x
+    \\Temporal == (<>x) <=> (<>~x)
+    \\Guarded == FALSE => ((<>x) <=> (<>~x))
+    \\Boolean == [](x <=> TRUE) /\ <>(TRUE <=> TRUE)
+    \\NoCase == <>(CASE FALSE -> TRUE)
+    \\NoChoice == <>(CHOOSE i \in {} : TRUE)
+    \\Skipped == <>(IF FALSE THEN (CHOOSE i \in {} : TRUE) ELSE TRUE)
+    \\State == <>(CASE x -> TRUE)
+    \\Conservative == <>((LET Hidden == x IN TRUE) = (CHOOSE i \in {} : TRUE))
+    \\Vacuous == \A i \in {} : <>(CASE FALSE -> TRUE)
+    \\====
+;
+
+test "pipeline: TLC rejects temporal equivalence even under false implication" {
+    const cfg = "INIT Init\nNEXT Next\nPROPERTY ";
+    inline for (.{ "Temporal", "Guarded" }) |prop| {
+        var r = check_text(atom_spec, cfg ++ prop ++ "\n", .{});
+        defer r.deinit(testing.allocator);
+        try testing.expectEqual(types.CheckStatus.runtime_error, r.status);
+        try testing.expectEqual(@as(u8, 255), r.exit_code());
+        try testing.expect(std.mem.indexOf(
+            u8,
+            r.message.?,
+            "TLC cannot handle the temporal formula",
+        ) != null);
+    }
+    try expect_text_exit(atom_spec, cfg ++ "Boolean\n", .{}, .ok, 0);
+}
+
+test "pipeline: constant liveness atoms fail before initial states are enumerated" {
+    const cfg = "INIT Empty\nNEXT Next\nPROPERTY ";
+    inline for (.{ "NoCase", "NoChoice" }) |prop| {
+        try expect_text_exit(atom_spec, cfg ++ prop ++ "\n", .{}, .runtime_error, 75);
+    }
+    try expect_text_exit(atom_spec, cfg ++ "Skipped State Conservative\n", .{}, .ok, 0);
+    try expect_text_exit(atom_spec, cfg ++ "Vacuous\n", .{}, null, 77);
+    try expect_text_exit(atom_spec, "INIT Init\nNEXT Next\nPROPERTY State\n", .{}, .ok, 0);
+}
+
+test "pipeline: tlc_bound ignores bare operator args and lambdas matching TLC getLevelBound" {
+    const spec =
+        \\---- MODULE LevelArg ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 2 /\ x' = x + 1
+        \\Spec == Init /\ [][Next]_x
+        \\L(p) == x
+        \\Op(P(_)) == FALSE
+        \\Op2(P(_)) == Op(P)
+        \\OpLam(P(_)) == Op(LAMBDA p : P(p))
+        \\OpLetP(P(_)) == LET Q == P(1) IN FALSE
+        \\OpLetX(P(_)) == LET Q == x IN FALSE
+        \\OpUse(P(_)) == P(1) /\ FALSE
+        \\P_Arg == Op(L) ~> []<><<x' # x>>_x
+        \\P_Lam == Op(LAMBDA p : x) ~> []<><<x' # x>>_x
+        \\P_Wrap == Op2(L) ~> []<><<x' # x>>_x
+        \\P_WrapLam == OpLam(L) ~> []<><<x' # x>>_x
+        \\P_LetP == OpLetP(L) ~> []<><<x' # x>>_x
+        \\P_LetArg == (LET L2(p) == x IN Op(L2)) ~> [][x' = x]_x
+        \\P_LetX == OpLetX(L) ~> []<><<x' # x>>_x
+        \\P_Use == OpUse(L) ~> []<><<x' # x>>_x
+        \\====
+    ;
+    const cfg = "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\nPROPERTY ";
+    inline for (.{ "P_Arg", "P_Lam", "P_Wrap", "P_WrapLam", "P_LetP", "P_LetArg" }) |prop| {
+        try expect_text_exit(spec, cfg ++ prop ++ "\n", .{}, .ok, 0);
+    }
+    inline for (.{ "P_LetX", "P_Use" }) |prop| {
+        try expect_text_exit(spec, cfg ++ prop ++ "\n", .{}, .runtime_error, 255);
+    }
+}

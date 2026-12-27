@@ -221,7 +221,7 @@ pub fn apply_cfg_constant_as(self: *ModelEnv, c: ast.CfgConst, given: ?Override)
                 ov.skip_qualified = true;
             }
         }
-        if (c.kind != .override_op and c.kind != .op_table and ov.val != none) {
+        if (ov.val != none) {
             ov.from_def = true;
         }
     }
@@ -248,6 +248,9 @@ pub fn apply_cfg_constant_as(self: *ModelEnv, c: ast.CfgConst, given: ?Override)
 pub fn cfg_override_target(self: *ModelEnv, c: ast.CfgConst) SetupError!Override {
     assert(c.kind == .override_op);
     assert(c.override_name != invalid);
+    const name = self.name_text(c.override_name);
+    if (std.mem.eql(u8, name, "TRUE")) return .{ .val = self.pool.mk_bool(true) };
+    if (std.mem.eql(u8, name, "FALSE")) return .{ .val = self.pool.mk_bool(false) };
     const r0: Res = .{ .kind = .missing, .name = c.override_name };
     const r = try self.scope_res(r0, self.root_scope);
     if (r.kind == .missing) {

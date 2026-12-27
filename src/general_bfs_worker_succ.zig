@@ -615,9 +615,11 @@ pub fn intern_leaf_worker_cb(
         return error.ShapeMismatch;
     }
     const vfp = try pool.value_fp(vid);
+    const can_stage = value.ValuePool.is_scratch(vid) and
+        ctx.w.leaf_buf.ephem_fps.items.len < packed_row.WorkerLeafBuf.ephem_limit;
     if (ctx.leaves.sharded_active()) {
         if (try ctx.w.leaf_buf.find_ephem(pool, vid, vfp)) |lid| return lid;
-        if (value.ValuePool.is_scratch(vid) and ctx.w.leaf_buf.ephem_fps.items.len < 256) {
+        if (can_stage) {
             return ctx.w.leaf_buf.append_ephem(ctx.w.gpa, vid, vfp);
         }
         return intern_sharded_for_worker(ctx.w, ctx.leaves, pool, vid, vfp);
@@ -625,9 +627,9 @@ pub fn intern_leaf_worker_cb(
     if (try ctx.leaves.lookup_frozen_fp(pool, vid, vfp)) |lid| return lid;
     if (try ctx.w.leaf_buf.find_local(pool, &ctx.w.kept_arena, vid, vfp)) |lid| return lid;
     if (try ctx.w.leaf_buf.find_ephem(pool, vid, vfp)) |lid| return lid;
-    if (value.ValuePool.is_scratch(vid) and ctx.w.leaf_buf.ephem_fps.items.len < 256) {
+    if (can_stage) {
         const lid = try ctx.w.leaf_buf.append_ephem(ctx.w.gpa, vid, vfp);
-        try append_worker_sym_orbit(ctx, true, pool, vid);
+        if (!ctx.defer_orbits) try append_worker_sym_orbit(ctx, true, pool, vid);
         return lid;
     }
     const staged = if (value.ValuePool.is_scratch(vid))

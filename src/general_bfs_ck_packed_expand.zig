@@ -264,6 +264,35 @@ pub fn intern_leaf_master_cb(
     return ctx.ck.packed_leaves.intern_master(ctx.ck.gpa, pool, vid);
 }
 
+// Keep new scratch values alive for one parent, as in the worker path.
+// Streaming callbacks clear the buffer before their scratch values can be rewound.
+fn intern_pending_leaf(
+    ctx_ptr: *anyopaque,
+    pool: *value.ValuePool,
+    vid: ValueId,
+) packed_row.PackError!packed_row.LeafId {
+    const ctx: *MasterInternCtx = @ptrCast(@alignCast(ctx_ptr));
+    const ck = ctx.ck;
+    assert(ck.packed_sym.active);
+    assert(pool == &ck.env.pool);
+    const buf = &ck.pending_leaves;
+    // A speculative assignment inside a rewindable loop can disappear before emission.
+    if (!value.ValuePool.is_scratch(vid) or pool.scratch_rewind_depth != 0) {
+        return ck.packed_leaves.intern_master(ck.gpa, pool, vid);
+    }
+    const ev = pool.get(vid);
+    if (!ev.fin or ev.tag == .lazy_fcn or ev.tag == .filter_set or ev.tag == .undef) {
+        return error.ShapeMismatch;
+    }
+    const fp = try pool.value_fp(vid);
+    if (try ck.packed_leaves.lookup_frozen_fp(pool, vid, fp)) |lid| return lid;
+    if (try buf.find_ephem(pool, vid, fp)) |lid| return lid;
+    if (buf.ephem_fps.items.len == packed_row.WorkerLeafBuf.ephem_limit) {
+        return ck.packed_leaves.intern_master(ck.gpa, pool, vid);
+    }
+    return buf.append_ephem(ck.gpa, vid, fp);
+}
+
 pub inline fn maybe_reset_packed_scratch(self: *Checker) void {
     assert(self.packed_active);
     assert(self.env.frozen);
@@ -292,11 +321,14 @@ pub fn expand_packed(
         self.need_restart_unpacked = true;
         return .fallback_unpacked;
     }
+    const stage = self.packed_sym.active and
+        (self.env.constraints.items.len != 0 or self.env.action_constraints.items.len != 0);
+    defer self.pending_leaves.clear_ephem();
     var mctx: MasterInternCtx = .{ .ck = self };
     const interner: packed_row.LeafInterner = .{
         .ctx = @ptrCast(&mctx),
         .leaves = &self.packed_leaves,
-        .intern_fn = intern_leaf_master_cb,
+        .intern_fn = if (stage) intern_pending_leaf else intern_leaf_master_cb,
     };
     var stutter_count: u32 = 0;
     var sctx: PackedStreamCtx = .{
@@ -421,6 +453,8 @@ pub fn expand_actions_packed_master(
     const env = self.env;
     const cm = &env.compiled;
     var pctx = self.init_batch_pctx(cur_slots, interner);
+    // Later assignments can read a primed value before the row is complete.
+    if (interner.intern_fn == intern_pending_leaf) pctx.wbuf = &self.pending_leaves;
     const dense_ok = self.dense_active and self.dense_flat_table.len > 0 and
         self.can_fast_stutter();
     pctx.dense_bits_ptr = if (dense_ok) @intFromPtr(self.dense_bits.ptr) else 0;
