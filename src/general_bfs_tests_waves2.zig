@@ -841,3 +841,96 @@ test "INSTANCE root wrappers check higher-order arguments and state-level overri
     try testing.expectEqual(types.CheckStatus.ok, result.status);
     try testing.expectEqual(@as(u64, 4), result.distinct);
 }
+
+const sequence_spec =
+    \\---- MODULE PackedSequence ----
+    \\EXTENDS Naturals, Sequences
+    \\VARIABLE h
+    \\Good == h \in Seq(1..2)
+    \\Init == h = <<1>>
+    \\BadInit == h = <<3>>
+    \\TailBad == h' = Append(Append(h, 2), 3)
+    \\PrefixBad == h' = Append([h EXCEPT ![1] = 3], 2)
+    \\ShortBad == h' = <<3>>
+    \\Scalar == h' = 1
+    \\Extend == Len(h) = 1 /\ h' = Append(h, 2)
+    \\Guard == Len(h) = 1 \/ Good
+    \\After == Len(h) = 1 \/ (1 \div (Len(h) - 2) = 0)
+    \\====
+;
+
+test "packed sequence rejects bad prefixes, tails, non-tuples and invalid initial states" {
+    const Case = struct { config: []const u8, initial: bool = false, excluded: bool = false };
+    const good = "\nINVARIANT Good\n";
+    for ([_]Case{
+        .{ .config = "INIT Init\nNEXT TailBad" ++ good },
+        .{ .config = "INIT Init\nNEXT PrefixBad" ++ good },
+        .{ .config = "INIT Init\nNEXT ShortBad" ++ good },
+        .{ .config = "INIT Init\nNEXT Scalar" ++ good },
+        .{ .config = "INIT BadInit\nNEXT Extend" ++ good, .initial = true },
+        .{ .config = "INIT BadInit\nNEXT Extend\nINVARIANT Guard\n" },
+        .{ .config = "INIT Init\nNEXT TailBad\nCONSTRAINT Good\n", .excluded = true },
+    }) |case| {
+        var m: th.Model = undefined;
+        try th.open_model(&m, sequence_spec, case.config);
+        defer m.deinit();
+        for ([_]u32{ 1, 4 }) |workers| {
+            var result = try th.run_checker(&m, .{ .workers = workers }, 1);
+            defer result.deinit(testing.allocator);
+            if (case.excluded) {
+                try testing.expectEqual(types.CheckStatus.ok, result.status);
+                try testing.expectEqual(1, result.distinct);
+                try testing.expectEqual(2, result.generated);
+            } else {
+                try testing.expectEqual(types.CheckStatus.invariant, result.status);
+                try testing.expectEqual(case.initial, result.initial_violation);
+            }
+        }
+    }
+}
+
+test "packed sequence continue mode rechecks an invalid parent after a valid append" {
+    // A missed violation would evaluate After on the successor and divide by zero.
+    var m: th.Model = undefined;
+    const cfg = "INIT BadInit\nNEXT Extend\nINVARIANT Good\nINVARIANT After\n";
+    try th.open_model(&m, sequence_spec, cfg);
+    defer m.deinit();
+    var ck = try th.init_checker(&m, .{ .continue_on_error = true });
+    defer ck.deinit();
+    var result = try ck.result(try ck.run());
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, result.status);
+    try testing.expectEqual(2, result.distinct);
+    try testing.expect(!ck.packed_active);
+}
+
+test "packed sequence explosive frontier matches serial search" {
+    const spec =
+        \\---- MODULE BranchingHistory ----
+        \\EXTENDS Naturals, Sequences, TLC
+        \\CONSTANT Nodes
+        \\VARIABLE h
+        \\Sym == Permutations(Nodes)
+        \\Init == h = <<>>
+        \\Next == Len(h) < 4 /\ \E i \in 1..10 : h' = Append(h, i)
+        \\Good == h \in Seq(1..10)
+        \\====
+    ;
+    const cfg = "CONSTANT Nodes = {a,b}\nSYMMETRY Sym\nINIT Init\nNEXT Next\nINVARIANT Good\n";
+    var m: th.Model = undefined;
+    try th.open_model(&m, spec, cfg);
+    defer m.deinit();
+    var serial = try th.run_checker(&m, .{ .check_deadlock = false }, 1);
+    defer serial.deinit(testing.allocator);
+    var ck = try th.init_checker(&m, .{ .workers = 4, .check_deadlock = false });
+    defer ck.deinit();
+    ck.parallel_min_frontier = 1;
+    var parallel = try ck.result(try ck.run());
+    defer parallel.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, serial.status);
+    try testing.expectEqual(11111, serial.distinct);
+    try th.expect_results_exact(&serial, &parallel);
+    try testing.expect(ck.fast_fps_active);
+    try testing.expectEqual(10000, ck.worker_pool.?.packed_growth.parents);
+    try testing.expectEqual(0, ck.fast_fps.table_grows);
+}

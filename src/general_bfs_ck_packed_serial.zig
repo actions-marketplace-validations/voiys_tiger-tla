@@ -446,13 +446,14 @@ pub fn check_serial_packed_preds(
     if (unseen and env.invariants.items.len > 0) {
         self.sync_stats(lvl + 1);
         var ictx = self.make_pred_pctx(t_slots, null, pending_buffer(self), &self.packed_op_cache);
+        ictx.parent_invariant_verified = !self.opts.continue_on_error;
         var which: usize = 0;
         const bad = self.first_false_packed_master(
             env.invariants.items,
             env.compiled.invariants,
             self.packed_code.inv_entries,
             &ictx,
-            s_slots,
+            if (ictx.parent_invariant_verified) s_slots else null,
             changed_mask,
             &which,
         ) catch |err| {

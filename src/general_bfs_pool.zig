@@ -49,6 +49,12 @@ pub const GeneralWorkerPool = struct {
     num_chunks: u32 = 0,
     deadlock: bool = false,
     fast_fps_reordered: bool = false,
+    packed_growth: struct {
+        end: u32 = 0,
+        parents: u32 = 0,
+        fresh: u32 = 0,
+        full: bool = false,
+    } = .{},
     chunks: std.ArrayList(ChunkMeta) = .empty,
     level_set: AtomicLevelSet = .{},
     next_chunk: std.atomic.Value(u32) align(64) = .init(0),

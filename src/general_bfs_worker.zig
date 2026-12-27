@@ -143,6 +143,7 @@ pub const GeneralWorker = struct {
     };
 
     pub const PackedPredGroup = struct {
+        parent_invariant_verified: bool = false,
         preds: []const Pred,
         compiled: []const general_ir.CompiledPred,
         entries: []const u32,
