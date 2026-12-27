@@ -6,6 +6,7 @@ const frontier_mod = @import("general_bfs_frontier.zig");
 const packed_row = @import("packed_row.zig");
 const value = @import("value.zig");
 const gb_checker = @import("general_bfs_checker.zig");
+const gb_ck_checks = @import("general_bfs_ck_checks.zig");
 const gb_compact_tbl = @import("general_bfs_compact_tbl.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
 const general_bfs = @import("general_bfs.zig");
@@ -283,7 +284,7 @@ fn initial_checks_compact(
             const all_rows = ck.rows.items[0 .. (@as(usize, id) + 1) * ck.n];
             if (try cb(h.ctx, id, r, all_rows, ck.n)) |hit| {
                 if (hit == .violated) try promote_init_rows_for_hit(ck, all_rows);
-                return try ck.temporal_hit_failure(hit, r, -1, true);
+                return try gb_ck_checks.initial_temporal_failure(ck, hit, id, r);
             }
         }
     }

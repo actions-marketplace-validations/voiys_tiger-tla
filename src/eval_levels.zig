@@ -513,7 +513,9 @@ fn lvl_call_def(
     try lvl_push_args(self, it, args, cx);
     assert(d < self.def_level.items.len);
     const local_env = denv != invalid and self.cells.items[denv].kind != .root;
-    const walk_body = base_lb != invalid or local_env or it.under or
+    // The fixed point ignores INSTANCE substitutions. Revisit wrappers in the
+    // assumption's lexical scope, including root definitions calling M!Op.
+    const walk_body = cx.sany or base_lb != invalid or local_env or it.under or
         (denv != invalid and self.in_instance(self.scope_of(denv))) or
         (denv == invalid and self.def_level.items[d] == 0);
     if (walk_body) {

@@ -35,7 +35,7 @@ pub fn destroy_const_pool(gpa: std.mem.Allocator, cp: *ValuePool) void {
 fn effective_src(src: *const ValuePool, v: ValueId) ValueId {
     assert(v != value.none);
     const e = src.get(v);
-    if (e.tag == .filter_set or e.tag == .lazy_fcn or (e.tag == .set_enum and e.b != 0)) {
+    if (e.tag == .filter_set or (e.tag == .set_enum and e.b != 0)) {
         const c = src.cached_enum(v);
         if (c != value.none) return c;
     }

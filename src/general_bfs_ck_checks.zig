@@ -5,6 +5,7 @@ const disk_store = @import("disk_store.zig");
 const eval = @import("eval.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
 const intern = @import("intern.zig");
+const packed_row = @import("packed_row.zig");
 const plan = @import("plan.zig");
 const simulate = @import("simulate.zig");
 const types = @import("types.zig");
@@ -15,6 +16,7 @@ const invalid = intern.invalid_id;
 const no_parent = fpset_mod.no_parent;
 
 const gb_checker = @import("general_bfs_checker.zig");
+const gb_ck_expand = @import("general_bfs_ck_expand.zig");
 const gb_ck_par_init = @import("general_bfs_ck_par_init.zig");
 const gb_common = @import("general_bfs_common.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
@@ -615,7 +617,7 @@ pub fn initial_checks(self: *Checker, id: u32, r: []const ValueId) BfsError!?Fai
         if (self.hooks) |h| {
             if (h.on_init_fn) |cb| {
                 if (try cb(h.ctx, id, r, self.states.items, self.n)) |hit| {
-                    return try self.temporal_hit_failure(hit, r, -1, true);
+                    return try initial_temporal_failure(self, hit, id, r);
                 }
             }
         }
@@ -655,4 +657,44 @@ pub fn initial_checks(self: *Checker, id: u32, r: []const ValueId) BfsError!?Fai
         return f;
     }
     return null;
+}
+
+pub fn initial_temporal_failure(
+    self: *Checker,
+    hit: general_bfs.TemporalHit,
+    id: u32,
+    r: []const ValueId,
+) BfsError!Failure {
+    assert(id != no_parent);
+    assert(r.len == self.n);
+    if (hit == .violated) return self.temporal_hit_failure(hit, r, -1, true);
+    errdefer hit.deinit(self.gpa);
+    var failure = try self.temporal_hit_failure(hit, &.{}, -1, true);
+    if (failure.status == .config_error and try replay_init_failed(self, id)) {
+        failure.status = .runtime_error;
+        failure.eval_code = types.eval_code_spec;
+    }
+    return failure;
+}
+
+/// TLC rechecks initial predicates after an undefined temporal identifier.
+/// Only an evaluation error changes the exit code. The hook reset scratch, so
+/// read the stored state (or rebuild it from permanent packed leaves).
+fn replay_init_failed(self: *Checker, id: u32) BfsError!bool {
+    assert(id != no_parent);
+    assert(id < self.init_distinct);
+    var buf: [packed_row.max_vars]ValueId = undefined;
+    const row = gb_ck_expand.temporal_hit_row(self, id, &.{}, &buf) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.EvalFailed => return true,
+    };
+    var which: usize = 0;
+    for ([_][]const Pred{ self.env.invariants.items, self.env.implied_inits.items }) |preds| {
+        const violated = self.first_false(preds, row, null, &which) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.EvalFailed => return true,
+        };
+        if (violated and !self.opts.continue_on_error) break;
+    }
+    return false;
 }
