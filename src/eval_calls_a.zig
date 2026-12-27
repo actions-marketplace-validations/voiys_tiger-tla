@@ -60,7 +60,7 @@ pub fn fill_override_cache(
             entry.a = v;
             return true;
         }
-        if (self.def_level.items[ov.def] == 0 and !self.def_impure.items[ov.def]) return false;
+        if (self.is_scope_constant(ov.def, ov_sc)) return false;
     }
     entry.kind = .user_def;
     entry.a = ov.def;
@@ -167,6 +167,7 @@ pub fn store_frozen_cell_cache(self: *ModelEnv, f: Frame, v: ValueId) Error!void
 pub fn store_def_cache(self: *ModelEnv, f: Frame, v: ValueId) Error!void {
     assert(f.a != invalid);
     if (self.is_worker) return;
+    if (@as(u32, @truncate(self.impure_calls)) != f.c) return;
     if (self.reads_nxt != f.x or self.reads_cur != f.y) return;
     if (self.lazy_fns.items.len > self.lazy_frozen and
         self.pool.has_lazy_above(v, self.lazy_frozen)) return;

@@ -1,6 +1,7 @@
 //! Temporal property setup, reuse snapshots and quantifier mark rewinding.
 //! Part of `ModelEnv` (`eval.zig`), bound back as methods. No function in this file calls
 //! itself, directly or through another.
+const levels = @import("eval_levels.zig");
 const std = @import("std");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
@@ -259,6 +260,7 @@ pub fn freeze(self: *ModelEnv) SetupError!void {
     try self.node_cache.resize(self.gpa, self.store.nodes.items.len);
     @memset(self.node_cache.items, .{});
     self.frozen = true;
+    try levels.setup_scope_constants(self);
     self.compiled = try general_ir.CompiledModel.build(self.gpa, self);
     self.reset_scratch();
     assert(self.frames.items.len == 0);

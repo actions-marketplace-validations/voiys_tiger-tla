@@ -549,7 +549,7 @@ pub fn fill_def_cache(
             entry.a = v;
             return true;
         }
-        if (self.def_level.items[d] == 0 and !self.def_impure.items[d]) return false;
+        if (self.is_scope_constant(d, scope)) return false;
     }
     entry.kind = .user_def;
     entry.a = d;

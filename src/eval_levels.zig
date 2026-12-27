@@ -55,6 +55,7 @@ const LevelCtx = struct {
     info: LevelInfo = .{ .level = 0, .impure = false },
     tlc_bound: bool = false,
     sany: bool = false,
+    cache_check: bool = false,
 };
 
 /// `it` re-aimed at child `node` under binder chain `lbind`.
@@ -92,6 +93,68 @@ pub fn lvl_lookup(binds: []const LvlBind, head: u32, name: StrId) ?u32 {
         cur = b.next;
     }
     return null;
+}
+
+/// Build once before workers borrow the frozen tables. Absence means unproven.
+/// Include root wrappers whose static level came from an unsubstituted instance.
+pub fn setup_scope_constants(self: anytype) Error!void {
+    assert(self.frozen);
+    assert(self.consts_ready);
+    if (self.store.insts.items.len == 0) return;
+    for (0..self.scopes_frozen) |index| {
+        const sc: u32 = @intCast(index);
+        const scope = self.scopes.items[sc];
+        var symbols = self.mod_syms.items[scope.module].valueIterator();
+        while (symbols.next()) |sym| {
+            if (sym.kind != .def or sym.scope != invalid) continue;
+            const d = sym.id;
+            const def = self.def_of(d);
+            if (def.body == invalid or self.def_params(d).len != 0) continue;
+            if (self.def_impure.items[d] or self.def_level.items[d] > 1) continue;
+            if (!self.in_instance(sc) and self.def_level.items[d] == 0) continue;
+            if (try cacheable_body(self, def.body, scope.root, scope.module)) {
+                try self.scope_constants.put(self.gpa, (@as(u64, d) << 32) | sc, {});
+            }
+        }
+    }
+}
+
+pub fn is_scope_constant(self: anytype, d: DefId, scope: u32) bool {
+    assert(d < self.def_level.items.len);
+    assert(scope < self.scopes.items.len);
+    if (!self.consts_ready or self.def_impure.items[d]) return false;
+    if (self.def_level.items[d] == 0 and !self.in_instance(scope)) return true;
+    if (scope >= self.scopes_frozen or self.scope_constants.count() == 0) return false;
+    return self.scope_constants.contains((@as(u64, d) << 32) | scope);
+}
+
+/// A bounded proof, independent of SANY and TLC's more permissive constant folding.
+/// Walk every argument and expand every call. Cycles and large expansions fail closed.
+fn cacheable_body(self: anytype, body: NodeId, env: u32, module: ModuleId) Error!bool {
+    assert(body != invalid);
+    assert(env < self.cells_frozen);
+    var cx: LevelCtx = .{ .cache_check = true };
+    defer mem_util.deinit_fields(&cx, self.gpa);
+    try cx.work.append(self.gpa, .{
+        .node = body,
+        .env = env,
+        .mod = module,
+        .lbind = invalid,
+        .under = false,
+    });
+    for (0..8192) |_| {
+        const it = cx.work.pop() orelse return true;
+        if (it.env >= self.cells_frozen) return false;
+        switch (self.node(it.node)) {
+            .subexpr, .temporal_quant, .at_val => return false,
+            .let_in => |l| if (l.insts.len != 0) return false,
+            .op => if (self.any_shadowed_ops != 0) return false,
+            else => {},
+        }
+        try eval_level_step(self, it, &cx);
+        if (cx.info.level != 0 or cx.info.impure) return false;
+    }
+    return false;
 }
 
 /// Unified scoped TLA+ level analyzer (0 constant, 1 state, 2 action, 3 temporal).
@@ -177,7 +240,7 @@ fn eval_level_step(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
         .apply => |a| {
             const args = self.node_ids(a.args);
             // TLC's `getLevelBound` counts every argument, used by the body or not.
-            if (cx.tlc_bound) try lvl_push_args(self, it, args, cx);
+            if (cx.tlc_bound or cx.cache_check) try lvl_push_args(self, it, args, cx);
             try lvl_note_name(self, it, a.op_name, a.module_alias, args, cx);
         },
         .let_in => |l| try lvl_let(self, it, l.defs, l.insts, l.body, cx),
@@ -270,6 +333,7 @@ fn lvl_let(
     for (AstStore.get_slice(DefId, &self.store.def_ids, defs)) |d| {
         const def = self.def_of(d);
         const is_inst = def.inst_id != invalid;
+        if (cx.cache_check and is_inst) cx.info.impure = true;
         lb = try lvl_push_bind(self, &cx.binds, .{
             .kind = if (is_inst) .inst_alias else .let_def,
             .name = def.name,
@@ -377,6 +441,7 @@ fn lvl_push_args(
 
 fn lvl_push_dedup(self: anytype, cx: *LevelCtx, next: LevelItem, sig: u64) Error!void {
     assert(next.node != invalid);
+    if (cx.cache_check) return cx.work.append(self.gpa, next);
     const h1 = (@as(u64, next.node) << 32) ^
         (@as(u64, next.env) << 1) ^ @intFromBool(next.under);
     const key = ValuePool.mix_add(h1, sig);
@@ -484,18 +549,25 @@ fn lvl_call_def(
     const def = self.def_of(d);
     if (self.def_impure.items[d]) cx.info.impure = true;
     if (def.body == invalid) {
+        if (cx.cache_check) return 1;
         try lvl_push_args(self, it, args, cx);
         return self.def_level.items[d];
     }
     const params = self.def_params(d);
-    if (params.len == args.len and args.len > 0) {
+    if (cx.cache_check or (params.len == args.len and args.len > 0)) {
         var lb = base_lb;
-        for (params, args) |prm, a| {
+        for (params, 0..) |prm, index| {
+            // A bare operator argument also needs its body checked. Every call queues
+            // all actuals separately, so its formal parameters can be treated as bound.
+            if (cx.cache_check) {
+                lb = try lvl_bind_bound(self, cx, prm.name, lb);
+                continue;
+            }
             lb = try lvl_push_bind(self, &cx.binds, .{
                 .kind = .param_arg,
                 .name = prm.name,
                 .next = lb,
-                .node = a,
+                .node = args[index],
                 .env = it.env,
                 .mod = it.mod,
                 .lbind = it.lbind,
@@ -542,17 +614,20 @@ fn lvl_scoped_name(
     assert(it.env != invalid);
     const res = self.resolve_ref(name, alias, it.env, args) catch |err| switch (err) {
         error.EvalFailed => {
+            if (cx.cache_check) return 1;
             try lvl_push_args(self, it, args, cx);
             return 0;
         },
         else => |e| return e,
     };
+    if (cx.cache_check and res.skip != 0) return 1;
     if (res.skip > 0) try lvl_push_args(self, it, args[0..res.skip], cx);
     const rest = args[res.skip..];
     switch (res.kind) {
         .sym => return lvl_scoped_sym(self, it, res, alias != invalid, rest, cx),
         .builtin => {
             const bid = stdlib.table[res.builtin].info.id;
+            if (cx.cache_check and !op_registry.spec_of(bid).flags.pure) return 1;
             if (is_impure(bid)) cx.info.impure = true;
             try lvl_push_args(self, it, rest, cx);
             return if (bid == .tlc_get and !cx.sany) lvl_tlc_get_level(self, rest) else 0;
@@ -569,8 +644,12 @@ fn lvl_scoped_name(
             }, 0);
             return 0;
         },
-        .local => return lvl_local_cell(self, it, res.cell, rest, cx),
+        .local => {
+            if (cx.cache_check) return 1;
+            return lvl_local_cell(self, it, res.cell, rest, cx);
+        },
         .value, .missing => {
+            if (cx.cache_check and res.kind == .missing) return 1;
             try lvl_push_args(self, it, rest, cx);
             return 0;
         },
@@ -600,6 +679,7 @@ fn lvl_scoped_sym(
             var d: DefId = if (res.sym.kind == .def) res.sym.id else invalid;
             var sc = res.scope;
             if (self.res_override_in(res, self.scope_of(it.env), qualified)) |ov| {
+                if (cx.cache_check and ov.builtin != invalid) return 1;
                 d = ov.def;
                 if (d != invalid) sc = self.over_scope(ov);
             }

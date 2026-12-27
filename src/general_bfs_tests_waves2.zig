@@ -722,3 +722,122 @@ test "bounded symmetric history mixes accepted and rejected rows of one parent" 
         try testing.expectEqual(21, result.generated);
     }
 }
+
+const scoped_spec =
+    \\---- MODULE ScopedCache ----
+    \\EXTENDS Naturals, TLC
+    \\---- MODULE Inner ----
+    \\EXTENDS Naturals, TLC
+    \\VARIABLE v
+    \\Val == v
+    \\Shown == PrintT(v)
+    \\Printed == Print(v, v)
+    \\Level == TLCGet("level") + v
+    \\Pick == RandomElement({v})
+    \\====
+    \\VARIABLE x
+    \\One == INSTANCE Inner WITH v <- 1
+    \\Two == INSTANCE Inner WITH v <- 2
+    \\Live == INSTANCE Inner WITH v <- x
+    \\Init == x \in 0..127
+    \\Next == x' = (x + One!Val) % 256
+    \\Inv == One!Val = 1 /\ Two!Val = 2 /\ Live!Val = x
+    \\====
+;
+
+test "INSTANCE constants retain distinct permanent values while a sibling follows state" {
+    var m: th.Model = undefined;
+    const b = try m.init();
+    defer m.deinit();
+    try th.parse_test_model(&m, scoped_spec, test_support.cfg_init_next_inv);
+    const env = &m.env;
+    const root = env.root_env();
+    for ([_][]const u8{ "One", "Two", "Live" }, 1..) |alias, index| {
+        const ref = try env.resolve_ref(b.s("Val"), b.s(alias), root, &.{});
+        const key = (@as(u64, ref.sym.id) << 32) | ref.scope;
+        const node = b.qid(alias, "Val");
+        for ([_]i64{ 7, 9 }) |x| {
+            const state = [_]ValueId{value.ValuePool.mk_small_int(x)};
+            const v = try env.eval_value(.{
+                .name = ref.name,
+                .node = node,
+                .env = root,
+            }, &state, null);
+            const want = if (index == 3) x else @as(i64, @intCast(index));
+            try testing.expectEqual(value.ValuePool.mk_small_int(want), v);
+            if (index == 3) {
+                try testing.expect(!env.def_cache.contains(key));
+            } else {
+                try testing.expectEqual(v, env.def_cache.get(key).?);
+                try testing.expect(!value.ValuePool.is_scratch(v));
+            }
+            env.reset_scratch();
+        }
+    }
+}
+
+test "INSTANCE constants exclude effects even when all substitutions are literals" {
+    var m: th.Model = undefined;
+    const b = try m.init();
+    defer m.deinit();
+    try th.parse_test_model(&m, scoped_spec, test_support.cfg_init_next_inv);
+    const env = &m.env;
+    for ([_][]const u8{ "Shown", "Printed", "Level", "Pick" }) |name| {
+        const ref = try env.resolve_ref(b.s(name), b.s("One"), env.root_env(), &.{});
+        const key = (@as(u64, ref.sym.id) << 32) | ref.scope;
+        try testing.expect(!env.is_scope_constant(ref.sym.id, ref.scope));
+        _ = try env.eval_value(.{
+            .name = ref.name,
+            .node = b.qid("One", name),
+            .env = env.root_env(),
+        }, null, null);
+        try testing.expect(!env.def_cache.contains(key));
+    }
+}
+
+test "INSTANCE constant and variable substitutions agree across four BFS workers" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, scoped_spec, test_support.cfg_init_next_inv);
+    defer m.deinit();
+    var result = try th.run_checker(&m, .{ .workers = 4 }, 1);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, result.status);
+    try testing.expectEqual(@as(u64, 256), result.distinct);
+    try testing.expectEqual(@as(u64, 384), result.generated);
+}
+
+test "INSTANCE root wrappers check higher-order arguments and state-level overrides" {
+    const source =
+        \\---- MODULE ScopedOperators ----
+        \\EXTENDS Naturals
+        \\---- MODULE Apply ----
+        \\VARIABLE v
+        \\Call(F(_)) == F(v)
+        \\====
+        \\VARIABLE x
+        \\I == INSTANCE Apply WITH v <- 1
+        \\Inc(n) == n + 1
+        \\Read(n) == n + x
+        \\Alias(n) == n
+        \\Fixed == I!Call(Inc)
+        \\Dynamic == I!Call(Alias)
+        \\Init == x = 0
+        \\Next == x' = (x + 1) % 4
+        \\Inv == Fixed = 2 /\ Dynamic = x + 1
+        \\====
+    ;
+    var m: th.Model = undefined;
+    const b = try m.init();
+    defer m.deinit();
+    const cfg = "CONSTANT Alias <- Read\n" ++ test_support.cfg_init_next_inv;
+    try th.parse_test_model(&m, source, cfg);
+    const env = &m.env;
+    const fixed = try env.resolve_ref(b.s("Fixed"), value.none, env.root_env(), &.{});
+    const live = try env.resolve_ref(b.s("Dynamic"), value.none, env.root_env(), &.{});
+    try testing.expect(env.is_scope_constant(fixed.sym.id, fixed.scope));
+    try testing.expect(!env.is_scope_constant(live.sym.id, live.scope));
+    var result = try m.check(.{});
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.ok, result.status);
+    try testing.expectEqual(@as(u64, 4), result.distinct);
+}

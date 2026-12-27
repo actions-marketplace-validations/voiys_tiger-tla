@@ -101,8 +101,6 @@ const EnabledBind = et.EnabledBind;
 const Driver = et.Driver;
 pub const RunResult = et.RunResult;
 
-// ==================================================================== ModelEnv
-
 const OpMemoSlot = et.OpMemoSlot;
 const OpMemoPending = et.OpMemoPending;
 
@@ -132,6 +130,7 @@ pub const ModelEnv = struct {
     op_memo_pending: std.ArrayList(OpMemoPending) = .empty,
     op_memo_promotes: u32 = 0,
     op_memo_probes: u32 = 0,
+    scope_constants: std.AutoHashMapUnmanaged(u64, void) = .empty,
     def_cache: std.AutoHashMapUnmanaged(u64, ValueId) = .empty,
     tlc_cache: std.AutoHashMapUnmanaged(u64, ValueId) = .empty,
     def_over: std.AutoHashMapUnmanaged(DefId, Override) = .empty,
@@ -569,6 +568,7 @@ pub const ModelEnv = struct {
     pub const setup_levels = m_setup_syms.setup_levels;
     pub const node_level_in_env = m_setup_syms.node_level_in_env;
     pub const level_of = m_setup_syms.level_of;
+    pub const is_scope_constant = eval_levels.is_scope_constant;
     pub const def_level_in = m_setup_syms.def_level_in;
     pub const HostEnvBinding = m_setup_syms.HostEnvBinding;
     pub const canonicalize_host_env = m_setup_syms.canonicalize_host_env;
