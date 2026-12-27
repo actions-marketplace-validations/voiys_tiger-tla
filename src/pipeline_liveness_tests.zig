@@ -804,3 +804,47 @@ test "T437-2: safety temporal stack overflow keeps eval_code 0 (exit 255)" {
         try testing.expectEqual(@as(u8, 255), r.exit_code());
     }
 }
+
+const atom_spec =
+    \\---- MODULE M ----
+    \\VARIABLE x
+    \\Init == x = TRUE
+    \\Empty == x \in {}
+    \\Next == UNCHANGED x
+    \\Temporal == (<>x) <=> (<>~x)
+    \\Guarded == FALSE => ((<>x) <=> (<>~x))
+    \\Boolean == [](x <=> TRUE) /\ <>(TRUE <=> TRUE)
+    \\NoCase == <>(CASE FALSE -> TRUE)
+    \\NoChoice == <>(CHOOSE i \in {} : TRUE)
+    \\Skipped == <>(IF FALSE THEN (CHOOSE i \in {} : TRUE) ELSE TRUE)
+    \\State == <>(CASE x -> TRUE)
+    \\Conservative == <>((LET Hidden == x IN TRUE) = (CHOOSE i \in {} : TRUE))
+    \\Vacuous == \A i \in {} : <>(CASE FALSE -> TRUE)
+    \\====
+;
+
+test "pipeline: TLC rejects temporal equivalence even under false implication" {
+    const cfg = "INIT Init\nNEXT Next\nPROPERTY ";
+    inline for (.{ "Temporal", "Guarded" }) |prop| {
+        var r = check_text(atom_spec, cfg ++ prop ++ "\n", .{});
+        defer r.deinit(testing.allocator);
+        try testing.expectEqual(types.CheckStatus.runtime_error, r.status);
+        try testing.expectEqual(@as(u8, 255), r.exit_code());
+        try testing.expect(std.mem.indexOf(
+            u8,
+            r.message.?,
+            "TLC cannot handle the temporal formula",
+        ) != null);
+    }
+    try expect_text_exit(atom_spec, cfg ++ "Boolean\n", .{}, .ok, 0);
+}
+
+test "pipeline: constant liveness atoms fail before initial states are enumerated" {
+    const cfg = "INIT Empty\nNEXT Next\nPROPERTY ";
+    inline for (.{ "NoCase", "NoChoice" }) |prop| {
+        try expect_text_exit(atom_spec, cfg ++ prop ++ "\n", .{}, .runtime_error, 75);
+    }
+    try expect_text_exit(atom_spec, cfg ++ "Skipped State Conservative\n", .{}, .ok, 0);
+    try expect_text_exit(atom_spec, cfg ++ "Vacuous\n", .{}, null, 77);
+    try expect_text_exit(atom_spec, "INIT Init\nNEXT Next\nPROPERTY State\n", .{}, .ok, 0);
+}

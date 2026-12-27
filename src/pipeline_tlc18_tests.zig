@@ -358,7 +358,7 @@ test "v0122: temporal init atom evaluation and tableau pruning parity" {
     const prop_cfg = "SPECIFICATION Spec\nPROPERTY Prop\n";
     try expect_fuzztla_status(gpa, io, box_en_alone, prop_cfg, .invariant);
 
-    // Short-circuiting tableau init predicates (50721bd0713d) and pure PEM ([]<>/<>[]).
+    // TLC evaluates constant atoms before tableau pruning and initial invariant checks.
     const short_tab =
         \\---- MODULE ShortTab ----
         \\EXTENDS Integers
@@ -371,7 +371,7 @@ test "v0122: temporal init atom evaluation and tableau pruning parity" {
         \\Prop == <>([](((v ~> <>([]Bad ~> v)) ~> FALSE) ~> v) ~> FALSE) ~> v
         \\====
     ;
-    try expect_fuzztla_status(gpa, io, short_tab, cfg, .invariant);
+    try expect_fuzztla_status(gpa, io, short_tab, cfg, .runtime_error);
     const pem_head =
         \\---- MODULE PemHead ----
         \\EXTENDS Integers
@@ -383,9 +383,15 @@ test "v0122: temporal init atom evaluation and tableau pruning parity" {
         \\Bad == (CHOOSE y \in {1} : FALSE) = 0
         \\
     ;
-    try expect_fuzztla_status(gpa, io, pem_head ++ "Prop == []<>Bad\n====\n", cfg, .invariant);
-    try expect_fuzztla_status(gpa, io, pem_head ++ "Prop == <>[]Bad\n====\n", cfg, .invariant);
+    try expect_fuzztla_status(gpa, io, pem_head ++ "Prop == []<>Bad\n====\n", cfg, .runtime_error);
+    try expect_fuzztla_status(gpa, io, pem_head ++ "Prop == <>[]Bad\n====\n", cfg, .runtime_error);
     try expect_fuzztla_status(gpa, io, pem_head ++ "Prop == [][]Bad\n====\n", cfg, .runtime_error);
+
+    // State predicates in pure PEM formulas still wait until after the invariant check.
+    inline for (.{ "[]<>", "<>[]" }) |prefix| {
+        const prop = "Prop == " ++ prefix ++ "((CHOOSE y \\in {1}: FALSE) = x)\n====\n";
+        try expect_fuzztla_status(gpa, io, pem_head ++ prop, cfg, .invariant);
+    }
 
     // Dead atom under <>FALSE ~> ... pruned by alpha-first tableau (08f77ca36c4a).
     const dead_atom =
