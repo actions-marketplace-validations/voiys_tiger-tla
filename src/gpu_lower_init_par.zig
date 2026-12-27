@@ -56,19 +56,69 @@ pub const Sched = struct {
 pub fn eval_filters(prog: *const gpu_ir.GpuProgram, list: []const Filter, w: WordVal) ?bool {
     assert(prog.total_bits < gpu_ir.kind_bits(prog.word_kind));
     assert(list.len <= max_init_conjuncts);
-    for (list) |f| {
+    return eval_cached(prog, list, 0, w, &.{});
+}
+
+// One table per enumeration, divided among workers. Filter zero is the empty sentinel,
+// so all 64 projected bits and all max_init_conjuncts filter identities remain distinct.
+const Entry = struct {
+    bits: u64 = 0,
+    filter: u16 = 0,
+    pass: bool = false,
+};
+const slot_count = 1 << 16;
+const min_product = 1 << 16;
+
+fn alloc_cache(p: BtParams, workers: u32) []Entry {
+    assert(workers > 0);
+    assert(p.fields.len == p.ord.len);
+    if (p.prog.total_bits > 64 or p.sc.flat.len == 0) return &.{};
+    var product: u64 = 1;
+    for (p.fields) |field| product *|= field.count;
+    if (product / workers < min_product) return &.{};
+    const count = std.math.floorPowerOfTwo(usize, slot_count / workers);
+    const entries = p.gpa.alloc(Entry, count) catch return &.{};
+    @memset(entries, .{});
+    return entries;
+}
+
+fn eval_cached(
+    prog: *const gpu_ir.GpuProgram,
+    list: []const Filter,
+    start: usize,
+    word: WordVal,
+    cache: []Entry,
+) ?bool {
+    assert(start + list.len <= max_init_conjuncts);
+    assert(cache.len == 0 or prog.total_bits <= 64);
+    for (list, start..) |*f, i| {
+        const bits = word[0] & f.rm[0];
+        const id: u16 = @intCast(i + 1);
+        const slot = if (cache.len == 0) null else blk: {
+            const hash = (bits ^ (@as(u64, id) << 32)) *% 0x9e3779b97f4a7c15;
+            const index: usize = @intCast(hash >> 48);
+            const entry = &cache[index & (cache.len - 1)];
+            if (entry.filter == id and entry.bits == bits) {
+                if (!entry.pass) return false;
+                continue;
+            }
+            break :blk entry;
+        };
         const res = if (f.fast) |fp|
-            sim_eval.eval_fast_pred(prog, fp, w)
+            sim_eval.eval_fast_pred(prog, fp, word)
         else
-            sim_eval.eval_predicate(prog, w, f.ops);
-        if (!(res catch |err| switch (err) {
+            sim_eval.eval_predicate(prog, word, f.ops);
+        const pass = res catch |err| switch (err) {
             error.Bail => return null,
-        })) return false;
+        };
+        if (slot) |entry| entry.* = .{ .bits = bits, .filter = id, .pass = pass };
+        if (!pass) return false;
     }
     return true;
 }
 
 const BtParams = struct {
+    cache: []Entry = &.{},
     gpa: Allocator,
     wk: WordKind,
     fields: []const ChoiceField,
@@ -81,6 +131,7 @@ const BtParams = struct {
 
 const ParJob = struct {
     p: BtParams,
+    workers: u32,
     split_depth: usize,
     prefixes: []const WordVal,
     task_outs: []std.ArrayList(WordVal),
@@ -179,7 +230,8 @@ fn bt_subtree(
         word = gpu_ir.word_set_field(p.wk, word, f.off, f.width, f.code_at(idxs[depth]));
         idxs[depth] += 1;
         const rg = p.sc.ranges[depth];
-        const ok = eval_filters(p.prog, p.sc.flat[rg.start..][0..rg.len], word) orelse return false;
+        const filters = p.sc.flat[rg.start..][0..rg.len];
+        const ok = eval_cached(p.prog, filters, rg.start, word, p.cache) orelse return false;
         if (!ok) continue;
         depth += 1;
     }
@@ -213,10 +265,13 @@ pub fn bt_enum_serial(
 }
 
 fn run_serial_bt(p: BtParams, scratch: Allocator, fixed_word: WordVal) Err!?[]const WordVal {
+    var local = p;
+    local.cache = alloc_cache(p, 1);
+    defer p.gpa.free(local.cache);
     var buf: std.ArrayList(WordVal) = .empty;
     defer buf.deinit(p.gpa);
     var nodes: u64 = 0;
-    if (!try bt_subtree(p, 0, p.fields.len, fixed_word, &buf, null, &nodes)) return null;
+    if (!try bt_subtree(local, 0, p.fields.len, fixed_word, &buf, null, &nodes)) return null;
     return if (buf.items.len == 0) null else try scratch.dupe(WordVal, buf.items);
 }
 
@@ -271,13 +326,16 @@ fn choose_split_depth(fields: []const ChoiceField, ord: []const usize, workers: 
 
 fn par_worker_cb(ptr: *anyopaque, _: u32) void {
     const job: *ParJob = @ptrCast(@alignCast(ptr));
+    var local = job.p;
+    local.cache = alloc_cache(job.p, job.workers);
+    defer local.gpa.free(local.cache);
     const n_tasks: u32 = @intCast(job.prefixes.len);
     while (!job.aborted.load(.acquire)) {
         const ti = job.next_task.fetchAdd(1, .monotonic);
         if (ti >= n_tasks) return;
         var nodes: u64 = 0;
         const ok = bt_subtree(
-            job.p,
+            local,
             job.split_depth,
             job.p.fields.len,
             job.prefixes[ti],
@@ -341,6 +399,7 @@ fn dispatch_prefixes(
     const wcount: u32 = @min(workers, @as(u32, @intCast(prefixes.len)));
     var job: ParJob = .{
         .p = p,
+        .workers = wcount,
         .split_depth = sd,
         .prefixes = prefixes,
         .task_outs = outs,
@@ -546,4 +605,83 @@ test "gpu_lower_init_par: bail, max_nodes, and max_out overflow return null" {
         50,
     );
     try std.testing.expect(ores == null);
+}
+
+test "Init cache preserves every ordered seed across multiple filters" {
+    const gpa = std.testing.allocator;
+    const prog = make_test_prog(&.{ .{ .read_bit = 0 }, .{ .read_bit = 9 }, .bool_not });
+    var fields = test_fields;
+    fields[3] = .{ .off = 9, .width = 7, .count = 128 };
+    const flat = [_]Filter{
+        .{
+            .ops = .{ .start = 0, .len = 1 },
+            .rm = gpu_ir.word_set_bit(.w64, gpu_ir.word_zero, 0),
+            .me = false,
+        },
+        .{
+            .ops = .{ .start = 1, .len = 2 },
+            .rm = gpu_ir.word_set_bit(.w64, gpu_ir.word_zero, 9),
+            .me = false,
+        },
+    };
+    var ranges: [4]ir.Range = @splat(.{ .start = 0, .len = 0 });
+    ranges[3].len = flat.len;
+    var p: BtParams = .{
+        .gpa = gpa,
+        .wk = .w64,
+        .fields = &fields,
+        .prog = &prog,
+        .ord = &test_ord,
+        .sc = test_sched(&flat, &ranges),
+        .max_nodes = max_bt_nodes,
+        .max_out = gpu_ir.max_init_states,
+    };
+    var reference: std.ArrayList(WordVal) = .empty;
+    defer reference.deinit(gpa);
+    var actual: std.ArrayList(WordVal) = .empty;
+    defer actual.deinit(gpa);
+    var nodes: u64 = 0;
+    try std.testing.expect(try bt_subtree(p, 0, 4, gpu_ir.word_zero, &reference, null, &nodes));
+    var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = 0 });
+    p.gpa = failing.allocator();
+    try std.testing.expectEqual(0, alloc_cache(p, 1).len);
+    p.gpa = gpa;
+    p.cache = alloc_cache(p, 1);
+    defer gpa.free(p.cache);
+    try std.testing.expectEqual(slot_count, p.cache.len);
+    nodes = 0;
+    try std.testing.expect(try bt_subtree(p, 0, 4, gpu_ir.word_zero, &actual, null, &nodes));
+    try std.testing.expectEqual(16384, reference.items.len);
+    try std.testing.expectEqualSlices(WordVal, reference.items, actual.items);
+}
+
+test "Init cache collisions compare both filter identity and projected bits" {
+    const prog = make_test_prog(&.{ .{ .read_bit = 0 }, .bool_not });
+    const mask = gpu_ir.word_set_bit(.w64, gpu_ir.word_zero, 0);
+    const flat = [_]Filter{
+        .{ .ops = .{ .start = 0, .len = 1 }, .rm = mask, .me = false },
+        .{ .ops = .{ .start = 0, .len = 2 }, .rm = mask, .me = false },
+    };
+    var slot: [1]Entry = @splat(.{});
+    try std.testing.expect(!eval_cached(&prog, &flat, 0, gpu_ir.word_zero, &slot).?);
+    try std.testing.expect(!eval_cached(&prog, &flat, 0, mask, &slot).?);
+    try std.testing.expectEqual(2, slot[0].filter);
+    try std.testing.expect(eval_cached(&prog, flat[0..1], 0, mask, &slot).?);
+}
+
+test "Init cache never records Bail or skips a preceding error" {
+    const prog = make_test_prog(&.{ .{ .push = 0 }, .bail });
+    const reject = Filter{ .ops = .{ .start = 0, .len = 1 }, .rm = gpu_ir.word_zero, .me = false };
+    const fail = Filter{ .ops = .{ .start = 1, .len = 1 }, .rm = gpu_ir.word_zero, .me = true };
+    var slot: [1]Entry = @splat(.{});
+    const zero = gpu_ir.word_zero;
+    try std.testing.expect(!eval_cached(&prog, &.{reject}, 1, zero, &slot).?);
+    for (0..2) |_| {
+        try std.testing.expect(eval_cached(&prog, &.{ fail, reject }, 0, zero, &slot) == null);
+        try std.testing.expectEqual(2, slot[0].filter);
+    }
+    slot[0] = .{};
+    for (0..2) |_| {
+        try std.testing.expect(!eval_cached(&prog, &.{ reject, fail }, 0, zero, &slot).?);
+    }
 }

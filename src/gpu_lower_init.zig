@@ -436,14 +436,7 @@ fn compile_init_filters(
         const rg = c.end_tape();
         const ops = c.ops.items[rg.start..][0..rg.len];
         if (ops.len == 0 or ops[0] == .bail) return false;
-        for (ops) |op| switch (op) {
-            .read_next_bit, .unchanged, .copy_unchanged, .bool_pop_grid => return false,
-            .host_eval_scalar, .host_write_place => return false,
-            .read_field => |rd| if (rd.source != .current) return false,
-            .seq_len, .seq_head, .seq_index => |rd| if (rd.source != .current) return false,
-            .fcn_index => |rd| if (rd.source != .current) return false,
-            else => {},
-        };
+        for (ops) |op| if (!pure_init_op(op)) return false;
         const rm = c.tape_read_bits(ops);
         if (!mask_sub(c.word_kind, rm, ft.bound_mask)) return false;
         const me = lower.ExtCompiler.tape_may_error(ops);
@@ -456,6 +449,44 @@ fn compile_init_filters(
         try out.append(c.ctx.gpa, .{ .ops = rg, .fast = fast, .rm = rm, .me = me });
     }
     return true;
+}
+
+// Keep this exhaustive. tape_read_bits covers direct reads, masks, pop rules and every
+// possible strided element (including sequence length). Index expressions and all loop
+// bodies are on the same tape. Stack, locals and @ are private to each fresh predicate VM.
+// Fast folding only narrows these fields/masks or combines their tests in a Boolean program.
+fn pure_init_op(op: gpu_ir.GpuOp) bool {
+    return switch (op) {
+        .read_field => |rd| rd.source == .current,
+        .seq_len, .seq_head, .seq_index => |rd| rd.source == .current,
+        .fcn_index => |rd| rd.source == .current,
+        .read_bit, .pop_count, .pop_rule => true,
+        .test_mask_any, .test_mask_all, .test_mask_none => true,
+        .push, .drop, .dup, .load_local, .store_local, .eq, .bool_not => true,
+        .int_cmp, .int_add, .int_sub, .int_mul, .int_div_floor, .int_mod, .int_neg => true,
+        .int_in_range, .int_in_bit_mask, .int_in_slice => true,
+        .set_union, .set_inter, .set_diff, .set_card, .set_subseteq => true,
+        .set_bit_test, .set_add_int, .set_rem_int => true,
+        .at, .save_at, .jump, .jump_if_false, .jump_if_true => true,
+        .loop_int, .loop_idx, .loop_set_bit, .loop_end => true,
+        .guard_bail_if_false, .lut_lookup, .bail => true,
+        // Sequence writes can also read a source layout absent from tape_read_bits.
+        .seq_tail, .seq_append, .seq_copy, .except_update => false,
+        .assign_field, .patch_field, .or_bit, .clear_bit => false,
+        .patch_bit_set, .patch_bit_clear, .patch_bit_set_dyn => false,
+        .read_next_bit, .unchanged, .copy_unchanged, .mark_assigned, .write_zero_mask => false,
+        .emit_state, .emit_state_mult, .bool_pop_grid => false,
+        .host_eval_scalar, .host_write_place => false,
+    };
+}
+
+test "Init filters exclude indirect sequence writes and next-state reads" {
+    const write: ir.SequenceWrite = .{ .from = .{ .layout = 0 }, .to = 1 };
+    try std.testing.expect(!pure_init_op(.{ .seq_copy = write }));
+    try std.testing.expect(!pure_init_op(.{ .seq_tail = write }));
+    try std.testing.expect(!pure_init_op(.{ .seq_append = write }));
+    try std.testing.expect(!pure_init_op(.{ .fcn_index = .{ .layout = 0, .source = .next } }));
+    try std.testing.expect(!pure_init_op(.{ .except_update = 0 }));
 }
 
 fn make_eval_prog(c: *const lower.ExtCompiler) gpu_ir.GpuProgram {
