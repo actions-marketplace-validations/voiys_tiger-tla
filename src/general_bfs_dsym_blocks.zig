@@ -13,6 +13,7 @@ const no_parent = fpset_mod.no_parent;
 const mix128 = fast_fpset_mod.mix128;
 const StoredValue = frontier_mod.StoredValue;
 
+const full = @import("general_bfs_dsym_full.zig");
 const gb_dsym = @import("general_bfs_dsym.zig");
 const gb_shared_eval = @import("general_bfs_shared_eval.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
@@ -68,12 +69,8 @@ pub fn clone_config(src: *const DirectSym, gpa: std.mem.Allocator) BfsError!Dire
         .elem_block = src.elem_block,
         .elem_local = src.elem_local,
         .elem_fps = src.elem_fps,
-        .small_m = src.small_m,
-        .small_elem_fps = src.small_elem_fps,
-        .small_elem_img = src.small_elem_img,
-        .small_elem_pm_lo = src.small_elem_pm_lo,
-        .small_elem_pm_hi = src.small_elem_pm_hi,
     };
+    if (out.block_count > 0) out.rebuild_small_group();
     errdefer out.deinit(gpa);
     try out.model_lut.appendSlice(gpa, src.model_lut.items);
     return out;
@@ -188,14 +185,21 @@ pub fn rebuild_small_group(self: *DirectSym) void {
             self.small_elem_pm_hi[e][q] = 0;
         }
     }
+    if (self.small_m <= self.small.forward.len) self.small.init(self);
 }
 
 pub fn add_block(
     self: *DirectSym,
     gpa: std.mem.Allocator,
-    strs: []const intern.StrId,
+    input: []const intern.StrId,
 ) BfsError!void {
-    assert(strs.len >= 2);
+    // Compatible model values compare by StrId. Normalize once so every cell bit
+    // and local index is also the sorted domain position, even for unordered input.
+    assert(input.len >= 2);
+    var sorted: [max_sym_elems]intern.StrId = undefined;
+    const strs = sorted[0..input.len];
+    @memcpy(strs, input);
+    std.mem.sort(intern.StrId, strs, {}, std.sort.asc(intern.StrId));
     assert(strs.len <= max_sym_elems);
     assert(self.block_count < max_sym_blocks);
     self.memo.clear();
@@ -306,7 +310,7 @@ fn sync_epoch(self: *DirectSym, pool: *const value.ValuePool) void {
 
 // Small permutations fit losslessly beside a ValueId. Larger groups keep only
 // the current completion. Evict between roots so pending children stay available.
-fn begin_fwd(
+pub fn begin_fwd(
     self: *DirectSym,
     pool: *const value.ValuePool,
     fwd: *const [max_sym_elems]u8,
@@ -322,6 +326,7 @@ fn begin_fwd(
     self.memo_prefix = 0;
     if (n > 8) self.memo.clear();
     for (fwd[0..n], 0..) |t, i| {
+        self.inv_fwd[self.block_off[self.elem_block[i]] + t] = self.elem_local[i];
         if (t != self.elem_local[i]) self.moved |= @as(u64, 1) << @intCast(i);
         if (n <= 8) self.memo_prefix = (self.memo_prefix << 4) | t;
     }
@@ -417,6 +422,10 @@ pub fn permute_fwd_build(
     fwd: *const [max_sym_elems]u8,
 ) value.Error!ValueId {
     assert(self.block_count > 0);
+    const pool = &checker.env.pool;
+    if (full.block(self, pool, src)) |b| {
+        return full.scatter(self, pool, src, b, fwd);
+    }
     return SharedEval.permute_build_with(checker, src, self, fwd, true, fwd_lookup);
 }
 
