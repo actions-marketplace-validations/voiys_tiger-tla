@@ -130,6 +130,7 @@ pub const GeneralWorker = struct {
     pub const WorkerInternCtx = struct {
         w: *GeneralWorker,
         leaves: *const packed_row.PackedLeafPool,
+        defer_orbits: bool = false,
     };
 
     pub const seen_cache_len: usize = plan.GeneralThresholds.seen_cache_len;

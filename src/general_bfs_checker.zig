@@ -88,6 +88,7 @@ pub const Checker = struct {
     packed_restarts: u8 = 0,
     packed_schema: packed_row.PackedSchema = .empty,
     packed_leaves: packed_row.PackedLeafPool = .empty,
+    pending_leaves: packed_row.WorkerLeafBuf = .empty,
     packed_all: packed_row.PackedRowStore = .empty,
     record_curr_accs: std.ArrayList(value.Fp128) = .empty,
     record_next_accs: std.ArrayList(value.Fp128) = .empty,

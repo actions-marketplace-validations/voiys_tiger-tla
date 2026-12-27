@@ -647,3 +647,78 @@ test "T437: narrow 64..511 implied_actions parallel parity (ok, smallest sid/ord
         }
     }
 }
+
+const history_spec =
+    \\---- MODULE SymHistory ----
+    \\EXTENDS Naturals, Sequences, TLC
+    \\CONSTANT Nodes
+    \\VARIABLE h
+    \\Sym == Permutations(Nodes)
+    \\Init == h = <<>>
+    \\Next == \E n \in Nodes : h' = Append(h, n)
+    \\Bound == Len(h) <= 3
+    \\Different == Len(h) = 0 \/ h'[Len(h')] # h[Len(h)]
+    \\Safe == Len(h) <= 3
+    \\Step == [][Len(h') <= 3]_h
+    \\====
+;
+const history_cfg =
+    "CONSTANT Nodes = {a, b, c, d}\nINIT Init\nNEXT Next\nSYMMETRY Sym\nCONSTRAINT Bound\n";
+
+test "bounded symmetric history retains only admitted leaves and orbits" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, history_spec, history_cfg);
+    defer m.deinit();
+    for ([_]u32{ 1, 4 }) |workers| {
+        var ck = try th.init_checker(&m, .{ .workers = workers });
+        defer ck.deinit();
+        ck.parallel_min_frontier = 2;
+        const f = try ck.run();
+        try testing.expectEqual(types.CheckStatus.ok, f.status);
+        try testing.expect(ck.packed_sym.active);
+        try testing.expectEqual(9, ck.count());
+        try testing.expectEqual(37, ck.generated);
+        // Initial state plus four extensions of each of the four non-boundary parents.
+        try testing.expect(ck.packed_leaves.count() <= 17);
+        try testing.expect(ck.packed_sym.leaf_orbs.items.len <= 17);
+    }
+}
+
+test "bounded symmetric history reports rejected invariant before action property" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, history_spec, history_cfg ++ "INVARIANT Safe\nPROPERTY Step\n");
+    defer m.deinit();
+    try expect_history_failure(&m, .invariant);
+}
+
+test "bounded symmetric history includes rejected action in replayed trace" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, history_spec, history_cfg ++ "PROPERTY Step\n");
+    defer m.deinit();
+    try expect_history_failure(&m, .action_property);
+}
+
+fn expect_history_failure(m: *th.Model, status: types.CheckStatus) !void {
+    try th.expect_replayed_trace(m, status, 4);
+    for ([_]u32{ 1, 4 }) |workers| {
+        var result = try th.run_checker(m, .{ .workers = workers }, 2);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqual(status, result.status);
+        try testing.expectEqual(18, result.generated);
+        try testing.expectEqual(9, result.distinct);
+        try testing.expect(std.mem.indexOf(u8, result.trace_text.?, "h = <<a, a, a, a>>") != null);
+    }
+}
+
+test "bounded symmetric history mixes accepted and rejected rows of one parent" {
+    var m: th.Model = undefined;
+    try th.open_model(&m, history_spec, history_cfg ++ "ACTION_CONSTRAINT Different\n");
+    defer m.deinit();
+    for ([_]u32{ 1, 4 }) |workers| {
+        var result = try th.run_checker(&m, .{ .workers = workers }, 1);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqual(types.CheckStatus.ok, result.status);
+        try testing.expectEqual(5, result.distinct);
+        try testing.expectEqual(21, result.generated);
+    }
+}

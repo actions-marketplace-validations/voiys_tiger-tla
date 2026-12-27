@@ -216,6 +216,7 @@ pub fn deinit(self: *Checker) void {
     self.packed_type_cache.deinit(gpa);
     self.leaf_range_cache.deinit(gpa);
     self.packed_schema.deinit(gpa);
+    self.pending_leaves.deinit(gpa);
     self.packed_leaves.deinit(gpa);
     self.packed_all.deinit(gpa);
     if (self.recent_fps.len > 0) gpa.free(self.recent_fps);
