@@ -848,3 +848,37 @@ test "pipeline: constant liveness atoms fail before initial states are enumerate
     try expect_text_exit(atom_spec, cfg ++ "Vacuous\n", .{}, null, 77);
     try expect_text_exit(atom_spec, "INIT Init\nNEXT Next\nPROPERTY State\n", .{}, .ok, 0);
 }
+
+test "pipeline: tlc_bound ignores bare operator args and lambdas matching TLC getLevelBound" {
+    const spec =
+        \\---- MODULE LevelArg ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 2 /\ x' = x + 1
+        \\Spec == Init /\ [][Next]_x
+        \\L(p) == x
+        \\Op(P(_)) == FALSE
+        \\Op2(P(_)) == Op(P)
+        \\OpLam(P(_)) == Op(LAMBDA p : P(p))
+        \\OpLetP(P(_)) == LET Q == P(1) IN FALSE
+        \\OpLetX(P(_)) == LET Q == x IN FALSE
+        \\OpUse(P(_)) == P(1) /\ FALSE
+        \\P_Arg == Op(L) ~> []<><<x' # x>>_x
+        \\P_Lam == Op(LAMBDA p : x) ~> []<><<x' # x>>_x
+        \\P_Wrap == Op2(L) ~> []<><<x' # x>>_x
+        \\P_WrapLam == OpLam(L) ~> []<><<x' # x>>_x
+        \\P_LetP == OpLetP(L) ~> []<><<x' # x>>_x
+        \\P_LetArg == (LET L2(p) == x IN Op(L2)) ~> [][x' = x]_x
+        \\P_LetX == OpLetX(L) ~> []<><<x' # x>>_x
+        \\P_Use == OpUse(L) ~> []<><<x' # x>>_x
+        \\====
+    ;
+    const cfg = "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\nPROPERTY ";
+    inline for (.{ "P_Arg", "P_Lam", "P_Wrap", "P_WrapLam", "P_LetP", "P_LetArg" }) |prop| {
+        try expect_text_exit(spec, cfg ++ prop ++ "\n", .{}, .ok, 0);
+    }
+    inline for (.{ "P_LetX", "P_Use" }) |prop| {
+        try expect_text_exit(spec, cfg ++ prop ++ "\n", .{}, .runtime_error, 255);
+    }
+}

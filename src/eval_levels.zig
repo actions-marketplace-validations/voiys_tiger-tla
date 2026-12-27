@@ -275,6 +275,9 @@ fn eval_level_extra(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
     var lb = it.lbind;
     switch (self.node(it.node)) {
         .lambda => |l| {
+            // TLC's `getLevelBound` only recurses on OpAppl/LetIn/SubstIn/Label;
+            // LAMBDA (`OpDefNode`) hits its default branch and returns level 0.
+            if (cx.tlc_bound) return;
             for (AstStore.get_slice(ast.Param, &self.store.params, l.params)) |prm| {
                 lb = try lvl_bind_bound(self, cx, prm.name, lb);
             }
@@ -547,19 +550,20 @@ fn lvl_call_def(
 ) Error!u8 {
     assert(d < self.store.defs.items.len);
     const def = self.def_of(d);
+    const params = self.def_params(d);
+    // TLC `getLevelBound` treats bare higher-order args (`OpArgNode`) as level 0.
+    if (cx.tlc_bound and params.len > 0 and args.len == 0) return 0;
     if (self.def_impure.items[d]) cx.info.impure = true;
     if (def.body == invalid) {
         if (cx.cache_check) return 1;
         try lvl_push_args(self, it, args, cx);
         return self.def_level.items[d];
     }
-    const params = self.def_params(d);
     if (cx.cache_check or (params.len == args.len and args.len > 0)) {
         var lb = base_lb;
         for (params, 0..) |prm, index| {
-            // A bare operator argument also needs its body checked. Every call queues
-            // all actuals separately, so its formal parameters can be treated as bound.
-            if (cx.cache_check) {
+            // Args are queued; `cache_check` and TLC `getLevelBoundAppl` keep formals bound.
+            if (cx.cache_check or cx.tlc_bound) {
                 lb = try lvl_bind_bound(self, cx, prm.name, lb);
                 continue;
             }
@@ -579,7 +583,7 @@ fn lvl_call_def(
             .mod = dmod,
             .lbind = lb,
             .under = it.under,
-        }, lvl_args_sig(args));
+        }, if (cx.tlc_bound) 0 else lvl_args_sig(args));
         return 0;
     }
     try lvl_push_args(self, it, args, cx);
@@ -587,7 +591,7 @@ fn lvl_call_def(
     const local_env = denv != invalid and self.cells.items[denv].kind != .root;
     // The fixed point ignores INSTANCE substitutions. Revisit wrappers in the
     // assumption's lexical scope, including root definitions calling M!Op.
-    const walk_body = cx.sany or base_lb != invalid or local_env or it.under or
+    const walk_body = cx.sany or cx.tlc_bound or base_lb != invalid or local_env or it.under or
         (denv != invalid and self.in_instance(self.scope_of(denv))) or
         (denv == invalid and self.def_level.items[d] == 0);
     if (walk_body) {
