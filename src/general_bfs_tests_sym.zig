@@ -36,7 +36,7 @@ fn brute_canonical_direct(
     @memcpy(out, base);
     try checker.perm_order.resize(checker.gpa, base.len);
     for (checker.perm_order.items, 0..) |*slot, i| slot.* = @intCast(i);
-    if (checker.env.view == null) checker.canonical_order(base);
+    checker.canonical_order(base);
     var p0 = [4]u8{ 0, 1, 2, 3 };
     var cand: [8]ValueId = undefined;
     var first0 = true;
@@ -49,7 +49,11 @@ fn brute_canonical_direct(
             var fwd: [max_sym_elems]u8 = @splat(0);
             for (p0, 0..) |t, u| fwd[ds.block_off[0] + u] = t;
             for (p1, 0..) |t, u| fwd[ds.block_off[1] + u] = t;
-            for (base, 0..) |v, i| cand[i] = try ds.permute_fwd(checker, v, &fwd);
+            for (base, 0..) |v, i| {
+                ds.memo.clear();
+                ds.support.clear();
+                cand[i] = try ds.permute_fwd(checker, v, &fwd);
+            }
             for (checker.perm_order.items) |slot| {
                 const cmp = try checker.env.pool.value_cmp(cand[slot], out[slot]);
                 if (cmp == .lt) {
@@ -144,6 +148,7 @@ const direct_sym_src =
     \\Sym == Permutations(A) \cup Permutations(B)
     \\Init == v0 = 0 /\ v1 = {} /\ v2 = [x \in A |-> 0] /\ v3 = [x \in B |-> Fix]
     \\        /\ v4 = [ka |-> 0, kb |-> 0, kn |-> 0] /\ v5 = 0
+    \\Projection == <<v1, v2, v3, v4>>
     \\Next == UNCHANGED <<v0, v1, v2, v3, v4, v5>>
     \\====
 ;
@@ -584,4 +589,74 @@ test "DirectSym: cached and factored packed orbit delta matches brute-force cano
     try testing.expect(c4.packed_active and c4.packed_sym.flat_active);
     try testing.expectEqual(res_exact.distinct, @as(u64, c4.count()));
     try testing.expectEqual(c1.generated, c4.generated);
+}
+
+test "DirectSym drops support and permutation images on scratch ID reuse" {
+    var model: th.Model = undefined;
+    try th.open_model(&model, direct_sym_src, direct_sym_cfg);
+    defer model.deinit();
+    var checker = try th.init_checker(&model, .{});
+    defer checker.deinit();
+    try checker.load_symmetry();
+    const ds = &checker.direct_sym;
+    const pool = &model.env.pool;
+    const a, const b, const fixed, _ = try sym_atoms(&model.env);
+    var fwd: [max_sym_elems]u8 = ds.elem_local;
+    std.mem.swap(u8, &fwd[0], &fwd[1]);
+    model.env.reset_scratch();
+    const root = try pool.mk_tuple(&.{ a[0], fixed });
+    var saw = false;
+    ds.cell_count = 2;
+    ds.cells[0] = .{ .block = 0, .src = 15, .dst = 15 };
+    ds.cells[1] = .{ .block = 1, .src = 7, .dst = 7 };
+    _ = try ds.scan_sym(&checker, &.{root}, &saw, true);
+    try testing.expect(saw);
+    try testing.expectEqual(@as(u64, 1), ds.support.get(root).?);
+    const img = try ds.permute_fwd(&checker, root, &fwd);
+    try testing.expectEqual(a[1], pool.kid(img, 0));
+    const nested = try pool.mk_tuple(&.{ root, b[0] });
+    const nested_img = try ds.permute_fwd(&checker, nested, &fwd);
+    try testing.expectEqual(img, pool.kid(nested_img, 0));
+    std.mem.swap(u8, &fwd[4], &fwd[5]);
+    const both = try ds.permute_fwd(&checker, nested, &fwd);
+    try testing.expectEqual(b[1], pool.kid(both, 1));
+    model.env.reset_scratch();
+    const changed = try pool.mk_tuple(&.{ b[0], a[1] });
+    try testing.expectEqual(root, changed);
+    const changed_img = try ds.permute_fwd(&checker, changed, &fwd);
+    try testing.expectEqualSlices(ValueId, &.{ b[1], a[0] }, pool.kids_slice(changed_img));
+    _ = try ds.scan_sym(&checker, &.{changed}, &saw, true);
+    try testing.expectEqual(@as(u64, 18), ds.support.get(changed).?);
+    model.env.reset_scratch();
+    const reused = try pool.mk_tuple(&.{ fixed, fixed });
+    try testing.expectEqual(root, reused);
+    saw = false;
+    _ = try ds.scan_sym(&checker, &.{reused}, &saw, false);
+    try testing.expect(!saw);
+    try testing.expectEqual(@as(u64, 0), ds.support.get(reused).?);
+    try testing.expectEqual(reused, try ds.permute_fwd(&checker, reused, &fwd));
+}
+
+test "DirectSym projects the brute-force minimum across two blocks with shared variables" {
+    var model: th.Model = undefined;
+    try th.open_model(&model, direct_sym_src, direct_sym_cfg ++ "VIEW Projection\n");
+    defer model.deinit();
+    var checker = try th.init_checker(&model, .{});
+    defer checker.deinit();
+    try checker.load_symmetry();
+    const pool = &model.env.pool;
+    const a, const b, _, _ = try sym_atoms(&model.env);
+    const shared = try pool.mk_tuple(&.{ a[3], b[2] });
+    const outer = try pool.mk_set(&.{ shared, try pool.mk_tuple(&.{ a[1], b[0] }) });
+    const row = [_]ValueId{ outer, shared, a[2], b[1], shared, outer };
+    const ds = &checker.direct_sym;
+    var brute: [6]ValueId = undefined;
+    try brute_canonical_direct(&checker, &row, ds, &brute);
+    const expected = try checker.eval_view(model.env.view.?, &brute);
+    for (0..2) |_| {
+        const actual = try ds.canonicalize(&checker, &row);
+        for (actual, brute) |x, y| try testing.expectEqual(.eq, try pool.value_cmp(x, y));
+        const projection = try checker.eval_view(model.env.view.?, actual);
+        try testing.expectEqual(.eq, try pool.value_cmp(expected, projection));
+    }
 }

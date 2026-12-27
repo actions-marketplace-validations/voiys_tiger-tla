@@ -281,7 +281,12 @@ pub fn step_slot(self: *DirectSym, checker: anytype, base: []const ValueId) valu
     const slot = checker.perm_order.items[top.k];
     assert(slot < base.len);
     const v = base[slot];
-    const ref_res = try self.refine_value(checker, v);
+    // A partition of singletons already determines the entire permutation.
+    const ref_res: RefineResult = if (self.cell_count == self.elem_count and
+        checker.env.pool.get(v).deep)
+        .resolved
+    else
+        try self.refine_value(checker, v);
     switch (ref_res) {
         .need_branch => |br| {
             top.branch_ci = br.ci;
