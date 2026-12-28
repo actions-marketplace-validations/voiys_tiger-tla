@@ -7,7 +7,9 @@ const value = @import("value.zig");
 
 const ValueId = value.ValueId;
 const StrId = intern.StrId;
-const NodeId = ast.NodeId;
+pub const Bound = ast.Bound;
+pub const OpKind = ast.OpKind;
+pub const NodeId = ast.NodeId;
 const DefId = ast.DefId;
 const InstId = ast.InstId;
 const ModuleId = ast.ModuleId;
@@ -176,6 +178,8 @@ pub const OpMemoVal = struct {
 pub const MemoStat = struct {
     probes: u32 = 0,
     hits: u32 = 0,
+    costly: bool = false,
+    admitted: bool = false,
     disabled: bool = false,
 };
 
@@ -236,7 +240,7 @@ pub const Frame = struct {
     y: u64 = 0,
     // TLC defers function bodies and set filters over symbolic domains.
     deferred_domain: bool = false,
-    _pad: u64 = 0,
+    filter_epoch: u64 = 0,
 
     comptime {
         assert(@sizeOf(Frame) == 64);
@@ -287,6 +291,7 @@ pub const Cp = struct {
     count: u32 = 0,
     set: ValueId = none,
     var_idx: u32 = invalid,
+    selection: u32 = invalid,
     aux_base: u32 = 0,
     binders: u32 = 0,
     alt_kind: GoalKind = .expr,

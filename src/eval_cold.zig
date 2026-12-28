@@ -473,6 +473,7 @@ pub fn match_sum_conjunct(
     f_name: StrId,
     conj: NodeId,
     env: u32,
+    record: ValueId,
 ) error{OutOfMemory}!?struct { lo: i64, hi: i64 } {
     assert(p_len >= 2);
     assert(p_len <= 64);
@@ -483,19 +484,29 @@ pub fn match_sum_conjunct(
         else => return null,
     };
     switch (o.kind) {
-        .eq, .le, .lt, .ge, .gt => {},
+        .eq, .le, .lt, .ge, .gt, .in_set => {},
         else => return null,
     }
     const args = self.node_ids(o.args);
     if (args.len != 2) return null;
     var op = o.kind;
     var target_node = args[1];
-    if (!try is_certified_sum_expr(self, args[0], p_len, f_name, env)) {
-        if (!try is_certified_sum_expr(self, args[1], p_len, f_name, env)) return null;
+    if (!try is_certified_sum_expr(self, args[0], p_len, f_name, env, record)) {
+        if (op == .in_set) return null;
+        if (!try is_certified_sum_expr(self, args[1], p_len, f_name, env, record)) return null;
         op = flip_cmp(o.kind);
         target_node = args[0];
     }
-    const tv = (try self.eval_const_simple(target_node, env)) orelse return null;
+    // Resolve the target in an environment where the product variable is
+    // blocked. A shadowed outer constant must never supply the bound.
+    const blocked = (try or_oom(self.bind_val(env, f_name, self.pool.empty_tuple))) orelse
+        return null;
+    defer value.truncate_list(&self.cells, blocked);
+    const tv = (try self.eval_const_simple(target_node, blocked)) orelse return null;
+    if (op == .in_set) {
+        if (self.pool.tag(tv) != .interval) return null;
+        return .{ .lo = self.pool.get(tv).i, .hi = self.pool.interval_hi(tv) };
+    }
     if (self.pool.tag(tv) != .int_v) return null;
     const target = self.pool.int_of(tv);
     return switch (op) {
@@ -514,11 +525,13 @@ fn is_certified_sum_expr(
     p_len: u32,
     f_name: StrId,
     env: u32,
+    record: ValueId,
 ) error{OutOfMemory}!bool {
     assert(p_len >= 2);
     assert(p_len <= 64);
     assert(n != invalid);
-    if (try is_explicit_sum(self, n, p_len, f_name, env)) return true;
+    if (try is_explicit_sum(self, n, p_len, f_name, env, record)) return true;
+    if (record != none) return false;
     const ap = switch (self.node(n)) {
         .apply => |a| a,
         else => return false,
@@ -539,6 +552,7 @@ fn is_explicit_sum(
     p_len: u32,
     f_name: StrId,
     env: u32,
+    record: ValueId,
 ) error{OutOfMemory}!bool {
     assert(p_len >= 2);
     assert(p_len <= 64);
@@ -560,16 +574,23 @@ fn is_explicit_sum(
             sp += 2;
             continue;
         }
-        const fa = switch (e) {
-            .fcn_apply => |a| a,
-            else => return false,
+        const k: u32 = if (record != none) blk: {
+            if (e != .field_access or !self.is_ident(e.field_access.rec, f_name)) return false;
+            for (0..p_len) |i| {
+                if (self.pool.kid(record, @intCast(i)) == e.field_access.field)
+                    break :blk @intCast(i + 1);
+            }
+            return false;
+        } else blk: {
+            if (e != .fcn_apply or !self.is_ident(e.fcn_apply.fcn, f_name)) return false;
+            const args = self.node_ids(e.fcn_apply.args);
+            if (args.len != 1) return false;
+            const kv = (try self.eval_const_simple(args[0], env)) orelse return false;
+            if (self.pool.tag(kv) != .int_v) return false;
+            const index = self.pool.int_of(kv);
+            if (index < 1 or index > p_len) return false;
+            break :blk @intCast(index);
         };
-        const args = self.node_ids(fa.args);
-        if (args.len != 1 or !self.is_ident(fa.fcn, f_name)) return false;
-        const kv = (try self.eval_const_simple(args[0], env)) orelse return false;
-        if (self.pool.tag(kv) != .int_v) return false;
-        const k = self.pool.int_of(kv);
-        if (k < 1 or k > p_len) return false;
         const bit = @as(u64, 1) << @intCast(k - 1);
         if ((seen & bit) != 0) return false;
         seen |= bit;

@@ -45,6 +45,9 @@ pub const ProductCursor = struct {
     n: u32 = 0,
     k: u32 = 0,
     max_k: u32 = 0,
+    selected: bool = false,
+    certified: bool = false,
+    ordinals: std.ArrayList(u32) = .empty,
     range_is_intv: bool = false,
     range_lo: i64 = 0,
     range_n: u32 = 0,
@@ -64,9 +67,9 @@ pub const ProductCursor = struct {
         assert(self.iv.items.len == self.ihi.items.len);
         assert(self.iv.items.len == self.ipsum.items.len);
         inline for (.{
-            &self.comps, &self.comp_is_intv, &self.comp_lo, &self.sizes,
-            &self.names, &self.idx,          &self.vals,    &self.iv,
-            &self.ihi,   &self.ipsum,
+            &self.comps, &self.comp_is_intv, &self.comp_lo,  &self.sizes,
+            &self.names, &self.idx,          &self.vals,     &self.iv,
+            &self.ihi,   &self.ipsum,        &self.ordinals,
         }) |list| list.deinit(gpa);
         self.* = .{};
     }
@@ -150,7 +153,7 @@ pub const ProductCursor = struct {
         if (e.i == 0) return;
         const comps = e.n;
         const off: u32 = if (e.tag == .rec_set) e.n else 0;
-        if (e.tag == .cross and prune.active and comps >= 1 and comps <= 64) {
+        if (prune.active and comps >= 1 and comps <= 64) {
             if (try self.try_init_pruned_cross(p, s, comps, prune)) return;
         }
         try self.comps.ensureTotalCapacity(p.gpa, comps);
@@ -206,16 +209,31 @@ pub const ProductCursor = struct {
         assert(comps >= 1);
         assert(comps <= 64);
         assert(prune.active);
-        const first = p.kid(s, 0);
+        const off = if (p.tag(s) == .rec_set) comps else 0;
+        const first = p.kid(s, off);
         if (p.get(first).tag != .interval) return false;
         const lo = p.get(first).i;
         const hi = p.interval_hi(first);
         if (hi < lo or lo < tlc_int_min or hi > tlc_int_max) return false;
         var k: u32 = 1;
         while (k < comps) : (k += 1) {
-            const fac = p.kid(s, k);
+            const fac = p.kid(s, off + k);
             if (p.get(fac).tag != .interval) return false;
-            if (p.get(fac).i != lo or p.interval_hi(fac) != hi) return false;
+            if (off == 0 and (p.get(fac).i != lo or p.interval_hi(fac) != hi)) return false;
+            if (p.get(fac).i > p.interval_hi(fac)) return false;
+        }
+        for (0..off) |i| {
+            const fac = p.kid(s, off + @as(u32, @intCast(i)));
+            const lower = p.get(fac).i;
+            const upper = p.interval_hi(fac);
+            if (lower < tlc_int_min or upper > tlc_int_max or upper - lower > tlc_int_max)
+                return false;
+        }
+        for (0..off) |i| {
+            const fac = p.kid(s, off + @as(u32, @intCast(i)));
+            try self.names.append(p.gpa, p.kid(s, @intCast(i)));
+            try self.comp_lo.append(p.gpa, p.get(fac).i);
+            try self.sizes.append(p.gpa, @intCast(p.interval_hi(fac) - p.get(fac).i + 1));
         }
         try self.init_int_pruned(p.gpa, comps, lo, hi, prune);
         return true;
@@ -393,7 +411,11 @@ pub const ProductCursor = struct {
         assert(self.kind == .fcn_set);
         assert(self.idx.items.len == self.n);
         self.vals.clearRetainingCapacity();
-        for (self.idx.items) |ix| {
+        for (self.idx.items, 0..) |digit, j| {
+            const ix = if (self.selected)
+                self.ordinals.items[j * self.range_n + digit]
+            else
+                digit;
             const elem = if (self.range_is_intv)
                 try p.mk_int(self.range_lo + @as(i64, ix))
             else
@@ -401,9 +423,10 @@ pub const ProductCursor = struct {
             self.vals.appendAssumeCapacity(elem);
         }
         const v = try p.mk_fcn_sorted(.scratch, self.comps.items, self.vals.items);
-        if (!ValuePool.odometer_step(self.idx.items, self.range_n)) {
-            self.done = true;
-        }
+        self.done = if (self.selected)
+            !ValuePool.odometer_step_sizes(self.idx.items, self.sizes.items)
+        else
+            !ValuePool.odometer_step(self.idx.items, self.range_n);
         return v;
     }
 
@@ -412,7 +435,10 @@ pub const ProductCursor = struct {
         assert(self.iv.items.len == self.n);
         self.vals.clearRetainingCapacity();
         for (self.iv.items) |x| self.vals.appendAssumeCapacity(try p.mk_int(x));
-        const v = try p.mk_tuple(self.vals.items);
+        const v = if (self.names.items.len > 0)
+            try p.mk_record_sorted(.scratch, self.names.items, self.vals.items)
+        else
+            try p.mk_tuple(self.vals.items);
         self.int_pruned_advance();
         return v;
     }
@@ -422,6 +448,22 @@ pub const ProductCursor = struct {
         assert(self.lo <= self.hi);
         var a: i128 = self.lo;
         var b: i128 = self.hi;
+        if (self.names.items.len > 0) {
+            assert(self.prune.mono == .none);
+            assert(self.prune.has_sum);
+            a = self.comp_lo.items[pos];
+            b = a + self.sizes.items[pos] - 1;
+            var lower: i128 = psum;
+            var upper: i128 = psum;
+            for (pos + 1..self.n) |i| {
+                lower += self.comp_lo.items[i];
+                upper += self.comp_lo.items[i] + self.sizes.items[i] - 1;
+            }
+            a = @max(a, self.prune.sum_lo - upper);
+            b = @min(b, self.prune.sum_hi - lower);
+            if (a > b) return .{ .lo = 1, .hi = 0 };
+            return .{ .lo = @intCast(a), .hi = @intCast(b) };
+        }
         if (pos > 0) {
             const prev: i128 = self.iv.items[pos - 1];
             switch (self.prune.mono) {

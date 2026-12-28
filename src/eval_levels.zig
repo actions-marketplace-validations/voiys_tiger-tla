@@ -137,7 +137,7 @@ pub fn setup_scope_constants(self: anytype) Error!void {
             if (def.body == invalid or self.def_params(d).len != 0) continue;
             if (self.def_impure.items[d] or self.def_level.items[d] > 1) continue;
             if (!self.in_instance(sc) and self.def_level.items[d] == 0) continue;
-            if (try cacheable_body(self, def.body, scope.root, scope.module)) {
+            if (try cacheable_body(self, def.body, scope.root, &.{})) {
                 try self.scope_constants.put(self.gpa, (@as(u64, d) << 32) | sc, {});
             }
         }
@@ -155,21 +155,30 @@ pub fn is_scope_constant(self: anytype, d: DefId, scope: u32) bool {
 
 /// A bounded proof, independent of SANY and TLC's more permissive constant folding.
 /// Walk every argument and expand every call. Cycles and large expansions fail closed.
-fn cacheable_body(self: anytype, body: NodeId, env: u32, module: ModuleId) Error!bool {
+pub fn cacheable_body(
+    self: anytype,
+    body: NodeId,
+    env: u32,
+    slots: []const StrId,
+) Error!bool {
     assert(body != invalid);
-    assert(env < self.cells_frozen);
+    if (self.cells.items[env].kind != .root) return false;
+    const module = self.scopes.items[self.scope_of(env)].module;
+    assert(module < self.mod_syms.items.len);
     var cx: LevelCtx = .{ .cache_check = true };
     defer mem_util.deinit_fields(&cx, self.gpa);
+    var lb: u32 = invalid;
+    for (slots) |name| lb = try lvl_bind_bound(self, &cx, name, lb);
     try cx.work.append(self.gpa, .{
         .node = body,
         .env = env,
         .mod = module,
-        .lbind = invalid,
+        .lbind = lb,
         .under = false,
     });
     for (0..8192) |_| {
         const it = cx.work.pop() orelse return true;
-        if (it.env >= self.cells_frozen) return false;
+        if (env < self.cells_frozen and it.env >= self.cells_frozen) return false;
         switch (self.node(it.node)) {
             .subexpr, .temporal_quant, .at_val => return false,
             .let_in => |l| if (l.insts.len != 0) return false,
@@ -586,7 +595,11 @@ fn lvl_builtin(
 ) Error!u8 {
     assert(it.node != invalid);
     assert(!cx.sany or !cx.cache_check);
-    if (cx.cache_check and !op_registry.spec_of(bid).flags.pure) return 1;
+    if (cx.cache_check) {
+        const flags = op_registry.spec_of(bid).flags;
+        if (!flags.pure or !flags.parallel_safe or bid == .tlc_defer or
+            bid == .tlc_model_value) return 1;
+    }
     if (is_impure(bid)) cx.info.impure = true;
     // In TLC.tla, Print(out, val) == val and PrintT(out) == TRUE. SANY assigns
     // zero weight to out. Evaluation and cache checks still depend on that argument.
@@ -744,7 +757,10 @@ fn lvl_scoped_name(
     const rest = args[res.skip..];
     switch (res.kind) {
         .sym => return lvl_scoped_sym(self, it, res, alias != invalid, rest, cx),
-        .builtin => return lvl_builtin(self, it, stdlib.table[res.builtin].info.id, rest, cx),
+        .builtin => {
+            if (cx.cache_check and self.builtin_over.contains(res.builtin)) return 1;
+            return lvl_builtin(self, it, stdlib.table[res.builtin].info.id, rest, cx);
+        },
         .expr, .lambda => {
             try lvl_push_args(self, it, rest, cx);
             const em = self.scopes.items[self.scope_of(res.env)].module;
@@ -758,10 +774,7 @@ fn lvl_scoped_name(
             });
             return 0;
         },
-        .local => {
-            if (cx.cache_check) return 1;
-            return lvl_local_cell(self, it, res.cell, rest, cx);
-        },
+        .local => return lvl_local_cell(self, it, res.cell, rest, cx),
         .value, .missing => {
             if (cx.cache_check and res.kind == .missing) return 1;
             try lvl_push_args(self, it, rest, cx);
@@ -818,6 +831,10 @@ fn lvl_local_cell(
     assert(cell < self.cells.items.len);
     const c = self.cells.items[cell];
     assert(c.scope < self.scopes.items.len);
+    if (cx.cache_check) {
+        if (c.kind != .val or self.pool.has_lazy(c.a)) return 1;
+        return 0;
+    }
     switch (c.kind) {
         .thunk, .op_lambda, .op_subexpr => {
             try lvl_push_args(self, it, rest, cx);

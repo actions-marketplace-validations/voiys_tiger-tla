@@ -215,6 +215,11 @@ pub fn init_worker(
     target.lazy_state_vals = .empty;
     target.lazy_index = .empty;
     target.memo = .empty;
+    target.selections = .empty;
+    target.selection_bits = .empty;
+    target.record_filters = false;
+    target.scratch_pure_calls = .empty;
+    target.pure_calls = .empty;
     target.perm_op_memo = .empty;
     target.scratch_op_memo = .empty;
     target.eval_marks = .empty;

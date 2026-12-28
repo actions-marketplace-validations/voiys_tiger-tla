@@ -246,6 +246,11 @@ pub fn restore_persist(self: *ModelEnv, mark: PersistMark) void {
     assert(mark.lazy_frozen <= self.lazy_frozen);
     assert(mark.lazy_vals_frozen <= self.lazy_vals_frozen);
     self.reset_scratch();
+    if (mark.cells_frozen < self.cells_frozen or mark.scopes_frozen < self.scopes_frozen) {
+        self.pure_calls.clearRetainingCapacity();
+        self.perm_op_memo.clearRetainingCapacity();
+        @import("eval_filter_cache.zig").clear(self);
+    }
     if (self.scope_cache.count() > mark.scope_cache_count) {
         var it = self.scope_cache.iterator();
         while (it.next()) |e| {

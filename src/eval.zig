@@ -253,6 +253,14 @@ pub const ModelEnv = struct {
     /// Optional Snowcat variable type hints (null when untyped or typecheck had errors).
     var_type_hints: ?typecheck.TypedHints = null,
 
+    scratch_pure_calls: std.AutoHashMapUnmanaged(u64, bool) = .empty,
+    pure_calls: std.AutoHashMapUnmanaged(u64, bool) = .empty,
+    memo_nodes: u32 = 0,
+    memo_ids: u32 = 0,
+    record_filters: bool = false,
+    selections: std.ArrayList(@import("eval_filter_cache.zig").Entry) = .empty,
+    selection_bits: std.ArrayList(u64) = .empty,
+
     const builtin_index = eval_levels.builtin_index;
 
     /// Whether the module of instance `inst` exports a definition named `name`.
@@ -938,4 +946,5 @@ pub const TestBuilder = @import("eval_test_builder.zig").TestBuilder;
 test {
     _ = @import("eval_tests_a.zig");
     _ = @import("eval_tests_b.zig");
+    _ = @import("eval_init_opt_tests.zig");
 }

@@ -139,6 +139,16 @@ pub fn ev_quant_single(
             !forall,
             "Attempted to quantify over the non-set value ",
         )) return;
+        if (forall and !f.lazy and !self.has_cur_state and
+            (self.node(body) == .apply or self.node(body) == .quant or
+                self.node(body) == .let_in))
+        {
+            const opened = self.top().*;
+            if (try @import("eval_attain.zig").solve(self, opened, bound, body)) |ok| {
+                if (opened.x == 1) self.pop_cursor(opened.a);
+                return self.finish(self.pool.mk_bool(ok));
+            }
+        }
         if (self.can_rewind_eval()) {
             try self.push_eval_mark(@intCast(self.frames.items.len - 1));
             self.top().c = 1;
@@ -268,6 +278,8 @@ pub fn set_filter_open_part(
         plan.prune,
     );
     errdefer cur.deinit(self.gpa);
+    if (cur.kind == .fcn_set and plan.range_override == none and self.top().x == 0)
+        try @import("eval_key_filter.zig").select(self, &cur, part, bound, pred, env);
     return self.push_cursor(cur);
 }
 
@@ -331,10 +343,19 @@ pub fn ev_set_filter(self: *ModelEnv, f: Frame, bound: ast.Bound, pred: NodeId) 
     const x = (try self.set_filter_next(bound, pred, f.env)) orelse {
         if (self.top().y == 1) self.pop_eval_mark();
         const kept = try self.copy_vals(self.aux.items[f.abase..]);
-        return self.finish(try self.pool.mk_set_filtered(kept));
+        const result = try self.pool.mk_set_filtered(kept);
+        if (self.record_filters and self.top().x == 0) {
+            try @import("eval_filter_cache.zig").record(self, self.top().*, bound, pred);
+        }
+        return self.finish(result);
     };
     if (self.top().y == 1) self.set_filter_note_keep(self.top().x == 1);
-    try self.push_eval(pred, try self.bind_bound(f.env, bound, x), f.lazy);
+    const env = try self.bind_bound(f.env, bound, x);
+    const t = self.top();
+    if (t.x == 1 and self.cursors.items[t.a].selected) {
+        return @import("eval_key_filter.zig").resume_filter(self, pred, env, f.lazy);
+    }
+    try self.push_eval(pred, env, f.lazy);
 }
 
 pub fn ev_set_filter_init(
@@ -368,20 +389,31 @@ pub fn ev_set_filter_init(
         try self.push_op(.force, false, s, 0);
         return true;
     }
-    const t = self.top();
+    var t = self.top();
     if (self.pool.should_stream(s)) {
-        t.a = try self.set_filter_open_part(s, bound, pred, f.env);
+        const cursor = try self.set_filter_open_part(s, bound, pred, f.env);
+        t = self.top();
+        t.a = cursor;
         t.x = 1;
+        if (self.cursors.items[cursor].certified) {
+            while (try self.cursors.items[cursor].next(&self.pool)) |v|
+                try self.aux.append(self.gpa, v);
+            self.pop_cursor(cursor);
+            const kept = try self.copy_vals(self.aux.items[f.abase..]);
+            try self.finish(try self.pool.mk_set_filtered(kept));
+            return true;
+        }
     } else if (self.can_stream_union(s)) {
         t.d = s;
         t.c = 1;
-        t.a = try self.set_filter_open_part(self.pool.kid(s, 0), bound, pred, f.env);
         t.x = 2;
+        t.a = try self.set_filter_open_part(self.pool.kid(s, 0), bound, pred, f.env);
     } else {
         t.a = try self.pool.elems(s);
         t.b = 0;
         t.x = 0;
         t.d = self.filter_skip_arity(s, bound);
+        t.filter_epoch = self.impure_calls;
     }
     if (self.can_rewind_eval() and (t.x != 0 or self.pool.elem_count(t.a) >= 256)) {
         try self.push_eval_mark(@intCast(self.frames.items.len - 1));
