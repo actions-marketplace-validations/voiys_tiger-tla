@@ -26,6 +26,7 @@ pub const UnknownReason = enum(u8) {
     bb_nodes,
     bb_depth,
     verify_failed,
+    deadline,
 };
 pub const ArithError = rat.ArithError;
 pub const Error = error{ OutOfMemory, ArithmeticOverflow };
@@ -42,6 +43,8 @@ pub const FiniteSet = struct {
 };
 
 pub const Budget = struct {
+    clock: ?*const std.Io = null,
+    deadline_ns: i96 = 0,
     max_conflicts: u32 = 100_000,
     max_pivots: u32 = 50_000,
     max_bb_nodes: u32 = 2048,

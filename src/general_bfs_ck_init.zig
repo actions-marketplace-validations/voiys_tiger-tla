@@ -170,6 +170,7 @@ pub fn init_in_place(
         .trace_log = fp_cfg.trace_log,
         .content_sig = if (want_sig) content_signature(env) else 0,
     };
+    @import("general_bfs_smt_preserve.zig").init(self);
 }
 
 pub fn deinit(self: *Checker) void {

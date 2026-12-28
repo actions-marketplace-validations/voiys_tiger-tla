@@ -374,6 +374,7 @@ test {
     _ = @import("general_bfs_tests_bsgs.zig");
     _ = @import("general_bfs_tests_parallel.zig");
     _ = @import("general_bfs_tests_packed_masks.zig");
+    _ = @import("wave_p3e_tests.zig");
     _ = @import("general_bfs_tests_history.zig");
     _ = @import("general_bfs_tests_relaxed.zig");
     _ = @import("general_bfs_tests_ckpt.zig");

@@ -212,7 +212,13 @@ pub fn emit_inst_rest(self: anytype, inst: Inst, abs_pc: u32, rel: u32) Err!void
         .mk_record, .mk_rec_set, .mk_set, .cross, .subseteq, .set_enum_subseteq, .assert_true => {
             return self.emit_tier_a_inst_stack(misc, inst, abs_pc);
         },
+        .rec_fold_rev_reduce => {
+            const reduce = @import("general_ir_recfold_rt.zig").jit_reduce;
+            return self.emit_tier_a_inst_stack(@intFromPtr(&reduce), inst, abs_pc);
+        },
         .build_begin, .build_push_filter, .build_push_val, .build_push_kv, .build_end => {
+            if (inst.flags == 4 and (inst.op == .build_begin or inst.op == .build_push_val))
+                return @import("jit_lower_recfold.zig").emit(self, inst, abs_pc);
             return self.emit_tier_a_inst_stack(@intFromPtr(&rt.jit_op_build), inst, abs_pc);
         },
         else => return lc.emit_inst_tier_b(self, inst, abs_pc, rel),

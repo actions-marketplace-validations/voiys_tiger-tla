@@ -82,10 +82,16 @@ pub inline fn first_false_packed_idx(
     pred_cache: ?*const LeafPredCache,
     changed_mask: u64,
     dirty_mask: packed_row.SlotMask,
+    comptime has_preserve: bool,
+    preserve_mask: u64,
 ) value.Error!?usize {
     assert(preds.len <= std.math.maxInt(u32));
     assert(pctx.schema.active);
     for (preds, 0..) |p, k| {
+        if (comptime has_preserve) {
+            if (preserve_mask != 0 and k < 64 and
+                preserve_mask & (@as(u64, 1) << @intCast(k)) != 0) continue;
+        }
         const cp: ?general_ir.CompiledPred = if (k < compiled.len) compiled[k] else null;
         const pe = if (k < packed_entries.len) packed_entries[k] else general_ir.invalid_pc;
         const pm: ?packed_row.SlotMask = if (k < pred_slot_masks.len)

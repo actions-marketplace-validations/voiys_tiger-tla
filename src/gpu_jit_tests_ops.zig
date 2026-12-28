@@ -666,3 +666,77 @@ test "gpu_jit_a64: multi-lane cross-lane fields, jump tables, fast preds, bit/de
     try testing.expectEqual(aot.viol_invariant, jit_r.viol_kind);
     try testing.expectEqual(@import("types.zig").CheckStatus.invariant, sim_r.status);
 }
+
+test "P3E native LUT validates ranges and returns the coercion sentinel unchanged" {
+    if (comptime !native.supported) return error.SkipZigTest;
+    const bad = @import("gpu_lower_layout.zig").non_i32_sentinel;
+    for ([_]struct { r: ir.Range, index: u64, bail: bool }{
+        .{ .r = .{ .start = 1, .len = 1 }, .index = 0, .bail = false },
+        .{ .r = .{ .start = 1, .len = 1 }, .index = 1, .bail = true },
+        .{ .r = .{ .start = 2, .len = 0 }, .index = 0, .bail = true },
+        .{ .r = .{ .start = 1, .len = 2 }, .index = 0, .bail = true },
+        .{ .r = .{ .start = 3, .len = 1 }, .index = 0, .bail = true },
+        .{ .r = .{ .start = 0, .len = 2 }, .index = ir.int_value(-1), .bail = true },
+    }) |case| {
+        const ops = [_]GpuOp{
+            .{ .push = bad }, .{ .push = case.index }, .{ .lut_lookup = case.r }, .eq,
+        };
+        const res = try test_run_pred_ops(
+            std.testing.allocator,
+            &ops,
+            &.{ 99, bad },
+            gpu_ir.word_zero,
+            null,
+        );
+        try std.testing.expectEqual(@as(c_int, @intFromBool(case.bail)), res.status);
+        if (!case.bail) try std.testing.expectEqual(1, res.ok);
+    }
+}
+
+fn index_case(seq: bool, key: u64, base: i32, offset: u16, expected: ?u64) !void {
+    assert(offset == 4 or offset == 63);
+    assert(!seq or base == 1);
+    const read: GpuOp = if (seq)
+        .{ .seq_index = .{ .layout = 0 } }
+    else
+        .{ .fcn_index = .{ .layout = 0 } };
+    const ops = [_]GpuOp{
+        .{ .push = expected orelse 0 },
+        .{ .push = key },
+        .{ .store_local = 0 },
+        .{ .load_local = 0 },
+        read,
+        .eq,
+    };
+    var prog = test_base_prog(.w128, 77, .{ ~@as(u64, 0), 8191, 0, 0, 0, 0, 0, 0 });
+    const first: ir.Field = .{ .offset = offset, .width = 4, .int_base = -5, .max_code = 7 };
+    prog.bit_rules = &.{std.mem.zeroes(gpu_ir.GpuBitRule)};
+    prog.sequences = &.{.{
+        .first = first,
+        .len = .{ .offset = 0, .width = 2 },
+        .capacity = 2,
+        .stride = 6,
+    }};
+    prog.functions = &.{.{ .first = first, .count = 2, .key_base = base, .stride = 6 }};
+    prog.ops = &ops;
+    prog.invariants = &.{.{ .name = "Index", .ops = .{ .start = 0, .len = ops.len } }};
+    const cur: WordVal = .{ 2 | (3 << 4) | (7 << 10) | (1 << 63), 1, 0, 0, 0, 0, 0, 0 };
+    const res = try test_eval_pred(std.testing.allocator, &prog, &cur, null);
+    try std.testing.expectEqual(@as(c_int, @intFromBool(expected == null)), res.status);
+    if (expected != null) try std.testing.expectEqual(1, res.ok);
+}
+
+test "P3E dynamic dense reads preserve sign, stride, length and crossing-lane fallback" {
+    if (comptime !native.supported) return error.SkipZigTest;
+    for ([_]i32{ std.math.minInt(i32), -1, std.math.maxInt(i32) }) |base| {
+        try index_case(false, ir.int_value(base), base, 4, ir.int_value(-2));
+    }
+    try index_case(false, 0x100000001, 1, 4, null);
+    try index_case(false, 0, 1, 4, null);
+    try index_case(false, 3, 1, 4, null);
+    try index_case(false, 1, 1, 63, ir.int_value(-2));
+    try index_case(true, 0, 1, 4, null);
+    try index_case(true, 1, 1, 4, ir.int_value(-2));
+    try index_case(true, 2, 1, 4, 2);
+    try index_case(true, 3, 1, 4, null);
+}

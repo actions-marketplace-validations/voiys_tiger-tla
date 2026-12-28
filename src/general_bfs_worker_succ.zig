@@ -63,7 +63,7 @@ pub fn try_worker_por_component(
     while (k < self.acts.items.len) : (k += 1) {
         const t = self.rows.items[k * n .. (k + 1) * n];
         const ai: i32 = @intCast(self.acts.items[k]);
-        if (!try self.check_succ_preds(cur, t, ai, true)) return .failed_parent;
+        if (!try self.check_succ_preds(ck, cur, t, ai, true)) return .failed_parent;
         const ok = try self.stage_pending_succ(
             ck,
             t,
@@ -238,7 +238,7 @@ pub fn process_self_succ(
         if (!in_model) return true;
     }
     if (env.implied_actions.items.len > 0) {
-        if (!try self.check_succ_preds(s, t, ai, false)) return false;
+        if (!try self.check_succ_preds(ck, s, t, ai, false)) return false;
     }
     if (!ck.record) return true;
     if (!ck.opts.wants_exact_graph()) {
@@ -347,7 +347,7 @@ pub fn process_succ(
         }
     }
     const unseen = !in_model or old_id == no_parent;
-    if (!try self.check_succ_preds(s, t, ai, unseen)) return false;
+    if (!try self.check_succ_preds(ck, s, t, ai, unseen)) return false;
     if (!in_model) return true;
     if (!ck.record and old_id != no_parent) return true;
     if (ck.record and !ck.has_symmetry() and !ck.opts.wants_exact_graph() and
@@ -375,15 +375,15 @@ pub fn process_succ_atomic_fp(
     assert(s.len == self.n);
     assert(t.len == self.n);
     switch (afps.atomic_lookup(key.fp, sid)) {
-        .old_level => return self.check_succ_preds(s, t, ai, false),
+        .old_level => return self.check_succ_preds(ck, s, t, ai, false),
         .cur_level => |cl| {
-            if (!try self.check_succ_preds(s, t, ai, cl.need_stage)) return false;
+            if (!try self.check_succ_preds(ck, s, t, ai, cl.need_stage)) return false;
             if (!cl.need_stage) return true;
             return self.stage_pending_succ(ck, t, ai, ordinal, no_parent, cl.slot, key);
         },
         .miss => {},
     }
-    if (!try self.check_succ_preds(s, t, ai, true)) return false;
+    if (!try self.check_succ_preds(ck, s, t, ai, true)) return false;
     return switch (afps.atomic_insert_level(
         key.fp,
         sid,
@@ -419,14 +419,14 @@ pub fn process_succ_level_set(
     assert(self.env.view == null);
     const lh = ls.lookup(key.fp, sid);
     if (lh.hit) {
-        if (!try self.check_succ_preds(s, t, ai, lh.need_stage)) return false;
+        if (!try self.check_succ_preds(ck, s, t, ai, lh.need_stage)) return false;
         if (!lh.need_stage) {
             try self.note_seen_succ(ck, key, ai, ordinal, succ_start);
             return true;
         }
         return self.stage_pending_succ(ck, t, ai, ordinal, no_parent, no_parent, key);
     }
-    if (!try self.check_succ_preds(s, t, ai, true)) return false;
+    if (!try self.check_succ_preds(ck, s, t, ai, true)) return false;
     if (!ls.insert_ok(key.fp, sid)) {
         try self.note_seen_succ(ck, key, ai, ordinal, succ_start);
         return true;
@@ -463,6 +463,7 @@ pub inline fn note_seen_succ(
 
 pub fn check_succ_preds(
     self: *GeneralWorker,
+    ck: *const Checker,
     s: []const ValueId,
     t: []const ValueId,
     ai: i32,
@@ -484,6 +485,7 @@ pub fn check_succ_preds(
             null,
             s,
             pins_act,
+            @import("general_bfs_smt_preserve.zig").mask(ck, ai, !ck.opts.continue_on_error),
         ) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
         if (bad) return false;
     }
@@ -495,6 +497,7 @@ pub fn check_succ_preds(
         t,
         null,
         null,
+        0,
     ) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
     return !bad_act;
 }

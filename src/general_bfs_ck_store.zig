@@ -422,6 +422,11 @@ pub fn first_false_compiled(
         s_row,
         pins_action,
         !self.opts.continue_on_error,
+        if (pins_action) |a| @import("general_bfs_smt_preserve.zig").mask(
+            self,
+            @intCast(a.action_id),
+            s_row != null and nxt == null and !self.opts.continue_on_error,
+        ) else 0,
         which,
     );
 }

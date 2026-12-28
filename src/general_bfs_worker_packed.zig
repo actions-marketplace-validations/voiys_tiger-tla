@@ -83,6 +83,42 @@ pub fn any_false_packed(
         pc,
         changed_mask,
         dirty_mask,
+        false,
+        0,
+    )) != null;
+}
+
+pub noinline fn any_false_packed_preserve(
+    self: *GeneralWorker,
+    preds: []const Pred,
+    compiled: []const general_ir.CompiledPred,
+    packed_entries: []const u32,
+    pred_slot_masks: []const packed_row.SlotMask,
+    pctx: *general_ir.PackedExecCtx,
+    s_slots: ?[]const packed_row.LeafId,
+    ck: ?*const Checker,
+    changed_mask: u64,
+    dirty_mask: packed_row.SlotMask,
+    preserve_mask: u64,
+) value.Error!bool {
+    assert(preserve_mask != 0);
+    assert(pctx.schema.active);
+    const rc = if (ck) |c| &c.leaf_range_cache else null;
+    const pc = if (ck) |c| &c.leaf_pred_cache else null;
+    return (try SharedEval.first_false_packed_idx(
+        self,
+        preds,
+        compiled,
+        packed_entries,
+        pred_slot_masks,
+        pctx,
+        s_slots,
+        rc,
+        pc,
+        changed_mask,
+        dirty_mask,
+        true,
+        preserve_mask,
     )) != null;
 }
 
@@ -359,7 +395,15 @@ fn process_constrained_sym(
         const accepted = try self.check_constraints_packed(ck, cur, slots, cm, dirty) orelse
             return false;
         if (!accepted) {
-            if (!try self.check_succ_preds_packed(ck, cur, slots, cm, dirty, true)) return false;
+            if (!try self.check_succ_preds_packed(
+                ck,
+                cur,
+                slots,
+                cm,
+                dirty,
+                true,
+                @intCast(ai),
+            )) return false;
             continue;
         }
         if (!try ensure_candidate_orbits(self, ck, slots, &ready)) return false;
@@ -580,7 +624,7 @@ pub inline fn finish_atomic_succ_packed(
     const unseen = res == .inserted or res == .table_full or
         (res == .cur_level and res.cur_level.need_stage);
     if (res == .table_full) self.had_table_full = true;
-    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, unseen)) {
+    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, unseen, ai)) {
         return false;
     }
     if (!record and res != .table_full and ck.pure_state_constraints_only) {
@@ -627,7 +671,7 @@ pub fn process_succ_packed_record_atomic(
     assert(t_slots.len == s_slots.len);
     const in_model = (try self.check_constraints_packed(ck, s_slots, t_slots, cm, dmask)) orelse
         return false;
-    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true);
+    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true, ai);
     return self.finish_atomic_succ_packed(
         ck,
         true,
@@ -667,9 +711,9 @@ pub fn process_succ_packed_record(
     assert(t_slots.len == s_slots.len);
     const in_model = (try self.check_constraints_packed(ck, s_slots, t_slots, cm, dmask)) orelse
         return false;
-    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true);
+    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true, ai);
     if (ck.fps.get(key.fp)) |old_id| {
-        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, false)) {
+        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, false, ai)) {
             return false;
         }
         if (!self.parent_has_old_edge(old_start, old_id)) {
@@ -679,7 +723,7 @@ pub fn process_succ_packed_record(
     }
     const lh = ls.lookup(key.fp, sid);
     if (lh.hit) {
-        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, lh.need_stage)) {
+        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, lh.need_stage, ai)) {
             return false;
         }
         if (!lh.need_stage) {
@@ -687,7 +731,7 @@ pub fn process_succ_packed_record(
         }
         return self.stage_packed_succ(ck, t_slots, dmask, ai, ordinal, no_parent, key);
     }
-    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true)) return false;
+    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true, ai)) return false;
     if (!ls.insert_ok(key.fp, sid)) {
         return self.stage_packed_edge_only(ordinal, ai, succ_start, no_parent, key);
     }

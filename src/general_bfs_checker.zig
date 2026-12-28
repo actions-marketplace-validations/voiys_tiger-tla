@@ -210,12 +210,14 @@ pub const Checker = struct {
     stream_emitted: u64 = 0,
     /// Some action streams subsets: the packed batch path defers to single-state expansion.
     has_streaming_subset: bool = false,
+    has_action_preserves: bool = false,
     /// Optional live domain observer armed only after native static lowering returned `needs_obs`.
     live_obs: ?*live_obs_mod.LiveObs = null,
     /// True once `live_obs` handed off the search to `aot_handoff` (promoted or declined).
     promoted_to_jit: bool = false,
     /// Bounded 500 MiB memory accountant shared across seen/frontier/trace/worker_memo.
     mem: plan.MemAccountant = plan.MemAccountant.init(plan.default_mem_cap_bytes),
+    action_preserves_inv: [64]u64 = @splat(0),
 
     pub const DedupRef = struct { worker_id: u16, succ_idx: u32 };
     pub const recent_fp_len: usize = plan.GeneralThresholds.recent_fp_len;

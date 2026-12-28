@@ -206,6 +206,12 @@ pub fn cdcl_loop(self: *Solver) Error!SolveStatus {
     const assumps = self.eff_assumps.items;
 
     while (true) {
+        if (self.budget.clock) |io| {
+            if (std.Io.Timestamp.now(io.*, .awake).nanoseconds >= self.budget.deadline_ns) {
+                self.last_unknown = .deadline;
+                return .unknown;
+            }
+        }
         if (self.overflowed) {
             self.last_unknown = .overflow;
             return .unknown;

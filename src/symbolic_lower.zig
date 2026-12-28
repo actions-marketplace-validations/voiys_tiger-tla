@@ -49,6 +49,7 @@ const lower_enabled = @import("symbolic_lower_enabled.zig");
 const lower_decode = @import("symbolic_lower_decode.zig");
 
 pub const Lowerer = struct {
+    step_budget: ?u32 = null,
     gpa: Allocator,
     model: *const CoreModel,
     groups: *const CoreGroups,

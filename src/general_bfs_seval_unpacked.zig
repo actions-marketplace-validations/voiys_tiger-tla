@@ -657,6 +657,7 @@ pub inline fn first_false_compiled_idx(
     s_row: ?[]const ValueId,
     pins_action: ?general_ir.CompiledAction,
     allow_dirty_skip: bool,
+    preserve_mask: u64,
     which: ?*usize,
 ) value.Error!bool {
     assert(preds.len <= std.math.maxInt(u32));
@@ -666,6 +667,8 @@ pub inline fn first_false_compiled_idx(
     else
         std.math.maxInt(u64);
     for (preds, 0..) |p, k| {
+        if (preserve_mask != 0 and k < 64 and
+            preserve_mask & (@as(u64, 1) << @intCast(k)) != 0) continue;
         if (which) |wp| wp.* = k;
         const cp: ?general_ir.CompiledPred = if (k < compiled.len) compiled[k] else null;
         if (!try self.eval_pred_unpacked_inc(p, cp, cur, nxt, s_row, dirty)) return true;

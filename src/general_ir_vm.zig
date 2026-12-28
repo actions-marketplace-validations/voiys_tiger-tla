@@ -170,7 +170,11 @@ pub const VmExec = struct {
     call0_vals: [64]ValueId = undefined,
     call0_primed_vals: [64]ValueId = undefined,
     jit_call0_primed_mask: u64 = 0,
-    ps_elem_bits: [max_vm_cps][16]u16 = undefined,
+    // The filter index on the choice point determines the active cursor representation.
+    ps_cursors: [max_vm_cps]union {
+        bounds: @import("general_ir_subset_interval.zig").Bounds,
+        elem_bits: [16]u16,
+    } = undefined,
     ps_marks: [max_vm_cps]value.PoolScratchMark = undefined,
     ps_emitted: [max_vm_cps]usize = @splat(0),
     ps_mark_active: [max_vm_cps]bool = @splat(false),

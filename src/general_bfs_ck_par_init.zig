@@ -143,6 +143,7 @@ const ParInitCheckJob = struct {
             null,
             null,
             null,
+            0,
         ) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
         if (env.pool.need_serial or bad_inv) return false;
         for (env.implied_inits.items) |p| {

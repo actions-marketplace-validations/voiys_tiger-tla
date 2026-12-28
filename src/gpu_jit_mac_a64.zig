@@ -8,6 +8,7 @@ const arch = @import("gpu_jit_arch.zig");
 const common = @import("gpu_jit_common.zig");
 const mc = @import("gpu_jit_mac_common.zig");
 
+pub const mul_idx64 = @import("jit_mac_a64.zig").mul_idx64;
 pub const Asm = a64.Asm;
 pub const Reg = a64.Reg;
 pub const Cc = a64.Cc;

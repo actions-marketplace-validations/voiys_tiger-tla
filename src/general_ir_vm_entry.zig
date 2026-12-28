@@ -533,6 +533,11 @@ pub noinline fn run_interp(
     st.pc = cur_pc + 1;
     sw: switch (inst.op) {
         inline else => |op| {
+            if (op == .rec_fold_rev_reduce) {
+                const base = self.builds[st.bp - 1].buf_base;
+                steps += 5 * (self.build_buf.items.len - base) + 5;
+                if (steps >= max_vm_steps) return .fallback;
+            }
             if (try self.step_op(op, &rc, &rc_active, inst, cur_pc, &st)) |out| return out;
             steps += 1;
             if (steps >= max_vm_steps) return .fallback;

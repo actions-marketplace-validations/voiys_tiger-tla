@@ -441,6 +441,7 @@ pub const CompactParRunner = struct {
                     cm,
                     dmask,
                     need_inv,
+                    ai,
                 )) {
                     _ = self.min_fail_parent.fetchMin(sid, .acq_rel);
                     return false;

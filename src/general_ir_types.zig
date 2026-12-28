@@ -116,6 +116,7 @@ pub const Op = enum(u8) {
     build_push_val,
     build_push_kv,
     build_end,
+    rec_fold_rev_reduce,
     choice_disj,
     choice_iter_init,
     choice_iter_bitset,
@@ -226,6 +227,7 @@ pub const CompiledAction = struct {
 pub const PowersetProj = enum(u8) { none, tuple_idx, rec_field };
 
 pub const PowersetFilter = struct {
+    interval: @import("general_ir_subset_interval.zig").Plan = .{},
     proj: PowersetProj = .none,
     tuple_idx: u16 = 0,
     field_name: StrId = invalid,

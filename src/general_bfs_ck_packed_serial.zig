@@ -444,15 +444,34 @@ pub fn check_serial_packed_preds(
         ictx.parent_invariant_verified = !self.opts.continue_on_error;
         if (env.compiled.histories.len != 0) self.history.begin(sid);
         var which: usize = 0;
-        const bad = self.first_false_packed_master(
+        const s_opt = if (ictx.parent_invariant_verified) s_slots else null;
+        const ch = if (ictx.parent_invariant_verified) changes else &Checker.PackedChanges.all;
+        const bad = (if (self.has_action_preserves) blk: {
+            @branchHint(.unlikely);
+            break :blk first_false_packed_master_preserve(
+                self,
+                env.invariants.items,
+                env.compiled.invariants,
+                self.packed_code.inv_entries,
+                &ictx,
+                s_opt,
+                ch,
+                @import("general_bfs_smt_preserve.zig").mask(
+                    self,
+                    ai,
+                    ictx.parent_invariant_verified,
+                ),
+                &which,
+            );
+        } else self.first_false_packed_master(
             env.invariants.items,
             env.compiled.invariants,
             self.packed_code.inv_entries,
             &ictx,
-            if (ictx.parent_invariant_verified) s_slots else null,
-            if (ictx.parent_invariant_verified) changes else &Checker.PackedChanges.all,
+            s_opt,
+            ch,
             &which,
-        ) catch |err| {
+        )) catch |err| {
             return try self.packed_inv_err(err, sid, lvl, s_slots, t_slots, ai, unseen, in_model);
         };
         if (bad) |p| {
@@ -516,6 +535,8 @@ pub fn all_hold_packed_master(
             &self.leaf_pred_cache,
             changes.cm,
             changes.dmask,
+            false,
+            0,
         )) == null;
     }
     return (try SharedEval.first_false_packed_idx(
@@ -530,6 +551,8 @@ pub fn all_hold_packed_master(
         &self.leaf_pred_cache,
         changes.cm,
         packed_row.slot_mask_all,
+        false,
+        0,
     )) == null;
 }
 
@@ -558,6 +581,8 @@ pub fn first_false_packed_master(
             &self.leaf_pred_cache,
             changes.cm,
             changes.dmask,
+            false,
+            0,
         )
     else
         try SharedEval.first_false_packed_idx(
@@ -572,6 +597,57 @@ pub fn first_false_packed_master(
             &self.leaf_pred_cache,
             changes.cm,
             packed_row.slot_mask_all,
+            false,
+            0,
+        )) orelse return null;
+    which.* = k;
+    return preds[k];
+}
+
+noinline fn first_false_packed_master_preserve(
+    self: *Checker,
+    preds: []const Pred,
+    compiled: []const general_ir.CompiledPred,
+    packed_entries: []const u32,
+    pctx: *general_ir.PackedExecCtx,
+    s_slots: ?[]const packed_row.LeafId,
+    changes: *const Checker.PackedChanges,
+    preserve_mask: u64,
+    which: *usize,
+) value.Error!?Pred {
+    assert(self.packed_active);
+    assert(pctx.schema.active);
+    const k = (if (s_slots != null and self.packed_code.has_narrow_clause_slots)
+        try SharedEval.first_false_packed_idx(
+            self,
+            preds,
+            compiled,
+            packed_entries,
+            self.packed_code.inv_slot_masks,
+            pctx,
+            s_slots,
+            &self.leaf_range_cache,
+            &self.leaf_pred_cache,
+            changes.cm,
+            changes.dmask,
+            true,
+            preserve_mask,
+        )
+    else
+        try SharedEval.first_false_packed_idx(
+            self,
+            preds,
+            compiled,
+            packed_entries,
+            &.{},
+            pctx,
+            s_slots,
+            &self.leaf_range_cache,
+            &self.leaf_pred_cache,
+            changes.cm,
+            packed_row.slot_mask_all,
+            true,
+            preserve_mask,
         )) orelse return null;
     which.* = k;
     return preds[k];

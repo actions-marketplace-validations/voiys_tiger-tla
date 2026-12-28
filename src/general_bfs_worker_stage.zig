@@ -576,6 +576,7 @@ pub fn any_false_compiled(
     nxt: ?[]const ValueId,
     s_row: ?[]const ValueId,
     pins_action: ?general_ir.CompiledAction,
+    preserve_mask: u64,
 ) value.Error!bool {
     return SharedEval.first_false_compiled_idx(
         self,
@@ -586,6 +587,7 @@ pub fn any_false_compiled(
         s_row,
         pins_action,
         true,
+        preserve_mask,
         null,
     );
 }

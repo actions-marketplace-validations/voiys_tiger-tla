@@ -204,6 +204,7 @@ fn handle_child(
         sk.cm,
         sk.dmask,
         seen == null,
+        ai,
     ) catch return fail_oom(ctx);
     if (check_need_serial(ctx, w)) |o| return o;
     if (!ok) {

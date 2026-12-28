@@ -10,6 +10,7 @@ const ir = @import("bitpack_ir.zig");
 const mc = @import("gpu_jit_mac_common.zig");
 const x64 = @import("x64_asm.zig");
 
+pub const mul_idx64 = @import("jit_mac_x64.zig").mul_idx64;
 pub const Asm = x64.Asm;
 pub const Reg = x64.Reg;
 pub const Cc = x64.Cc;

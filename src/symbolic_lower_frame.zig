@@ -218,6 +218,10 @@ pub fn run_lowering(
     var steps: u32 = 0;
     while (self.frames.items.len > 0) : (steps += 1) {
         if (steps >= max_lower_steps) return error.Unsupported;
+        if (self.step_budget) |*remaining| {
+            if (remaining.* == 0) return error.Unsupported;
+            remaining.* -= 1;
+        }
         try self.step_frame();
     }
     assert(self.vstack.items.len == 1);
