@@ -395,6 +395,27 @@ pub const ResCtx = struct {
         };
     }
 
+    /// Follow the same enclosing instance scopes as the ENABLED driver. Constant
+    /// and operator substitutions alone cannot identify two primed variables.
+    pub fn crosses_variable_substitution(self: *const ResCtx, env_ref: u32) bool {
+        assert(env_ref != invalid);
+        assert(self.env.frozen);
+        var sc = self.scope_of(env_ref);
+        for (0..hops_max) |_| {
+            const scope = self.scope_view(self.scope_view(sc).base);
+            if (scope.inst == invalid) return false;
+            const inst = self.env.store.insts.items[scope.inst];
+            const subs = AstStore.get_slice(ast.Subst, &self.env.store.substs, inst.substs);
+            for (subs) |s| {
+                const sym = self.env.lookup_sym_with_parent(scope.module, s.target) orelse
+                    return true;
+                if (sym.kind == .variable) return true;
+            }
+            sc = self.scope_of(scope.subst_env);
+        }
+        return true;
+    }
+
     fn subst_of(self: *const ResCtx, sc: u32, name: StrId) ?NodeId {
         assert(name != invalid);
         const sv = self.scope_view(sc);

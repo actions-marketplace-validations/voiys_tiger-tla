@@ -683,6 +683,7 @@ fn run_cached_model(
 test {
     _ = @import("pipeline_core_tests.zig");
     _ = @import("pipeline_liveness_tests.zig");
+    _ = @import("pipeline_liveness_opt_tests.zig");
     _ = @import("pipeline_storage_tests.zig");
     _ = @import("pipeline_symbolic_tests.zig");
     _ = @import("pipeline_features_tests.zig");

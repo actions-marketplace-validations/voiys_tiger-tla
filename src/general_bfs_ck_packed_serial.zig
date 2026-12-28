@@ -287,6 +287,9 @@ pub fn process_serial_packed_one(
 ) BfsError!?Failure {
     assert(self.packed_active);
     assert(s_slots.len == candidate.len);
+    if (self.evidence) |e| {
+        e.observe_packed(self, &self.env.pool, pending_buffer(self), sid, s_slots, candidate);
+    }
     var promoted: [packed_row.max_flat_slots]packed_row.LeafId = undefined;
     var t_slots = candidate;
     var changed_mask: u64 = 0;
@@ -334,16 +337,7 @@ pub fn process_serial_packed_one(
         self.changes_for_pred(s_slots, t_slots, changed_mask)
     else
         Checker.PackedChanges{ .cm = changed_mask, .dmask = packed_row.slot_mask_all };
-    return self.check_serial_packed_preds(
-        sid,
-        lvl,
-        s_slots,
-        t_slots,
-        &changes,
-        ai,
-        unseen,
-        true,
-    );
+    return self.check_serial_packed_preds(sid, lvl, s_slots, t_slots, &changes, ai, unseen, true);
 }
 
 fn admit_successor(

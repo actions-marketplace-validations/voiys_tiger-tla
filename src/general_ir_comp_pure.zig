@@ -56,6 +56,9 @@ const MaskWalker = struct {
     c: *const Compiler,
     allow_nxt: bool,
     out: MaskInfo = .{},
+    enabled_projection: bool = false,
+    identities: u64 = 0,
+    branching: bool = false,
     bound: [96]SymId = undefined,
     bsp: usize = 0,
     active_defs: [32]u32 = undefined,
@@ -96,6 +99,17 @@ const MaskWalker = struct {
         const ci = self.c.ir();
         const op = ci.op_of(e);
         const args = ci.ids_slice(ci.b[e], ci.c[e]);
+        if (self.enabled_projection) {
+            if (op == .enabled or op == .angle_act or op == .box_act) self.out.closed = false;
+            if (is_act and op == .or_) self.branching = true;
+            if (is_act and op == .eq and args.len == 2) {
+                var vars: [64]u16 = undefined;
+                if (self.c.emit_unch_eq_vars(args[0], args[1], &vars)) |count| {
+                    for (vars[0..count]) |vi| self.identities |= var_bit(vi);
+                    return;
+                }
+            }
+        }
         switch (op) {
             .always, .eventually, .leads_to, .wf, .sf, .cdot, .guarantee, .div_real => {
                 self.out.parallel_safe = false;
@@ -145,6 +159,7 @@ const MaskWalker = struct {
                 self.push_w(.{ .kind = .expr, .expr = ci.a[e], .is_act = false });
             },
             .if_expr => {
+                if (is_act) self.branching = true;
                 self.push_w(.{ .kind = .expr, .expr = ci.b[e], .is_act = is_act });
                 self.push_w(.{ .kind = .expr, .expr = ci.c[e], .is_act = is_act });
                 self.push_w(.{ .kind = .expr, .expr = ci.a[e], .is_act = false });
@@ -262,7 +277,10 @@ const MaskWalker = struct {
         if (sinfo.def_idx != invalid and sinfo.def_idx < self.c.model.defs.len) {
             const did = sinfo.def_idx;
             for (self.active_defs[0..self.dsp]) |ad| {
-                if (ad == did) return;
+                if (ad == did) {
+                    if (self.enabled_projection) self.out.closed = false;
+                    return;
+                }
             }
             if (self.dsp >= self.active_defs.len) {
                 self.out.closed = false;
@@ -306,7 +324,30 @@ pub fn analyze_mask_bounds(
             mw.bsp += 1;
         }
     }
-    mw.push_w(.{ .kind = .expr, .expr = root, .is_act = allow_nxt });
+    walk(&mw, root);
+    return mw.out;
+}
+
+/// An identity-only binding cannot affect the angle or the remainder of an action
+/// unless another occurrence observes or writes the variable. In branching actions
+/// keep all subscript inputs, since the identity may occur on only one path.
+pub fn enabled_mask(c: *const Compiler, root: ExprId, changed: []const u8) ?MaskInfo {
+    assert(root < c.ir().tags.len);
+    assert(c.model.var_count <= 64);
+    var mw: MaskWalker = .{ .c = c, .allow_nxt = true, .enabled_projection = true };
+    walk(&mw, root);
+    if (!mw.out.closed or !mw.out.parallel_safe or !mw.out.pure_total) return null;
+    const safe = if (mw.branching) 0 else mw.identities & ~(mw.out.write | mw.out.read_nxt);
+    mw.out.read_cur |= mw.identities & ~safe;
+    for (changed) |vi| mw.out.read_cur |= var_bit(vi) & ~safe;
+    mw.out.write |= mw.identities;
+    return mw.out;
+}
+
+fn walk(mw: *MaskWalker, root: ExprId) void {
+    assert(mw.wsp == 0);
+    assert(root < mw.c.ir().tags.len);
+    mw.push_w(.{ .kind = .expr, .expr = root, .is_act = mw.allow_nxt });
     while (mw.wsp > 0 and mw.steps < 8192) : (mw.steps += 1) {
         mw.wsp -= 1;
         const w = mw.work[mw.wsp];
@@ -325,7 +366,6 @@ pub fn analyze_mask_bounds(
         mw.out.parallel_safe = false;
         mw.out.pure_total = false;
     }
-    return mw.out;
 }
 
 pub fn expr_is_pure_guard(self: *const Compiler, root: ExprId, allow_nxt: bool) bool {

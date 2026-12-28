@@ -66,6 +66,7 @@ pub inline fn eval_pred_packed_with(
     else
         null;
     self.eval_fallbacks += 1;
+    if (nxt_row) |t| return self.vm.ast_endpoints.eval_pair(self.env, p, cur_row, t);
     return self.env.eval_pred(p, cur_row, nxt_row);
 }
 

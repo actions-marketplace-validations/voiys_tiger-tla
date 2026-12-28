@@ -51,6 +51,7 @@ pub fn prepare_lowered(
 /// One search request: the model environment, options, and pre-lowered temporal formulas.
 /// Plain data: the tier functions over it live in `pipeline_search.zig` and its siblings.
 pub const Run = struct {
+    evidence: ?*@import("pipeline_live_enabled_opt.zig").Evidence = null,
     gpa: Allocator,
     io: std.Io,
     env: *eval.ModelEnv,
@@ -270,6 +271,13 @@ pub const Lowered = struct {
             specs[k] = .{ .kind = kind, .node = a.node, .env = a.env };
         }
         self.live_ir = try general_ir.LiveCompiled.build(gpa, env, specs);
+        for (self.live_ir.atoms, 0..) |*plan, i| {
+            if (plan.read_cur_mask == 0) continue;
+            const direct = @import("pipeline_live_enabled_opt.zig").direct_scope;
+            if (!direct(env, atoms[i].env) or env.any_shadowed_ops != 0 or
+                env.def_over.count() != 0 or env.builtin_over.count() != 0 or
+                env.view != null or env.symmetry != null) plan.read_cur_mask = 0;
+        }
         env.reset_scratch();
     }
 

@@ -20,6 +20,7 @@ const CompiledDef = ir_types.CompiledDef;
 const general_ir = @import("general_ir.zig");
 const CompiledModel = general_ir.CompiledModel;
 const EvalBoolResult = general_ir.EvalBoolResult;
+const endpoint = @import("general_bfs_refinement_cache.zig");
 const ImpProjItem = general_ir.ImpProjItem;
 const ImpProjMask = general_ir.ImpProjMask;
 const PackedExecCtx = general_ir.PackedExecCtx;
@@ -404,15 +405,19 @@ pub noinline fn exec_call_def(
     }
     const args = self.stack[st.sp - arity .. st.sp];
     if (def.is_pure and arity <= 4 and !(self.skip_top_rec_memo and st.call_depth == 0)) {
-        if (try self.probe_rec_memo(
-            rc,
-            inst.a,
-            def.read_cur_mask,
-            args,
-            &frame.memo_slot,
-            &frame.memo_key,
-            &frame.memo_active,
-        )) |hit| {
+        const result = if (endpoint.eligible(rc, def))
+            try endpoint.probe(self, rc, inst.a, false, &frame)
+        else
+            try self.probe_rec_memo(
+                rc,
+                inst.a,
+                def.read_cur_mask,
+                args,
+                &frame.memo_slot,
+                &frame.memo_key,
+                &frame.memo_active,
+            );
+        if (result) |hit| {
             if (primed_swap) {
                 rc.cur = frame.prev_cur;
                 if (rc.packed_ctx) |pc| {
@@ -510,7 +515,8 @@ pub noinline fn exec_ret_def(
     assert(st.tp == fr.tp_base);
     const want_rec_len = rec_memo_size >> self.memo_scale_shift;
     if (fr.memo_active and self.rec_memo.len == want_rec_len and
-        self.rec_memo_model == rc.model)
+        self.rec_memo_model == rc.model and
+        (fr.memo_tag == 0 or !rc.pool.has_lazy(self.stack[st.sp - 1])))
     {
         const res = try normalize_const_memo_set(
             rc.pool,
@@ -522,7 +528,7 @@ pub noinline fn exec_ret_def(
             self.rec_memo[fr.memo_slot] = .{
                 .gen = self.rec_memo_gen,
                 .key_fp = fr.memo_key,
-                .def_id = fr.def_id,
+                .def_id = fr.def_id | fr.memo_tag,
                 .is_perm = true,
                 .result = res,
             };
@@ -575,7 +581,7 @@ pub fn try_store_rec_memo_perm(
     self.rec_memo[fr.memo_slot] = .{
         .gen = self.rec_memo_gen,
         .key_fp = fr.memo_key,
-        .def_id = fr.def_id,
+        .def_id = fr.def_id | fr.memo_tag,
         .is_perm = true,
         .result = pv,
     };
@@ -608,7 +614,7 @@ pub fn store_rec_memo_scratch(
         self.rec_memo[fr.memo_slot] = .{
             .gen = self.rec_memo_gen,
             .key_fp = fr.memo_key,
-            .def_id = fr.def_id,
+            .def_id = fr.def_id | fr.memo_tag,
             .is_perm = false,
             .result = cached,
             .local_epoch = rc.pool.scratch_epoch,

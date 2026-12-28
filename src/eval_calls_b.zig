@@ -184,6 +184,9 @@ pub fn call_user_def(
         "The operator {s} has no definition.",
         .{self.name_text(self.def_of(d).name)},
     );
+    if (args.len == 0) {
+        if (self.endpoint_cache) |cache| if (try cache.begin(self, f, d, denv)) return;
+    }
     const constant = !self.has_cur_state or self.init_mode;
     if (constant and f.step == 0 and !f.lazy and try self.can_memo_const_call(d, denv, args)) {
         for (args) |arg| {

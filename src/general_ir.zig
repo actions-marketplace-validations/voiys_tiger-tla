@@ -283,6 +283,9 @@ pub const LiveAtomSpec = struct {
 };
 
 pub const LiveAtomPlan = struct {
+    /// Closed source projection after cancelling independent identity assignments.
+    read_cur_mask: u64 = 0,
+    generator_closed: bool = false,
     entry: u32 = invalid_pc,
     code_len: u32 = 0,
     is_enabled: bool = false,

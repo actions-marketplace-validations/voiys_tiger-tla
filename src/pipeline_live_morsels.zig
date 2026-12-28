@@ -6,6 +6,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const assert = std.debug.assert;
+const Projection = @import("pipeline_live_enabled_opt.zig").Projection;
 const eval = @import("eval.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
 const general_bfs = @import("general_bfs.zig");
@@ -227,6 +228,8 @@ fn eval_safety_atom_one(
         const plan = job.live_ir.atoms[id];
         if (plan.entry != general_ir.invalid_pc) {
             if (try eval_live_plan_one(
+                null,
+                id,
                 job.gpa,
                 job.live_ir,
                 vm,
@@ -254,6 +257,8 @@ fn eval_safety_atom_one(
 const Endpoints = struct { src: u32, dst: u32 };
 
 fn eval_word_atoms(
+    ids: []const u32,
+    cache: ?*Projection,
     job: *LiveAtomJob,
     w_env: *eval.ModelEnv,
     vm: *general_ir.VmExec,
@@ -268,7 +273,7 @@ fn eval_word_atoms(
     assert(!job.is_action or edges.len == rem);
     const start_bit: u32 = if (job.low != null and w == job.first_word) job.first_bit else 0;
     const keep: u64 = if (start_bit == 0) 0 else (@as(u64, 1) << @intCast(start_bit)) - 1;
-    for (job.eligible) |id| {
+    for (ids) |id| {
         if (job.aborted.load(.acquire)) return;
         if (job.low == null and (job.atom_state[id].load(.acquire) & atom_abandoned) != 0) continue;
         var mask: u64 = if (job.low != null) job.slices[id][w] & keep else 0;
@@ -288,6 +293,8 @@ fn eval_word_atoms(
             else blk: {
                 const dst: ?u32 = if (job.is_action) edges[bit].dst else null;
                 break :blk try eval_live_plan_one(
+                    cache,
+                    id,
                     job.gpa,
                     job.live_ir,
                     vm,
@@ -319,6 +326,7 @@ fn eval_word_atoms(
 }
 
 fn eval_live_range(
+    cache: ?*Projection,
     job: *LiveAtomJob,
     w_env: *eval.ModelEnv,
     vm: *general_ir.VmExec,
@@ -347,7 +355,18 @@ fn eval_live_range(
                 edges[b] = .{ .src = s_cur, .dst = live.edge_dst(s_cur, base + b) };
             }
         }
-        try eval_word_atoms(job, w_env, vm, wbuf, w, base, rem, edges[0..rem]);
+        try eval_word_atoms(
+            job.eligible,
+            cache,
+            job,
+            w_env,
+            vm,
+            wbuf,
+            w,
+            base,
+            rem,
+            edges[0..rem],
+        );
         w_env.reset_scratch();
     }
 }
@@ -361,14 +380,40 @@ fn live_atom_worker_cb(ctx_ptr: *anyopaque, tid: u32) void {
     defer w_env.deinit_worker();
     var vm: general_ir.VmExec = .{ .memo_scale_shift = job.memo_shift };
     defer vm.deinit(job.gpa);
+    var cache: Projection = .{};
+    defer cache.deinit(job.gpa);
     var wbuf: packed_row.WorkerLeafBuf = .{};
     defer wbuf.deinit(job.gpa);
     while (true) {
+        // With many obligations give each worker contiguous rows of the same
+        // atom. This keeps independent projections from evicting each other.
+        if (job.low == null and !job.is_action and job.packed_graph != null and
+            job.eligible.len >= @max(32, 4 * job.n_threads))
+        {
+            const i = job.next_word.fetchAdd(1, .monotonic);
+            if (i >= job.eligible.len) return;
+            const ids = job.eligible[i..][0..1];
+            for (0..job.words) |word| {
+                const w: u32 = @intCast(word);
+                const base = w * 64;
+                const rem = @min(64, job.item_count - base);
+                eval_word_atoms(ids, &cache, job, &w_env, &vm, &wbuf, w, base, rem, &.{}) catch
+                    return job.record_oom();
+                if (job.aborted.load(.acquire)) return;
+                if ((job.atom_state[ids[0]].load(.acquire) & atom_abandoned) != 0) break;
+                if (w_env.pool.scratch_count() >= 4096) w_env.reset_scratch();
+            }
+            w_env.reset_scratch();
+            continue;
+        }
         if (job.aborted.load(.acquire)) return;
         const w_start = job.next_word.fetchAdd(job.morsel_words, .monotonic);
         if (w_start >= job.words) return;
         const w_end = @min(w_start + job.morsel_words, job.words);
-        eval_live_range(job, &w_env, &vm, &wbuf, w_start, w_end) catch return job.record_oom();
+        const proj: ?*Projection = if (job.eligible.len >= 16 or
+            job.live_ir.packed_jit.buf.code_ptr == null) &cache else null;
+        eval_live_range(proj, job, &w_env, &vm, &wbuf, w_start, w_end) catch
+            return job.record_oom();
     }
 }
 
@@ -558,20 +603,35 @@ pub fn build_live_atom_bits(
     assert(run.env.frozen);
     if (comptime is_wasm_target) return .{};
     const min_states: u32 = if (run.opts.workers > 1) 512 else 4096;
-    if (graph.state_count < min_states or run.env.is_worker or run.env.view != null or
+    if ((graph.state_count < min_states and run.evidence == null) or
+        run.env.is_worker or run.env.view != null or
         run.env.var_count() > general_ir.max_mask_vars or low.live_ir.atoms.len == 0) return .{};
     var eligible: std.ArrayList(u32) = .empty;
     defer eligible.deinit(run.gpa);
     for (low.lw.atoms.items, 0..) |a, idx| {
+        if (run.evidence) |e| if (e.atom == idx or graph.state_count < min_states) continue;
         if (idx >= low.live_ir.atoms.len or a.what == .unchanged) continue;
         if (a.kind != .state_pred and a.kind != .enabled_angle) continue;
         if (low.live_ir.atoms[idx].entry == general_ir.invalid_pc) continue;
         try eligible.append(run.gpa, @intCast(idx));
     }
-    if (eligible.items.len == 0) return .{};
     const sc = graph.state_count;
-    const el = eligible.items;
-    return build_bits_common(run, low, null, rows, packed_graph, pool_opt, sc, false, el);
+    const ids = eligible.items;
+    var bits: LiveBits = if (ids.len == 0)
+        .{}
+    else
+        try build_bits_common(run, low, null, rows, packed_graph, pool_opt, sc, false, ids);
+    errdefer bits.deinit(run.gpa);
+    if (run.evidence) |e| {
+        assert(e.published);
+        if (bits.slices.len == 0) {
+            bits.slices = try run.gpa.alloc([]u64, low.lw.atoms.items.len);
+            @memset(bits.slices, &.{});
+        }
+        assert(bits.slices[e.atom].len == 0);
+        bits.slices[e.atom] = try run.gpa.dupe(u64, e.words.items);
+    }
+    return bits;
 }
 
 pub fn build_live_action_bits_min(

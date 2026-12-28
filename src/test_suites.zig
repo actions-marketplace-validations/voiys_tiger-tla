@@ -439,6 +439,7 @@ const core_mods = parser_mods ++ eval_mods ++ bfs_mods ++ gpu_mods ++ jit_mods +
         "pipeline",
         "pipeline_core_tests",
         "pipeline_liveness_tests",
+        "pipeline_liveness_opt_tests",
         "pipeline_liveness_tests_par",
         "pipeline_storage_tests",
         "pipeline_symbolic_tests",

@@ -224,6 +224,7 @@ pub const ModelEnv = struct {
     epoch: u32 = 1,
     reads_cur: u64 = 0,
     has_cur_state: bool = false,
+    endpoint_cache: ?*@import("general_bfs_refinement_cache.zig").AstCache = null,
     reads_nxt: u64 = 0,
     impure_calls: u64 = 0,
     cur: u32 = invalid,

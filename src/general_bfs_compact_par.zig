@@ -415,6 +415,8 @@ pub const CompactParRunner = struct {
     ) value.Error!bool {
         assert(s_slots.len == t_slots.len);
         assert(self.ck.packed_active);
+        if (self.ck.evidence) |e|
+            e.observe_packed(self.ck, &w.env.pool, &w.leaf_buf, sid, s_slots, t_slots);
         const key = self.tbl.encode_key(t_slots) orelse {
             self.overflow_flag.store(true, .release);
             return false;

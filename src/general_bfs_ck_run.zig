@@ -77,6 +77,7 @@ pub fn run_once(self: *Checker) BfsError!Failure {
         const lvl = if (self.frontier) |*front| front.level else self.level.items[self.head];
         if (self.opts.dfid_depth > 0 and lvl >= self.opts.dfid_depth) break;
         const level_end = self.current_level_end(lvl);
+        if (self.evidence) |e| try e.reserve(self.gpa, level_end);
         if (try self.prepare_disk_state()) |f| return f;
         const batch_end = self.current_batch_end(level_end);
         if (self.live_obs == null) try self.maybe_compile_jit(batch_end - self.head);

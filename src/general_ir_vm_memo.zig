@@ -1,6 +1,7 @@
 //! VmExec recursive-def and invariant memo tables.
 const std = @import("std");
 const assert = std.debug.assert;
+const endpoint = @import("general_bfs_refinement_cache.zig");
 const ast = @import("ast.zig");
 const NodeId = ast.NodeId;
 const intern = @import("intern.zig");
@@ -389,8 +390,9 @@ pub noinline fn try_rec_memo_hit_jit(
     const def = rc.model.rec_defs[def_id];
     if (!def.is_pure or def.entry == invalid_pc) return null;
     const arity: usize = def.arity;
-    if (sp.* < arity or !self.rec_memo_ready(rc, def_id)) return null;
-    if (arity == 0 and def_id < 64 and @popCount(def.read_cur_mask) == 1) {
+    if (arity == 0 and def_id < 64 and @popCount(def.read_cur_mask) == 1 and
+        self.rec_memo_ready(rc, def_id))
+    {
         if (rc.packed_ctx) |pc| {
             switch (try self.try_rec_memo_packed0(
                 rc,
@@ -407,6 +409,8 @@ pub noinline fn try_rec_memo_hit_jit(
             }
         }
     }
+    if (endpoint.eligible(rc, def)) return endpoint.jit(self, rc, def_id, false, sp);
+    if (sp.* < arity or !self.rec_memo_ready(rc, def_id)) return null;
     const args = self.stack[sp.* - arity .. sp.*];
     const key_fp = (try compute_def_memo_key(rc, def_id, def.read_cur_mask, args)) orelse
         return null;
@@ -450,6 +454,7 @@ pub noinline fn try_rec_memo_hit_jit_primed(
             }
         }
     }
+    if (endpoint.eligible(rc, def)) return endpoint.jit(self, rc, def_id, true, sp);
     var rc_nxt = rc.*;
     var pc_nxt: PackedExecCtx = undefined;
     if (rc.packed_ctx) |pc| {

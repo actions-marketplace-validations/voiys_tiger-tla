@@ -60,6 +60,7 @@ const gb_ck_expand = @import("general_bfs_ck_expand.zig");
 const gb_ck_trace = @import("general_bfs_ck_trace.zig");
 
 pub const Checker = struct {
+    evidence: ?*@import("pipeline_live_enabled_opt.zig").Evidence = null,
     gpa: std.mem.Allocator,
     env: *ModelEnv,
     opts: types.CheckOptions,

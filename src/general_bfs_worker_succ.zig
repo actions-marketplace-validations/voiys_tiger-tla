@@ -306,6 +306,7 @@ pub fn process_succ(
     assert(s.len == self.n);
     assert(t.len == self.n);
     assert(sid < ck.count());
+    if (ck.evidence) |e| e.observe(&self.env.pool, sid, s, t);
     if ((!ck.has_symmetry() or (ck.direct_sym.active() and !ck.record)) and
         ck.env.view == null and !ck.exact_keys_active() and ck.hooks == null and
         std.mem.eql(ValueId, s, t))

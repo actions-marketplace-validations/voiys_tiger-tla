@@ -229,6 +229,8 @@ pub fn process_one_batch_succ(
     assert(k < self.acts.items.len);
     const t_slots = self.packed_rows.items[k * stride ..][0..stride];
     const ai: i32 = @intCast(self.acts.items[k]);
+    if (ck.evidence) |e|
+        e.observe_packed(ck, &self.env.pool, &self.leaf_buf, sid, cur_slots, t_slots);
     const ord: u32 = @intCast(k);
     if (afps_fast != null or (afps != null and !ck.record)) {
         assert(!ck.record);

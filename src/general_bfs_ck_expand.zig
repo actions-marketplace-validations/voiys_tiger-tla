@@ -504,6 +504,7 @@ pub fn successor(
 ) BfsError!?Failure {
     assert(x.sid < self.count());
     assert(x.lvl >= 1);
+    if (self.evidence) |e| e.observe(&self.env.pool, x.sid, x.s, x.t);
     const in_model = self.successor_constraints(x) catch |err| {
         return try self.spec_eval_failure(err, "", x.sid, x.t, x.ai);
     };

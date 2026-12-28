@@ -227,11 +227,17 @@ fn compile_one_live_atom(
             break :blk inner;
         };
         if (!self.analyze_mask(act_expr, true).parallel_safe) return plan;
+        const mask = @import("general_ir_comp_pure.zig").enabled_mask;
+        if (mask(self, act_expr, plan.changed_vars[0..plan.changed_len])) |mi| {
+            plan.read_cur_mask = mi.read_cur;
+            plan.generator_closed = mi.read_nxt == 0 and
+                @popCount(mi.write) == self.model.var_count;
+        }
+        plan.is_enabled = true;
         const entry = try self.compile_unit_action_mode(act_expr, true);
         if (entry != invalid_pc) {
             plan.entry = entry;
             plan.code_len = @as(u32, @intCast(self.code.items.len)) - entry;
-            plan.is_enabled = true;
         }
         return plan;
     }

@@ -28,7 +28,7 @@ const MaskIter = liveness_scc.MaskIter;
 const Search = liveness_search.Search;
 const SubTarjanAdapter = Search.SubTarjanAdapter;
 
-pub fn eval_class_ae_state(self: *Search, members: []const u32, ci: usize) Error!bool {
+pub fn eval_class_ae_state(self: anytype, members: []const u32, ci: usize) Error!bool {
     assert(members.len > 0);
     assert(ci < self.masks.pem_ae_s_range.items.len);
     const r = self.masks.pem_ae_s_range.items[ci];
@@ -58,7 +58,7 @@ pub fn eval_class_ae_state(self: *Search, members: []const u32, ci: usize) Error
     return false;
 }
 
-pub fn eval_class_ae_action(self: *Search, members: []const u32, cid: u32, ci: usize) Error!bool {
+pub fn eval_class_ae_action(self: anytype, members: []const u32, cid: u32, ci: usize) Error!bool {
     assert(members.len > 0);
     assert(ci < self.masks.pem_ae_a_range.items.len);
     const r = self.masks.pem_ae_a_range.items[ci];
@@ -117,7 +117,7 @@ pub fn collect_class_pem_targets(
 }
 
 pub fn streett_node_pass(
-    self: *Search,
+    self: anytype,
     members: []const u32,
     pairs: []const StreettPair,
     ea_s_left: *usize,
@@ -152,7 +152,7 @@ pub fn streett_node_pass(
 }
 
 pub fn streett_edge_pass(
-    self: *Search,
+    self: anytype,
     members: []const u32,
     cid: u32,
     pairs: []const StreettPair,
@@ -177,7 +177,7 @@ pub fn streett_edge_pass(
 /// Settles the action-level Streett pair bits that the internal product edge `j` out of `m`
 /// decides: witnesses `ae_a` bodies it satisfies and drops `ea_a` bodies it violates.
 fn streett_edge_step(
-    self: *Search,
+    self: anytype,
     pairs: []const StreettPair,
     m: u32,
     j: u32,
@@ -213,7 +213,7 @@ fn streett_edge_step(
     }
 }
 
-pub fn check_streett_pairs(self: *Search, members: []const u32, cid: u32, pem: Pem) Error!bool {
+pub fn check_streett_pairs(self: anytype, members: []const u32, cid: u32, pem: Pem) Error!bool {
     assert(members.len > 0);
     assert(pem.streett.len > 0);
     assert(pem.group < self.norm.groups.items.len);
@@ -259,7 +259,9 @@ pub fn check_streett_pairs(self: *Search, members: []const u32, cid: u32, pem: P
         const ea_is_state = self.chk.pool.level(sp.ea_body) <= level_state;
         if (ea_is_state and mask_test(self.masks.sp_ea_s.items, k)) continue;
         if (mask_test(self.masks.sp_has_wit.items, k)) {
-            try self.targets.append(gpa, self.masks.sp_wit.items[k]);
+            if (comptime @TypeOf(self) == *Search) {
+                try self.targets.append(gpa, self.masks.sp_wit.items[k]);
+            }
             continue;
         }
         if (!ea_is_state and mask_test(self.masks.sp_ea_a.items, k)) continue;
@@ -306,6 +308,18 @@ pub fn push_streett_frame(
 }
 
 pub fn refine_streett(self: *Search, outer_members: []const u32, pem: Pem) Error!?Counterexample {
+    var witness: ?Counterexample = null;
+    _ = try refine(self, outer_members, pem, &witness);
+    return witness;
+}
+
+/// Boolean visitors pass no output and leave lasso construction to serial replay.
+pub fn refine(
+    self: *Search,
+    outer_members: []const u32,
+    pem: Pem,
+    out: ?*?Counterexample,
+) Error!bool {
     assert(outer_members.len > 0);
     assert(pem.streett.len > 0);
     assert(self.active_ea_a.len == 0);
@@ -339,12 +353,13 @@ pub fn refine_streett(self: *Search, outer_members: []const u32, pem: Pem) Error
             if (!try self.fill_promises(sm)) continue;
             if (!try self.collect_pem_targets(sm, scid, pem)) continue;
             if (try self.check_streett_pairs(sm, scid, pem)) {
-                return try self.counterexample(scid);
+                if (out) |cx| cx.* = try self.counterexample(scid);
+                return true;
             }
             try self.push_streett_frame(sm, self.sub.cur_ea_a.items);
         }
     }
-    return null;
+    return false;
 }
 
 pub fn run_sub_tarjan(self: *Search, nodes: []const u32) Error!void {

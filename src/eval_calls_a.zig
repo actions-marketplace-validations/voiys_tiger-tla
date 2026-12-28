@@ -123,6 +123,7 @@ pub fn ev_name_done(self: *ModelEnv, f: Frame) Error!void {
     if (f.step == 101) try self.store_cell_cache(f, v);
     if (f.step == 102) try self.store_def_cache(f, v);
     if (f.step == 103) try self.store_op_memo(f, v);
+    if (f.step == 104) self.endpoint_cache.?.finish(self, f, v);
     try self.finish(v);
 }
 
@@ -192,7 +193,7 @@ pub fn push_body(
 ) Error!void {
     assert(f.vbase <= self.vstack.items.len);
     assert(mode >= 100);
-    assert(mode <= 103);
+    assert(mode <= 104);
     const t = self.top();
     t.step = mode;
     t.a = a;

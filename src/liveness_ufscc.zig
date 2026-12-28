@@ -1,6 +1,6 @@
 //! Concurrent Bloemen-Laarman-van de Pol UFSCC (PPoPP 2016) over a read-only `Product`.
 //! Delegates shared union-find / claim-bit ring / `ea` mask primitives to
-//! `liveness_ufscc_shared.zig`. Uses worker-local `Search` and lazy `SubTarjan` for exact
+//! `liveness_ufscc_shared.zig`. Checks acceptance under the root claim and uses local
 //! Streett (`SF`) SCC pruning. Zero mutexes.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -26,7 +26,13 @@ const Checker = liveness_checker.Checker;
 const Search = liveness_search.Search;
 const WorkerPool = worker_pool_mod.WorkerPool;
 
-const list_claim_bit = ufscc_sh.list_claim_bit;
+const Visitor = @import("liveness_ufscc_accept.zig").Visitor;
+const discovery_limit = 1 << 30;
+const Local = packed struct(u32) {
+    disc: u30 = 0,
+    on_local_s: bool = false,
+    local_done: bool = false,
+};
 const list_next_mask = ufscc_sh.list_next_mask;
 const state_unvisited = ufscc_sh.state_unvisited;
 const state_dead = ufscc_sh.state_dead;
@@ -60,12 +66,9 @@ const UfsccWorker = struct {
     tid: u32,
     chk: Checker,
     err_text: ?*const std.ArrayList(u8) = null,
-    search: ?Search = null,
-    scc_gen: u32 = 0,
+    visitor: Visitor = .{},
     next_disc: u32 = 1,
-    on_local_s: []bool,
-    local_done: []bool,
-    disc: []u32,
+    state: []Local,
     s_stack: std.ArrayList(DfsFrame) = .empty,
     r_stack: std.ArrayList(u32) = .empty,
     members: std.ArrayList(u32) = .empty,
@@ -80,36 +83,27 @@ const UfsccWorker = struct {
         const n = job.shared.n;
         assert(n == job.prod.node_count());
         assert(tid < job.n_threads);
-        const on_local_s = try gpa.alloc(bool, n);
-        errdefer gpa.free(on_local_s);
-        const local_done = try gpa.alloc(bool, n);
-        errdefer gpa.free(local_done);
-        const disc = try gpa.alloc(u32, n);
-        errdefer gpa.free(disc);
-        @memset(on_local_s, false);
-        @memset(local_done, false);
-        @memset(disc, 0);
+        assert(n < discovery_limit);
+        const state = try gpa.alloc(Local, n);
+        errdefer gpa.free(state);
+        @memset(state, .{});
         const chk = try Checker.init(gpa, job.pool, job.csr, job.live, ev);
         return .{
             .job = job,
             .tid = tid,
             .chk = chk,
             .err_text = err_text,
-            .on_local_s = on_local_s,
-            .local_done = local_done,
-            .disc = disc,
+            .state = state,
         };
     }
 
     fn deinit(self: *UfsccWorker) void {
         const gpa = self.job.gpa;
-        assert(self.on_local_s.len == self.job.shared.n);
-        assert(self.local_done.len == self.job.shared.n);
-        if (self.search) |*s| s.deinit();
+        assert(self.state.len == self.job.shared.n);
+        assert(self.next_disc <= self.state.len + 1);
+        self.visitor.deinit(gpa);
         self.chk.deinit();
-        gpa.free(self.on_local_s);
-        gpa.free(self.local_done);
-        gpa.free(self.disc);
+        gpa.free(self.state);
         self.s_stack.deinit(gpa);
         self.r_stack.deinit(gpa);
         self.members.deinit(gpa);
@@ -117,16 +111,18 @@ const UfsccWorker = struct {
 
     fn push_s(self: *UfsccWorker, u: u32, push_r: bool) Error!void {
         assert(u < self.job.shared.n);
-        assert(!self.on_local_s[u]);
+        assert(!self.state[u].on_local_s);
         const begin = self.job.prod.adj_begin(u);
         const deg = self.job.prod.adj_begin(u + 1) - begin;
         const start: u32 = if (deg == 0)
             0
         else
             @intCast((@as(u64, self.tid) * 2654435761) % deg);
-        self.disc[u] = self.next_disc;
+        assert(self.state[u].disc == 0);
+        assert(self.next_disc <= self.state.len);
+        self.state[u].disc = @intCast(self.next_disc);
         self.next_disc += 1;
-        self.on_local_s[u] = true;
+        self.state[u].on_local_s = true;
         const fr: DfsFrame = .{ .node = u, .begin = begin, .deg = deg, .start = start, .step = 0 };
         try self.s_stack.append(self.job.gpa, fr);
         if (push_r) try self.r_stack.append(self.job.gpa, u);
@@ -137,7 +133,7 @@ const UfsccWorker = struct {
         assert(self.r_stack.items.len <= sh.n);
         while (self.r_stack.items.len > 0) {
             const rt = self.r_stack.items[self.r_stack.items.len - 1];
-            if (self.disc[rt] <= max_disc and !sh.is_dead(sh.find(rt))) break;
+            if (self.state[rt].disc <= max_disc and !sh.is_dead(sh.find(rt))) break;
             _ = self.r_stack.pop();
         }
     }
@@ -150,11 +146,11 @@ const UfsccWorker = struct {
             const top = self.s_stack.items[self.s_stack.items.len - 1].node;
             if (!sh.is_dead(sh.find(top))) break;
             _ = self.s_stack.pop();
-            self.on_local_s[top] = false;
-            self.local_done[top] = true;
+            self.state[top].on_local_s = false;
+            self.state[top].local_done = true;
         }
         const max_disc: u32 = if (self.s_stack.items.len > 0)
-            self.disc[self.s_stack.items[self.s_stack.items.len - 1].node]
+            self.state[self.s_stack.items[self.s_stack.items.len - 1].node].disc
         else
             0;
         self.trim_r_to_max(max_disc);
@@ -165,7 +161,7 @@ const UfsccWorker = struct {
         assert(r_anchor < self.job.shared.n);
         while (self.r_stack.items.len > 0) {
             const top = self.r_stack.items[self.r_stack.items.len - 1];
-            if (self.disc[top] <= target_disc) break;
+            if (self.state[top].disc <= target_disc) break;
             _ = self.r_stack.pop();
             if (self.job.shared.unite(top, r_anchor) == null) return self.unwind_dead();
         }
@@ -173,9 +169,9 @@ const UfsccWorker = struct {
 
     fn note_member(self: *const UfsccWorker, m: u32, unexp: *?u32, min_d: *u32) void {
         assert(m < self.job.shared.n);
-        if (self.on_local_s[m]) {
-            min_d.* = @min(min_d.*, self.disc[m]);
-        } else if (!self.local_done[m] and unexp.* == null) unexp.* = m;
+        if (self.state[m].on_local_s) {
+            min_d.* = @min(min_d.*, self.state[m].disc);
+        } else if (!self.state[m].local_done and unexp.* == null) unexp.* = m;
     }
 
     fn min_stack_disc_in_ring(self: *const UfsccWorker, r_in: u32) u32 {
@@ -190,38 +186,16 @@ const UfsccWorker = struct {
             };
             defer sh.release_list(r, r_next);
             if (sh.find(r) != r or sh.is_dead(r)) continue;
-            var min_d: u32 = if (self.on_local_s[r]) self.disc[r] else invalid_id;
+            var min_d: u32 = if (self.state[r].on_local_s) self.state[r].disc else invalid_id;
             var cur = r_next;
             var steps: u32 = 0;
             while (cur != r) : (steps += 1) {
                 assert(steps < sh.n);
-                if (self.on_local_s[cur]) min_d = @min(min_d, self.disc[cur]);
+                if (self.state[cur].on_local_s) min_d = @min(min_d, self.state[cur].disc);
                 cur = sh.list_next[cur].load(.acquire) & list_next_mask;
             }
             return min_d;
         }
-    }
-
-    fn eval_closed_scc(self: *UfsccWorker, members: []const u32) Error!bool {
-        assert(members.len > 0);
-        assert(self.job.class.len > 0);
-        if (self.search == null) {
-            var s = try Search.init(&self.chk, self.job.norm, self.job.tab, self.job.prod);
-            errdefer s.deinit();
-            try s.reset(self.job.ea, self.job.class);
-            self.search = s;
-            self.scc_gen = 0;
-        }
-        const search = &(self.search.?);
-        if (self.scc_gen >= invalid_id - 1) {
-            @memset(search.comp, invalid_id);
-            self.scc_gen = 0;
-        }
-        const cid = self.scc_gen;
-        self.scc_gen += 1;
-        search.active_comp = search.comp;
-        for (members) |m| search.comp[m] = cid;
-        return check_scc_accepting(search, members, cid);
     }
 
     fn close_or_pick(self: *UfsccWorker, r: u32, r_next: u32) Error!PickAction {
@@ -245,7 +219,11 @@ const UfsccWorker = struct {
         if (unexp) |m| return .{ .pick = m };
         const non_trivial = self.members.items.len > 1 or sh.has_edge[r].load(.acquire) != 0;
         if (non_trivial and !sh.found_flag.load(.acquire)) {
-            const acc = self.eval_closed_scc(self.members.items) catch |err| {
+            const acc = self.visitor.accepts(
+                self.job,
+                &self.chk,
+                self.members.items,
+            ) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 const msg = if (self.err_text) |et| et.items else "";
                 sh.record_eval_err(self.job.gpa, msg);
@@ -289,16 +267,16 @@ const UfsccWorker = struct {
             return false;
         }
         const ru = sh.find(u);
-        if (self.on_local_s[w]) {
+        if (self.state[w].on_local_s) {
             if (rw != ru and sh.unite(u, w) == null) {
                 self.unwind_dead();
                 return true;
             }
             if (rw == ru) sh.mark_has_edge(ru);
-            self.collapse_r_to(self.disc[w], w);
+            self.collapse_r_to(self.state[w].disc, w);
             return false;
         }
-        if (self.local_done[w]) {
+        if (self.state[w].local_done) {
             if (rw == ru) {
                 sh.mark_has_edge(ru);
                 return false;
@@ -320,8 +298,8 @@ const UfsccWorker = struct {
 
     fn descend_edge(self: *UfsccWorker, u: u32, w: u32) Error!bool {
         const sh = self.job.shared;
-        assert(!self.on_local_s[w]);
-        assert(!self.local_done[w]);
+        assert(!self.state[w].on_local_s);
+        assert(!self.state[w].local_done);
         if (!sh.try_mark_live(w)) return false;
         const ru = sh.find(u);
         const rw = sh.find(w);
@@ -337,24 +315,24 @@ const UfsccWorker = struct {
 
     fn finish_frame(self: *UfsccWorker, u: u32) Error!void {
         const sh = self.job.shared;
-        assert(self.on_local_s[u]);
+        assert(self.state[u].on_local_s);
         _ = self.s_stack.pop();
-        self.on_local_s[u] = false;
-        self.local_done[u] = true;
+        self.state[u].on_local_s = false;
+        self.state[u].local_done = true;
         const ru = sh.find(u);
         if (sh.is_dead(ru)) return self.unwind_dead();
-        self.trim_r_to_max(self.disc[u]);
+        self.trim_r_to_max(self.state[u].disc);
         if (self.s_stack.items.len > 0) {
             const s_prev = self.s_stack.items[self.s_stack.items.len - 1].node;
             if (sh.find(s_prev) == ru) {
-                self.trim_r_to_max(self.disc[s_prev]);
+                self.trim_r_to_max(self.state[s_prev].disc);
                 return;
             }
         }
         if (self.r_stack.items.len == 0) return;
         const r_top = self.r_stack.items[self.r_stack.items.len - 1];
         const max_disc: u32 = if (self.s_stack.items.len > 0)
-            self.disc[self.s_stack.items[self.s_stack.items.len - 1].node]
+            self.state[self.s_stack.items[self.s_stack.items.len - 1].node].disc
         else
             0;
         const rt_root = sh.find(r_top);
@@ -362,11 +340,11 @@ const UfsccWorker = struct {
         if (self.s_stack.items.len > 0) {
             const s_prev = self.s_stack.items[self.s_stack.items.len - 1].node;
             if (sh.find(s_prev) == rt_root) {
-                self.trim_r_to_max(self.disc[s_prev]);
+                self.trim_r_to_max(self.state[s_prev].disc);
                 return;
             }
         }
-        if (self.disc[r_top] <= max_disc and sh.find(u) != rt_root) return;
+        if (self.state[r_top].disc <= max_disc and sh.find(u) != rt_root) return;
         switch (try self.pick_from_list(r_top)) {
             .dead => self.unwind_dead(),
             .pick => |m| if (!sh.is_dead(sh.find(m))) {
@@ -382,7 +360,7 @@ const UfsccWorker = struct {
     fn dfs_walk(self: *UfsccWorker, root: u32) Error!void {
         const sh = self.job.shared;
         assert(root < sh.n);
-        if (self.local_done[root] or sh.is_dead(sh.find(root))) return;
+        if (self.state[root].local_done or sh.is_dead(sh.find(root))) return;
         if (!sh.try_mark_live(root)) return;
         try self.push_s(root, true);
         while (self.s_stack.items.len > 0) {
@@ -425,29 +403,6 @@ const UfsccWorker = struct {
         }
     }
 };
-
-fn check_scc_accepting(search: *Search, members: []const u32, cid: u32) Error!bool {
-    assert(members.len > 0);
-    assert(search.comp[members[0]] == cid);
-    if (!try search.has_cycle(members, cid)) return false;
-    if (!try search.fill_promises(members)) return false;
-    const base = search.targets.items.len;
-    search.masks.reset_scc();
-    for (search.class, 0..) |pi, ci| {
-        const pem = search.norm.pems.items[pi];
-        search.targets.shrinkRetainingCapacity(base);
-        if (!try search.collect_class_pem_targets(members, cid, ci)) continue;
-        if (pem.streett.len == 0) return true;
-        if (try search.check_streett_pairs(members, cid, pem)) return true;
-        if (try search.refine_streett(members, pem)) |cx_in| {
-            var cx = cx_in;
-            cx.deinit(search.chk.gpa);
-            return true;
-        }
-        if (search.class.len > 1) _ = try search.fill_promises(members);
-    }
-    return false;
-}
 
 fn ufscc_worker_cb(ctx_ptr: *anyopaque, tid: u32) void {
     const job: *const JobCtx = @ptrCast(@alignCast(ctx_ptr));
@@ -493,7 +448,14 @@ pub fn check_product_ufscc_err(
     assert(class.len > 0);
     const n = prod.node_count();
     if (n == 0) return false;
-    if (n >= list_claim_bit) return error.ProductTooLarge;
+    if (n >= discovery_limit) {
+        var serial = try Search.init(main_chk, norm, tab, prod);
+        defer serial.deinit();
+        try serial.reset(ea, class);
+        var witness = try serial.run() orelse return false;
+        witness.deinit(gpa);
+        return true;
+    }
     var masks = try ufscc_sh.build_ea_masks(gpa, main_chk, prod, ea);
     defer masks.deinit(gpa);
     var shared = try UfsccShared.init(gpa, n);

@@ -361,7 +361,10 @@ fn general(run: Run) OomError!types.CheckResult {
     var hooks_ctx: LiveHooksCtx = .{ .run = run, .low = low_ptr orelse &owned_low };
     defer if (!run.opts.skip_teardown) hooks_ctx.deinit();
     if (low_ptr != null) try hooks_ctx.init_par_safety();
-    const hooks: ?general_bfs.TemporalHooks = if (low_ptr != null) hooks_ctx.hooks() else null;
+    var hooks: ?general_bfs.TemporalHooks = if (low_ptr != null) hooks_ctx.hooks() else null;
+    var evidence: @import("pipeline_live_enabled_opt.zig").Evidence = .{};
+    defer evidence.words.deinit(run.gpa);
+    if (hooks) |*h| h.evidence = try evidence.plan(run, low_ptr.?);
     const want_packed = run.opts.record_graph and !run.opts.wants_exact_graph();
     var r = try general_search_packed(
         run,
@@ -378,7 +381,9 @@ fn general(run: Run) OomError!types.CheckResult {
         null;
     if (run.opts.dump_path) |path| try write_dump(run, path, &graph, rows.items, &r);
     if (r.hit_state_limit or r.cancelled) return r;
-    try finish_general_temporal(run, low_ptr, &hooks_ctx, &graph, rows.items, pg_opt, &r);
+    var final_run = run;
+    if (evidence.publish(&r, graph.state_count)) final_run.evidence = &evidence;
+    try finish_general_temporal(final_run, low_ptr, &hooks_ctx, &graph, rows.items, pg_opt, &r);
     return finish_general_post(run, &graph, rows.items, r);
 }
 

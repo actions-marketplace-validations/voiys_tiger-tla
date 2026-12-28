@@ -241,6 +241,7 @@ pub fn init_worker(
     target.node_cache = .empty;
     target.def_strict_mask = .empty;
     target.op_memo = &.{};
+    target.endpoint_cache = null;
     target.op_memo_pending = .empty;
     target.op_memo_promotes = 0;
     target.op_memo_probes = 0;

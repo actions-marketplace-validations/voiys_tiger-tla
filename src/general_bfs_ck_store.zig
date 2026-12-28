@@ -563,6 +563,7 @@ pub fn run(self: *Checker) BfsError!Failure {
         if (!self.need_restart_unpacked) return f;
         assert(f.message == null);
         assert(f.periodic_result == null);
+        if (self.evidence) |e| e.failed.store(true, .release);
         try self.reset_for_retry();
     }
 }

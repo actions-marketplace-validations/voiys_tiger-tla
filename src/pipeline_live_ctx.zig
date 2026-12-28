@@ -5,6 +5,7 @@
 //! No function here calls itself.
 const std = @import("std");
 const assert = std.debug.assert;
+const opt = @import("pipeline_live_enabled_opt.zig");
 const eval = @import("eval.zig");
 const general_bfs = @import("general_bfs.zig");
 const general_ir = @import("general_ir.zig");
@@ -31,10 +32,12 @@ const UnchFpEntry = struct {
 
 /// Lazy per-state 128-bit fingerprint cache for non-variable `UNCHANGED` expressions.
 pub const UnchFpCache = struct {
+    enabled: opt.Projection = .{},
     slots: [][]UnchFpEntry = &.{},
 
     pub fn deinit(self: *UnchFpCache, gpa: Allocator) void {
         assert(self.slots.len < std.math.maxInt(u32));
+        self.enabled.deinit(gpa);
         for (self.slots) |sl| if (sl.len > 0) gpa.free(sl);
         if (self.slots.len > 0) gpa.free(self.slots);
         self.* = .{};
@@ -229,6 +232,8 @@ pub fn eval_live_enabled_packed(
 }
 
 pub fn eval_live_plan_one(
+    cache: ?*opt.Projection,
+    id: u32,
     gpa: Allocator,
     lc: *const general_ir.LiveCompiled,
     vm: *general_ir.VmExec,
@@ -246,11 +251,19 @@ pub fn eval_live_plan_one(
     var s_buf: [packed_row.max_vars]ValueId = undefined;
     var t_buf: [packed_row.max_vars]ValueId = undefined;
     if (pg_opt) |pg| {
+        var probe: opt.Probe = if (plan.is_enabled and cache != null)
+            try cache.?.probe(gpa, pg, id, plan.read_cur_mask, src)
+        else
+            .{};
+        if (probe.hit) |hit| return hit;
         const p_ok = if (plan.is_enabled)
             try eval_live_enabled_packed(gpa, lc, vm, pg, w_env, wbuf, plan, n_vars, src)
         else
             try eval_live_plan_bool_packed(w_env, lc, vm, pg, plan.entry, src, dst, false);
-        if (p_ok) |ok| return ok;
+        if (p_ok) |ok| {
+            probe.store(ok);
+            return ok;
+        }
         const sr = pg.materialize_state(&w_env.pool, src, &s_buf) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EvalFailed => return null,
@@ -262,7 +275,9 @@ pub fn eval_live_plan_one(
                 error.EvalFailed => return null,
             };
         } else null;
-        return exec_live_plan_row(vm, lc, plan, w_env, sr, n_vars, tr);
+        const result = try exec_live_plan_row(vm, lc, plan, w_env, sr, n_vars, tr);
+        if (result) |ok| probe.store(ok);
+        return result;
     }
     const sr = rows[@as(usize, src) * n_vars ..][0..n_vars];
     const tr = if (dst) |d| rows[@as(usize, d) * n_vars ..][0..n_vars] else null;
@@ -363,10 +378,20 @@ pub const LiveCtx = struct {
         }
         if (self.packed_graph) |pg| {
             if (try self.eval_compiled_packed(pg, atom_id, s, null)) |ok| return ok;
+            var probe: opt.Probe = .{};
+            if (self.atoms[atom_id].what == .enabled and self.unch_cache != null) {
+                if (self.live_ir) |lc| if (atom_id < lc.atoms.len) {
+                    const mask = lc.atoms[atom_id].read_cur_mask;
+                    probe = try self.unch_cache.?.enabled.probe(self.gpa, pg, atom_id, mask, s);
+                    if (probe.hit) |hit| return hit;
+                };
+            }
             var s_buf: [packed_row.max_vars]ValueId = undefined;
             const sr = pg.materialize_state(&self.env.pool, s, &s_buf) catch |err|
                 return self.failed(err);
-            return self.holds(atom_id, sr, null);
+            const answer = try self.holds(atom_id, sr, null);
+            probe.store(answer);
+            return answer;
         }
         return self.holds(atom_id, self.row(s), null);
     }

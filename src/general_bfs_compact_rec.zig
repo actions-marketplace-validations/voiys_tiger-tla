@@ -131,6 +131,7 @@ fn run_compact_bfs(ck: *Checker, tbl: *CompactIdTable) BfsError!CompactRunOutcom
         const lvl = ck.level.items[ck.head];
         const level_start = ck.head;
         const level_end = ck.current_level_end(lvl);
+        if (ck.evidence) |e| try e.reserve(ck.gpa, level_end);
         try ck.maybe_compile_jit(level_end - level_start);
         ck.fps.table_grows = tbl.table_grows;
         ck.fps.compact_bytes = tbl.allocated_bytes();
@@ -467,6 +468,7 @@ fn commit_one_serial_succ(
     const stride: usize = ck.packed_schema.total_slots;
     const t_slots = ck.packed_rows.items[k * stride ..][0..stride];
     const ai: i32 = @intCast(ck.acts.items[k]);
+    if (ck.evidence) |e| e.observe_packed(ck, &ck.env.pool, null, sid, cur_slots, t_slots);
     const key = tbl.encode_key(t_slots) orelse return try finish_serial_overflow(
         ck,
         tbl,

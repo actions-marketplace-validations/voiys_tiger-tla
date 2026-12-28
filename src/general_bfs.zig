@@ -118,6 +118,7 @@ pub const LevelCommitOutcome = union(enum) {
 };
 
 pub const TemporalHooks = struct {
+    evidence: ?*@import("pipeline_live_enabled_opt.zig").Evidence = null,
     ctx: *anyopaque,
     /// Check a single unseen row without inserting it into the real temporal graph.
     replay_init_fn: ?*const fn (*anyopaque, []const ValueId) value.Error!void = null,
@@ -317,6 +318,7 @@ fn run_general_bfs_impl(
         gpa.destroy(ck);
     }
     ck.allow_packed_record = out_packed != null;
+    if (hooks) |h| ck.evidence = h.evidence;
     ck.seed_rows = seed_rows;
     ck.max_distinct_cap = if (max_distinct_cap > 0) max_distinct_cap else opts.max_states;
     ck.live_obs = live_obs;

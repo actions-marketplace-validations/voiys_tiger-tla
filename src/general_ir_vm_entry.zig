@@ -50,6 +50,7 @@ pub fn deinit(self: *VmExec, gpa: std.mem.Allocator) void {
     self.build_buf.deinit(bgpa);
     self.build_keys.deinit(bgpa);
     self.build_gpa = null;
+    self.ast_endpoints.deinit(gpa);
     if (self.rec_memo.len > 0) (self.rec_memo_gpa orelse gpa).free(self.rec_memo);
     self.rec_memo = &.{};
     if (self.inv_memo.len > 0) (self.inv_memo_gpa orelse gpa).free(self.inv_memo);

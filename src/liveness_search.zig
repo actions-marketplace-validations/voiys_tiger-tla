@@ -190,8 +190,8 @@ pub const Search = struct {
     /// Whether product node `n` satisfies every state-level `<>[]` constraint (cached).
     fn node_ea_ok(self: *Search, n: u32) Error!bool {
         assert(n < self.prod.node_count());
-        assert(self.index.len == self.prod.node_count());
         if (self.ea_state.items.len == 0) return true;
+        assert(self.index.len == self.prod.node_count());
         const cached = Checker.get_2bit(self.node_ok_cache, n);
         if (cached != 0) return cached == 2;
         const ok = try self.chk.eval_all(self.ea_state.items, self.prod.state_of(n), null);
@@ -214,7 +214,7 @@ pub const Search = struct {
     }
 
     pub fn internal(self: *Search, n: u32, j: u32, cid: u32) Error!bool {
-        assert(self.active_comp.len == self.index.len);
+        assert(self.active_comp.len == self.prod.node_count());
         assert(j < self.prod.edge_count());
         if (self.active_comp[self.prod.adj_to_of(n, j)] != cid) return false;
         if (!try self.edge_ok(n, j)) return false;

@@ -117,6 +117,7 @@ pub fn eval_compiled_pred(
         }
     }
     self.eval_fallbacks += 1;
+    if (nxt) |t| return self.vm.ast_endpoints.eval_pair(self.env, p, cur, t);
     return self.env.eval_pred(p, cur, nxt);
 }
 
