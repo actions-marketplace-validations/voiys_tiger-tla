@@ -204,19 +204,14 @@ pub const Checker = struct {
         self.eval_stack.deinit(self.gpa);
     }
 
-    fn precomputed_bits(self: *const Checker, info: AtomInfo) ?[]const u64 {
+    fn precomputed_bits(self: *const Checker, info: AtomInfo) *const liveness.BitTable {
         assert(self.live.state_count == self.csr.state_count);
-        assert(info.kind != .action_pred);
         assert(info.ext_id < invalid_id);
-        const table = switch (info.kind) {
-            .state_pred => self.evaluator.state_bits,
-            .enabled_angle => self.evaluator.enabled_bits,
-            .action_pred => unreachable,
+        return switch (info.kind) {
+            .state_pred => &self.evaluator.state_bits,
+            .enabled_angle => &self.evaluator.enabled_bits,
+            .action_pred => &self.evaluator.action_bits,
         };
-        if (info.ext_id < table.len and table[info.ext_id].len > 0) {
-            return table[info.ext_id];
-        }
-        return null;
     }
 
     /// Evaluates every fairness `ENABLED <<A>>_v` atom on every state up front (TLC's order).
@@ -225,7 +220,7 @@ pub const Checker = struct {
         assert(self.live.state_count == self.csr.state_count);
         for (self.pool.atoms.items, 0..) |info, index| {
             if (info.kind != .enabled_angle) continue;
-            if (self.precomputed_bits(info) != null) continue;
+            if (self.precomputed_bits(info).all_valid(info.ext_id)) continue;
             var s: u32 = 0;
             while (s < self.live.state_count) : (s += 1) {
                 _ = try self.eval_state_atom(@intCast(index), info, s);
@@ -239,11 +234,7 @@ pub const Checker = struct {
         const nd = self.pool.node(cur);
         if (nd.kind != .atom) return false;
         const info = self.pool.atoms.items[nd.a];
-        if (info.kind == .action_pred) {
-            return info.ext_id < self.evaluator.action_bits.len and
-                self.evaluator.action_bits[info.ext_id].len > 0;
-        }
-        return self.precomputed_bits(info) != null;
+        return self.precomputed_bits(info).all_valid(info.ext_id);
     }
 
     fn is_fairness_only_root(self: *const Checker, root: TempId) bool {
@@ -293,8 +284,8 @@ pub const Checker = struct {
         }
         var s: u32 = 0;
         while (s < self.live.state_count) : (s += 1) {
-            var e = self.live.edge_start[s];
-            while (e < self.live.edge_start[s + 1]) : (e += 1) {
+            var e = self.live.edge_begin(s);
+            while (e < self.live.edge_begin(s + 1)) : (e += 1) {
                 _ = try self.eval_pred(root, s, e);
             }
         }
@@ -395,11 +386,7 @@ pub const Checker = struct {
     fn eval_state_atom(self: *Checker, atom_index: u32, info: AtomInfo, state: u32) Error!bool {
         assert(info.kind != .action_pred);
         assert(state < self.live.state_count);
-        if (self.precomputed_bits(info)) |bits| {
-            const w: usize = @intCast(state >> 6);
-            assert(w < bits.len);
-            return (bits[w] & (@as(u64, 1) << @intCast(state & 63))) != 0;
-        }
+        if (self.precomputed_bits(info).lookup(info.ext_id, state)) |value| return value;
         const cache = &self.state_cache[atom_index];
         if (cache.items.len == 0) {
             try cache.resize(self.gpa, packed_bytes(self.live.state_count));
@@ -424,16 +411,9 @@ pub const Checker = struct {
         edge: u32,
     ) Error!bool {
         assert(info.kind == .action_pred);
-        assert(edge >= self.live.edge_start[state]);
-        assert(edge < self.live.edge_start[state + 1]);
-        if (info.ext_id < self.evaluator.action_bits.len and
-            self.evaluator.action_bits[info.ext_id].len > 0)
-        {
-            const bits = self.evaluator.action_bits[info.ext_id];
-            const w: usize = @intCast(edge >> 6);
-            assert(w < bits.len);
-            return (bits[w] & (@as(u64, 1) << @intCast(edge & 63))) != 0;
-        }
+        assert(edge >= self.live.edge_begin(state));
+        assert(edge < self.live.edge_begin(state + 1));
+        if (self.evaluator.action_bits.lookup(info.ext_id, edge)) |value| return value;
         const cache = &self.edge_cache[atom_index];
         if (cache.items.len == 0) {
             try cache.resize(self.gpa, packed_bytes(self.live.edge_count()));
@@ -441,8 +421,8 @@ pub const Checker = struct {
         }
         const hit = get_2bit(cache.items, edge);
         if (hit != 0) return hit == 2;
-        const dst = self.live.edge_to[edge];
-        const act = self.live.edge_act[edge];
+        const dst = self.live.edge_dst(state, edge);
+        const act = self.live.edge_act_at(state, edge);
         const csr_e = if (self.live.edge_csr.len > 0) self.live.edge_csr[edge] else invalid_id;
         const value = try self.evaluator.action_atom(state, dst, act, csr_e, info.ext_id);
         set_2bit(cache.items, edge, if (value) 2 else 1);

@@ -83,6 +83,42 @@ pub fn any_false_packed(
         pc,
         changed_mask,
         dirty_mask,
+        false,
+        0,
+    )) != null;
+}
+
+pub noinline fn any_false_packed_preserve(
+    self: *GeneralWorker,
+    preds: []const Pred,
+    compiled: []const general_ir.CompiledPred,
+    packed_entries: []const u32,
+    pred_slot_masks: []const packed_row.SlotMask,
+    pctx: *general_ir.PackedExecCtx,
+    s_slots: ?[]const packed_row.LeafId,
+    ck: ?*const Checker,
+    changed_mask: u64,
+    dirty_mask: packed_row.SlotMask,
+    preserve_mask: u64,
+) value.Error!bool {
+    assert(preserve_mask != 0);
+    assert(pctx.schema.active);
+    const rc = if (ck) |c| &c.leaf_range_cache else null;
+    const pc = if (ck) |c| &c.leaf_pred_cache else null;
+    return (try SharedEval.first_false_packed_idx(
+        self,
+        preds,
+        compiled,
+        packed_entries,
+        pred_slot_masks,
+        pctx,
+        s_slots,
+        rc,
+        pc,
+        changed_mask,
+        dirty_mask,
+        true,
+        preserve_mask,
     )) != null;
 }
 
@@ -95,6 +131,7 @@ pub fn expand_actions_packed(
     assert(cur_slots.len == ck.packed_schema.total_slots);
     const env = self.env;
     const cm = &env.compiled;
+    if (cm.histories.len != 0) self.history.parent = value.none;
     var ictx: WorkerInternCtx = .{
         .w = self,
         .leaves = &ck.packed_leaves,
@@ -191,8 +228,8 @@ pub inline fn compute_packed_succ_key(
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
     cur_acc: value.Fp128,
-) BfsError!PackedBatchItem {
-    const r = try SharedEval.compute_packed_delta_key(
+) value.Error!PackedBatchItem {
+    const r = SharedEval.compute_packed_delta_key(
         self,
         &ck.packed_schema,
         &ck.packed_leaves,
@@ -203,7 +240,10 @@ pub inline fn compute_packed_succ_key(
         s_slots,
         t_slots,
         cur_acc,
-    );
+    ) catch |err| {
+        if (err == error.EvalFailed) self.packed_shape_mismatch = true;
+        return err;
+    };
     return .{ .key = r.key, .cm = r.cm, .dmask = r.dmask };
 }
 
@@ -211,7 +251,7 @@ pub fn process_one_batch_succ(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     ls: *AtomicLevelSet,
     sid: u32,
     cur_slots: []const packed_row.LeafId,
@@ -225,6 +265,8 @@ pub fn process_one_batch_succ(
     assert(k < self.acts.items.len);
     const t_slots = self.packed_rows.items[k * stride ..][0..stride];
     const ai: i32 = @intCast(self.acts.items[k]);
+    if (ck.evidence) |e|
+        e.observe_packed(ck, &self.env.pool, &self.leaf_buf, sid, cur_slots, t_slots);
     const ord: u32 = @intCast(k);
     if (afps_fast != null or (afps != null and !ck.record)) {
         assert(!ck.record);
@@ -338,7 +380,7 @@ fn process_constrained_sym(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     sid: u32,
     cur: []const packed_row.LeafId,
 ) value.Error!bool {
@@ -347,12 +389,21 @@ fn process_constrained_sym(
     var ready: OrbitMask = .empty;
     for (self.acts.items, 0..) |ai, k| {
         const slots = self.packed_rows.items[k * cur.len ..][0..cur.len];
-        const cm = ck.changed_var_mask_fast(cur, slots);
-        const dirty = packed_row.slot_mask_all;
+        const changes = ck.changed_masks_fast(cur, slots);
+        const cm = changes.cm;
+        const dirty = changes.dmask;
         const accepted = try self.check_constraints_packed(ck, cur, slots, cm, dirty) orelse
             return false;
         if (!accepted) {
-            if (!try self.check_succ_preds_packed(ck, cur, slots, cm, dirty, true)) return false;
+            if (!try self.check_succ_preds_packed(
+                ck,
+                cur,
+                slots,
+                cm,
+                dirty,
+                true,
+                @intCast(ai),
+            )) return false;
             continue;
         }
         if (!try ensure_candidate_orbits(self, ck, slots, &ready)) return false;
@@ -379,7 +430,7 @@ pub fn process_parent_packed_batch(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     ls: *AtomicLevelSet,
     sid: u32,
     cur_slots: []const packed_row.LeafId,
@@ -442,27 +493,17 @@ pub fn process_parent_packed_batch(
     return true;
 }
 
-fn record_uncommitted_fast_fps(self: *GeneralWorker, succ_start: u32) BfsError!void {
-    assert(succ_start <= self.packed_succs.items.len);
-    for (self.packed_succs.items[succ_start..]) |ps| {
-        if (ps.fp_slot == gb_common.fast_fp_won) {
-            try self.failed_inserted_fps.append(self.gpa, ps.fp);
-        }
-    }
-}
-
 pub fn process_parent_packed(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     ls: *AtomicLevelSet,
     sid: u32,
     deadlock: bool,
 ) value.Error!bool {
     assert(ck.packed_active);
     assert(sid < ck.count());
-    self.hit_level_fail = false;
     self.leaf_buf.next_parent();
     var clean_ok = false;
     defer {
@@ -477,13 +518,9 @@ pub fn process_parent_packed(
     self.stutter_count = 0;
     const exp_ok = self.expand_actions_packed(ck, cur_slots) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.EvalFailed => {
-            self.hit_level_fail = true;
-            return false;
-        },
+        error.EvalFailed => return false,
     };
     if (!exp_ok or (self.acts.items.len + self.stutter_count == 0 and deadlock)) {
-        self.hit_level_fail = true;
         return false;
     }
     const succ_start: u32 = @intCast(self.packed_succs.items.len);
@@ -500,10 +537,7 @@ pub fn process_parent_packed(
         succ_start,
         old_start,
     );
-    if (!batch_ok) {
-        if (afps_fast != null) try record_uncommitted_fast_fps(self, succ_start);
-        return false;
-    }
+    if (!batch_ok) return false;
     const slen: u32 = @as(u32, @intCast(self.packed_succs.items.len)) - succ_start;
     const olen: u32 = @as(u32, @intCast(self.packed_old_edges.items.len)) - old_start;
     if (olen > 64 or slen > 64) self.had_high_deg = true;
@@ -587,9 +621,10 @@ pub inline fn finish_atomic_succ_packed(
         self.worker_count,
         &self.local_atomic_ins,
     );
-    const unseen = res == .inserted or res == .table_full;
+    const unseen = res == .inserted or res == .table_full or
+        (res == .cur_level and res.cur_level.need_stage);
     if (res == .table_full) self.had_table_full = true;
-    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, unseen)) {
+    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, unseen, ai)) {
         return false;
     }
     if (!record and res != .table_full and ck.pure_state_constraints_only) {
@@ -636,7 +671,7 @@ pub fn process_succ_packed_record_atomic(
     assert(t_slots.len == s_slots.len);
     const in_model = (try self.check_constraints_packed(ck, s_slots, t_slots, cm, dmask)) orelse
         return false;
-    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true);
+    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true, ai);
     return self.finish_atomic_succ_packed(
         ck,
         true,
@@ -676,9 +711,9 @@ pub fn process_succ_packed_record(
     assert(t_slots.len == s_slots.len);
     const in_model = (try self.check_constraints_packed(ck, s_slots, t_slots, cm, dmask)) orelse
         return false;
-    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true);
+    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true, ai);
     if (ck.fps.get(key.fp)) |old_id| {
-        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, false)) {
+        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, false, ai)) {
             return false;
         }
         if (!self.parent_has_old_edge(old_start, old_id)) {
@@ -688,7 +723,7 @@ pub fn process_succ_packed_record(
     }
     const lh = ls.lookup(key.fp, sid);
     if (lh.hit) {
-        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, false)) {
+        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, lh.need_stage, ai)) {
             return false;
         }
         if (!lh.need_stage) {
@@ -696,7 +731,7 @@ pub fn process_succ_packed_record(
         }
         return self.stage_packed_succ(ck, t_slots, dmask, ai, ordinal, no_parent, key);
     }
-    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true)) return false;
+    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true, ai)) return false;
     if (!ls.insert_ok(key.fp, sid)) {
         return self.stage_packed_edge_only(ordinal, ai, succ_start, no_parent, key);
     }

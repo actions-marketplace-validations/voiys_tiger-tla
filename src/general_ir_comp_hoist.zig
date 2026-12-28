@@ -235,10 +235,11 @@ pub fn start_action_quant(self: *Compiler, ti: usize) error{OutOfMemory}!void {
     const dom_opt = resolve_action_dom(self, set_expr, t.bind_limit);
     const is_dom = dom_opt != null;
     const ps_base = if (!is_dom) self.unwrap_powerset_base(set_expr) else null;
-    const pf_idx: u32 = if (ps_base != null)
-        (try self.find_ps_filter_in_body(q_sym, body)) orelse core_ir.invalid_id
-    else
-        core_ir.invalid_id;
+    const pf_idx: u32 = if (ps_base != null) blk: {
+        const interval = @import("general_ir_subset_interval.zig");
+        if (try interval.compile(self, q_sym, body, t.bind_limit)) |index| break :blk index;
+        break :blk (try self.find_ps_filter_in_body(q_sym, body)) orelse core_ir.invalid_id;
+    } else core_ir.invalid_id;
     self.tasks.items[ti].step = 1;
     self.tasks.items[ti].slot = slot;
     self.tasks.items[ti].aux1 = saved;

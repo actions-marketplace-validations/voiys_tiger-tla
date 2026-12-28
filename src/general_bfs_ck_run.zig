@@ -6,10 +6,7 @@ const disk_store = @import("disk_store.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
 const frontier_mod = @import("general_bfs_frontier.zig");
 const live_obs_mod = @import("live_dom_obs.zig");
-const packed_row = @import("packed_row.zig");
 const plan = @import("plan.zig");
-const types = @import("types.zig");
-const value = @import("value.zig");
 const no_parent = fpset_mod.no_parent;
 const ValueArena = frontier_mod.ValueArena;
 const Frontier = frontier_mod.Frontier;
@@ -30,20 +27,40 @@ const disk_parallel_batch_max = Checker.disk_parallel_batch_max;
 const disk_parallel_batch_tight = Checker.disk_parallel_batch_tight;
 const disk_batch_arena_cap = Checker.disk_batch_arena_cap;
 
+fn prepare_symmetry(self: *Checker) BfsError!?Failure {
+    assert(self.metadata_valid());
+    assert(self.head == 0);
+    self.load_symmetry() catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidSymmetryValue, error.InvalidSymmetryPair => return .{
+            .status = .runtime_error,
+            .message = try self.gpa.dupe(u8, if (err == error.InvalidSymmetryValue)
+                "The symmetry values must be function records."
+            else
+                "Symmetry function must have model values as domain and range."),
+        },
+        else => |e| return try self.spec_eval_failure(
+            e,
+            "Evaluating the symmetry set failed.\n",
+            no_parent,
+            null,
+            -1,
+        ),
+    };
+    return null;
+}
+
 pub fn run_once(self: *Checker) BfsError!Failure {
     assert(self.metadata_valid());
     assert(self.head == 0);
     if (try self.validate_checkpoint_config()) |f| return f;
     if (try self.assumptions()) |f| return f;
     if (self.env.possible.items.len > 0) try self.publish_possible();
-    self.load_symmetry() catch |err| return self.spec_eval_failure(
-        err,
-        "Evaluating the symmetry set failed.\n",
-        no_parent,
-        null,
-        -1,
-    );
+    if (try prepare_symmetry(self)) |f| return f;
     if (try self.run_initial_phase()) |r| return r;
+    if (!self.record and self.hooks == null and self.opts.iterate_depths()) {
+        return run_depth_iterations(self);
+    }
     if (self.live_obs) |obs| {
         if (obs.disabled and obs.promoted_declined == null) {
             self.live_obs = null;
@@ -60,11 +77,11 @@ pub fn run_once(self: *Checker) BfsError!Failure {
         const lvl = if (self.frontier) |*front| front.level else self.level.items[self.head];
         if (self.opts.dfid_depth > 0 and lvl >= self.opts.dfid_depth) break;
         const level_end = self.current_level_end(lvl);
+        if (self.evidence) |e| try e.reserve(self.gpa, level_end);
         if (try self.prepare_disk_state()) |f| return f;
         const batch_end = self.current_batch_end(level_end);
-        if (try maybe_enter_relaxed(self, level_end, lvl, batch_end, deadlock)) |rf| return rf;
-        if (self.need_restart_unpacked) return self.finish_ok();
-        if (self.head == self.count()) break;
+        if (self.live_obs == null) try self.maybe_compile_jit(batch_end - self.head);
+        if (self.opts.workers > 1) try prepare_narrow_search(self, level_end);
         if (self.can_parallel_level(batch_end - self.head)) {
             const par_f = if (self.packed_active)
                 try self.run_parallel_level_packed(batch_end, level_end, lvl, deadlock)
@@ -97,26 +114,65 @@ pub fn run_once(self: *Checker) BfsError!Failure {
     return self.finish_ok();
 }
 
-fn maybe_enter_relaxed(
-    self: *Checker,
-    level_end: u32,
-    lvl: u32,
-    batch_end: u32,
-    deadlock: bool,
-) BfsError!?Failure {
-    const at_lvl_start = self.frontier == null or self.head == self.frontier.?.first;
-    if (at_lvl_start) {
-        const narrow_cap = gb_common.relaxed_narrow_per_worker * self.opts.workers;
-        if (self.opts.workers > 1 and level_end - self.head < narrow_cap) {
-            self.narrow_streak +|= 1;
-        } else {
-            self.narrow_streak = 0;
+// The FP set and generated count span iterations. Re-expand retained rows, including
+// the initial states, once per increasing bound. Within a level take the last child
+// first, preserving the original state IDs and predecessor chains for replay.
+fn run_depth_iterations(self: *Checker) BfsError!Failure {
+    assert(self.frontier == null);
+    assert(!self.packed_active);
+    assert(!self.por_plan.active());
+    const deadlock = self.effective_deadlock_check();
+    var bound: u32 = 2;
+    while (true) : (bound += 1) {
+        self.head = 0;
+        self.outdeg.clearRetainingCapacity();
+        self.outdeg_count = 0;
+        self.outdeg_sum = 0;
+        while (self.head < self.count()) {
+            const lvl = self.level.items[self.head];
+            if (lvl >= bound) break;
+            const end = self.current_level_end(lvl);
+            var sid = end;
+            while (self.head < end) {
+                if (self.should_stop_search()) return self.finish_ok();
+                sid -= 1;
+                if (try step_serial_at(self, sid, lvl, end, deadlock)) |f| return f;
+            }
+        }
+        if (bound == self.opts.dfid_depth or self.head == self.count()) break;
+    }
+    self.sync_stats(self.depth);
+    return self.finish_ok();
+}
+
+// Keep the narrow-frontier JIT and worker thresholds, but use the same FIFO
+// commit as wide levels. The relaxed scheduler ranks failures by depth and worker.
+fn prepare_narrow_search(self: *Checker, level_end: u32) BfsError!void {
+    assert(self.head < level_end);
+    assert(self.opts.workers > 1);
+    if (self.parallel_min_frontier != gb_common.parallel_frontier_min_default) return;
+    const front = if (self.frontier) |*f| f else return;
+    if (front.first != self.head) return;
+    const width = level_end - self.head;
+    if (width >= gb_common.relaxed_narrow_per_worker * self.opts.workers) {
+        self.narrow_streak = 0;
+        return;
+    }
+    self.narrow_streak +|= 1;
+    if (!self.can_relaxed_level(width)) return;
+    assert(self.packed_active);
+    if (comptime build_options.enable_jit) {
+        if (!self.active_jit_tried()) {
+            try self.packed_code.ensure_jit(
+                self.gpa,
+                &self.env.compiled,
+                &self.env.pool,
+                &self.packed_schema,
+            );
         }
     }
-    if (self.live_obs == null) try self.maybe_compile_jit(batch_end - self.head);
-    if (!at_lvl_start) return null;
-    if (!self.can_relaxed_level(level_end - self.head)) return null;
-    return self.run_relaxed_bfs(level_end, lvl, deadlock);
+    // A long corridor has already amortized pool startup and compilation.
+    self.parallel_min_frontier = 8;
 }
 
 fn run_serial_step(
@@ -125,12 +181,12 @@ fn run_serial_step(
     level_end: u32,
     deadlock: bool,
 ) BfsError!?Failure {
-    const raw = if (self.can_fast_serial_batch(level_end))
-        try self.step_serial_packed_batch(lvl, level_end, deadlock)
+    assert(self.head < level_end);
+    assert(lvl > 0);
+    return if (self.can_fast_serial_batch(level_end))
+        self.step_serial_packed_batch(lvl, level_end, deadlock)
     else
-        try self.step_serial_state(lvl, level_end, deadlock);
-    const f = raw orelse return null;
-    return scan_level_for_shorter_failure(self, f, lvl, level_end, deadlock);
+        self.step_serial_state(lvl, level_end, deadlock);
 }
 
 pub fn active_jit_tried(self: *const Checker) bool {
@@ -251,103 +307,6 @@ fn record_obs_delta(self: *Checker, vm0: u64, fb0: u64, gen0: u64) void {
     );
 }
 
-fn free_failure_owned(gpa: std.mem.Allocator, f: Failure) void {
-    if (f.name) |nm| gpa.free(nm);
-    if (f.message) |m| gpa.free(m);
-    if (f.custom_trace) |ct| gpa.free(ct);
-}
-
-fn probe_sid_level_fail(
-    self: *Checker,
-    sid: u32,
-    interner: packed_row.LeafInterner,
-    deadlock: bool,
-) BfsError!union(enum) { none, fail: Failure, restart } {
-    self.maybe_reset_packed_scratch();
-    const raw_cur = self.read_packed_row(sid, &self.packed_cur_buf);
-    if (raw_cur.ptr != &self.packed_cur_buf) {
-        @memcpy(self.packed_cur_buf[0..raw_cur.len], raw_cur);
-    }
-    const cur_slots = self.packed_cur_buf[0..raw_cur.len];
-    value.truncate_list(&self.packed_rows, 0);
-    value.truncate_list(&self.acts, 0);
-    if (!try self.sync_leaf_range_cache()) return .restart;
-    var stutter_count: u32 = 0;
-    const exp_res = try self.expand_actions_packed_master(
-        sid,
-        cur_slots,
-        interner,
-        &stutter_count,
-        null,
-        false,
-    );
-    return switch (exp_res) {
-        .ok => if (self.acts.items.len + stutter_count == 0 and deadlock)
-            .{ .fail = .{
-                .status = .deadlock,
-                .message = try self.gpa.dupe(u8, "Deadlock reached."),
-                .trace_to = sid,
-            } }
-        else
-            .none,
-        .eval_err => |ef| .{ .fail = ef },
-        .shape_mismatch => .restart,
-        .stream_fail, .defer_single => unreachable,
-    };
-}
-
-fn scan_level_for_shorter_failure(
-    self: *Checker,
-    f: Failure,
-    lvl: u32,
-    level_end: u32,
-    deadlock: bool,
-) BfsError!?Failure {
-    const is_next_lvl_fail = f.status == .invariant or
-        f.status == .action_property or
-        f.eval_code == types.eval_code_invariant or
-        f.extra_row != null;
-    if (!is_next_lvl_fail or !self.fast_fps_reordered or
-        self.opts.continue_on_error or self.head >= level_end)
-    {
-        return f;
-    }
-    errdefer free_failure_owned(self.gpa, f);
-    assert(self.packed_active);
-    const saved_head = self.head;
-    const saved_fb = self.eval_fallbacks;
-    defer self.env.reset_scratch();
-    var mctx: Checker.MasterInternCtx = .{ .ck = self };
-    const interner: packed_row.LeafInterner = .{
-        .ctx = @ptrCast(&mctx),
-        .leaves = &self.packed_leaves,
-        .intern_fn = Checker.intern_leaf_master_cb,
-    };
-    var sid = saved_head;
-    while (sid < level_end) : (sid += 1) {
-        switch (try probe_sid_level_fail(self, sid, interner, deadlock)) {
-            .none => {},
-            .fail => |sf| {
-                free_failure_owned(self.gpa, f);
-                if (self.total_distinct <= @as(u64, level_end) + @intFromBool(f.stored_extra)) {
-                    self.depth = lvl;
-                }
-                self.head = sid + 1;
-                self.sync_stats(lvl);
-                return sf;
-            },
-            .restart => {
-                free_failure_owned(self.gpa, f);
-                self.need_restart_unpacked = true;
-                return null;
-            },
-        }
-    }
-    self.head = saved_head;
-    self.eval_fallbacks = saved_fb;
-    return f;
-}
-
 pub fn step_serial_state(
     self: *Checker,
     lvl: u32,
@@ -356,7 +315,18 @@ pub fn step_serial_state(
 ) BfsError!?Failure {
     assert(self.head < level_end);
     assert(self.metadata_valid());
-    const sid = self.head;
+    return step_serial_at(self, self.head, lvl, level_end, deadlock);
+}
+
+fn step_serial_at(
+    self: *Checker,
+    sid: u32,
+    lvl: u32,
+    level_end: u32,
+    deadlock: bool,
+) BfsError!?Failure {
+    assert(sid < level_end);
+    assert(self.head < level_end);
     self.head += 1;
     self.sync_stats(lvl);
     const obs_vm0 = self.vm.interp_steps;
@@ -543,8 +513,8 @@ pub fn current_batch_end(self: *const Checker, level_end: u32) u32 {
         if (self.record and self.opts.workers > 1) {
             return @min(level_end, self.head + 16_384);
         }
-        if (self.opts.workers > 1 and !self.packed_active) {
-            return @min(level_end, self.head + 65_536);
+        if (self.opts.workers > 1) {
+            return @min(level_end, self.head +| 65_536);
         }
         return level_end;
     }

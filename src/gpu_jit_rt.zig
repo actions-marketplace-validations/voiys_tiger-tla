@@ -457,3 +457,105 @@ test "gpu_jit_rt: canonicalize_lanes exact lex-min on composite enum/subset/wide
     const bad_len = [2]u64{ @as(u64, 3) << 8, 0 };
     try testing.expect(!canonicalize_lanes(2, &sym, &bad_len, &c1));
 }
+
+fn verify_and_rehash(comptime L: usize, sh: *aot.Shared, old: []const u64) !void {
+    assert(old.len % L == 0);
+    assert(old.len > 0);
+    const slots = old.len / L;
+    for (0..slots) |i| {
+        const words = old[i * L ..][0..L];
+        const control = words[L - 1];
+        if (control == rt_types.emptyk) continue;
+        var key = words.*;
+        key[L - 1] &= sh.tab_last_mask;
+        const hash_bits = hash_lanes(L, &key) & ~sh.tab_last_mask;
+        try std.testing.expectEqual(rt_types.topk | key[L - 1] | hash_bits, control);
+    }
+    const Half = struct {
+        fn run(shared: *aot.Shared, tab: []const u64, rc: *c_int) void {
+            assert(shared.single_worker == 0);
+            assert(tab.len % (2 * L) == 0);
+            rc.* = rt_work.rehash_lanes(L, shared, tab.ptr, 0, tab.len / (2 * L));
+        }
+    };
+    var rc: c_int = 0;
+    const parallel = sh.single_worker == 0;
+    if (parallel) {
+        const t = try std.Thread.spawn(.{}, Half.run, .{ sh, old, &rc });
+        const other = rt_work.rehash_lanes(L, sh, old.ptr, slots / 2, slots);
+        t.join();
+        try std.testing.expectEqual(0, other);
+        try std.testing.expectEqual(0, rc);
+    } else {
+        try std.testing.expectEqual(0, rt_work.rehash_lanes(L, sh, old.ptr, 0, slots));
+    }
+}
+
+fn wide_table_test(comptime L: usize, mask: u64, single: bool) !void {
+    const slots = 512;
+    const count = 320;
+    const Inserter = struct {
+        fn insert(sh: *aot.Shared, fresh: *usize) void {
+            assert(sh.tab_mask >= count);
+            assert(sh.tab_last_mask & rt_types.topk == 0);
+            fresh.* = 0;
+            for (0..count) |i| {
+                var key: [L]u64 = @splat(i);
+                key[L - 1] = (i * 17) & sh.tab_last_mask;
+                const h = hash_lanes(L, &key);
+                const res = tab_insert_lanes(L, sh, &key, h, sh.single_worker != 0);
+                assert(res == 0 or res == 1);
+                fresh.* += @intCast(res);
+            }
+        }
+    };
+    assert(L > 1);
+    assert(mask & rt_types.topk == 0);
+    var old: [slots * L]u64 = @splat(0);
+    var new: [slots * 2 * L]u64 = @splat(0);
+    var sh: aot.Shared = .{
+        .tab = &old,
+        .tab_mask = slots - 1,
+        .tab_last_mask = mask,
+        .single_worker = @intFromBool(single),
+        .grow_at = slots,
+        .reserved = undefined,
+        .stop = undefined,
+        .front = undefined,
+        .front_len = 0,
+        .cursor = undefined,
+        .chunk = 1,
+    };
+    var counts: [4]usize = @splat(0);
+    if (single) {
+        Inserter.insert(&sh, &counts[0]);
+    } else {
+        var threads: [4]std.Thread = undefined;
+        var started: usize = 0;
+        defer for (threads[0..started]) |t| t.join();
+        for (&threads, &counts) |*t, *n| {
+            t.* = try std.Thread.spawn(.{}, Inserter.insert, .{ &sh, n });
+            started += 1;
+        }
+    }
+    var total: usize = 0;
+    for (counts) |n| total += n;
+    try std.testing.expectEqual(count, total);
+    sh.tab = &new;
+    sh.tab_mask = slots * 2 - 1;
+    try verify_and_rehash(L, &sh, &old);
+    Inserter.insert(&sh, &total);
+    try std.testing.expectEqual(0, total);
+}
+
+test "wide visited table preserves padded, partial and full keys through growth" {
+    inline for (.{ 2, 4, 8 }) |L| {
+        const lo = (L - 1) * 64;
+        for ([_]u32{ 0, 7, 63 }) |used| {
+            const mask = rt_types.last_lane_mask(L, lo + used);
+            try std.testing.expectEqual((@as(u64, 1) << @intCast(used)) - 1, mask);
+            try wide_table_test(L, mask, true);
+            try wide_table_test(L, mask, false);
+        }
+    }
+}

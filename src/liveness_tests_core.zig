@@ -328,7 +328,7 @@ test "check: action atom in state position fails loudly" {
     try testing.expectError(error.ActionInStatePosition, chk.eval_pred(act, 0, null));
     try testing.expectEqual(false, try chk.eval_pred(act, 0, 0));
     try testing.expectEqual(@as(u32, 1), chk.live.edge_count());
-    try testing.expectEqual(@as(i32, -1), chk.live.edge_act[0]);
+    try testing.expectEqual(@as(i32, -1), chk.live.edge_act_at(0, 0));
 }
 
 test "liveness 2-bit packed state and edge caches pack 4 entries per byte across boundaries" {
@@ -358,8 +358,8 @@ test "liveness 2-bit packed state and edge caches pack 4 entries per byte across
         const exp = ((model.state_truth[0] >> @intCast(s)) & 1) != 0;
         try testing.expectEqual(exp, try chk.eval_atom(0, @intCast(s), null));
         try testing.expectEqual(exp, try chk.eval_atom(0, @intCast(s), null));
-        const e0 = chk.live.edge_start[s];
-        const act_exp = chk.live.edge_act[e0] == 1;
+        const e0 = chk.live.edge_begin(@intCast(s));
+        const act_exp = chk.live.edge_act_at(@intCast(s), e0) == 1;
         try testing.expectEqual(act_exp, try chk.eval_atom(1, @intCast(s), e0));
         try testing.expectEqual(act_exp, try chk.eval_atom(1, @intCast(s), e0));
     }
@@ -368,4 +368,73 @@ test "liveness 2-bit packed state and edge caches pack 4 entries per byte across
         (@as(usize, chk.live.edge_count()) + 3) / 4,
         chk.edge_cache[1].items.len,
     );
+}
+
+test "borrowed CSR preserves owned action ordering and stuttering lasso" {
+    const gpa = testing.allocator;
+    var graph = try test_graph(gpa, 3, &.{0}, &.{
+        .{ .src = 0, .dst = 1, .act = 7 },
+        .{ .src = 0, .dst = 1, .act = 8 },
+        .{ .src = 1, .dst = 1, .act = 9 },
+        .{ .src = 1, .dst = 2, .act = 10 },
+    });
+    defer graph.deinit(gpa);
+    var empty = std.heap.FixedBufferAllocator.init(&.{});
+    var view = try LiveGraph.build(empty.allocator(), &graph);
+    defer view.deinit(empty.allocator());
+    try testing.expect(view.borrowed);
+    var owned = try LiveGraph.build_owned(gpa, &graph);
+    defer owned.deinit(gpa);
+    try testing.expectEqual(owned.edge_count(), view.edge_count());
+    for (0..graph.state_count) |i| {
+        const s: u32 = @intCast(i);
+        try testing.expectEqual(owned.edge_begin(s), view.edge_begin(s));
+        var e = owned.edge_begin(s);
+        while (e < owned.edge_begin(s + 1)) : (e += 1) {
+            try testing.expectEqual(owned.edge_dst(s, e), view.edge_dst(s, e));
+            try testing.expectEqual(owned.edge_act_at(s, e), view.edge_act_at(s, e));
+        }
+    }
+    var pool = try TempExprPool.init(gpa);
+    defer pool.deinit(gpa);
+    const p = try pool.add_atom(gpa, .state_pred, 0);
+    const prop = try pool.always(gpa, try pool.eventually(gpa, p));
+    var norm = try normalize_temporal(gpa, &pool, &.{}, &.{prop});
+    defer norm.deinit(gpa);
+    const model: TestModel = .{ .state_truth = &.{3}, .enabled_truth = &.{}, .angle_act = &.{} };
+    const ev = model.evaluator();
+    var runner = try liveness.GroupRunner.init(gpa, &pool, &graph, &owned, ev);
+    defer runner.deinit();
+    try runner.precheck_atoms(&norm);
+    var expected = (try runner.check_group(&norm, 0)).?;
+    defer expected.deinit(gpa);
+    var actual = try expect_violation(try check_liveness(gpa, &pool, &norm, &graph, ev));
+    defer actual.deinit(gpa);
+    try testing.expectEqualSlices(u32, expected.states, actual.states);
+    try testing.expectEqualSlices(i32, expected.actions, actual.actions);
+    try testing.expectEqual(expected.loop_action, actual.loop_action);
+    try testing.expectEqual(expected.loop_to, actual.loop_to);
+    try testing.expectEqual(-1, actual.loop_to);
+    graph.edge_acts[1] = 7;
+    var dedup = try LiveGraph.build(gpa, &graph);
+    defer dedup.deinit(gpa);
+    try testing.expect(!dedup.borrowed);
+    try testing.expectEqual(owned.edge_count() - 1, dedup.edge_count());
+}
+
+test "wide CSR distinguishes parallel actions and detects a duplicate across blocks" {
+    const gpa = testing.allocator;
+    var edges: [1030]TestEdge = undefined;
+    for (&edges, 0..) |*e, i| e.* = .{ .src = 0, .dst = 0, .act = @intCast(i) };
+    var graph = try test_graph(gpa, 1, &.{0}, &edges);
+    defer graph.deinit(gpa);
+    var view = try LiveGraph.build(gpa, &graph);
+    try testing.expect(view.borrowed);
+    try testing.expectEqual(edges.len + 1, view.edge_count());
+    view.deinit(gpa);
+    graph.edge_acts[1029] = 0;
+    var owned = try LiveGraph.build(gpa, &graph);
+    defer owned.deinit(gpa);
+    try testing.expect(!owned.borrowed);
+    try testing.expectEqual(edges.len, owned.edge_count());
 }

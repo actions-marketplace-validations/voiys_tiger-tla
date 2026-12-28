@@ -31,8 +31,6 @@ const max_sym_blocks = gb_sym_util.max_sym_blocks;
 const sat_factorial = gb_sym_util.sat_factorial;
 const sym_order_weight = gb_sym_util.sym_order_weight;
 
-const compose_perm = Checker.compose_perm;
-const load_perm = Checker.load_perm;
 const StateKey = Checker.StateKey;
 const StateStoreError = Checker.StateStoreError;
 const max_packed_restarts = Checker.max_packed_restarts;
@@ -143,7 +141,9 @@ pub fn build_direct_from_orbits(
 
 /// SYMMETRY: closes the generator permutations under composition into the symmetry group,
 /// or installs the direct-product stabilizer-chain fast path when `|G| >= 2`.
-pub fn load_symmetry(self: *Checker) value.Error!void {
+pub fn load_symmetry(
+    self: *Checker,
+) (value.Error || error{ InvalidSymmetryValue, InvalidSymmetryPair })!void {
     assert(self.metadata_valid());
     const p = self.env.symmetry orelse return;
     const env = self.env;
@@ -160,32 +160,92 @@ pub fn load_symmetry(self: *Checker) value.Error!void {
         while (it.next()) |kp| self.gpa.free(kp.*);
         seen.deinit(self.gpa);
     }
+    const body = env.node(p.node);
+    const literal = body == .op and body.op.kind == .set_enum;
+    var bijective = true;
     var k: u32 = 0;
     while (k < env.pool.elem_count(c)) : (k += 1) {
-        const m = try load_perm(self.gpa, env, env.pool.elem_at(c, k));
+        // Tool.getSymmetryPerms warns and skips invalid singleton sets in a
+        // literal list. MVPerms checks domain and range on evaluated sets.
+        var m = Checker.load_perm(self.gpa, env, env.pool.elem_at(c, k)) catch |err| {
+            if (literal and err == error.InvalidSymmetryPair) continue;
+            return err;
+        };
+        const valid = is_permutation(self.gpa, &m) catch {
+            m.deinit(self.gpa);
+            return error.OutOfMemory;
+        };
+        if (!valid and literal) {
+            m.deinit(self.gpa);
+            continue;
+        }
+        bijective = bijective and valid;
         try self.add_unique_perm(&seen, m);
     }
-    if (self.perms.items.len > 0 and try self.try_init_direct_from_gens()) {
+    if (bijective and self.perms.items.len > 0 and try self.try_init_direct_from_gens()) {
         for (self.perms.items) |*m| m.deinit(self.gpa);
         self.perms.clearRetainingCapacity();
         env.reset_scratch();
         return;
     }
     const gen_count = self.perms.items.len;
+    // Avoid allocating a large explicit prefix for a compact generating set.
+    // Small groups retain their original ordering and checkpoint seed indices.
+    if (bijective and gen_count > 0 and try use_chain(self)) return;
+    if (gen_count > sym_group_max) return invalid_action(self);
     var i: usize = 0;
-    while (i < self.perms.items.len and self.perms.items.len < sym_group_max) : (i += 1) {
+    while (i < self.perms.items.len) : (i += 1) {
         for (0..gen_count) |j| {
-            const comp = try compose_perm(
+            const comp = try Checker.compose_perm(
                 self.gpa,
                 &self.perms.items[i],
                 &self.perms.items[j],
             );
             try self.add_unique_perm(&seen, comp);
-            if (self.perms.items.len >= sym_group_max) break;
+            if (self.perms.items.len > sym_group_max) return invalid_action(self);
         }
     }
     assert(self.perms.items.len <= sym_group_max);
+    assert(i == self.perms.items.len);
     try self.build_flat_perms();
+}
+
+// TLC also accepts finite transformation semigroups. Keep them on the explicit
+// path and never infer inverses or independent blocks from non-bijections.
+fn is_permutation(gpa: std.mem.Allocator, gen: *const gb_sym_util.PermMap) !bool {
+    if (gen.count() == 0) return true;
+    var images: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer images.deinit(gpa);
+    var it = gen.valueIterator();
+    while (it.next()) |v| {
+        if (!gen.contains(v.*) or (try images.getOrPut(gpa, v.*)).found_existing) return false;
+    }
+    assert(images.count() == gen.count());
+    return true;
+}
+
+fn invalid_action(self: *Checker) value.Error {
+    assert(self.perms.items.len > sym_group_max);
+    return self.env.pool.fail("SYMMETRY maps are not bijections on model values.", .{});
+}
+
+fn use_chain(self: *Checker) value.Error!bool {
+    assert(self.perms.items.len != 0);
+    assert(self.bsgs == null);
+    // Eight moved points generate at most 8! elements. This upper bound also
+    // avoids constructing any tables for the common tiny cyclic groups.
+    var support_bound: u64 = 0;
+    for (self.perms.items) |m| support_bound += m.count();
+    if (support_bound < 9) return false;
+    const Group = @import("general_bfs_sym_bsgs.zig").BsgsGroup;
+    var group = try Group.build(self.gpa, self.perms.items);
+    defer if (self.bsgs == null) group.deinit();
+    if (group.order_at_most(sym_group_max + 1) != null) return false;
+    if (!try group.promote(self)) self.bsgs = group;
+    for (self.perms.items) |*m| m.deinit(self.gpa);
+    self.perms.clearAndFree(self.gpa);
+    self.env.reset_scratch();
+    return true;
 }
 
 pub fn build_flat_perms(self: *Checker) value.Error!void {
@@ -254,11 +314,32 @@ pub inline fn fingerprint_full(
     r: []const ValueId,
     seed_perm: u32,
 ) value.Error!StateKey {
-    return SharedEval.fingerprint_full_with(self, self, r, seed_perm);
+    const key = try SharedEval.fingerprint_full_with(self, self, r, seed_perm);
+    return if (self.env.loaded_trace_len > 0) trace_key(self, key, 1) else key;
 }
 
 pub inline fn fingerprint_succ(self: *Checker, x: Succ) value.Error!StateKey {
-    return SharedEval.fingerprint_succ_with(self, self, x.sid, x.s, x.t);
+    const key = try SharedEval.fingerprint_succ_with(self, self, x.sid, x.s, x.t);
+    return if (self.env.loaded_trace_len > 0) trace_key(self, key, x.lvl + 1) else key;
+}
+
+fn trace_view(env: *const eval.ModelEnv, level: u32) u32 {
+    assert(level > 0);
+    assert(env.loaded_trace_lasso <= env.loaded_trace_len);
+    return if (level <= env.loaded_trace_len) level else env.loaded_trace_lasso;
+}
+
+// Keep the incremental state accumulator independent of the observation level.
+fn trace_key(self: *Checker, raw: StateKey, level: u32) StateKey {
+    assert(self.env.loaded_trace_len != 0);
+    assert(level > 0);
+    var key = raw;
+    key.trace_level = trace_view(self.env, level);
+    if (!self.opts.force_zero_fp) {
+        key.fp.lo = value.ValuePool.mix_add(key.fp.lo, key.trace_level);
+        key.fp.hi = value.ValuePool.mix_add2(key.fp.hi, key.trace_level);
+    }
+    return key;
 }
 
 pub fn rows_equal(
@@ -283,6 +364,8 @@ pub fn key_matches_stored(
 ) value.Error!bool {
     assert(stored_id < self.count());
     assert(self.exact_keys_active());
+    if (self.env.loaded_trace_len > 0 and
+        trace_view(self.env, self.level.items[stored_id]) != key.trace_level) return false;
     if (self.env.view != null) {
         assert(stored_id < self.view_keys.items.len);
         return self.env.pool.value_eq(key.view_val, self.view_keys.items[stored_id]);
@@ -339,6 +422,11 @@ pub fn first_false_compiled(
         s_row,
         pins_action,
         !self.opts.continue_on_error,
+        if (pins_action) |a| @import("general_bfs_smt_preserve.zig").mask(
+            self,
+            @intCast(a.action_id),
+            s_row != null and nxt == null and !self.opts.continue_on_error,
+        ) else 0,
         which,
     );
 }
@@ -451,7 +539,11 @@ pub fn store_permanent_row(self: *Checker, r: []const ValueId) value.Error!void 
         self.states.appendAssumeCapacity(p);
     }
     if (allow_lazy and self.env.lazy_fns.items.len > self.env.lazy_frozen) {
-        try self.env.end_persistent();
+        // VIEW can hide an infinite function. Pin its captured environment until
+        // the Init driver unwinds, then freeze all retained closures together.
+        if (self.env.init_mode) {
+            for (self.env.eval_marks.items) |*mark| mark.pinned = true;
+        } else try self.env.end_persistent();
     }
 }
 
@@ -459,10 +551,24 @@ pub fn run(self: *Checker) BfsError!Failure {
     assert(self.metadata_valid());
     assert(!self.need_restart_unpacked);
     while (true) {
-        const f = try self.run_once();
+        var f = try self.run_once();
+        // Validate packed frontier traces while an ambiguous target can still trigger retry.
+        if (self.packed_active and self.frontier != null and f.trace_to != no_parent and
+            f.custom_trace == null and f.periodic_result == null)
+        {
+            assert(self.trace_log == null);
+            const free_failure = @import("general_bfs_ck_relaxed_ce.zig").free_failure;
+            errdefer free_failure(self.gpa, &f);
+            f.custom_trace = self.trace_text(f) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => unreachable,
+            };
+            if (self.need_restart_unpacked) free_failure(self.gpa, &f);
+        }
         if (!self.need_restart_unpacked) return f;
         assert(f.message == null);
         assert(f.periodic_result == null);
+        if (self.evidence) |e| e.failed.store(true, .release);
         try self.reset_for_retry();
     }
 }
@@ -568,6 +674,9 @@ pub fn run_initial_phase(self: *Checker) BfsError!?Failure {
                 if (try self.initial()) |f| return f;
                 if (self.env.init_preds.items.len == 0) return try self.finish_ok();
                 if (self.frontier) |*front| front.end = self.count();
+                if (self.hooks) |*hooks| {
+                    if (hooks.on_init_done_fn) |cb| cb(hooks);
+                }
                 try self.try_init_packed();
                 if (self.packed_active and self.frontier == null) {
                     gb_compact_rec.release_scratch_arena(self);

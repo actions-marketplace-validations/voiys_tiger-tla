@@ -13,9 +13,7 @@ const fp128_delta = fast_fpset_mod.fp128_delta;
 const gb_dsym = @import("general_bfs_dsym.zig");
 const gb_psym = @import("general_bfs_psym.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
-const general_bfs = @import("general_bfs.zig");
 const DirectSym = gb_dsym.DirectSym;
-const BfsError = general_bfs.BfsError;
 const PackedSymPlan = gb_psym.PackedSymPlan;
 const PackedOrbRes = gb_sym_util.PackedOrbRes;
 const WorkerLocalSym = gb_sym_util.WorkerLocalSym;
@@ -92,14 +90,14 @@ pub fn compute_flat_const_term(
 }
 
 pub fn compute_flat_leaf_term(
-    self: *const DirectSym,
+    self: *DirectSym,
     plan: *const PackedSymPlan,
     lsym: ?*const WorkerLocalSym,
     si: usize,
     orb: PackedOrbRes,
     out_lo: [*]u64,
     out_hi: [*]u64,
-) void {
+) value.Error!void {
     const m: usize = self.small_m;
     const m_pad: usize = plan.m_pad;
     assert(plan.flat_active);
@@ -134,7 +132,8 @@ pub fn compute_flat_leaf_term(
     }
     const blo = plan.slot_perm_lo.ptr + si * m_pad;
     const bhi = plan.slot_perm_hi.ptr + si * m_pad;
-    const pm = self.packed_orb_pm_ptrs(plan, lsym, orb);
+    _ = lsym;
+    const pm = try self.packed_orb_pm_ptrs(si, orb);
     var p: usize = 0;
     while (p < m_pad) : (p += 4) {
         const b_lo: FlatV4 = blo[p..][0..4].*;
@@ -153,7 +152,7 @@ pub inline fn fill_term_cache_slot(
     si: usize,
     lid: packed_row.LeafId,
     cidx: usize,
-) usize {
+) value.Error!usize {
     const m_pad: usize = plan.m_pad;
     assert(cidx < self.term_cache_keys.len);
     assert(self.term_cache_m_pad == m_pad);
@@ -163,7 +162,7 @@ pub inline fn fill_term_cache_slot(
     const k = self.term_cache_keys[cidx];
     if (k.lid == lid and k.si == @as(u16, @intCast(si)) and k.epoch == ep) return off;
     const orb = packed_leaf_orb(plan, lsym, lid);
-    self.compute_flat_leaf_term(
+    try self.compute_flat_leaf_term(
         plan,
         lsym,
         si,
@@ -229,13 +228,13 @@ pub inline fn flat_delta_two_slices(
 }
 
 pub inline fn flat_add_leaf_one(
-    self: *const DirectSym,
+    self: *DirectSym,
     plan: *const PackedSymPlan,
     lsym: ?*const WorkerLocalSym,
     si: usize,
     lid: packed_row.LeafId,
     acc: *FlatAcc,
-) void {
+) value.Error!void {
     const m_pad: usize = plan.m_pad;
     assert(plan.flat_active);
     assert(m_pad >= 4);
@@ -249,12 +248,12 @@ pub inline fn flat_add_leaf_one(
     }
     var tlo: [max_small_group]u64 = undefined;
     var thi: [max_small_group]u64 = undefined;
-    self.compute_flat_leaf_term(plan, lsym, si, orb, &tlo, &thi);
+    try self.compute_flat_leaf_term(plan, lsym, si, orb, &tlo, &thi);
     flat_add_one_slice(acc, acc, m_pad, false, &tlo, &thi);
 }
 
 pub fn flat_delta_leaf_uncached(
-    self: *const DirectSym,
+    self: *DirectSym,
     plan: *const PackedSymPlan,
     lsym: ?*const WorkerLocalSym,
     si: usize,
@@ -262,7 +261,7 @@ pub fn flat_delta_leaf_uncached(
     new_lid: packed_row.LeafId,
     src: *const FlatAcc,
     dst: *FlatAcc,
-) void {
+) value.Error!void {
     const m_pad: usize = plan.m_pad;
     assert(plan.flat_active);
     assert(m_pad >= 4);
@@ -272,7 +271,7 @@ pub fn flat_delta_leaf_uncached(
     var ohi: [max_small_group]u64 = undefined;
     var nlo: [max_small_group]u64 = undefined;
     var nhi: [max_small_group]u64 = undefined;
-    self.compute_flat_leaf_term(
+    try self.compute_flat_leaf_term(
         plan,
         lsym,
         si,
@@ -280,7 +279,7 @@ pub fn flat_delta_leaf_uncached(
         &olo,
         &ohi,
     );
-    self.compute_flat_leaf_term(
+    try self.compute_flat_leaf_term(
         plan,
         lsym,
         si,
@@ -300,21 +299,21 @@ pub inline fn flat_delta_leaf_cached(
     new_lid: packed_row.LeafId,
     src: *const FlatAcc,
     dst: *FlatAcc,
-) void {
+) value.Error!void {
     const m_pad: usize = plan.m_pad;
     assert(plan.flat_active);
     assert(m_pad >= 4);
     assert(m_pad <= max_small_group);
     assert(self.term_cache_keys.len == term_cache_size);
     if (((old_lid | new_lid) & packed_row.ephem_leaf_bit) != 0) {
-        self.flat_delta_leaf_uncached(plan, lsym, si, old_lid, new_lid, src, dst);
+        try self.flat_delta_leaf_uncached(plan, lsym, si, old_lid, new_lid, src, dst);
         return;
     }
     const idx0 = term_cache_idx(si, old_lid);
     const idx1 = term_cache_idx(si, new_lid);
     if (idx0 != idx1) {
-        const o_off = self.fill_term_cache_slot(plan, lsym, si, old_lid, idx0);
-        const n_off = self.fill_term_cache_slot(plan, lsym, si, new_lid, idx1);
+        const o_off = try self.fill_term_cache_slot(plan, lsym, si, old_lid, idx0);
+        const n_off = try self.fill_term_cache_slot(plan, lsym, si, new_lid, idx1);
         flat_delta_two_slices(
             src,
             dst,
@@ -326,7 +325,7 @@ pub inline fn flat_delta_leaf_cached(
         );
         return;
     }
-    const o_off = self.fill_term_cache_slot(plan, lsym, si, old_lid, idx0);
+    const o_off = try self.fill_term_cache_slot(plan, lsym, si, old_lid, idx0);
     flat_add_one_slice(
         src,
         dst,
@@ -335,7 +334,7 @@ pub inline fn flat_delta_leaf_cached(
         self.term_cache_lo.ptr + o_off,
         self.term_cache_hi.ptr + o_off,
     );
-    const n_off = self.fill_term_cache_slot(plan, lsym, si, new_lid, idx1);
+    const n_off = try self.fill_term_cache_slot(plan, lsym, si, new_lid, idx1);
     flat_add_one_slice(
         dst,
         dst,
@@ -347,13 +346,13 @@ pub inline fn flat_delta_leaf_cached(
 }
 
 pub fn flat_full_acc(
-    self: *const DirectSym,
+    self: *DirectSym,
     schema: *const packed_row.PackedSchema,
     plan: *const PackedSymPlan,
     lsym: ?*const WorkerLocalSym,
     slots: []const packed_row.LeafId,
     acc: *FlatAcc,
-) void {
+) value.Error!void {
     const m_pad: usize = plan.m_pad;
     assert(plan.flat_active);
     assert(m_pad >= 4);
@@ -373,7 +372,7 @@ pub fn flat_full_acc(
             fixed = fp128_add(fixed, t);
             continue;
         }
-        self.flat_add_leaf_one(plan, lsym, si, lid, acc);
+        try self.flat_add_leaf_one(plan, lsym, si, lid, acc);
     }
     flat_add_const_all(acc, m_pad, fixed.lo, fixed.hi);
 }
@@ -389,7 +388,7 @@ pub inline fn flat_apply_slot_delta_core(
     base_src: *const FlatAcc,
     dst: *FlatAcc,
     fixed_delta: *value.Fp128,
-) bool {
+) value.Error!bool {
     assert(plan.flat_active);
     assert(si < schema.total_slots);
     assert(old_lid != new_lid);
@@ -422,7 +421,7 @@ pub inline fn flat_apply_slot_delta_core(
             return false;
         }
     }
-    self.flat_delta_leaf_cached(plan, lsym, si, old_lid, new_lid, base_src, dst);
+    try self.flat_delta_leaf_cached(plan, lsym, si, old_lid, new_lid, base_src, dst);
     return true;
 }
 
@@ -435,8 +434,8 @@ pub fn flat_step_parent_slot(
     old_lid: packed_row.LeafId,
     new_lid: packed_row.LeafId,
     fixed_delta: *value.Fp128,
-) void {
-    _ = self.flat_apply_slot_delta_core(
+) value.Error!void {
+    _ = try self.flat_apply_slot_delta_core(
         schema,
         plan,
         lsym,
@@ -456,7 +455,7 @@ pub fn flat_step_parent_acc(
     plan: *const PackedSymPlan,
     lsym: ?*const WorkerLocalSym,
     s_slots: []const packed_row.LeafId,
-) BfsError!void {
+) value.Error!void {
     const m_pad: usize = plan.m_pad;
     const n = s_slots.len;
     assert(plan.flat_active);
@@ -479,7 +478,7 @@ pub fn flat_step_parent_acc(
                 const new_lid = s_slots[si];
                 if (old_lid == new_lid) continue;
                 self.orbit_parent_slots[si] = new_lid;
-                self.flat_step_parent_slot(
+                try self.flat_step_parent_slot(
                     schema,
                     plan,
                     lsym,
@@ -500,7 +499,7 @@ pub fn flat_step_parent_acc(
             return;
         }
     }
-    self.flat_full_acc(schema, plan, lsym, s_slots, &self.orbit_parent_flat);
+    try self.flat_full_acc(schema, plan, lsym, s_slots, &self.orbit_parent_flat);
     @memcpy(self.orbit_parent_slots[0..n], s_slots);
     self.orbit_parent_slots_len = @intCast(n);
 }
@@ -514,7 +513,7 @@ pub fn seed_packed_orbit_var(
     vi: u16,
     s_slots: []const packed_row.LeafId,
     delta: bool,
-) BfsError!void {
+) value.Error!void {
     const m: usize = self.small_m;
     assert(vi < schema.n_vars);
     assert(m >= 2);
@@ -551,7 +550,7 @@ pub fn seed_packed_orbit_parent(
     lsym: ?*const WorkerLocalSym,
     sid: u32,
     s_slots: []const packed_row.LeafId,
-) BfsError!void {
+) value.Error!void {
     const m: usize = self.small_m;
     assert(m >= 2);
     assert(m == plan.m);

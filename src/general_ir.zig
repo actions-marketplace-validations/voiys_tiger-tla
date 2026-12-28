@@ -66,6 +66,7 @@ pub const CompiledModel = struct {
     consts: []const ValueId = &.{},
     def_keys: []const u64 = &.{},
     field_names: []const StrId = &.{},
+    histories: []const @import("general_ir_comp_history.zig").Plan = &.{},
     invariants: []const CompiledPred = &.{},
     constraints: []const CompiledPred = &.{},
     action_constraints: []const CompiledPred = &.{},
@@ -282,6 +283,9 @@ pub const LiveAtomSpec = struct {
 };
 
 pub const LiveAtomPlan = struct {
+    /// Closed source projection after cancelling independent identity assignments.
+    read_cur_mask: u64 = 0,
+    generator_closed: bool = false,
     entry: u32 = invalid_pc,
     code_len: u32 = 0,
     is_enabled: bool = false,
@@ -699,6 +703,8 @@ pub const PackedExecCtx = struct {
     state_fp_masks: [4]u64 = @splat(0),
     state_fp_vals: [4]value.Fp128 = undefined,
     parent_invariant_verified: bool = false,
+    // Owned by this one successor's invariant context. Both slot slices are immutable.
+    append_slot: u16 = invalid_u16,
     shape_mismatch: bool = false,
     mismatch_var_mask: u64 = 0,
 
@@ -737,7 +743,7 @@ pub const TypeCheckOutcome = enum(u8) { hold, violated, fallback, eval_failed };
 
 /// Checks all leaf slots in `tc_slots` from `base_slot`; skips slots unchanged from `s_slots`.
 pub fn eval_packed_type_slots(
-    pctx: *const PackedExecCtx,
+    pctx: *PackedExecCtx,
     pool: *ValuePool,
     base_slot: u16,
     tc_slots: []const PackedTypeSlot,
@@ -765,6 +771,10 @@ pub fn eval_packed_type_slots(
             const parent = pctx.leaf_val(s_slots.?[si]);
             if (verified_sequence_extension(pool, parent, lvid, set_vid)) |ok| {
                 if (!ok) return .violated;
+                const len = pool.get(lvid).n;
+                if (len <= value.tlc_int_max and len == pool.get(parent).n + 1) {
+                    pctx.append_slot = @intCast(si);
+                }
                 continue;
             }
         }
@@ -779,24 +789,9 @@ pub fn eval_packed_type_slots(
     return .hold;
 }
 
-// Packed type sets are constants. Append copies child IDs in the same live pool.
-// A different representation, or a tail needing the membership VM, takes the full path.
-fn verified_sequence_extension(
-    pool: *const ValuePool,
-    parent: ValueId,
-    child: ValueId,
-    set: ValueId,
-) ?bool {
-    assert(!ValuePool.is_scratch(set));
-    assert(pool.get(set).tag == .seq_set);
-    const prev = pool.get(parent);
-    const next = pool.get(child);
-    if (prev.tag != .tuple or next.tag != .tuple or next.n < prev.n) return null;
-    if (!next.deep or !pool.task_done(.prep, set)) return null;
-    const kids = pool.kids_slice(child)[0..next.n];
-    if (!std.mem.eql(ValueId, pool.kids_slice(parent)[0..prev.n], kids[0..prev.n])) return null;
-    return pool.mem_check_slice_mid(pool.get(set).a, kids[prev.n..]);
-}
+const sequence = @import("general_ir_sequence.zig");
+pub const appended_element = sequence.appended_element;
+const verified_sequence_extension = sequence.verified_sequence_extension;
 
 pub const VmExec = ir_vm.VmExec;
 
@@ -807,32 +802,4 @@ test {
     _ = @import("general_ir_tests_02.zig");
     _ = @import("general_ir_tests_03.zig");
     _ = @import("general_ir_tests_04.zig");
-}
-
-test "packed sequence verifies the entire extension and declines uncertain prefixes" {
-    const testing = std.testing;
-    var strings: intern.StringPool = undefined;
-    try strings.init_in_place(testing.allocator);
-    defer strings.deinit(testing.allocator);
-    var pool: ValuePool = undefined;
-    try pool.init_in_place(testing.allocator, &strings);
-    defer pool.deinit();
-    const seq = try pool.promote_preserve_derived(try pool.mk_seq_set(try pool.mk_interval(1, 2)));
-    try pool.ensure(.prep, seq);
-    const one = try pool.mk_int(1);
-    const two = try pool.mk_int(2);
-    const bad = try pool.mk_int(3);
-    const parent = try pool.promote(try pool.mk_tuple(&.{ one, two }));
-    const good = try pool.mk_tuple_append(parent, one);
-    const tail = try pool.mk_tuple_append(good, bad);
-    const changed = try pool.mk_tuple(&.{ one, bad, two });
-    const short = try pool.mk_tuple(&.{bad});
-    try testing.expect(!ValuePool.is_scratch(parent));
-    try testing.expect(ValuePool.is_scratch(good));
-    try testing.expectEqual(true, verified_sequence_extension(&pool, parent, good, seq).?);
-    try testing.expectEqual(false, verified_sequence_extension(&pool, parent, tail, seq).?);
-    for ([_]ValueId{ changed, short, one }) |other| {
-        try testing.expect(verified_sequence_extension(&pool, parent, other, seq) == null);
-    }
-    try testing.expect(verified_sequence_extension(&pool, one, good, seq) == null);
 }

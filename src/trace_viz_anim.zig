@@ -387,19 +387,14 @@ pub fn try_render_spec_anim_svg(
         }
     }
     var env: eval.ModelEnv = undefined;
-    const init_res = eval.ModelEnv.init_in_place_io(
-        &env,
-        gpa,
-        &strings,
-        &store,
-        loaded.root,
-        &cfg,
-        null,
-        io,
-    );
+    const init_res = env.init_in_place_io(gpa, &strings, &store, loaded.root, &cfg, null, io);
     init_res catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.ConfigFailed, error.EvalFailed, error.ParseFailed => return null,
+        error.ConfigFailed,
+        error.EvalFailed,
+        error.ParseFailed,
+        error.PropertyDomainFailed,
+        => return null,
     };
     defer env.deinit();
     if (find_anim_view_def(&env) == null) return null;

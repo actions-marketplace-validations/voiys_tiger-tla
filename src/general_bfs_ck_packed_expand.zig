@@ -125,7 +125,7 @@ pub fn rehash_inits_packed(
     sym_plan: *const PackedSymPlan,
     init_packed: []const packed_row.LeafId,
     n_inits: u32,
-) BfsError!void {
+) BfsError!bool {
     assert(schema.active);
     assert(n_inits > 0);
     const stride: usize = schema.total_slots;
@@ -147,12 +147,27 @@ pub fn rehash_inits_packed(
     while (i < n_inits) : (i += 1) {
         const prow = init_packed[i * stride ..][0..stride];
         if (sym_plan.active) {
-            const fp = try self.direct_sym.packed_orbit_full_fp(
-                self.gpa,
-                schema,
-                sym_plan,
-                prow,
-            );
+            const fp = (if (sym_plan.view != null)
+                @import("general_bfs_psym_view.zig").fingerprint(
+                    self,
+                    schema,
+                    leaves,
+                    sym_plan,
+                    null,
+                    null,
+                    prow,
+                )
+            else
+                self.direct_sym.packed_orbit_full_fp(
+                    &.{ .gpa = self.gpa, .pool = &self.env.pool, .leaves = leaves },
+                    schema,
+                    sym_plan,
+                    prow,
+                )) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                fresh.deinit(self.gpa);
+                return false;
+            };
             _ = try fresh.put(self.gpa, fp, i);
         } else {
             const acc = packed_row.slot_fp_full(schema, leaves, prow);
@@ -168,6 +183,7 @@ pub fn rehash_inits_packed(
     if (self.frontier == null) self.state_accs.clearAndFree(self.gpa);
     self.fps.deinit(self.gpa);
     self.fps = fresh;
+    return true;
 }
 
 pub fn make_pred_pctx(
@@ -350,7 +366,6 @@ pub fn expand_packed(
     );
     const range: SuccRange = .{
         .first = sctx.committed,
-        .ord_off = sctx.emitted,
         .fresh = sctx.fresh,
     };
     if (try packed_exp_early_out(self, sid, lvl, cur_slots, exp_res, range)) |res| return res;
@@ -739,7 +754,7 @@ pub fn collect_fast_packed_cands(
     cur_acc: value.Fp128,
     base: usize,
     end: usize,
-) BfsError!usize {
+) value.Error!usize {
     assert(self.packed_active);
     assert(!self.record);
     assert(base <= end);

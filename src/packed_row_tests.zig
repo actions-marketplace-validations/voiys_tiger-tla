@@ -565,11 +565,11 @@ test "packed_row: serial_base_overflow rebuilds ensure_sharded when base leaves 
     const f_last = try env.pool.value_fp(last_v);
     try testing.expectEqual(
         @as(?LeafId, 0),
-        try sh.lookup_master(&env.leaves, &env.pool, first_v, f0),
+        try sh.lookup_existing(&env.leaves, &env.pool, first_v, f0),
     );
     try testing.expectEqual(
         @as(?LeafId, @intCast(n_base - 1)),
-        try sh.lookup_master(&env.leaves, &env.pool, last_v, f_last),
+        try sh.lookup_existing(&env.leaves, &env.pool, last_v, f_last),
     );
 }
 

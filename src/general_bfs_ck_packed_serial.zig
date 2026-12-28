@@ -58,7 +58,7 @@ pub fn commit_serial_packed_succs(
         if (!self.skip_step_hooks) try self.record_outdegree(fresh);
         return .ok;
     }
-    if (!self.record and self.replay_uncommitted_fps == null and
+    if (!self.record and
         env.constraints.items.len == 0 and env.action_constraints.items.len == 0 and
         env.implied_actions.items.len == 0)
     {
@@ -81,7 +81,6 @@ pub fn commit_serial_packed_succs(
             t_slots,
             cur_acc,
             ai,
-            @intCast(k + range.ord_off),
             &fresh,
         )) |f| return .{ .failure = f };
         if (self.need_restart_unpacked) return .fallback_unpacked;
@@ -95,7 +94,7 @@ pub fn check_serial_packed_constraints(
     sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
-    changed_mask: u64,
+    changes: *const Checker.PackedChanges,
     ai: i32,
     in_model: *bool,
 ) BfsError!?Failure {
@@ -110,7 +109,7 @@ pub fn check_serial_packed_constraints(
             self.packed_code.con_entries,
             &cctx,
             s_slots,
-            changed_mask,
+            changes,
         ) catch |err| return try self.packed_eval_err(
             err,
             "Evaluating state constraint failed.\n",
@@ -132,7 +131,7 @@ pub fn check_serial_packed_constraints(
             self.packed_code.acon_entries,
             &actx,
             null,
-            std.math.maxInt(u64),
+            &Checker.PackedChanges.all,
         ) catch |err| return try self.packed_eval_err(
             err,
             "Evaluating action constraint failed.\n",
@@ -151,7 +150,6 @@ pub fn store_serial_packed_state(
     t_slots: []const packed_row.LeafId,
     acc: value.Fp128,
     ai: i32,
-    ordinal: u32,
 ) BfsError!u32 {
     assert(self.packed_active);
     assert(t_slots.len == self.packed_schema.total_slots);
@@ -165,7 +163,7 @@ pub fn store_serial_packed_state(
         front.next_packed.appendSliceAssumeCapacity(t_slots);
         if (need_acc) front.next_accs.appendAssumeCapacity(acc);
         self.parent.appendAssumeCapacity(sid);
-        self.step.appendAssumeCapacity(ordinal);
+        self.step.appendAssumeCapacity(Checker.packed_trace_tag(t_slots));
     } else {
         try self.record_next_accs.ensureUnusedCapacity(self.gpa, 1);
         try self.parent.ensureUnusedCapacity(self.gpa, 1);
@@ -209,8 +207,9 @@ pub fn serial_packed_fp(
     t_slots: []const packed_row.LeafId,
     cur_acc: value.Fp128,
     changed_mask: *u64,
-) BfsError!PackedFpKey {
+) value.Error!PackedFpKey {
     assert(self.packed_active);
+    assert(s_slots.len == t_slots.len);
     const r = try SharedEval.compute_packed_delta_key(
         self,
         &self.packed_schema,
@@ -240,9 +239,6 @@ pub fn sync_packed_one_leaves(self: *Checker, t_slots: []const packed_row.LeafId
 }
 
 fn put_serial_packed_fp(self: *Checker, fp: value.Fp128) BfsError!?u32 {
-    if (self.replay_uncommitted_fps) |u| {
-        if (u.fetchRemove(fp) != null) return null;
-    }
     if (self.fast_fps_active) {
         return if (try self.fast_fps.put(self.gpa, fp)) 0 else null;
     }
@@ -287,22 +283,25 @@ pub fn process_serial_packed_one(
     candidate: []const packed_row.LeafId,
     cur_acc: value.Fp128,
     ai: i32,
-    ordinal: u32,
     fresh: *u32,
 ) BfsError!?Failure {
     assert(self.packed_active);
     assert(s_slots.len == candidate.len);
+    if (self.evidence) |e| {
+        e.observe_packed(self, &self.env.pool, pending_buffer(self), sid, s_slots, candidate);
+    }
     var promoted: [packed_row.max_flat_slots]packed_row.LeafId = undefined;
     var t_slots = candidate;
     var changed_mask: u64 = 0;
     if (self.env.constraints.items.len != 0 or self.env.action_constraints.items.len != 0) {
-        changed_mask = self.changed_var_mask_fast(s_slots, candidate);
+        const changes = self.changed_masks_fast(s_slots, candidate);
+        changed_mask = changes.cm;
         var in_model = true;
         if (try self.check_serial_packed_constraints(
             sid,
             s_slots,
             candidate,
-            changed_mask,
+            &changes,
             ai,
             &in_model,
         )) |f| return f;
@@ -312,7 +311,7 @@ pub fn process_serial_packed_one(
             lvl,
             s_slots,
             candidate,
-            changed_mask,
+            &changes,
             ai,
             true,
             false,
@@ -331,18 +330,14 @@ pub fn process_serial_packed_one(
         self.need_restart_unpacked = true;
         return null;
     }
-    const key = try self.serial_packed_fp(sid, s_slots, t_slots, cur_acc, &changed_mask);
-    const unseen = try admit_successor(self, key, sid, lvl, t_slots, ai, ordinal, fresh);
-    return self.check_serial_packed_preds(
-        sid,
-        lvl,
-        s_slots,
-        t_slots,
-        changed_mask,
-        ai,
-        unseen,
-        true,
-    );
+    const key = self.serial_packed_fp(sid, s_slots, t_slots, cur_acc, &changed_mask) catch |err|
+        return @import("general_bfs_ck_packed_batch.zig").restart(self, err);
+    const unseen = try admit_successor(self, key, sid, lvl, t_slots, ai, fresh);
+    const changes = if (unseen)
+        self.changes_for_pred(s_slots, t_slots, changed_mask)
+    else
+        Checker.PackedChanges{ .cm = changed_mask, .dmask = packed_row.slot_mask_all };
+    return self.check_serial_packed_preds(sid, lvl, s_slots, t_slots, &changes, ai, unseen, true);
 }
 
 fn admit_successor(
@@ -352,19 +347,18 @@ fn admit_successor(
     lvl: u32,
     t_slots: []const packed_row.LeafId,
     ai: i32,
-    ordinal: u32,
     fresh: *u32,
 ) BfsError!bool {
     assert(self.packed_active);
     assert(t_slots.len == self.packed_schema.total_slots);
-    const recent = !self.record and self.replay_uncommitted_fps == null;
+    const recent = !self.record;
     if (!self.record) try self.ensure_recent_fps();
     if (recent and self.recent_fp_hit(key.fp)) return false;
     const hit_id = try put_serial_packed_fp(self, key.fp);
     if (recent) self.recent_fp_insert(key.fp);
     const dst_id = hit_id orelse blk: {
         fresh.* += 1;
-        break :blk try self.store_serial_packed_state(sid, lvl, t_slots, key.acc, ai, ordinal);
+        break :blk try self.store_serial_packed_state(sid, lvl, t_slots, key.acc, ai);
     };
     if (self.record) _ = try self.append_edge_meta(sid, dst_id, ai);
     return hit_id == null;
@@ -394,7 +388,7 @@ pub fn check_serial_packed_implied(
         self.packed_code.imp_entries,
         &actx,
         null,
-        std.math.maxInt(u64),
+        &Checker.PackedChanges.all,
         &which,
     ) catch |err| {
         var f = try self.packed_eval_err(
@@ -404,6 +398,7 @@ pub fn check_serial_packed_implied(
             t_slots,
             ai,
         );
+        f.fault.phase = .succ_action_prop;
         f.stored_extra = in_model and unseen;
         return f;
     };
@@ -435,7 +430,7 @@ pub fn check_serial_packed_preds(
     lvl: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
-    changed_mask: u64,
+    changes: *const Checker.PackedChanges,
     ai: i32,
     unseen: bool,
     in_model: bool,
@@ -447,16 +442,36 @@ pub fn check_serial_packed_preds(
         self.sync_stats(lvl + 1);
         var ictx = self.make_pred_pctx(t_slots, null, pending_buffer(self), &self.packed_op_cache);
         ictx.parent_invariant_verified = !self.opts.continue_on_error;
+        if (env.compiled.histories.len != 0) self.history.begin(sid);
         var which: usize = 0;
-        const bad = self.first_false_packed_master(
+        const s_opt = if (ictx.parent_invariant_verified) s_slots else null;
+        const ch = if (ictx.parent_invariant_verified) changes else &Checker.PackedChanges.all;
+        const bad = (if (self.has_action_preserves) blk: {
+            @branchHint(.unlikely);
+            break :blk first_false_packed_master_preserve(
+                self,
+                env.invariants.items,
+                env.compiled.invariants,
+                self.packed_code.inv_entries,
+                &ictx,
+                s_opt,
+                ch,
+                @import("general_bfs_smt_preserve.zig").mask(
+                    self,
+                    ai,
+                    ictx.parent_invariant_verified,
+                ),
+                &which,
+            );
+        } else self.first_false_packed_master(
             env.invariants.items,
             env.compiled.invariants,
             self.packed_code.inv_entries,
             &ictx,
-            if (ictx.parent_invariant_verified) s_slots else null,
-            changed_mask,
+            s_opt,
+            ch,
             &which,
-        ) catch |err| {
+        )) catch |err| {
             return try self.packed_inv_err(err, sid, lvl, s_slots, t_slots, ai, unseen, in_model);
         };
         if (bad) |p| {
@@ -503,8 +518,27 @@ pub fn all_hold_packed_master(
     packed_entries: []const u32,
     pctx: *general_ir.PackedExecCtx,
     s_slots: ?[]const packed_row.LeafId,
-    changed_mask: u64,
+    changes: *const Checker.PackedChanges,
 ) value.Error!bool {
+    assert(self.packed_active);
+    assert(pctx.schema.active);
+    if (s_slots != null and self.packed_code.has_narrow_clause_slots) {
+        return (try SharedEval.first_false_packed_idx(
+            self,
+            preds,
+            compiled,
+            packed_entries,
+            self.packed_code.con_slot_masks,
+            pctx,
+            s_slots,
+            &self.leaf_range_cache,
+            &self.leaf_pred_cache,
+            changes.cm,
+            changes.dmask,
+            false,
+            0,
+        )) == null;
+    }
     return (try SharedEval.first_false_packed_idx(
         self,
         preds,
@@ -515,8 +549,10 @@ pub fn all_hold_packed_master(
         s_slots,
         &self.leaf_range_cache,
         &self.leaf_pred_cache,
-        changed_mask,
+        changes.cm,
         packed_row.slot_mask_all,
+        false,
+        0,
     )) == null;
 }
 
@@ -527,22 +563,92 @@ pub fn first_false_packed_master(
     packed_entries: []const u32,
     pctx: *general_ir.PackedExecCtx,
     s_slots: ?[]const packed_row.LeafId,
-    changed_mask: u64,
+    changes: *const Checker.PackedChanges,
     which: *usize,
 ) value.Error!?Pred {
-    const k = (try SharedEval.first_false_packed_idx(
-        self,
-        preds,
-        compiled,
-        packed_entries,
-        &.{},
-        pctx,
-        s_slots,
-        &self.leaf_range_cache,
-        &self.leaf_pred_cache,
-        changed_mask,
-        packed_row.slot_mask_all,
-    )) orelse return null;
+    assert(self.packed_active);
+    assert(pctx.schema.active);
+    const k = (if (s_slots != null and self.packed_code.has_narrow_clause_slots)
+        try SharedEval.first_false_packed_idx(
+            self,
+            preds,
+            compiled,
+            packed_entries,
+            self.packed_code.inv_slot_masks,
+            pctx,
+            s_slots,
+            &self.leaf_range_cache,
+            &self.leaf_pred_cache,
+            changes.cm,
+            changes.dmask,
+            false,
+            0,
+        )
+    else
+        try SharedEval.first_false_packed_idx(
+            self,
+            preds,
+            compiled,
+            packed_entries,
+            &.{},
+            pctx,
+            s_slots,
+            &self.leaf_range_cache,
+            &self.leaf_pred_cache,
+            changes.cm,
+            packed_row.slot_mask_all,
+            false,
+            0,
+        )) orelse return null;
+    which.* = k;
+    return preds[k];
+}
+
+noinline fn first_false_packed_master_preserve(
+    self: *Checker,
+    preds: []const Pred,
+    compiled: []const general_ir.CompiledPred,
+    packed_entries: []const u32,
+    pctx: *general_ir.PackedExecCtx,
+    s_slots: ?[]const packed_row.LeafId,
+    changes: *const Checker.PackedChanges,
+    preserve_mask: u64,
+    which: *usize,
+) value.Error!?Pred {
+    assert(self.packed_active);
+    assert(pctx.schema.active);
+    const k = (if (s_slots != null and self.packed_code.has_narrow_clause_slots)
+        try SharedEval.first_false_packed_idx(
+            self,
+            preds,
+            compiled,
+            packed_entries,
+            self.packed_code.inv_slot_masks,
+            pctx,
+            s_slots,
+            &self.leaf_range_cache,
+            &self.leaf_pred_cache,
+            changes.cm,
+            changes.dmask,
+            true,
+            preserve_mask,
+        )
+    else
+        try SharedEval.first_false_packed_idx(
+            self,
+            preds,
+            compiled,
+            packed_entries,
+            &.{},
+            pctx,
+            s_slots,
+            &self.leaf_range_cache,
+            &self.leaf_pred_cache,
+            changes.cm,
+            packed_row.slot_mask_all,
+            true,
+            preserve_mask,
+        )) orelse return null;
     which.* = k;
     return preds[k];
 }
@@ -683,7 +789,6 @@ pub fn setup_pool_batch(
     pool.deadlock = deadlock;
     pool.next_chunk.store(0, .monotonic);
     pool.min_fail_parent.store(no_parent, .monotonic);
-    pool.min_level_fail_parent.store(no_parent, .monotonic);
     pool.need_serial_flag.store(false, .monotonic);
     if (packed_mode) {
         pool.shape_mismatch_flag.store(false, .monotonic);
@@ -717,10 +822,9 @@ fn stream_one_packed(sctx: *PackedStreamCtx, row: []const ValueId, ai: u32) BfsE
     const t_slots = t_buf[0..ck.packed_schema.total_slots];
     const pr = try SharedEval.pack_row_core(ck, ck, sctx.sid, row, t_slots, sctx.interner);
     if (!stream_pack_ok(sctx, pr)) return false;
-    const ord = sctx.committed + sctx.emitted;
     ck.generated += 1;
     sctx.emitted += 1;
-    return process_packed_succ(sctx, t_slots, @intCast(ai), ord);
+    return process_packed_succ(sctx, t_slots, @intCast(ai));
 }
 
 /// Packs the interpreted action's batched rows so far, then checks `acts[committed..]`.
@@ -748,7 +852,7 @@ fn flush_packed_pending(sctx: *PackedStreamCtx) BfsError!bool {
         const t_slots = ck.packed_rows.items[k * stride ..][0..stride];
         ck.generated += 1;
         const ai: i32 = @intCast(ck.acts.items[k]);
-        if (!try process_packed_succ(sctx, t_slots, ai, k + sctx.emitted)) return false;
+        if (!try process_packed_succ(sctx, t_slots, ai)) return false;
     }
     return true;
 }
@@ -770,12 +874,10 @@ fn process_packed_succ(
     sctx: *PackedStreamCtx,
     t_slots: []const packed_row.LeafId,
     ai: i32,
-    ord: u64,
 ) BfsError!bool {
     const ck = sctx.ck;
     assert(t_slots.len == ck.packed_schema.total_slots);
     assert(sctx.fail == null);
-    const ordinal: u32 = @intCast(ord);
     const res = if (ck.dense_active)
         try gb_ck_packed_batch.process_serial_packed_dense_one(
             ck,
@@ -784,7 +886,6 @@ fn process_packed_succ(
             sctx.cur_slots,
             t_slots,
             ai,
-            ordinal,
             &sctx.fresh,
         )
     else
@@ -795,7 +896,6 @@ fn process_packed_succ(
             t_slots,
             sctx.cur_acc,
             ai,
-            ordinal,
             &sctx.fresh,
         );
     if (res) |f| {

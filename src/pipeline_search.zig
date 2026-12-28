@@ -165,8 +165,8 @@ fn jit_caller_decline(run: *const Run, jit_opts: types.CheckOptions) OomError!?[
     if (run.stage2_out != null) return "stage2 cache needs the default engine";
     if (run.env.live_props.items.len > 0) return "temporal properties need the default engine";
     if (run.opts.record_graph) return "state-graph recording needs the default engine";
-    if (run.opts.max_states > 0 or run.opts.cancel_flag != null) {
-        return "-maxStates/cancellation need the default engine";
+    if (run.opts.cancel_flag != null) {
+        return "cancellation needs the default engine";
     }
     return aot.jit_pre_decline(run.env, jit_opts);
 }
@@ -215,7 +215,8 @@ fn auto_run_with_obs(
         res.jit_decline_reason = ep.degrade_reason;
         return res;
     }
-    if (run.skip_live_obs) {
+    // An observed handoff imports an already populated table without a reservation cap.
+    if (run.skip_live_obs or jit_opts.max_states != 0) {
         var pm = static_plan;
         pm.deinit(run.gpa);
         return general(run.*);
@@ -273,7 +274,7 @@ fn wasm_jit_step(run: *Run, wj: *pipe_base.WasmJitCache) OomError!pipe_base.JitS
 fn search_auto_wasm(run: Run, wasm_jit: ?*pipe_base.WasmJitCache) OomError!types.CheckResult {
     assert(run.opts.tier_mode == .auto);
     assert(run.env.frozen);
-    if (run.opts.max_states > 0 or run.opts.cancel_flag != null) return general(run);
+    if (run.opts.cancel_flag != null) return general(run);
     if (run.opts.por) return search_auto_por(run);
     var cur = run;
     var jit_decline: ?[]const u8 = null;
@@ -360,7 +361,10 @@ fn general(run: Run) OomError!types.CheckResult {
     var hooks_ctx: LiveHooksCtx = .{ .run = run, .low = low_ptr orelse &owned_low };
     defer if (!run.opts.skip_teardown) hooks_ctx.deinit();
     if (low_ptr != null) try hooks_ctx.init_par_safety();
-    const hooks: ?general_bfs.TemporalHooks = if (low_ptr != null) hooks_ctx.hooks() else null;
+    var hooks: ?general_bfs.TemporalHooks = if (low_ptr != null) hooks_ctx.hooks() else null;
+    var evidence: @import("pipeline_live_enabled_opt.zig").Evidence = .{};
+    defer evidence.words.deinit(run.gpa);
+    if (hooks) |*h| h.evidence = try evidence.plan(run, low_ptr.?);
     const want_packed = run.opts.record_graph and !run.opts.wants_exact_graph();
     var r = try general_search_packed(
         run,
@@ -377,7 +381,9 @@ fn general(run: Run) OomError!types.CheckResult {
         null;
     if (run.opts.dump_path) |path| try write_dump(run, path, &graph, rows.items, &r);
     if (r.hit_state_limit or r.cancelled) return r;
-    try finish_general_temporal(run, low_ptr, &hooks_ctx, &graph, rows.items, pg_opt, &r);
+    var final_run = run;
+    if (evidence.publish(&r, graph.state_count)) final_run.evidence = &evidence;
+    try finish_general_temporal(final_run, low_ptr, &hooks_ctx, &graph, rows.items, pg_opt, &r);
     return finish_general_post(run, &graph, rows.items, r);
 }
 
@@ -410,16 +416,27 @@ fn finish_general_temporal(
     pg_opt: ?*const general_bfs.PackedGraph,
     r: *types.CheckResult,
 ) OomError!void {
+    assert(run.env.frozen);
+    assert(!r.hit_state_limit);
+    assert(!r.cancelled);
     const pending_st = hooks_ctx.pending_hit_state();
-    if (!run.opts.continue_on_error and safety_dst_flushed(r, pending_st)) {
+    // Only a partial source can leave an already completed back-edge witness
+    // competing with a later ordinary check. Completed sources flush in the hook.
+    if (!run.opts.continue_on_error and r.status != .ok and
+        hooks_ctx.pending_error == null and safety_dst_flushed(r, pending_st))
+    {
         if (hooks_ctx.take_raw_pending_hit()) |hit| {
-            if (r.status != .ok) reset_err_for_safety_hit(run.gpa, r);
+            reset_err_for_safety_hit(run.gpa, r);
             try report_safety_hit(run, rows, pg_opt, run.env.var_count(), hit, r, true);
         }
     }
-    const safety_done = hooks_ctx.safety_mon_done();
+    const safety_done = hooks_ctx.ordered or hooks_ctx.safety_mon_done();
     const lp = low_ptr orelse return;
     if (is_mid_bfs_error(r.status) and !r.safety_temporal and !r.initial_violation) {
+        if (!@import("general_bfs_recovery.zig").pure(run.env)) return;
+        if (r.fault.phase == .next_eval and lp.norm.branch_count() > 0) {
+            try pipe_live_report.recover_next(run, lp, graph, rows, pg_opt, r);
+        }
         if (!run.opts.continue_on_error and lp.safety_mon != null and
             !use_online_safety_mon(run, lp) and !safety_done and
             hooks_ctx.pending_hit_state() == intern.invalid_id)
@@ -496,7 +513,7 @@ fn check_deferred_safety_on_err(
         &prefix_graph,
         &clamped_offsets,
     )) &prefix_graph else graph;
-    switch (try probe_safety_graph(run, low, probe_graph, rows, pg_opt, &.{})) {
+    switch (try probe_safety_graph(run, low, probe_graph, rows, pg_opt, .{})) {
         .none => return,
         .hit => |h| {
             const dst = h.states[h.states.len - 1];
@@ -567,6 +584,7 @@ fn reset_err_for_safety_hit(gpa: Allocator, r: *types.CheckResult) void {
     r.safety_temporal = false;
     r.eval_code = 0;
     r.eval_nested = false;
+    r.fault = .{};
     r.fail_sid_passed_step = false;
     r.fail_sid_passed_edges = 0;
     r.status = .ok;

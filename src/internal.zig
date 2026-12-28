@@ -552,6 +552,7 @@ pub const pipeline_search = @import("pipeline_search.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const pipeline_core_tests = @import("pipeline_core_tests.zig");
 pub const pipeline_liveness_tests = @import("pipeline_liveness_tests.zig");
+pub const pipeline_liveness_opt_tests = @import("pipeline_liveness_opt_tests.zig");
 pub const pipeline_liveness_tests_par = @import("pipeline_liveness_tests_par.zig");
 pub const pipeline_storage_tests = @import("pipeline_storage_tests.zig");
 pub const pipeline_symbolic_tests = @import("pipeline_symbolic_tests.zig");

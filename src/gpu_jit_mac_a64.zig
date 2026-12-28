@@ -8,6 +8,7 @@ const arch = @import("gpu_jit_arch.zig");
 const common = @import("gpu_jit_common.zig");
 const mc = @import("gpu_jit_mac_common.zig");
 
+pub const mul_idx64 = @import("jit_mac_a64.zig").mul_idx64;
 pub const Asm = a64.Asm;
 pub const Reg = a64.Reg;
 pub const Cc = a64.Cc;
@@ -225,6 +226,13 @@ pub fn lea64(a: *Asm, dst: Reg, base: Reg, disp: i32) Error!void {
     const at = a.pos();
     try a.add_ri64(dst, base, @intCast(disp));
     assert(a.pos() == at + 4);
+}
+
+/// ASR Xd, Xn, #shift is SBFM Xd, Xn, #shift, #63.
+pub fn asr64(a: *Asm, reg: Reg, shift: u6) Error!void {
+    assert(reg != .sp_zr);
+    assert(shift > 0);
+    try a.emit(0x9340fc00 | (@as(u32, shift) << 16) | (reg.enc() << 5) | reg.enc());
 }
 
 pub fn add_i64_imm(a: *Asm, dst: Reg, src: Reg, delta: i64) Error!void {

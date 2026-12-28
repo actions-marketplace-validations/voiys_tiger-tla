@@ -346,14 +346,18 @@ pub const SafetyMonitor = struct {
             var e = graph.offsets[item.state];
             const e_end = graph.offsets[item.state + 1];
             while (e < e_end) : (e += 1) {
-                if (try self.try_transition(
+                var hit: ?SafetyHit = null;
+                errdefer if (hit) |*h| h.deinit(self.gpa);
+                try self.try_transition(
                     tr,
                     item.state,
                     item.part,
                     graph.edges[e],
                     graph.edge_acts[e],
                     ev,
-                )) |hit| {
+                    &hit,
+                );
+                if (hit != null) {
                     tr.work.clearRetainingCapacity();
                     return hit;
                 }
@@ -370,11 +374,16 @@ pub const SafetyMonitor = struct {
     ) Error!?SafetyHit {
         assert(self.trackers.items.len > 0);
         assert(self.eval_stack.items.len == 0);
+        var first: ?SafetyHit = null;
+        errdefer if (first) |*hit| hit.deinit(self.gpa);
         for (self.trackers.items) |*tr| {
             for (tr.tab.init.items) |p| {
                 if (!try self.particle_holds(&tr.tab, p, state_id, ev)) continue;
                 if (tr.tab.particles.items[p].next.len == 0) {
-                    return try tr.reconstruct(self.gpa, invalid_id, invalid_id, state_id, -1);
+                    if (first == null) {
+                        first = try tr.reconstruct(self.gpa, invalid_id, invalid_id, state_id, -1);
+                    }
+                    continue;
                 }
                 if (state_id != invalid_id) {
                     _ = try tr.record_pair(self.gpa, state_id, p, .{
@@ -385,7 +394,7 @@ pub const SafetyMonitor = struct {
                 }
             }
         }
-        return null;
+        return first;
     }
 
     pub fn on_step(
@@ -403,10 +412,12 @@ pub const SafetyMonitor = struct {
             try self.edge_nodes.append(self.gpa, .{ .to = dst_id, .act = act, .next = head });
             try self.edge_head.put(self.gpa, src_id, idx);
         }
+        var first: ?SafetyHit = null;
+        errdefer if (first) |*hit| hit.deinit(self.gpa);
         for (self.trackers.items) |*tr| {
-            if (try self.step_tracker(tr, src_id, dst_id, act, ev)) |hit| return hit;
+            try self.step_tracker(tr, src_id, dst_id, act, ev, &first);
         }
-        return null;
+        return first;
     }
 
     fn step_tracker(
@@ -416,17 +427,16 @@ pub const SafetyMonitor = struct {
         dst_id: u32,
         act: i32,
         ev: SafetyEval,
-    ) Error!?SafetyHit {
+        first: *?SafetyHit,
+    ) Error!void {
         assert(src_id != invalid_id);
         assert(tr.work.items.len == 0);
+        defer tr.work.clearRetainingCapacity();
         var node = tr.state_parts.get(src_id) orelse invalid_id;
         while (node != invalid_id) {
             const p = tr.part_nodes.items[node].part;
             node = tr.part_nodes.items[node].next;
-            if (try self.try_transition(tr, src_id, p, dst_id, act, ev)) |hit| {
-                tr.work.clearRetainingCapacity();
-                return hit;
-            }
+            try self.try_transition(tr, src_id, p, dst_id, act, ev, first);
         }
         var steps: u32 = 0;
         while (tr.work.pop()) |item| : (steps += 1) {
@@ -435,20 +445,17 @@ pub const SafetyMonitor = struct {
             while (en != invalid_id) {
                 const edge = self.edge_nodes.items[en];
                 en = edge.next;
-                if (try self.try_transition(
+                try self.try_transition(
                     tr,
                     item.state,
                     item.part,
                     edge.to,
                     edge.act,
                     ev,
-                )) |hit| {
-                    tr.work.clearRetainingCapacity();
-                    return hit;
-                }
+                    first,
+                );
             }
         }
-        return null;
     }
 
     fn try_transition(
@@ -459,7 +466,8 @@ pub const SafetyMonitor = struct {
         dst_id: u32,
         act: i32,
         ev: SafetyEval,
-    ) Error!?SafetyHit {
+        first: *?SafetyHit,
+    ) Error!void {
         assert(src_id != invalid_id);
         assert(p < tr.tab.particles.items.len);
         for (tr.tab.succ_of(p)) |q| {
@@ -468,7 +476,8 @@ pub const SafetyMonitor = struct {
             }
             if (!try self.particle_holds(&tr.tab, q, dst_id, ev)) continue;
             if (tr.tab.particles.items[q].next.len == 0) {
-                return try tr.reconstruct(self.gpa, src_id, p, dst_id, act);
+                if (first.* == null) first.* = try tr.reconstruct(self.gpa, src_id, p, dst_id, act);
+                continue;
             }
             if (dst_id != invalid_id) {
                 if (try tr.record_pair(self.gpa, dst_id, q, .{
@@ -480,7 +489,6 @@ pub const SafetyMonitor = struct {
                 }
             }
         }
-        return null;
     }
 
     fn particle_holds(

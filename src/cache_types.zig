@@ -20,7 +20,7 @@ pub const Error = error{OutOfMemory};
 pub const Digest = [Blake3.digest_length]u8;
 
 pub const cache_magic: [8]u8 = "TGRC0001".*;
-pub const cache_format_version: u32 = 1;
+pub const cache_format_version: u32 = 2;
 pub const default_build_version: []const u8 = "tiger-tla-v0.12.1-cache-v2";
 
 pub const envelope_header_len: usize = 64;
@@ -37,7 +37,7 @@ comptime {
     assert(envelope_header_len == 64);
     assert(envelope_footer_len == 32);
     assert(envelope_overhead == 96);
-    assert(cache_format_version == 1);
+    assert(cache_format_version == 2);
 }
 
 // ==================================================================== Public Types
@@ -162,6 +162,7 @@ pub const Stage1Entry = struct {
     outdegree: types.OutdegreeStats = .{},
     used_bitpack: bool = false,
     eval_code: u16 = 0,
+    fault: types.EvalFault = .{},
     eval_nested: bool = false,
     initial_violation: bool = false,
     safety_temporal: bool = false,
@@ -201,6 +202,7 @@ pub const Stage1Entry = struct {
             .outdegree = r.outdegree,
             .used_bitpack = r.used_bitpack,
             .eval_code = r.eval_code,
+            .fault = r.fault,
             .eval_nested = r.eval_nested,
             .initial_violation = r.initial_violation,
             .safety_temporal = r.safety_temporal,
@@ -240,6 +242,7 @@ pub const Stage1Entry = struct {
             .outdegree = self.outdegree,
             .used_bitpack = self.used_bitpack,
             .eval_code = self.eval_code,
+            .fault = self.fault,
             .eval_nested = self.eval_nested,
             .initial_violation = self.initial_violation,
             .safety_temporal = self.safety_temporal,

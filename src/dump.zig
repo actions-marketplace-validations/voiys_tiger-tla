@@ -541,6 +541,45 @@ fn record_field(p: *value.ValuePool, rec: ValueId, name: []const u8) ?ValueId {
     return null;
 }
 
+fn trace_level(p: *value.ValuePool, pair: ValueId, count: u32) TraceIoError!u32 {
+    assert(count > 0);
+    assert(pair != value.none);
+    if (p.tag(pair) != .tuple or p.fcn_len(pair) != 2) return error.InvalidTrace;
+    const id = p.kid(pair, 0);
+    if (p.tag(id) != .int_v) return error.InvalidTrace;
+    const level = p.int_of(id);
+    if (level < 1 or level > count) return error.InvalidTrace;
+    return @intCast(level);
+}
+
+/// _JsonTraceView maps levels after the recorded prefix to the closing edge's target.
+fn lasso_target(p: *value.ValuePool, ce: ValueId, count: u32) TraceIoError!u32 {
+    assert(count > 0);
+    assert(ce != value.none);
+    const actions = record_field(p, ce, "action") orelse return 0;
+    if (p.tag(actions) != .tuple) return error.InvalidTrace;
+    for (0..p.fcn_len(actions)) |i| {
+        const edge = p.kid(actions, @intCast(i));
+        if (p.tag(edge) != .tuple or p.fcn_len(edge) != 3) return error.InvalidTrace;
+        const from = try trace_level(p, p.kid(edge, 0), count);
+        const to = try trace_level(p, p.kid(edge, 2), count);
+        if (to <= from) return to;
+    }
+    return 0;
+}
+
+fn trace_includes(p: *value.ValuePool, vars: ValueId, name: []const u8) TraceIoError!bool {
+    assert(name.len > 0);
+    assert(vars != value.none);
+    if (p.tag(vars) != .tuple) return error.InvalidTrace;
+    for (0..p.fcn_len(vars)) |i| {
+        const v = p.kid(vars, @intCast(i));
+        if (p.tag(v) != .str_v) return error.InvalidTrace;
+        if (std.mem.eql(u8, p.text_of(v), name)) return true;
+    }
+    return false;
+}
+
 /// Loads a JSON/TLC trace file into `env.loaded_trace_rows` / `env.loaded_trace_len`.
 pub fn load_trace_file(
     gpa: std.mem.Allocator,
@@ -563,6 +602,8 @@ pub fn load_trace_file(
     const count = env.pool.fcn_len(states_v);
     if (count == 0) return error.InvalidTrace;
     const n = env.var_count();
+    const vars = record_field(&env.pool, root, "vars");
+    const lasso = try lasso_target(&env.pool, ce, count);
     env.loaded_trace_rows.clearRetainingCapacity();
     try env.loaded_trace_rows.ensureTotalCapacity(gpa, @as(usize, count) * n);
     for (0..count) |k| {
@@ -571,15 +612,30 @@ pub fn load_trace_file(
             env.pool.kid(entry, 1)
         else
             entry;
-        for (env.vars.items) |vid| {
+        if (env.pool.tag(srec) != .record) return error.InvalidTrace;
+        for (env.vars.items, 0..) |vid, i| {
             const vname = env.name_text(vid);
-            const val = record_field(&env.pool, srec, vname) orelse return error.InvalidTrace;
+            const field = record_field(&env.pool, srec, vname);
+            // Project once. Short-form traces without "vars" use the row's keys.
+            var shared = field != null;
+            if (vars) |list| {
+                shared = if (k == 0)
+                    try trace_includes(&env.pool, list, vname)
+                else
+                    env.loaded_trace_rows.items[i] != value.none;
+            }
+            if (!shared) {
+                env.loaded_trace_rows.appendAssumeCapacity(value.none);
+                continue;
+            }
+            const val = field orelse return error.InvalidTrace;
             const pv = env.pool.promote(val) catch |e| {
                 return if (e == error.OutOfMemory) error.OutOfMemory else error.InvalidTrace;
             };
             env.loaded_trace_rows.appendAssumeCapacity(pv);
         }
     }
+    env.loaded_trace_lasso = lasso;
     env.loaded_trace_len = count;
     assert(env.loaded_trace_rows.items.len == @as(usize, count) * n);
 }

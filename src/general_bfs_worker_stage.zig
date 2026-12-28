@@ -39,6 +39,7 @@ pub fn init_in_place(
         .env_storage = undefined,
         .env = undefined,
         .n = ck.n,
+        .bsgs = if (ck.bsgs) |*group| group else null,
         .perms = ck.perms.items,
         .flat_perms = ck.flat_perms.items,
     };
@@ -48,7 +49,6 @@ pub fn init_in_place(
     if (ck.direct_sym.active()) {
         self.direct_sym = try DirectSym.clone_config(&ck.direct_sym, gpa);
     }
-    self.local_sym.flat_mode = ck.packed_sym.flat_active;
     self.vm.memo_scale_shift = general_ir.VmExec.memo_shift_for_workers(
         @max(ck.opts.workers, 1),
         ck.opts.fp_mem_mib > 0,
@@ -102,18 +102,56 @@ pub fn reserve_packed_level(
     }
 }
 
+const retain_bytes = 256 * 1024;
+
+fn list_bytes(group: anytype) usize {
+    const info = @typeInfo(@TypeOf(group.*)).@"struct";
+    comptime assert(info.field_names.len > 0);
+    var bytes: usize = 0;
+    inline for (info.field_names, info.field_types) |name, T| {
+        if (comptime mem_util.is_unmanaged_container(T) and @hasField(T, "items")) {
+            const list = @field(group, name);
+            assert(list.items.len <= list.capacity);
+            bytes += std.mem.sliceAsBytes(list.allocatedSlice()).len;
+        }
+    }
+    return bytes;
+}
+
+/// Called after promotion, before scatter. Staged rows still refer to the remap.
+pub fn release_leaf_storage(self: *GeneralWorker) void {
+    assert(self.initialized);
+    assert(self.env == &self.env_storage);
+    const sym = &self.local_sym;
+    const buf = &self.leaf_buf;
+    const kept = &self.kept_arena;
+    const remap = buf.remap;
+    buf.remap = .empty;
+    defer buf.remap = remap;
+    const buckets = std.mem.sliceAsBytes(buf.fp_table.buckets).len;
+    if (list_bytes(sym) + list_bytes(buf) + buckets + list_bytes(kept) <= retain_bytes) {
+        sym.reset();
+        buf.reset();
+        kept.reset();
+        return;
+    }
+    sym.deinit(self.gpa);
+    buf.deinit(self.gpa);
+    kept.deinit(self.gpa);
+    kept.* = .{};
+}
+
 pub fn reset_level(self: *GeneralWorker) void {
     assert(self.initialized);
     assert(self.env == &self.env_storage);
-    self.kept_arena.reset();
-    self.leaf_buf.reset();
-    self.local_sym.reset();
+    release_leaf_storage(self);
+    if (self.leaf_buf.remap.capacity > retain_bytes / @sizeOf(u32)) {
+        self.leaf_buf.remap.clearAndFree(self.gpa);
+    } else self.leaf_buf.remap.clearRetainingCapacity();
     self.packed_shape_mismatch = false;
     self.packed_mismatch_mask = 0;
     self.had_table_full = false;
     self.had_high_deg = false;
-    self.hit_level_fail = false;
-    value.truncate_list(&self.failed_inserted_fps, 0);
     self.has_shallow = false;
     self.local_atomic_ins = 0;
     self.local_leaf_ins = 0;
@@ -538,6 +576,7 @@ pub fn any_false_compiled(
     nxt: ?[]const ValueId,
     s_row: ?[]const ValueId,
     pins_action: ?general_ir.CompiledAction,
+    preserve_mask: u64,
 ) value.Error!bool {
     return SharedEval.first_false_compiled_idx(
         self,
@@ -548,6 +587,7 @@ pub fn any_false_compiled(
         s_row,
         pins_action,
         true,
+        preserve_mask,
         null,
     );
 }

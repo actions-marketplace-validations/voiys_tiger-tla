@@ -49,7 +49,7 @@ pub const SafetyAtomCtx = struct {
     live_ir: ?*const general_ir.LiveCompiled = null,
     vm: ?*general_ir.VmExec = null,
     packed_graph: ?*const general_bfs.PackedGraph = null,
-    atom_bits: []const []const u64 = &.{},
+    atom_bits: liveness.BitTable = .{},
     graph: ?*const types.CsrGraph = null,
 
     pub fn safety_eval(self: *const SafetyAtomCtx) liveness.SafetyEval {
@@ -61,14 +61,8 @@ pub const SafetyAtomCtx = struct {
     pub fn eval_atom(raw: *const anyopaque, state_id: u32, atom_id: u32) liveness.EvalError!bool {
         const self: *const SafetyAtomCtx = @ptrCast(@alignCast(raw));
         assert(atom_id < self.atoms.len);
-        if (state_id != liveness.invalid_id and
-            atom_id < self.atom_bits.len and self.atom_bits[atom_id].len > 0)
-        {
-            const w = state_id >> 6;
-            assert(w < self.atom_bits[atom_id].len);
-            return (self.atom_bits[atom_id][w] & (@as(u64, 1) << @intCast(state_id & 63))) != 0;
-        }
         if (state_id != liveness.invalid_id) {
+            if (self.atom_bits.lookup(atom_id, state_id)) |hit| return hit;
             if (self.graph) |g| {
                 if (state_id < g.level.len) self.env.ctx.stats.level = g.level[state_id];
                 self.env.ctx.stats.distinct = @as(i64, state_id) + 1;
@@ -160,55 +154,50 @@ pub const SafetyProbe = union(enum) {
     err: types.CheckResult,
 };
 
-fn earlier_safety_hit(cand: liveness.SafetyHit, best: liveness.SafetyHit) bool {
-    if (cand.states.len != best.states.len) return cand.states.len < best.states.len;
-    return cand.states[cand.states.len - 1] < best.states[best.states.len - 1];
+fn remember_first(gpa: Allocator, first: *?liveness.SafetyHit, hit: ?liveness.SafetyHit) void {
+    var candidate = hit orelse return;
+    assert(candidate.states.len != 0);
+    assert(candidate.states.len == candidate.actions.len);
+    if (first.* == null) {
+        first.* = candidate;
+    } else candidate.deinit(gpa);
 }
 
+// Reproduce the online monitor's source order after speculative parallel evaluation
+// fails. An error on an inactive particle or beyond a committed hit is irrelevant.
 fn scan_prefix_trackers(
     gpa: Allocator,
     mon: *liveness.SafetyMonitor,
     prefix: *const types.CsrGraph,
+    completed: u32,
     ev: liveness.SafetyEval,
-    err_text: *const std.ArrayList(u8),
-) OomError!PrefixReplay {
+) liveness.Error!?liveness.SafetyHit {
+    assert(completed <= prefix.state_count);
+    assert(prefix.offsets.len == prefix.state_count + 1);
     mon.reset();
     const prev_skip = mon.skip_atom_cache;
     mon.skip_atom_cache = false;
     defer mon.skip_atom_cache = prev_skip;
-    var best: ?liveness.SafetyHit = null;
-    errdefer if (best) |*b| b.deinit(gpa);
-    for (mon.trackers.items) |*tr| {
-        const hit_opt = mon.check_tracker_graph(tr, prefix, ev) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.EvalFailed => {
-                if (best) |*b| b.deinit(gpa);
-                return .{ .eval_error = try format_eval_err(gpa, err_text.items) };
-            },
-            else => {
-                if (best) |*b| b.deinit(gpa);
-                return .none;
-            },
-        };
-        if (hit_opt) |h| {
-            if (best) |*b| {
-                if (earlier_safety_hit(h, b.*)) {
-                    b.deinit(gpa);
-                    best = h;
-                } else {
-                    var hm = h;
-                    hm.deinit(gpa);
-                }
-            } else best = h;
+    var first: ?liveness.SafetyHit = null;
+    errdefer if (first) |*hit| hit.deinit(gpa);
+    for (prefix.init_indices) |id| remember_first(gpa, &first, try mon.on_init(id, ev));
+    for (0..completed) |i| {
+        const src: u32 = @intCast(i);
+        var stutter = false;
+        for (prefix.offsets[i]..prefix.offsets[i + 1]) |e| {
+            const dst = prefix.edges[e];
+            if (dst == src and stutter) continue;
+            stutter = stutter or dst == src;
+            const hit = try mon.on_step(src, dst, prefix.edge_acts[e], ev);
+            remember_first(gpa, &first, hit);
         }
+        if (!stutter) remember_first(gpa, &first, try mon.on_step(src, src, -1, ev));
+        if (first) |hit| if (src >= hit.states[hit.states.len - 1]) break;
     }
-    if (best) |b| return .{ .violated = b };
-    return .none;
+    return first;
 }
 
-/// Cold-path serial replay over a committed BFS prefix after `fill_safety_atom_bits` hit
-/// `EvalFailed`: scans every tracker so a reachable `EvalFailed` always beats an earlier
-/// violation, and otherwise retains the earliest violation on the prefix.
+/// Cold-path serial replay of the committed BFS prefix after an atom evaluation fault.
 pub fn replay_safety_prefix_eval_err(
     run: Run,
     low: *Lowered,
@@ -217,6 +206,7 @@ pub fn replay_safety_prefix_eval_err(
     init_count: u32,
 ) OomError!PrefixReplay {
     assert(low.safety_mon != null);
+    assert(init_count <= view.lvl_end);
     const offsets = try run.gpa.alloc(u32, @as(usize, view.state_count) + 1);
     defer run.gpa.free(offsets);
     const off_copy = @as(usize, view.lvl_end) + 1;
@@ -253,13 +243,18 @@ pub fn replay_safety_prefix_eval_err(
         .packed_graph = view.packed_graph,
         .graph = &prefix,
     };
-    return scan_prefix_trackers(
+    const hit = scan_prefix_trackers(
         run.gpa,
         &low.safety_mon.?,
         &prefix,
+        view.lvl_end,
         actx.safety_eval(),
-        &err_text,
-    );
+    ) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.EvalFailed => return .{ .eval_error = try format_eval_err(run.gpa, err_text.items) },
+        else => return .none,
+    };
+    return if (hit) |h| .{ .violated = h } else .none;
 }
 
 fn temp_expr_atoms_pure(run: Run, low: *const Lowered, root: liveness.TempId) bool {
@@ -328,7 +323,7 @@ pub fn check_safety_graph(
 ) OomError!void {
     assert(r.status == .ok);
     assert(run.env.frozen);
-    try check_safety_graph_ext(run, low, graph, rows, null, &.{}, r);
+    try check_safety_graph_ext(run, low, graph, rows, null, .{}, r);
 }
 
 pub fn probe_safety_graph(
@@ -337,9 +332,10 @@ pub fn probe_safety_graph(
     graph: *const types.CsrGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
 ) OomError!SafetyProbe {
     assert(run.env.frozen);
+    assert(low.lw.pool == &low.pool);
     const mon = &(low.safety_mon orelse return .none);
     if (graph.state_count >= 512 or low.live_ir.packed_schema_hash != 0) {
         try low.live_ir.ensure_jit(
@@ -367,10 +363,10 @@ pub fn probe_safety_graph(
         .graph = graph,
     };
     const ev = actx.safety_eval();
-    var all_cached = atom_bits.len >= low.lw.atoms.items.len and atom_bits.len > 0;
+    var all_cached = atom_bits.slices.len >= low.lw.atoms.items.len;
     if (all_cached) {
         for (low.lw.atoms.items, 0..) |a, ai| {
-            if (a.kind != .action_pred and atom_bits[ai].len == 0) {
+            if (a.kind != .action_pred and !atom_bits.all_valid(@intCast(ai))) {
                 all_cached = false;
                 break;
             }
@@ -379,9 +375,9 @@ pub fn probe_safety_graph(
     const hit = mon.check_graph(graph, ev, all_cached) catch |err| {
         var er: types.CheckResult = .{};
         if (err == error.EvalFailed) {
-            try set_safety_eval_failure(run.gpa, err_text.items, &er);
+            try set_safety_eval_failure(run.gpa, err_text.items, &run.env.pool, &er);
         } else {
-            try live_failure(run.gpa, err, err_text.items, &er);
+            try live_failure(run.gpa, err, err_text.items, &er, .{});
         }
         return .{ .err = er };
     };
@@ -403,6 +399,7 @@ pub fn copy_failure_fields(dst: *types.CheckResult, src: types.CheckResult) void
     dst.initial_violation = src.initial_violation;
     dst.safety_temporal = src.safety_temporal;
     dst.eval_code = src.eval_code;
+    dst.fault = src.fault;
     dst.eval_nested = src.eval_nested;
 }
 
@@ -412,7 +409,7 @@ pub fn check_safety_graph_ext(
     graph: *const types.CsrGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
     r: *types.CheckResult,
 ) OomError!void {
     assert(r.status == .ok);
@@ -435,16 +432,20 @@ pub fn check_safety_graph_ext(
 pub fn set_safety_eval_failure(
     gpa: Allocator,
     text: []const u8,
+    pool: *const value.ValuePool,
     r: *types.CheckResult,
 ) OomError!void {
-    const is_undef = std.mem.indexOf(u8, text, "is either undefined or not an operator.") != null;
-    if (is_undef) {
+    assert(r.status == .ok);
+    assert(text.len <= std.math.maxInt(u32));
+    r.fault = pool.fault(.succ_monitor);
+    const origin = r.fault.origin;
+    if (origin == .undefined_ident) {
         try set_failure(gpa, r, .config_error, "{s}", .{text});
         r.eval_code = 0;
         return;
     }
     try set_failure(gpa, r, .runtime_error, "Evaluating a temporal property failed:\n{s}", .{text});
-    if (!types.keep_eval_255(text)) r.eval_code = types.eval_code_spec;
+    r.eval_code = if (origin == .overflow) 0 else types.eval_code_spec;
 }
 
 fn eval_tableau_preds(
@@ -527,6 +528,7 @@ pub fn probe_live_tableau_graph(
     pg_opt: ?*const general_bfs.PackedGraph,
 ) OomError!?types.CheckResult {
     assert(run.env.frozen);
+    assert(low.lw.pool == &low.pool);
     var err_text: std.ArrayList(u8) = .empty;
     defer err_text.deinit(run.gpa);
     var vm: general_ir.VmExec = .{};
@@ -547,7 +549,7 @@ pub fn probe_live_tableau_graph(
         if (grp.tableau.pred_ids.items.len == 0) continue;
         if (try probe_one_live_tableau(run.gpa, &low.pool, &grp.tableau, graph, ev)) {
             var er: types.CheckResult = .{ .status = .ok };
-            try set_safety_eval_failure(run.gpa, err_text.items, &er);
+            try set_safety_eval_failure(run.gpa, err_text.items, &run.env.pool, &er);
             return er;
         }
     }
@@ -717,4 +719,126 @@ fn write_lasso(
     } else {
         try out.print(gpa, "\nState {d}: Stuttering\n", .{len + 1});
     }
+}
+
+/// A worker still adds the partial successor set (including stuttering) after Next throws.
+/// A second graph fault suppresses outer call-stack recovery, not the primary diagnostic.
+pub fn recover_next(
+    run: Run,
+    low: *const Lowered,
+    graph: *const types.CsrGraph,
+    rows: []const ValueId,
+    pg: ?*const general_bfs.PackedGraph,
+    r: *types.CheckResult,
+) OomError!void {
+    assert(r.fault.phase == .next_eval);
+    assert(run.env.frozen);
+    if (r.status != .runtime_error or r.completed_expands >= graph.state_count) return;
+    if (r.fault.origin == .module or run.opts.continue_on_error) return;
+    const saved = run.env.step_budget;
+    run.env.step_budget = 1 << 16;
+    defer run.env.step_budget = saved;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(run.gpa);
+    const ctx: LiveCtx = .{
+        .gpa = run.gpa,
+        .env = run.env,
+        .rows = rows,
+        .packed_graph = pg,
+        .force_stutter_subscript = true,
+        .atoms = low.lw.atoms.items,
+        .err_text = &text,
+        .n = run.env.var_count(),
+    };
+    const failed = partial_source(&ctx, low, graph, @intCast(r.completed_expands)) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (err == error.EvalFailed and run.env.step_budget != 0) {
+            switch (run.env.pool.fault_origin) {
+                .module, .runtime, .undefined_ident => r.fault.recovery = .graph,
+                else => {},
+            }
+        }
+        return;
+    };
+    if (failed) r.fault.recovery = .graph;
+}
+
+fn partial_source(
+    ctx: *const LiveCtx,
+    low: *const Lowered,
+    graph: *const types.CsrGraph,
+    src: u32,
+) liveness.Error!bool {
+    assert(src < graph.state_count);
+    assert(graph.offsets.len == graph.state_count + 1);
+    var live = try liveness.LiveGraph.build(ctx.gpa, graph);
+    defer live.deinit(ctx.gpa);
+    var check = try liveness.Checker.init(ctx.gpa, &low.pool, graph, &live, ctx.evaluator());
+    defer check.deinit();
+    // TLC checks action obligations before state obligations. In particular SF has
+    // separate action and state roots, whereas WF short-circuits inside one root.
+    for (low.norm.lits.items) |lit| {
+        if (low.pool.level(lit) != liveness.level_action) continue;
+        for (live.edge_begin(src)..live.edge_begin(src + 1)) |e| {
+            _ = try check.eval_pred(lit, src, @intCast(e));
+        }
+    }
+    for (low.norm.lits.items) |lit| {
+        if (low.pool.level(lit) < liveness.level_action) _ = try check.eval_pred(lit, src, null);
+    }
+    // At the first source the known pairs are exactly the consistent initial ones.
+    // The diagnostic pass sees the pairs inserted by the worker before Next threw.
+    if (src != 0 or graph.init_indices.len == 0) return false;
+    for (low.norm.groups.items) |*group| {
+        if (low.pool.node(group.tf).kind == .bool_const) return false;
+        const twice = try repeats_next(ctx.gpa, &check, &group.tableau);
+        if (twice) |result| return result;
+    }
+    return false;
+}
+
+/// A newly met particle expands its first unseen consistent successor before it
+/// requests Next. That request throws, so its siblings remain for the diagnostic pass.
+/// A fully written source or a finite counterexample ends replay without another throw.
+fn repeats_next(
+    gpa: Allocator,
+    check: *liveness.Checker,
+    tab: *const liveness.Tableau,
+) liveness.Error!?bool {
+    assert(check.live.state_count > 0);
+    assert(tab.init.items.len <= tab.particles.items.len);
+    const met = try gpa.alloc(bool, tab.particles.items.len);
+    defer gpa.free(met);
+    @memset(met, false);
+    var order: std.ArrayList(u32) = .empty;
+    defer order.deinit(gpa);
+    for (tab.init.items) |p| {
+        if (met[p] or !try liveness.state_sat_particle(check, tab, 0, p)) continue;
+        met[p] = true;
+        try order.append(gpa, p);
+    }
+    var pass: u32 = 0;
+    while (pass < 2) : (pass += 1) {
+        const before = order.items.len;
+        for (0..before) |i| {
+            var p = order.items[i];
+            var had_edge = false;
+            while (true) {
+                for (tab.succ_of(p)) |q| {
+                    if (!met[q] and !try liveness.state_sat_particle(check, tab, 0, q)) continue;
+                    had_edge = true;
+                    if (met[q]) continue;
+                    if (tab.particles.items[q].next.len == 0) return false;
+                    met[q] = true;
+                    try order.append(gpa, q);
+                    p = q;
+                    break;
+                } else break;
+            }
+            if (order.items.len > before) break;
+            if (had_edge and pass == 0) return false;
+        }
+        if (order.items.len == before) return null;
+    }
+    return true;
 }

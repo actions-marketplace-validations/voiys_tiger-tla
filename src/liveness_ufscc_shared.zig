@@ -115,7 +115,7 @@ fn fill_ea_edges(
         var j = p.adj_begin(u);
         const end = p.adj_begin(u + 1);
         while (j < end) : (j += 1) {
-            const w = p.adj_to_of(j);
+            const w = p.adj_to_of(u, j);
             if (!p.is_active(w)) continue;
             if (try chk.eval_all(ea_a, s, p.adj_edge_of(j))) {
                 liveness_scc.mask_set(out.edge_ok, j);

@@ -103,6 +103,16 @@ pub fn emit_read_field(
         };
         try M.gf(&self.a, base_reg, f.offset, f.width, M.R.acc, M.R.t1);
     }
+    try finish_read(self, t, f, h);
+    assert(self.a.pos() > at);
+}
+
+/// The raw field in acc has already been masked to its storage width.
+pub fn finish_read(self: anytype, t: anytype, f: ir.Field, h: u32) Error!void {
+    const M = @TypeOf(self.*).mac;
+    assert(f.width <= 64);
+    assert(h < max_stack);
+    const at = self.a.pos();
     const mask_w = ir.mask64(f.width);
     if (f.max_code < mask_w) {
         try M.cmp_u64_imm(&self.a, M.R.acc, f.max_code);

@@ -60,6 +60,7 @@ const gb_ck_expand = @import("general_bfs_ck_expand.zig");
 const gb_ck_trace = @import("general_bfs_ck_trace.zig");
 
 pub const Checker = struct {
+    evidence: ?*@import("pipeline_live_enabled_opt.zig").Evidence = null,
     gpa: std.mem.Allocator,
     env: *ModelEnv,
     opts: types.CheckOptions,
@@ -68,6 +69,7 @@ pub const Checker = struct {
     parent: std.ArrayList(u32),
     level: std.ArrayList(u32),
     act: std.ArrayList(i32),
+    /// Packed frontiers store a target tag here. Unpacked and disk traces use ordinals.
     step: std.ArrayList(u32),
     step_act: std.ArrayList(u16) = .empty,
     frontier: ?Frontier,
@@ -123,10 +125,12 @@ pub const Checker = struct {
     last_edge_from: u32 = no_parent,
     last_edge_start: usize = 0,
     edge_raw_rows: std.ArrayList(ValueId) = .empty,
+    bsgs: ?@import("general_bfs_sym_bsgs.zig").BsgsGroup = null,
     perms: std.ArrayList(PermMap),
     flat_perms: std.ArrayList(FlatPerm) = .empty,
     state_perm: std.ArrayList(u32) = .empty,
     direct_sym: DirectSym = .{},
+    history: @import("general_bfs_history_summary.zig").Summary = .{},
     rows: std.ArrayList(ValueId),
     acts: std.ArrayList(u32),
     perm_memo: value.EpochMap(u64, ValueId) = .empty,
@@ -184,14 +188,11 @@ pub const Checker = struct {
     fast_fps: FastFpSet128 = .{},
     fast_fps_active: bool = false,
     fast_fps_blocked: bool = false,
-    fast_fps_reordered: bool = false,
-    replay_uncommitted_fps: ?*std.AutoHashMapUnmanaged(value.Fp128, void) = null,
     packed_cur_buf: [packed_row.max_flat_slots]packed_row.LeafId = @splat(0),
     fast_cands: [64]FastPackedCand = undefined,
     dense_cands: [32]DenseCand = undefined,
     batch_sids: [16]u32 = @splat(0),
     batch_accs: [16]value.Fp128 = @splat(value.Fp128.zero),
-    batch_succ_start: [16]u32 = @splat(0),
     batch_succ_end: [16]u32 = @splat(0),
     batch_fresh: [16]u32 = @splat(0),
     batch_stutters: [16]u32 = @splat(0),
@@ -209,12 +210,14 @@ pub const Checker = struct {
     stream_emitted: u64 = 0,
     /// Some action streams subsets: the packed batch path defers to single-state expansion.
     has_streaming_subset: bool = false,
+    has_action_preserves: bool = false,
     /// Optional live domain observer armed only after native static lowering returned `needs_obs`.
     live_obs: ?*live_obs_mod.LiveObs = null,
     /// True once `live_obs` handed off the search to `aot_handoff` (promoted or declined).
     promoted_to_jit: bool = false,
     /// Bounded 500 MiB memory accountant shared across seen/frontier/trace/worker_memo.
     mem: plan.MemAccountant = plan.MemAccountant.init(plan.default_mem_cap_bytes),
+    action_preserves_inv: [64]u64 = @splat(0),
 
     pub const DedupRef = struct { worker_id: u16, succ_idx: u32 };
     pub const recent_fp_len: usize = plan.GeneralThresholds.recent_fp_len;
@@ -223,6 +226,16 @@ pub const Checker = struct {
     pub const fast_fp_min_states: u32 = plan.GeneralThresholds.fast_fp_min_states;
     pub const dense_max_states: u64 = plan.GeneralThresholds.dense_max_states;
     pub const dense_min_states: u64 = plan.GeneralThresholds.dense_min_states;
+
+    pub const PackedChanges = struct {
+        cm: u64,
+        dmask: packed_row.SlotMask,
+
+        pub const all: PackedChanges = .{
+            .cm = std.math.maxInt(u64),
+            .dmask = packed_row.slot_mask_all,
+        };
+    };
 
     pub const FastPackedCand = struct {
         k: usize,
@@ -299,6 +312,7 @@ pub const Checker = struct {
         fp: value.Fp128,
         acc: value.Fp128 = .zero,
         best_perm: u32 = 0,
+        trace_level: u32 = 0,
         view_val: ValueId = none,
         canon_row: []const ValueId = &.{},
     };
@@ -331,10 +345,8 @@ pub const Checker = struct {
         stream_fail: Failure,
         defer_single,
     };
-    /// Which batched successors (`acts[first..]`) a commit still has to process, the ordinal
-    /// offset of the streamed successors that came before them, and the fresh states those
-    /// streamed successors already counted.
-    pub const SuccRange = struct { first: usize = 0, ord_off: u64 = 0, fresh: u32 = 0 };
+    /// Remaining batched successors and fresh states already counted by streaming.
+    pub const SuccRange = struct { first: usize = 0, fresh: u32 = 0 };
     pub const BatchStepOut = struct { n_states: usize, keep_going: bool };
     pub const PorC3Result = union(enum) { pass, fail_c3, failure: Failure };
 
@@ -349,7 +361,7 @@ pub const Checker = struct {
 
     pub const TraceStep = struct {
         sid: u32,
-        ordinal: u32,
+        target_or_ordinal: u32,
         step_act: u16,
     };
 
@@ -446,7 +458,6 @@ pub const Checker = struct {
     pub const read_packed_row = gb_ck_ckpt_load.read_packed_row;
     pub const advance_record_accs = gb_ck_ckpt_load.advance_record_accs;
     pub const peel_view_node = gb_ck_packed_init.peel_view_node;
-    pub const resolve_single_view_var = gb_ck_packed_init.resolve_single_view_var;
     pub const resolve_view_var_mask = gb_ck_packed_init.resolve_view_var_mask;
     pub const can_init_packed = gb_ck_packed_init.can_init_packed;
     pub const try_init_packed = gb_ck_packed_init.try_init_packed;
@@ -501,7 +512,8 @@ pub const Checker = struct {
     pub const expand_batch_packed_loop = gb_ck_packed_batch.expand_batch_packed_loop;
     pub const handle_batch_step_res = gb_ck_packed_batch.handle_batch_step_res;
     pub const step_serial_packed_batch = gb_ck_packed_batch.step_serial_packed_batch;
-    pub const changed_var_mask_fast = gb_ck_packed_batch.changed_var_mask_fast;
+    pub const changes_for_pred = gb_ck_packed_batch.changes_for_pred;
+    pub const changed_masks_fast = gb_ck_packed_batch.changed_masks_fast;
     pub const collect_dense_cands = gb_ck_packed_batch.collect_dense_cands;
     pub const check_dense_cand_preds = gb_ck_packed_batch.check_dense_cand_preds;
     pub const commit_serial_packed_dense = gb_ck_packed_batch.commit_serial_packed_dense;
@@ -527,7 +539,6 @@ pub const Checker = struct {
     pub const mark_used_worker_leaves = gb_ck_par_packed.mark_used_worker_leaves;
     pub const merge_worker_leaves = gb_ck_par_packed.merge_worker_leaves;
     pub const commit_parallel_packed_level = gb_ck_par_packed.commit_parallel_packed_level;
-    pub const finish_parallel_fail_sid_packed = gb_ck_par_packed.finish_parallel_fail_sid_packed;
     pub const prefetch_packed_slot = gb_ck_par_packed.prefetch_packed_slot;
     pub const commit_one_packed_succ = gb_ck_par_packed.commit_one_packed_succ;
     pub const can_parallel_commit_packed = gb_ck_par_packed.can_parallel_commit_packed;
@@ -548,7 +559,6 @@ pub const Checker = struct {
     pub const dedup_parallel_batch_on_disk = gb_ck_par_commit.dedup_parallel_batch_on_disk;
     pub const commit_parallel_level = gb_ck_par_commit.commit_parallel_level;
     pub const commit_parallel_chunks_phase = gb_ck_par_commit.commit_parallel_chunks_phase;
-    pub const finish_parallel_fail_sid = gb_ck_par_commit.finish_parallel_fail_sid;
     pub const advance_or_flush_frontier = gb_ck_par_commit.advance_or_flush_frontier;
     pub const finish_parallel_batch_end = gb_ck_par_commit.finish_parallel_batch_end;
     pub const bulk_merge_worker_arenas = gb_ck_par_commit.bulk_merge_worker_arenas;
@@ -594,12 +604,15 @@ pub const Checker = struct {
     pub const outdegree = gb_ck_expand.outdegree;
     pub const result = gb_ck_expand.result;
     pub const collect_perf_stats = gb_ck_trace.collect_perf_stats;
+    pub const collect_prefix = gb_ck_trace.collect_prefix;
     pub const trace_text = gb_ck_trace.trace_text;
     pub const trace_packed_recorded = gb_ck_trace.trace_packed_recorded;
     pub const verify_retained_por_trace = gb_ck_trace.verify_retained_por_trace;
     pub const trace_replay = gb_ck_trace.trace_replay;
     pub const emit_replayed_trace = gb_ck_trace.emit_replayed_trace;
     pub const expand_replay_action = gb_ck_trace.expand_replay_action;
+    pub const packed_trace_tag = gb_ck_trace.packed_trace_tag;
+    pub const pack_replay_row = gb_ck_trace.pack_replay_row;
     pub const trace_replay_steps = gb_ck_trace.trace_replay_steps;
     pub const trace_state = gb_ck_trace.trace_state;
     pub const emit_trace_var_line = gb_ck_trace.emit_trace_var_line;

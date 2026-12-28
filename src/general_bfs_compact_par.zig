@@ -415,6 +415,8 @@ pub const CompactParRunner = struct {
     ) value.Error!bool {
         assert(s_slots.len == t_slots.len);
         assert(self.ck.packed_active);
+        if (self.ck.evidence) |e|
+            e.observe_packed(self.ck, &w.env.pool, &w.leaf_buf, sid, s_slots, t_slots);
         const key = self.tbl.encode_key(t_slots) orelse {
             self.overflow_flag.store(true, .release);
             return false;
@@ -424,10 +426,12 @@ pub const CompactParRunner = struct {
             self.overflow_flag.store(true, .release);
             return false;
         }
-        const unseen = res == .inserted;
+        const unseen = res == .inserted or (res == .cur_level and res.cur_level.need_stage);
         var dmask = packed_row.slot_mask_empty;
         if ((unseen and self.has_invs) or self.has_imp) {
-            const cm = gb_compact_par_commit.diff_masks(self.ck, s_slots, t_slots, &dmask);
+            const changes = self.ck.changed_masks_fast(s_slots, t_slots);
+            const cm = changes.cm;
+            dmask = changes.dmask;
             const need_inv = unseen and self.has_invs and (cm & self.ck.packed_inv_read_mask) != 0;
             if (need_inv or self.has_imp) {
                 if (!try w.check_succ_preds_packed(
@@ -437,6 +441,7 @@ pub const CompactParRunner = struct {
                     cm,
                     dmask,
                     need_inv,
+                    ai,
                 )) {
                     _ = self.min_fail_parent.fetchMin(sid, .acq_rel);
                     return false;

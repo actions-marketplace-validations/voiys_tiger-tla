@@ -215,12 +215,17 @@ pub const Instance = struct {
     pending: ast.StrId = none,
 };
 
+pub const RecursiveDecl = struct {
+    param: ast.Param,
+    pos: u64,
+};
+
 pub const Let = struct {
     start: u32,
     context: Context,
     defs: std.ArrayList(ast.DefId) = .empty,
     insts: std.ArrayList(ast.InstId) = .empty,
-    recursive: std.ArrayList(ast.StrId) = .empty,
+    recursive: std.ArrayList(RecursiveDecl) = .empty,
     state: enum { unit, definition, body } = .unit,
 };
 
@@ -237,7 +242,7 @@ pub const Module = struct {
     assumes: std.ArrayList(ast.AssumeDecl) = .empty,
     submodules: std.ArrayList(ast.ModuleId) = .empty,
     use_defs: std.ArrayList(ast.StrId) = .empty,
-    recursive: std.ArrayList(ast.StrId) = .empty,
+    recursive: std.ArrayList(RecursiveDecl) = .empty,
 };
 
 pub const Result = union(enum) {

@@ -838,9 +838,9 @@ test "t434-r2 #3/#4/#5: actprop seen depth, wide par deadlock, and batch depth" 
     defer ap.r1.deinit(testing.allocator);
     defer ap.r4.deinit(testing.allocator);
 
-    const wide_cases = [_]struct { name: []const u8, branch: []const u8, only_4w: bool }{
-        .{ .name = "AdvDeadlockVsInvWidePar3", .branch = "32770..40960", .only_4w = false },
-        .{ .name = "AdvDeadlockVsInvWideParLate", .branch = "32769..40959", .only_4w = true },
+    const wide_cases = [_]struct { name: []const u8, branch: []const u8, depth: u32 }{
+        .{ .name = "AdvDeadlockVsInvWidePar3", .branch = "32770..40960", .depth = 2 },
+        .{ .name = "AdvDeadlockVsInvWideParLate", .branch = "32769..40959", .depth = 3 },
     };
     for (wide_cases) |wc| {
         const src = try std.fmt.allocPrint(
@@ -855,13 +855,16 @@ test "t434-r2 #3/#4/#5: actprop seen depth, wide par deadlock, and batch depth" 
         var p = try check_t434_pair(
             src,
             "INIT Init\nNEXT Next\nINVARIANT Inv\n",
-            .{ .workers = if (wc.only_4w) 4 else 1 },
+            .{ .workers = 1 },
             .{ .workers = 4 },
             .deadlock,
-            2,
+            wc.depth,
         );
         defer p.r1.deinit(testing.allocator);
         defer p.r4.deinit(testing.allocator);
+        // Late deadlock has a two-state trace, but earlier parents reached depth three.
+        try testing.expectEqual(2, count_trace_states(p.r4.trace_text));
+        try th.expect_results_exact(&p.r1, &p.r4);
     }
 
     const batch_cases = [_]struct { name: []const u8, cfg: []const u8, want: types.CheckStatus }{

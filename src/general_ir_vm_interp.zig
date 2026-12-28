@@ -317,6 +317,13 @@ pub inline fn step_one_interp_val_rest(
         .fcn_apply,
         .call_builtin,
         => try from_jit_status(self.exec_stack_misc_jit(rc, inst, &st.sp)),
+        .rec_fold_rev_reduce => try @import("general_ir_recfold_rt.zig").finish(
+            self,
+            rc,
+            inst,
+            st.sp,
+            &st.bp,
+        ),
         .build_begin,
         .build_push_filter,
         .build_push_val,

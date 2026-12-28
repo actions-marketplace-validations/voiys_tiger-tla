@@ -5,7 +5,6 @@
 //! states and invoke `promote_callback` at an exact BFS level boundary.
 //! Zero `ast.zig` import, zero recursion.
 
-const builtin = @import("builtin");
 const std = @import("std");
 const assert = std.debug.assert;
 const aot = @import("aot.zig");
@@ -23,8 +22,6 @@ const types = @import("types.zig");
 const value = @import("value.zig");
 
 const Allocator = std.mem.Allocator;
-const is_wasm_or_freestanding = builtin.target.cpu.arch.isWasm() or
-    builtin.target.os.tag == .freestanding;
 const jit_supported = gpu_jit_x64.supported or gpu_jit_a64.supported;
 
 pub const Error = error{OutOfMemory};
@@ -312,6 +309,7 @@ pub fn run_frontier_loop(
     while (front.len > 0) {
         stats.depth += 1;
         switch (try eng.run_level(front)) {
+            .state_limit => return .state_limit,
             .ok => {},
             .declined => |why| return .{ .declined = why },
         }
@@ -409,10 +407,7 @@ fn execute_handoff_engine(
     hs: live_obs_mod.HandoffState,
 ) Error!live_obs_mod.PromoteAction {
     assert(packed_words.len == hs.front_end);
-    const workers: u32 = if (comptime is_wasm_or_freestanding)
-        1
-    else
-        @min(@max(opts.workers, 1), aot.workers_max);
+    const workers = aot.worker_count(opts.workers);
     const deadlock = opts.check_deadlock and prog.check_deadlock;
     var hrt: ?host_rt.HostRuntime = if (prog.host_regions.len > 0)
         try host_rt.HostRuntime.init(gpa, env, prog, workers)
@@ -442,6 +437,7 @@ fn execute_handoff_engine(
         .depth = if (n_front > 0) hs.depth -| 1 else hs.depth,
     };
     switch (try run_frontier_loop(&eng, eng.front_buf[0 .. n_front * lanes], &stats)) {
+        .state_limit => return .fallback,
         .ok => {},
         .declined => |why| {
             obs.promoted_declined = why;

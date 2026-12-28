@@ -118,6 +118,7 @@ export class XStateCoverageError extends Error {
 
 function isUnhandledTransition(ev, prevSnapshot) {
   if (ev.eventType === "xstate.init" || ev.event?.type === "xstate.init") return false;
+  if (typeof ev.unhandled === "boolean") return ev.unhandled;
   const noMicrosteps = Array.isArray(ev.microsteps) && ev.microsteps.length === 0;
   const noActions = Array.isArray(ev.actions) && ev.actions.length === 0;
   const sameSnap = prevSnapshot !== undefined && ev.snapshot === prevSnapshot;
@@ -450,10 +451,23 @@ export function serializeInspectionEvent(ev) {
 export function createXStateNdjsonRecorder(options = {}) {
   const { onLine = null } = options;
   const lines = [];
+  const snapshots = new Map();
+  let rootSessionId = null;
 
   function inspect(ev) {
     const rec = serializeInspectionEvent(ev);
     if (rec === null) return;
+    // Object identity is lost at JSON serialization. Compare within each actor lease.
+    const root = typeof ev.rootId === "string" ? ev.rootId : null;
+    const actor = rec.type === "@xstate.actor";
+    const fallback = actor ? ((!rec.parentRef && root) || rec.id || "root") : root ?? rootSessionId;
+    const id = rec.actorRef?.sessionId ?? fallback ?? "root";
+    if (actor && !rec.parentRef) rootSessionId ??= root ?? id;
+    if (!actor) {
+      rootSessionId ??= root;
+      rec.unhandled = isUnhandledTransition(ev, snapshots.get(id));
+    }
+    snapshots.set(id, ev.snapshot);
     const line = JSON.stringify(rec);
     lines.push(line);
     if (typeof onLine === "function") onLine(line);
@@ -467,6 +481,8 @@ export function createXStateNdjsonRecorder(options = {}) {
     },
     clear() {
       lines.length = 0;
+      snapshots.clear();
+      rootSessionId = null;
     },
   };
 }

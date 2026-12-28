@@ -79,6 +79,7 @@ pub fn clone_config(src: *const DirectSym, gpa: std.mem.Allocator) BfsError!Dire
 pub fn deinit(self: *DirectSym, gpa: std.mem.Allocator) void {
     assert(self.block_count <= max_sym_blocks);
     assert(self.elem_count <= max_sym_elems);
+    self.lazy.deinit(gpa);
     self.memo.deinit(gpa);
     self.support.deinit(gpa);
     mem_util.deinit_fields(self, gpa);
@@ -96,8 +97,10 @@ pub fn begin_level(self: *DirectSym) void {
     self.orbit_parent_sid = no_parent;
     self.orbit_parent_slots_len = 0;
     value.truncate_list(&self.orbit_parent_vids, 0);
+    self.lazy.prefixes.clearRetainingCapacity();
     self.orbit_level_epoch +%= 1;
     if (self.orbit_level_epoch == 0) {
+        self.lazy.reset();
         self.orbit_level_epoch = 1;
         if (self.orbit_slots.len > 0) @memset(self.orbit_slots, .{});
     }
@@ -111,6 +114,7 @@ pub fn begin_level(self: *DirectSym) void {
 pub fn reset(self: *DirectSym) void {
     assert(self.block_count <= max_sym_blocks);
     assert(self.elem_count <= max_sym_elems);
+    self.lazy.reset();
     self.support.clear();
     self.block_count = 0;
     self.elem_count = 0;

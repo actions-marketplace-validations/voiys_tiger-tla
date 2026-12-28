@@ -94,12 +94,7 @@ const JitCompiler = struct {
     pub fn deinit(self: *JitCompiler) void {
         assert(self.code.len == self.pc_to_off.len);
         assert(self.tos_depth <= 2);
-        self.a.deinit();
-        self.rel_offs.deinit(self.gpa);
-        self.jumps.deinit(self.gpa);
-        self.colds.deinit(self.gpa);
-        self.is_target.deinit(self.gpa);
-        self.block_hw.deinit(self.gpa);
+        jc.deinit_compiler(self);
     }
 
     // ---------------------------------------------------------------- shared lowering hooks

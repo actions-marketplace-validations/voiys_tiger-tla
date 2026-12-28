@@ -15,6 +15,8 @@ const GpuOp = gpu_ir.GpuOp;
 const WordVal = gpu_ir.WordVal;
 const ExecCtx = jrt.ExecCtx;
 const supported = jit.supported;
+const x64 = @import("gpu_jit_x64.zig");
+const native = if (x64.supported) x64 else jit;
 const compile = jit.compile;
 const deinit_prog = jit.deinit_prog;
 
@@ -36,10 +38,10 @@ pub fn test_eval_pred(
     cur: *const WordVal,
     nx: ?*const WordVal,
 ) !PredEvalRes {
-    assert(supported);
+    assert(native.supported);
     assert(prog_in.invariants.len == 1);
-    var jp = try compile(gpa, prog_in);
-    defer deinit_prog(&jp, gpa);
+    var jp = try native.compile(gpa, prog_in);
+    defer if (comptime x64.supported) jp.deinit(gpa) else deinit_prog(&jp, gpa);
     var dummy_tab: [16]u64 = @splat(0);
     var reserved: u64 = 0;
     var stop: u32 = 0;
@@ -74,7 +76,7 @@ pub fn test_run_pred_ops(
     nx: ?WordVal,
 ) !PredEvalRes {
     assert(ops.len > 0);
-    assert(supported);
+    assert(native.supported);
     const dummy_act = [_]gpu_ir.GpuBitRule{.{
         .guard_mask = gpu_ir.word_zero,
         .guard_val = .{ 1, 0, 0, 0, 0, 0, 0, 0 },
@@ -204,6 +206,71 @@ pub fn test_run_jit_bfs(
         };
     }
     return test_bfs_levels(gpa, &sh, &w, out_buf, lanes);
+}
+
+fn check_native_pred(ops: []const GpuOp, expected: bool) !void {
+    assert(native.supported);
+    assert(ops.len >= 2);
+    const zero = gpu_ir.word_zero;
+    var prog = test_base_prog(.w64, 8, .{ 255, 0, 0, 0, 0, 0, 0, 0 });
+    prog.ops = ops;
+    const sim = @import("gpu_sim_eval.zig");
+    const result = try sim.eval_predicate(&prog, zero, .{ .start = 0, .len = @intCast(ops.len) });
+    try std.testing.expectEqual(expected, result);
+    const r = try test_run_pred_ops(std.testing.allocator, ops, &.{}, zero, null);
+    try std.testing.expectEqual(0, r.status);
+    try std.testing.expectEqual(@as(u32, @intFromBool(expected)), r.ok);
+}
+
+test "native JIT unsigned range boundaries and invalid tags" {
+    if (comptime !native.supported) return error.SkipZigTest;
+    const min = std.math.minInt(i32);
+    const max = std.math.maxInt(i32);
+    const ranges = [_][2]i32{
+        .{ 5, 2 },     .{ 0, 15 },  .{ -4, 9 },    .{ -7, -2 },   .{ 8, 8 },
+        .{ min, max }, .{ min, 0 }, .{ min, min }, .{ max, max },
+    };
+    for (ranges) |bounds| {
+        const lo, const hi = bounds;
+        const op: GpuOp = .{ .int_in_range = .{ .lo = lo, .hi = hi } };
+        for ([_]i32{ lo -% 1, lo, hi, hi +% 1 }) |x| {
+            try check_native_pred(&.{ .{ .push = ir.int_value(x) }, op }, lo <= x and x <= hi);
+        }
+        const ops = [_]GpuOp{ .{ .push = 1 << 40 }, op };
+        const r = try test_run_pred_ops(std.testing.allocator, &ops, &.{}, gpu_ir.word_zero, null);
+        try std.testing.expectEqual(1, r.status);
+    }
+}
+
+test "native JIT power-of-two floor division and modulo agree with runtime and simulator" {
+    if (comptime !native.supported) return error.SkipZigTest;
+    const rt = @import("gpu_jit_rt_ops.zig");
+    const iv = ir.int_value;
+    for ([_]GpuOp{ .int_div_floor, .int_mod }) |op| {
+        const zero = [_]GpuOp{ .{ .push = iv(1) }, .{ .push = 0 }, op, .drop, .{ .push = 1 } };
+        const gpa = std.testing.allocator;
+        const r = try test_run_pred_ops(gpa, &zero, &.{}, gpu_ir.word_zero, null);
+        try std.testing.expectEqual(1, r.status);
+    }
+    for ([_]i32{ 1, 2, 4, 1 << 30 }) |d| {
+        for ([_]GpuOp{ .int_div_floor, .int_mod }) |op| {
+            const helper = if (op == .int_mod) &rt.jit_int_mod else &rt.jit_int_div_floor;
+            for ([_]i32{ std.math.minInt(i32), -4, -1, 0, 7, std.math.maxInt(i32) }) |x| {
+                var out: u64 = undefined;
+                try std.testing.expectEqual(0, helper(iv(x), iv(d), &out));
+                const ops = [_]GpuOp{
+                    .{ .push = iv(x) }, .{ .push = iv(d) }, op, .{ .push = out }, .eq,
+                };
+                try check_native_pred(&ops, true);
+            }
+            const bad = [_]GpuOp{
+                .{ .push = 1 << 40 }, .{ .push = iv(d) }, op, .drop, .{ .push = 1 },
+            };
+            const gpa = std.testing.allocator;
+            const r = try test_run_pred_ops(gpa, &bad, &.{}, gpu_ir.word_zero, null);
+            try std.testing.expectEqual(1, r.status);
+        }
+    }
 }
 
 test "gpu_jit_a64: native arithmetic, overflow traps, floor div, mod, cmp, range, mask, slice" {
@@ -598,4 +665,78 @@ test "gpu_jit_a64: multi-lane cross-lane fields, jump tables, fast preds, bit/de
     try testing.expectEqual(aot.status_violation, jit_r.status);
     try testing.expectEqual(aot.viol_invariant, jit_r.viol_kind);
     try testing.expectEqual(@import("types.zig").CheckStatus.invariant, sim_r.status);
+}
+
+test "P3E native LUT validates ranges and returns the coercion sentinel unchanged" {
+    if (comptime !native.supported) return error.SkipZigTest;
+    const bad = @import("gpu_lower_layout.zig").non_i32_sentinel;
+    for ([_]struct { r: ir.Range, index: u64, bail: bool }{
+        .{ .r = .{ .start = 1, .len = 1 }, .index = 0, .bail = false },
+        .{ .r = .{ .start = 1, .len = 1 }, .index = 1, .bail = true },
+        .{ .r = .{ .start = 2, .len = 0 }, .index = 0, .bail = true },
+        .{ .r = .{ .start = 1, .len = 2 }, .index = 0, .bail = true },
+        .{ .r = .{ .start = 3, .len = 1 }, .index = 0, .bail = true },
+        .{ .r = .{ .start = 0, .len = 2 }, .index = ir.int_value(-1), .bail = true },
+    }) |case| {
+        const ops = [_]GpuOp{
+            .{ .push = bad }, .{ .push = case.index }, .{ .lut_lookup = case.r }, .eq,
+        };
+        const res = try test_run_pred_ops(
+            std.testing.allocator,
+            &ops,
+            &.{ 99, bad },
+            gpu_ir.word_zero,
+            null,
+        );
+        try std.testing.expectEqual(@as(c_int, @intFromBool(case.bail)), res.status);
+        if (!case.bail) try std.testing.expectEqual(1, res.ok);
+    }
+}
+
+fn index_case(seq: bool, key: u64, base: i32, offset: u16, expected: ?u64) !void {
+    assert(offset == 4 or offset == 63);
+    assert(!seq or base == 1);
+    const read: GpuOp = if (seq)
+        .{ .seq_index = .{ .layout = 0 } }
+    else
+        .{ .fcn_index = .{ .layout = 0 } };
+    const ops = [_]GpuOp{
+        .{ .push = expected orelse 0 },
+        .{ .push = key },
+        .{ .store_local = 0 },
+        .{ .load_local = 0 },
+        read,
+        .eq,
+    };
+    var prog = test_base_prog(.w128, 77, .{ ~@as(u64, 0), 8191, 0, 0, 0, 0, 0, 0 });
+    const first: ir.Field = .{ .offset = offset, .width = 4, .int_base = -5, .max_code = 7 };
+    prog.bit_rules = &.{std.mem.zeroes(gpu_ir.GpuBitRule)};
+    prog.sequences = &.{.{
+        .first = first,
+        .len = .{ .offset = 0, .width = 2 },
+        .capacity = 2,
+        .stride = 6,
+    }};
+    prog.functions = &.{.{ .first = first, .count = 2, .key_base = base, .stride = 6 }};
+    prog.ops = &ops;
+    prog.invariants = &.{.{ .name = "Index", .ops = .{ .start = 0, .len = ops.len } }};
+    const cur: WordVal = .{ 2 | (3 << 4) | (7 << 10) | (1 << 63), 1, 0, 0, 0, 0, 0, 0 };
+    const res = try test_eval_pred(std.testing.allocator, &prog, &cur, null);
+    try std.testing.expectEqual(@as(c_int, @intFromBool(expected == null)), res.status);
+    if (expected != null) try std.testing.expectEqual(1, res.ok);
+}
+
+test "P3E dynamic dense reads preserve sign, stride, length and crossing-lane fallback" {
+    if (comptime !native.supported) return error.SkipZigTest;
+    for ([_]i32{ std.math.minInt(i32), -1, std.math.maxInt(i32) }) |base| {
+        try index_case(false, ir.int_value(base), base, 4, ir.int_value(-2));
+    }
+    try index_case(false, 0x100000001, 1, 4, null);
+    try index_case(false, 0, 1, 4, null);
+    try index_case(false, 3, 1, 4, null);
+    try index_case(false, 1, 1, 63, ir.int_value(-2));
+    try index_case(true, 0, 1, 4, null);
+    try index_case(true, 1, 1, 4, ir.int_value(-2));
+    try index_case(true, 2, 1, 4, 2);
+    try index_case(true, 3, 1, 4, null);
 }

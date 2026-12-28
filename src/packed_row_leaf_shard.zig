@@ -378,8 +378,8 @@ pub const ShardedLeafPool = struct {
         for (&self.shards) |*s| total += ld_acq(u32, &s.len);
         return total;
     }
-    /// Master read-only lookup across `index` (returns base or shard `LeafId`).
-    pub fn lookup_master(
+    /// Read-only lookup. A concurrent unpublished bucket is a conservative miss.
+    pub fn lookup_existing(
         self: *const ShardedLeafPool,
         leaves: anytype,
         pool: *ValuePool,
@@ -393,8 +393,7 @@ pub const ShardedLeafPool = struct {
             const bkt = &self.index.buckets[b];
             inline for (0..4) |lane| {
                 const cur = ld_acq(u64, &bkt.slots[lane].meta);
-                assert(cur != slot_claiming);
-                if (cur == slot_empty) return null;
+                if (cur == slot_claiming or cur == slot_empty) return null;
                 if (ld_mono(u64, &bkt.slots[lane].fp_hi) == vfp.hi) {
                     const lid: LeafId = @intCast(cur - 2);
                     if (leaves.fp_of(lid).eql(vfp) and try leaves.value_eq_any(pool, vid, lid)) {

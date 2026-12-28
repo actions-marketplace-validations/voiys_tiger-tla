@@ -427,6 +427,7 @@ pub const BtorBuilder = struct {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
         try out.print(gpa, "; Exported by ttla (tiger-tla) --export-btor2\n", .{});
+        try out.appendSlice(gpa, "; Uncertified translation. Replay SAT witnesses in TLA+.\n");
         try out.print(
             gpa,
             "; Module: {s} | States: {d} | Inputs: {d} | Actions: {d} | Bad: {d}\n",

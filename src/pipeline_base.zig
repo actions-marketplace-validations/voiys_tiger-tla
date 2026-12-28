@@ -387,6 +387,7 @@ pub fn live_failure(
     err: liveness.Error,
     eval_text: []const u8,
     r: *types.CheckResult,
+    fault: types.EvalFault,
 ) OomError!void {
     assert(r.status == .ok);
     assert(eval_text.len < std.math.maxInt(u32));
@@ -395,7 +396,9 @@ pub fn live_failure(
         error.EvalFailed => {
             try set_failure(gpa, r, .runtime_error, "Evaluating a temporal property " ++
                 "failed while checking liveness:\n{s}", .{eval_text});
-            if (!keep_eval_255(eval_text)) r.eval_code = types.eval_code_spec;
+            r.eval_code = types.eval_code_spec;
+            r.fault = fault;
+            if (r.fault.phase == .none) r.fault.phase = .final_liveness;
         },
         error.ActionOutsideFairness => set_failure(
             gpa,

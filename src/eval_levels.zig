@@ -4,6 +4,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
+const limits = @import("eval_level_limits.zig");
 const eval_cold = @import("eval_cold.zig");
 const et = @import("eval_types.zig");
 const intern = @import("intern.zig");
@@ -19,13 +20,12 @@ const InstId = ast.InstId;
 const ModuleId = ast.ModuleId;
 const RangeSlice = ast.RangeSlice;
 const AstStore = ast.AstStore;
-const ValuePool = value.ValuePool;
 const Error = value.Error;
 const invalid = intern.invalid_id;
 const open_name = et.open_name;
 const Res = et.Res;
 
-pub const LevelInfo = struct { level: u8, impure: bool };
+pub const LevelInfo = struct { level: u8, impure: bool, violation: NodeId = invalid };
 
 pub const LvlBindKind = enum(u8) { bound, let_def, param_arg, inst_alias, inst_open };
 
@@ -37,6 +37,10 @@ pub const LvlBind = struct {
     env: u32 = invalid,
     mod: ModuleId = invalid,
     lbind: u32 = invalid,
+    // A parameter remembers the defining call as well as the actual's lexical scope.
+    callee: DefId = invalid,
+    callee_env: u32 = invalid,
+    under: bool = false,
 };
 
 const LevelItem = struct {
@@ -45,16 +49,22 @@ const LevelItem = struct {
     mod: ModuleId,
     lbind: u32,
     under: bool,
+    capped: bool = false,
 };
 
 /// Shared state of one `eval_level_opts` walk: binder chain, work list, dedup set, result.
 const LevelCtx = struct {
     binds: std.ArrayList(LvlBind) = .empty,
     work: std.ArrayList(LevelItem) = .empty,
-    seen: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    seen: std.AutoHashMapUnmanaged(LevelItem, void) = .empty,
+    frames: std.AutoHashMapUnmanaged(LvlBind, u32) = .empty,
+    captures: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    watch: StrId = invalid,
+    referenced: bool = false,
     info: LevelInfo = .{ .level = 0, .impure = false },
     tlc_bound: bool = false,
     sany: bool = false,
+    check_caps: bool = false,
     cache_check: bool = false,
 };
 
@@ -62,12 +72,27 @@ const LevelCtx = struct {
 inline fn lvl_child(it: LevelItem, nid: NodeId, lbind: u32) LevelItem {
     assert(nid != invalid);
     assert(it.mod != invalid);
-    return .{ .node = nid, .env = it.env, .mod = it.mod, .lbind = lbind, .under = it.under };
+    var child = it;
+    child.node = nid;
+    child.lbind = lbind;
+    return child;
 }
 
 fn lvl_bind_bound(self: anytype, cx: *LevelCtx, name: StrId, next: u32) Error!u32 {
     assert(name != invalid);
-    return lvl_push_bind(self, &cx.binds, .{ .kind = .bound, .name = name, .next = next });
+    assert(next == invalid or next < cx.binds.items.len);
+    return intern_frame(self, cx, .{ .kind = .bound, .name = name, .next = next });
+}
+
+// Intern immutable frames by every field, including the tail and captured caller.
+// LET groups are linked in two passes and retain their own unique chain IDs.
+fn intern_frame(self: anytype, cx: *LevelCtx, frame: LvlBind) Error!u32 {
+    assert(frame.kind == .bound or frame.kind == .param_arg);
+    assert(frame.lbind == invalid or frame.lbind < cx.binds.items.len);
+    if (cx.cache_check) return lvl_push_bind(self, &cx.binds, frame);
+    const entry = try cx.frames.getOrPut(self.gpa, frame);
+    if (!entry.found_existing) entry.value_ptr.* = try lvl_push_bind(self, &cx.binds, frame);
+    return entry.value_ptr.*;
 }
 
 pub fn lvl_push_bind(
@@ -112,7 +137,7 @@ pub fn setup_scope_constants(self: anytype) Error!void {
             if (def.body == invalid or self.def_params(d).len != 0) continue;
             if (self.def_impure.items[d] or self.def_level.items[d] > 1) continue;
             if (!self.in_instance(sc) and self.def_level.items[d] == 0) continue;
-            if (try cacheable_body(self, def.body, scope.root, scope.module)) {
+            if (try cacheable_body(self, def.body, scope.root, &.{})) {
                 try self.scope_constants.put(self.gpa, (@as(u64, d) << 32) | sc, {});
             }
         }
@@ -130,21 +155,30 @@ pub fn is_scope_constant(self: anytype, d: DefId, scope: u32) bool {
 
 /// A bounded proof, independent of SANY and TLC's more permissive constant folding.
 /// Walk every argument and expand every call. Cycles and large expansions fail closed.
-fn cacheable_body(self: anytype, body: NodeId, env: u32, module: ModuleId) Error!bool {
+pub fn cacheable_body(
+    self: anytype,
+    body: NodeId,
+    env: u32,
+    slots: []const StrId,
+) Error!bool {
     assert(body != invalid);
-    assert(env < self.cells_frozen);
+    if (self.cells.items[env].kind != .root) return false;
+    const module = self.scopes.items[self.scope_of(env)].module;
+    assert(module < self.mod_syms.items.len);
     var cx: LevelCtx = .{ .cache_check = true };
     defer mem_util.deinit_fields(&cx, self.gpa);
+    var lb: u32 = invalid;
+    for (slots) |name| lb = try lvl_bind_bound(self, &cx, name, lb);
     try cx.work.append(self.gpa, .{
         .node = body,
         .env = env,
         .mod = module,
-        .lbind = invalid,
+        .lbind = lb,
         .under = false,
     });
     for (0..8192) |_| {
         const it = cx.work.pop() orelse return true;
-        if (it.env >= self.cells_frozen) return false;
+        if (env < self.cells_frozen and it.env >= self.cells_frozen) return false;
         switch (self.node(it.node)) {
             .subexpr, .temporal_quant, .at_val => return false,
             .let_in => |l| if (l.insts.len != 0) return false,
@@ -182,7 +216,7 @@ pub fn eval_level_sany(
 ) Error!LevelInfo {
     assert(root != invalid);
     assert(mod0 < self.mod_syms.items.len);
-    return eval_level_impl(self, root, env0, mod0, &.{}, false, true);
+    return eval_level_impl(self, root, env0, mod0, &.{}, .sany);
 }
 
 /// `tlc_bound`: TLC's conservative `Tool.getLevelBound` (SpecProcessor's constant-definition
@@ -198,21 +232,28 @@ pub fn eval_level_opts(
 ) Error!LevelInfo {
     assert(root != invalid);
     assert(mod0 < self.mod_syms.items.len);
-    return eval_level_impl(self, root, env0, mod0, init_params, tlc_bound, false);
+    const mode: LevelMode = if (tlc_bound) .bound else .normal;
+    return eval_level_impl(self, root, env0, mod0, init_params, mode);
 }
 
-fn eval_level_impl(
+const LevelMode = enum { normal, bound, sany, check_caps };
+
+/// Track the action-level ceiling through used formals in their caller's context.
+pub fn eval_level_impl(
     self: anytype,
     root: NodeId,
     env0: u32,
     mod0: ModuleId,
     init_params: []const ast.Param,
-    tlc_bound: bool,
-    sany: bool,
+    mode: LevelMode,
 ) Error!LevelInfo {
     assert(root != invalid);
     assert(mod0 < self.mod_syms.items.len);
-    var cx: LevelCtx = .{ .tlc_bound = tlc_bound, .sany = sany };
+    var cx: LevelCtx = .{
+        .tlc_bound = mode == .bound,
+        .sany = mode == .sany or mode == .check_caps,
+        .check_caps = mode == .check_caps,
+    };
     defer mem_util.deinit_fields(&cx, self.gpa);
     var head: u32 = invalid;
     for (init_params) |prm| head = try lvl_bind_bound(self, &cx, prm.name, head);
@@ -223,13 +264,41 @@ fn eval_level_impl(
         .lbind = head,
         .under = false,
     });
-    var visits: u64 = 0;
-    while (cx.work.pop()) |it| : (visits += 1) {
-        if (visits > 1 << 20) break;
-        try eval_level_step(self, it, &cx);
-    }
-    assert(cx.info.level <= 3);
+    try walk_levels(self, &cx, 1 << 20);
     return cx.info;
+}
+
+fn walk_levels(self: anytype, cx: *LevelCtx, budget: u32) Error!void {
+    assert(!cx.cache_check);
+    assert(cx.work.items.len == 1);
+    for (0..budget) |_| {
+        const it = cx.work.pop() orelse return;
+        try eval_level_step(self, it, cx);
+        if (cx.referenced or cx.info.violation != invalid) return;
+    }
+    if (cx.work.items.len != 0) return self.pool.fail("Level analysis budget exceeded.", .{});
+}
+
+/// The selected export can depend on a substituted declaration through other definitions.
+/// Follow actuals only where the corresponding formal occurs, respecting lexical shadowing.
+pub fn uses_declaration(self: anytype, d: DefId, m: ModuleId, target: StrId) Error!bool {
+    assert(d < self.store.defs.items.len);
+    assert(target != invalid);
+    var cx: LevelCtx = .{ .sany = true, .watch = target };
+    defer mem_util.deinit_fields(&cx, self.gpa);
+    var head: u32 = invalid;
+    for (self.def_params(d)) |p| head = try lvl_bind_bound(self, &cx, p.name, head);
+    const body = self.def_of(d).body;
+    if (body == invalid) return false;
+    try cx.work.append(self.gpa, .{
+        .node = body,
+        .env = invalid,
+        .mod = m,
+        .lbind = head,
+        .under = false,
+    });
+    try walk_levels(self, &cx, 1 << 20);
+    return cx.referenced;
 }
 
 fn eval_level_step(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
@@ -266,6 +335,7 @@ fn lvl_note_name(
     assert(name != invalid);
     const l = try lvl_name(self, it, name, alias, args, cx);
     assert(l <= 3);
+    if (it.capped and l == 3) cx.info.violation = it.node;
     cx.info.level = @max(cx.info.level, if (it.under and l == 2) 1 else l);
 }
 
@@ -284,6 +354,7 @@ fn eval_level_extra(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
             try cx.work.append(self.gpa, lvl_child(it, l.body, lb));
         },
         .temporal_quant => |t| {
+            if (it.capped) cx.info.violation = it.node;
             cx.info.level = 3;
             for (self.str_ids(t.names)) |v| lb = try lvl_bind_bound(self, cx, v, lb);
             try cx.work.append(self.gpa, lvl_child(it, t.body, lb));
@@ -308,6 +379,9 @@ fn lvl_push_plain_kids(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
         },
         else => 0,
     };
+    if (it.capped and here == 3) cx.info.violation = it.node;
+    const cap = if (cx.check_caps) limits.symbol(self, it, cx.binds.items) else .inherit;
+    if (cap == .ignored) return;
     const clamped: u8 = if (it.under and here == 2) 1 else here;
     cx.info.level = @max(cx.info.level, clamped);
     var kids: std.ArrayList(NodeId) = .empty;
@@ -317,6 +391,7 @@ fn lvl_push_plain_kids(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
     for (kids.items) |k| {
         var item = lvl_child(it, k, it.lbind);
         item.under = marks;
+        item.capped = it.capped or cap == .action;
         try cx.work.append(self.gpa, item);
     }
     assert(cx.info.level <= 3);
@@ -359,7 +434,11 @@ fn lvl_let(
     }
     for (cx.binds.items[first..]) |*b| b.lbind = lb;
     assert(cx.binds.items.len >= first);
-    if (cx.tlc_bound) try lvl_push_let_defs(self, it, defs, lb, cx);
+    if (cx.tlc_bound or cx.check_caps) {
+        var local = it;
+        local.capped = false;
+        try lvl_push_let_defs(self, local, defs, lb, cx);
+    }
     try cx.work.append(self.gpa, lvl_child(it, body, lb));
 }
 
@@ -439,26 +518,39 @@ fn lvl_push_args(
 ) Error!void {
     assert(it.node != invalid);
     assert(args.len <= std.math.maxInt(u32));
-    for (args) |a| try cx.work.append(self.gpa, lvl_child(it, a, it.lbind));
+    // Bound analysis visits actuals both at the application and at builtin resolution.
+    // Queue each closed argument once so nested calls cost linear work.
+    for (args) |a| {
+        const child = lvl_child(it, a, it.lbind);
+        if (cx.tlc_bound) {
+            try lvl_push_dedup(self, cx, child);
+        } else {
+            try cx.work.append(self.gpa, child);
+        }
+    }
 }
 
-fn lvl_push_dedup(self: anytype, cx: *LevelCtx, next: LevelItem, sig: u64) Error!void {
+fn lvl_push_dedup(self: anytype, cx: *LevelCtx, next: LevelItem) Error!void {
     assert(next.node != invalid);
-    if (cx.cache_check) return cx.work.append(self.gpa, next);
-    const h1 = (@as(u64, next.node) << 32) ^
-        (@as(u64, next.env) << 1) ^ @intFromBool(next.under);
-    const key = ValuePool.mix_add(h1, sig);
-    if ((try cx.seen.getOrPut(self.gpa, key)).found_existing) return;
+    assert(next.lbind == invalid or next.lbind < cx.binds.items.len);
+    if (!cx.cache_check and (try cx.seen.getOrPut(self.gpa, next)).found_existing) return;
     try cx.work.append(self.gpa, next);
-    assert(cx.work.items.len > 0);
 }
 
-fn lvl_args_sig(args: []const NodeId) u64 {
-    assert(args.len <= std.math.maxInt(u32));
-    var h: u64 = args.len;
-    for (args) |a| h = ValuePool.mix_add(h, a);
-    assert(args.len > 0 or h == 0);
-    return h;
+// A recursive call can keep growing the chain even though its static body is unchanged.
+// Only cut back edges along the active lexical path. Forcing an actual restores the
+// caller's chain, so nested applications such as Id(Id(x)) are independent calls.
+fn active_call(cx: *const LevelCtx, it: LevelItem, d: DefId, denv: u32) bool {
+    assert(d != invalid);
+    var id = it.lbind;
+    while (id != invalid) {
+        const b = cx.binds.items[id];
+        const parent = if (b.kind == .param_arg) b.lbind else b.next;
+        assert(parent == invalid or parent < id);
+        if (b.callee == d and b.callee_env == denv and b.under == it.under) return true;
+        id = parent;
+    }
+    return false;
 }
 
 fn lvl_name(
@@ -494,6 +586,30 @@ fn lvl_tlc_get_level(self: anytype, args: []const NodeId) u8 {
     return 1;
 }
 
+fn lvl_builtin(
+    self: anytype,
+    it: LevelItem,
+    bid: stdlib.Fn,
+    args: []const NodeId,
+    cx: *LevelCtx,
+) Error!u8 {
+    assert(it.node != invalid);
+    assert(!cx.sany or !cx.cache_check);
+    if (cx.cache_check) {
+        const flags = op_registry.spec_of(bid).flags;
+        if (!flags.pure or !flags.parallel_safe or bid == .tlc_defer or
+            bid == .tlc_model_value) return 1;
+    }
+    if (is_impure(bid)) cx.info.impure = true;
+    // In TLC.tla, Print(out, val) == val and PrintT(out) == TRUE. SANY assigns
+    // zero weight to out. Evaluation and cache checks still depend on that argument.
+    const skip = cx.sany and (bid == .print_t or bid == .print) and args.len != 0;
+    var call = it;
+    if (cx.check_caps and limits.builtin(bid)) call.capped = true;
+    try lvl_push_args(self, call, args[@intFromBool(skip)..], cx);
+    return if (bid == .tlc_get and !cx.sany) lvl_tlc_get_level(self, args) else 0;
+}
+
 fn lvl_static_name(
     self: anytype,
     it: LevelItem,
@@ -512,30 +628,22 @@ fn lvl_static_name(
     else
         it.mod;
     const s = self.lookup_sym_with_parent(mod, name) orelse {
-        try lvl_push_args(self, it, args, cx);
         const bi = self.builtin_names.get(name) orelse builtin_index(self.name_text(name));
-        if (bi) |b| {
-            const bid = stdlib.table[b].info.id;
-            if (is_impure(bid)) cx.info.impure = true;
-            if (bid == .tlc_get) return if (cx.sany) 0 else lvl_tlc_get_level(self, args);
-        }
+        if (bi) |b| return lvl_builtin(self, it, stdlib.table[b].info.id, args, cx);
+        try lvl_push_args(self, it, args, cx);
         return 0;
     };
+    if (name == cx.watch and (s.kind == .constant or s.kind == .variable)) {
+        cx.referenced = true;
+    }
     if (s.kind == .def and self.def_of(s.id).inst_id == invalid) {
         const dmod = self.def_module.items[s.id];
         const m_eff = if (dmod != invalid) dmod else mod;
         return lvl_call_def(self, it, s.id, invalid, m_eff, invalid, args, cx);
     }
+    if (s.kind == .builtin) return lvl_builtin(self, it, stdlib.table[s.id].info.id, args, cx);
     try lvl_push_args(self, it, args, cx);
-    return switch (s.kind) {
-        .variable => 1,
-        .builtin => blk: {
-            const bid = stdlib.table[s.id].info.id;
-            if (is_impure(bid)) cx.info.impure = true;
-            break :blk if (bid == .tlc_get and !cx.sany) lvl_tlc_get_level(self, args) else 0;
-        },
-        else => 0,
-    };
+    return if (s.kind == .variable) 1 else 0;
 }
 
 fn lvl_call_def(
@@ -559,16 +667,25 @@ fn lvl_call_def(
         try lvl_push_args(self, it, args, cx);
         return self.def_level.items[d];
     }
+    if (!cx.cache_check and !cx.tlc_bound and args.len > 0 and active_call(cx, it, d, denv)) {
+        // Recursive parameters have unit weight. Join their actuals with the definition
+        // level being computed by setup_levels instead of unfolding indefinitely.
+        try lvl_push_args(self, it, args, cx);
+        return self.def_level.items[d];
+    }
+    var lb = base_lb;
     if (cx.cache_check or (params.len == args.len and args.len > 0)) {
-        var lb = base_lb;
         for (params, 0..) |prm, index| {
             // Args are queued; `cache_check` and TLC `getLevelBoundAppl` keep formals bound.
             if (cx.cache_check or cx.tlc_bound) {
                 lb = try lvl_bind_bound(self, cx, prm.name, lb);
                 continue;
             }
-            lb = try lvl_push_bind(self, &cx.binds, .{
+            lb = try intern_frame(self, cx, .{
                 .kind = .param_arg,
+                .callee = d,
+                .callee_env = denv,
+                .under = it.under,
                 .name = prm.name,
                 .next = lb,
                 .node = args[index],
@@ -577,34 +694,26 @@ fn lvl_call_def(
                 .lbind = it.lbind,
             });
         }
-        try lvl_push_dedup(self, cx, .{
-            .node = def.body,
-            .env = denv,
-            .mod = dmod,
-            .lbind = lb,
-            .under = it.under,
-        }, if (cx.tlc_bound) 0 else lvl_args_sig(args));
-        return 0;
+    } else {
+        try lvl_push_args(self, it, args, cx);
+        assert(d < self.def_level.items.len);
+        const local_env = denv != invalid and self.cells.items[denv].kind != .root;
+        // The fixed point ignores INSTANCE substitutions. Revisit wrappers in the
+        // assumption's lexical scope, including root definitions calling M!Op.
+        const walk_body = cx.sany or cx.tlc_bound or base_lb != invalid or local_env or it.under or
+            (denv != invalid and self.in_instance(self.scope_of(denv))) or
+            (denv == invalid and self.def_level.items[d] == 0);
+        if (!walk_body) return self.def_level.items[d];
     }
-    try lvl_push_args(self, it, args, cx);
-    assert(d < self.def_level.items.len);
-    const local_env = denv != invalid and self.cells.items[denv].kind != .root;
-    // The fixed point ignores INSTANCE substitutions. Revisit wrappers in the
-    // assumption's lexical scope, including root definitions calling M!Op.
-    const walk_body = cx.sany or cx.tlc_bound or base_lb != invalid or local_env or it.under or
-        (denv != invalid and self.in_instance(self.scope_of(denv))) or
-        (denv == invalid and self.def_level.items[d] == 0);
-    if (walk_body) {
-        try lvl_push_dedup(self, cx, .{
-            .node = def.body,
-            .env = denv,
-            .mod = dmod,
-            .lbind = base_lb,
-            .under = it.under,
-        }, 0);
-        return 0;
-    }
-    return self.def_level.items[d];
+    try lvl_push_dedup(self, cx, .{
+        .node = def.body,
+        .env = denv,
+        .mod = dmod,
+        .lbind = lb,
+        .under = it.under,
+        .capped = it.capped,
+    });
+    return 0;
 }
 
 fn lvl_scoped_name(
@@ -616,6 +725,8 @@ fn lvl_scoped_name(
     cx: *LevelCtx,
 ) Error!u8 {
     assert(it.env != invalid);
+    assert(name != invalid);
+    const first_cell = self.cells.items.len;
     const res = self.resolve_ref(name, alias, it.env, args) catch |err| switch (err) {
         error.EvalFailed => {
             if (cx.cache_check) return 1;
@@ -624,17 +735,31 @@ fn lvl_scoped_name(
         },
         else => |e| return e,
     };
+    // SubstIn starts at the body's SANY level. Replacing a variable with a
+    // constant may change its value, but cannot lower that floor.
+    if (cx.sany and alias == invalid) {
+        if (self.lookup_sym_with_parent(it.mod, name)) |sym| {
+            if (sym.kind == .variable) cx.info.level = @max(cx.info.level, 1);
+        }
+    }
     if (cx.cache_check and res.skip != 0) return 1;
-    if (res.skip > 0) try lvl_push_args(self, it, args[0..res.skip], cx);
+    if (res.skip > 0 and !cx.sany) try lvl_push_args(self, it, args[0..res.skip], cx);
+    if (res.skip > 0 and cx.sany and it.lbind != invalid) {
+        // INSTANCE formals are lazy cells. Restore the lexical caller only when the
+        // selected definition actually demands an argument through its substitution.
+        for (first_cell..self.cells.items.len) |i| {
+            const c = self.cells.items[i];
+            if (c.kind == .thunk and c.b == it.env) {
+                try cx.captures.put(self.gpa, @intCast(i), it.lbind);
+            }
+        }
+    }
     const rest = args[res.skip..];
     switch (res.kind) {
         .sym => return lvl_scoped_sym(self, it, res, alias != invalid, rest, cx),
         .builtin => {
-            const bid = stdlib.table[res.builtin].info.id;
-            if (cx.cache_check and !op_registry.spec_of(bid).flags.pure) return 1;
-            if (is_impure(bid)) cx.info.impure = true;
-            try lvl_push_args(self, it, rest, cx);
-            return if (bid == .tlc_get and !cx.sany) lvl_tlc_get_level(self, rest) else 0;
+            if (cx.cache_check and self.builtin_over.contains(res.builtin)) return 1;
+            return lvl_builtin(self, it, stdlib.table[res.builtin].info.id, rest, cx);
         },
         .expr, .lambda => {
             try lvl_push_args(self, it, rest, cx);
@@ -645,13 +770,11 @@ fn lvl_scoped_name(
                 .mod = em,
                 .lbind = invalid,
                 .under = it.under,
-            }, 0);
+                .capped = it.capped,
+            });
             return 0;
         },
-        .local => {
-            if (cx.cache_check) return 1;
-            return lvl_local_cell(self, it, res.cell, rest, cx);
-        },
+        .local => return lvl_local_cell(self, it, res.cell, rest, cx),
         .value, .missing => {
             if (cx.cache_check and res.kind == .missing) return 1;
             try lvl_push_args(self, it, rest, cx);
@@ -708,6 +831,10 @@ fn lvl_local_cell(
     assert(cell < self.cells.items.len);
     const c = self.cells.items[cell];
     assert(c.scope < self.scopes.items.len);
+    if (cx.cache_check) {
+        if (c.kind != .val or self.pool.has_lazy(c.a)) return 1;
+        return 0;
+    }
     switch (c.kind) {
         .thunk, .op_lambda, .op_subexpr => {
             try lvl_push_args(self, it, rest, cx);
@@ -716,9 +843,10 @@ fn lvl_local_cell(
                 .node = c.a,
                 .env = c.b,
                 .mod = cm,
-                .lbind = invalid,
+                .lbind = cx.captures.get(cell) orelse invalid,
                 .under = it.under,
-            }, 0);
+                .capped = it.capped,
+            });
         },
         .let_val, .op_let, .op_def => {
             const cm = self.scopes.items[self.scope_of(c.b)].module;
@@ -749,6 +877,7 @@ fn lvl_subexpr(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
         .mod = sm,
         .lbind = invalid,
         .under = it.under,
+        .capped = it.capped,
     });
 }
 
@@ -776,7 +905,8 @@ fn lvl_local_bind(
                 .mod = b.mod,
                 .lbind = b.lbind,
                 .under = it.under,
-            }, 0);
+                .capped = it.capped,
+            });
             return 0;
         },
         .let_def => return try lvl_call_def(self, it, b.node, b.env, b.mod, b.lbind, args, cx),
@@ -802,4 +932,24 @@ pub fn builtin_index(text: []const u8) ?u32 {
         if (std.mem.eql(u8, entry.name, text)) return @intCast(k);
     }
     return null;
+}
+
+test "an exhausted level walk cannot certify a constant" {
+    var model: @import("eval_tests_a.zig").TestModel = undefined;
+    const b = try model.init();
+    const root = b.op(.eq, &.{ b.id("x"), b.int(0) });
+    const m = b.module_with("Budget", .{ .vars = &.{"x"} });
+    try model.start(m);
+    defer model.deinit(true);
+    var cx: LevelCtx = .{};
+    defer mem_util.deinit_fields(&cx, std.testing.allocator);
+    try cx.work.append(std.testing.allocator, .{
+        .node = root,
+        .env = invalid,
+        .mod = m,
+        .lbind = invalid,
+        .under = false,
+    });
+    try std.testing.expectError(error.EvalFailed, walk_levels(&model.env, &cx, 1));
+    try std.testing.expect(cx.work.items.len != 0);
 }

@@ -87,6 +87,11 @@ fn eval_init_atoms_ok(
 fn eval_init_bounded(run: Run, raw: *std.ArrayList(ValueId)) OomError!bool {
     assert(run.env.frozen);
     assert(raw.items.len == 0);
+    if (run.opts.load_trace_path != null) return false;
+    if (!(run.env.init_probe_safe() catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return false;
+    })) return false;
     const saved_budget = run.env.step_budget;
     run.env.step_budget = init_prune_step_budget;
     defer run.env.step_budget = saved_budget;

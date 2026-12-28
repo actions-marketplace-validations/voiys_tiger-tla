@@ -284,7 +284,7 @@ pub fn decode_ckpt_perm_outdeg(
     try self.state_perm.resize(gpa, splen);
     for (self.state_perm.items) |*sp| {
         const p = try cur.read_u32();
-        if (p >= self.perms.items.len) return error.CorruptData;
+        if (p > self.perms.items.len) return error.CorruptData;
         sp.* = p;
     }
     const odlen = try cur.read_u32();

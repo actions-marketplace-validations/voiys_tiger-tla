@@ -341,6 +341,7 @@ pub fn try_compile_rec_set_fold(self: *Compiler, ti: usize) error{OutOfMemory}!b
 }
 
 const FoldComb = struct {
+    span: ExprId,
     is_builtin: bool = false,
     op: Op = .add,
     builtin: stdlib.Fn = .plus,
@@ -349,11 +350,11 @@ const FoldComb = struct {
 fn resolve_any_comb(self: *const Compiler, expr: ExprId) ?FoldComb {
     const ci = self.ir();
     assert(expr < ci.tags.len);
-    if (self.resolve_fold_combiner(expr)) |op| return .{ .op = op };
+    if (self.resolve_fold_combiner(expr)) |op| return .{ .span = expr, .op = op };
     if (ci.tags[expr] == .builtin_call and ci.c[expr] == 2) {
         const bi = ci.a[expr];
         if (bi < stdlib.table.len and stdlib.table[bi].info.kind == .pure) {
-            return .{ .is_builtin = true, .builtin = stdlib.table[bi].info.id };
+            return .{ .span = expr, .is_builtin = true, .builtin = stdlib.table[bi].info.id };
         }
     }
     return null;
@@ -416,6 +417,7 @@ fn install_rec_def_fold(
     try self.rf_ctxs.append(self.gpa, .{
         .is_def_fold = true,
         .acc_first = acc_first,
+        .comb_expr = fc.span,
         .comb_is_builtin = fc.is_builtin,
         .comb_op = fc.op,
         .comb_builtin = fc.builtin,
@@ -490,6 +492,10 @@ fn match_rec_def_fold_body(
         .{ args[1], true }
     else
         return null;
+    // A recursive left operand demands the base first, then interleaves each map
+    // with its combine. Only a bare witness is known total at both binding sites.
+    if (acc_first and (ci.tags[item_expr] != .local_ref or ci.a[item_expr] != e_sym))
+        return null;
     if (self.expr_refs_any_sym(item_expr, &.{ s_sym, rec_sym })) return null;
     if (self.expr_refs_any_sym(base_expr, &.{ s_sym, rec_sym, e_sym })) return null;
     return .{
@@ -518,6 +524,7 @@ pub fn try_compile_rec_body_set_fold(
     try self.rf_ctxs.append(self.gpa, .{
         .is_def_fold = true,
         .acc_first = m.acc_first,
+        .comb_expr = m.fc.span,
         .comb_is_builtin = m.fc.is_builtin,
         .comb_op = m.fc.op,
         .comb_builtin = m.fc.builtin,
@@ -565,14 +572,6 @@ pub fn try_compile_rec_def_set_fold(self: *Compiler, ti: usize) error{OutOfMemor
     );
 }
 
-fn emit_rec_fold_comb(self: *Compiler, ctx: RecSetFoldCtx, span: ExprId) error{OutOfMemory}!void {
-    if (ctx.comb_is_builtin) {
-        _ = try self.emit_ab(.call_builtin, @backingInt(ctx.comb_builtin), 2, span);
-    } else {
-        _ = try self.emit(.{ .op = ctx.comb_op, .a = 2 }, span);
-    }
-}
-
 fn step_rec_def_fold(
     self: *Compiler,
     ti: usize,
@@ -581,6 +580,7 @@ fn step_rec_def_fold(
     expr: ExprId,
 ) error{OutOfMemory}!void {
     const t = self.tasks.items[ti];
+    const kind: u8 = if (ctx.comb_is_builtin) 4 else 3;
     const vec_slot = ctx.slot0;
     const acc_slot = ctx.slot0 + 1;
     const elem_slot = ctx.slot0 + 2;
@@ -592,7 +592,7 @@ fn step_rec_def_fold(
     }
     if (t.step == 1) {
         _ = try self.emit(.{ .op = .check_set }, expr);
-        _ = try self.emit(.{ .op = .build_begin, .flags = 3 }, expr);
+        _ = try self.emit(.{ .op = .build_begin, .flags = kind }, expr);
         const ipc = try self.emit(.{ .op = .iter_push, .flags = 0, .a = x_slot }, expr);
         const loop_pc = self.rel_pc();
         const xb: u32 = @intCast(self.binds.items.len);
@@ -606,24 +606,35 @@ fn step_rec_def_fold(
     }
     if (t.step == 2) {
         self.binds.shrinkRetainingCapacity(ctx.x_bind_base);
-        _ = try self.emit(.{ .op = .build_push_val }, expr);
+        _ = try self.emit(.{ .op = .build_push_val, .flags = kind }, expr);
         _ = try self.emit(.{ .op = .iter_next, .a = ctx.loop_pc }, expr);
         self.code.items[ctx.ipc].b = self.rel_pc();
-        _ = try self.emit(.{ .op = .build_end }, expr);
-        _ = try self.emit(.{ .op = .store_local, .a = vec_slot }, expr);
+        if (!ctx.comb_is_builtin) {
+            _ = try self.emit_op(.build_end, expr);
+            _ = try self.emit_loc(.store_local, vec_slot, expr);
+        }
         self.tasks.items[ti].step = 3;
         try self.push_expr_lazy(ctx.base_expr, ctx.primed, false, ctx.param_head);
         return;
     }
     self.binds.shrinkRetainingCapacity(ctx.bind_base);
     self.inline_depth -= 1;
+    if (ctx.comb_is_builtin) {
+        _ = try self.emit(.{
+            .op = .rec_fold_rev_reduce,
+            .a = @backingInt(ctx.comb_builtin),
+            .flags = @intFromBool(ctx.acc_first),
+        }, ctx.comb_expr);
+        self.pop_ctx_task(&self.rf_ctxs, cidx, ctx.saved_local);
+        return;
+    }
     _ = try self.emit_loc(.store_local, acc_slot, expr);
     _ = try self.emit_loc(.load_local, vec_slot, expr);
     const sipc = try self.emit(.{ .op = .seq_iter_push, .flags = 1, .a = elem_slot }, expr);
     const comb_pc = self.rel_pc();
     _ = try self.emit_loc(.load_local, if (ctx.acc_first) acc_slot else elem_slot, expr);
     _ = try self.emit_loc(.load_local, if (ctx.acc_first) elem_slot else acc_slot, expr);
-    try emit_rec_fold_comb(self, ctx, expr);
+    _ = try self.emit(.{ .op = ctx.comb_op, .a = 2 }, ctx.comb_expr);
     _ = try self.emit_loc(.store_local, acc_slot, expr);
     _ = try self.emit_loc(.iter_next, comb_pc, expr);
     self.code.items[sipc].b = self.rel_pc();

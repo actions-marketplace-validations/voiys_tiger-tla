@@ -403,7 +403,7 @@ pub fn reset_scratch(self: *ValuePool) void {
 
 /// Captures a scratch-arena watermark so a loop body can reclaim temporary allocations.
 pub fn push_scratch_mark(self: *ValuePool) PoolScratchMark {
-    assert(self.shared_perm == null);
+    assert(self.shared_curr == null or self.shared_perm != null);
     assert(self.arenas[1].entries.items.len <= arena_entries_max);
     const entries: u32 = @intCast(self.arenas[1].entries.items.len);
     const mark: PoolScratchMark = .{
@@ -433,7 +433,7 @@ pub fn advance_scratch_mark(self: *ValuePool, mark: *PoolScratchMark) void {
 
 /// Pops an active scratch watermark without rewinding.
 pub fn pop_scratch_mark(self: *ValuePool, mark: PoolScratchMark) void {
-    assert(self.shared_perm == null);
+    assert(self.shared_curr == null or self.shared_perm != null);
     assert(self.scratch_rewind_depth > 0);
     self.scratch_rewind_depth -= 1;
     self.scratch_mark_entries = mark.prev_mark_entries;
@@ -442,7 +442,7 @@ pub fn pop_scratch_mark(self: *ValuePool, mark: PoolScratchMark) void {
 
 /// Rewinds scratch arena allocations back to `mark`, restoring any pre-mark lazy flags/enums.
 pub fn rewind_scratch(self: *ValuePool, mark: PoolScratchMark) void {
-    assert(self.shared_perm == null);
+    assert(self.shared_curr == null or self.shared_perm != null);
     assert(mark.entries <= self.arenas[1].entries.items.len);
     assert(mark.ids <= self.arenas[1].ids.items.len);
     assert(mark.dirty_len <= self.scratch_enum_dirty.items.len);
@@ -467,6 +467,13 @@ pub fn rewind_scratch(self: *ValuePool, mark: PoolScratchMark) void {
     truncate_list(&self.scratch_enum_dirty, mark.dirty_len);
     self.scratch_lazy_end = mark.lazy_end;
     self.scratch_mark_entries = mark.entries;
+    // A worker can cache enumerations of read-only inputs in its private arena.
+    // Invalidate those overlays before a recycled scratch ID can be observed.
+    if (self.shared_perm != null) {
+        self.worker_enums.clear();
+        self.worker_flags.clear();
+        self.worker_fps.clear();
+    }
     self.scratch_epoch +%= 1;
 }
 
@@ -572,6 +579,9 @@ pub fn restore_perm_snapshot(self: *ValuePool, snap: *const PermSnapshot) void {
     truncate_list(&self.fmt_stack, 0);
     truncate_list(&self.pro_stack, 0);
     self.pro_map.clear();
+    self.fault_origin = .ordinary;
+    self.fault_operator = null;
+    self.fault_wrapper = .direct;
     self.err_msg.clearRetainingCapacity();
     self.demand = none;
     self.reset_scratch();
@@ -600,6 +610,9 @@ pub fn restore_perm_snapshot(self: *ValuePool, snap: *const PermSnapshot) void {
 
 pub fn fail(self: *ValuePool, comptime fmt: []const u8, args: anytype) Error {
     assert(fmt.len > 0);
+    self.fault_origin = .ordinary;
+    self.fault_operator = null;
+    self.fault_wrapper = .direct;
     self.err_msg.clearRetainingCapacity();
     try self.err_msg.print(self.gpa, fmt, args);
     assert(self.err_msg.items.len > 0);
@@ -620,6 +633,9 @@ pub fn fail_value(self: *ValuePool, prefix: []const u8, v: ValueId, suffix: []co
 pub fn msg_reset(self: *ValuePool) void {
     assert(self.consistent());
     assert(self.err_msg.items.len <= std.math.maxInt(u32));
+    self.fault_origin = .ordinary;
+    self.fault_operator = null;
+    self.fault_wrapper = .direct;
     self.err_msg.clearRetainingCapacity();
 }
 

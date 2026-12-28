@@ -674,6 +674,13 @@ pub inline fn exec_val_other(
         .iter_push_bitset => return self.exec_iter_push_bitset(rc, inst, st),
         .pair_iter_push => return self.exec_pair_iter_push(inst, pool, st),
         .iter_next => return self.exec_iter_next(inst, pool, rc.packed_ctx, st),
+        .rec_fold_rev_reduce => return @import("general_ir_recfold_rt.zig").finish(
+            self,
+            rc,
+            inst,
+            st.sp,
+            &st.bp,
+        ),
         .build_begin,
         .build_push_filter,
         .build_push_val,

@@ -50,6 +50,7 @@ pub fn deinit(self: *VmExec, gpa: std.mem.Allocator) void {
     self.build_buf.deinit(bgpa);
     self.build_keys.deinit(bgpa);
     self.build_gpa = null;
+    self.ast_endpoints.deinit(gpa);
     if (self.rec_memo.len > 0) (self.rec_memo_gpa orelse gpa).free(self.rec_memo);
     self.rec_memo = &.{};
     if (self.inv_memo.len > 0) (self.inv_memo_gpa orelse gpa).free(self.inv_memo);
@@ -532,6 +533,11 @@ pub noinline fn run_interp(
     st.pc = cur_pc + 1;
     sw: switch (inst.op) {
         inline else => |op| {
+            if (op == .rec_fold_rev_reduce) {
+                const base = self.builds[st.bp - 1].buf_base;
+                steps += 5 * (self.build_buf.items.len - base) + 5;
+                if (steps >= max_vm_steps) return .fallback;
+            }
             if (try self.step_op(op, &rc, &rc_active, inst, cur_pc, &st)) |out| return out;
             steps += 1;
             if (steps >= max_vm_steps) return .fallback;

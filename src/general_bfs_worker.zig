@@ -49,9 +49,11 @@ pub const GeneralWorker = struct {
     stutter_count: u32 = 0,
     por_ords: std.ArrayList(u32) = .empty,
     por_keys: std.ArrayList(Checker.StateKey) = .empty,
+    bsgs: ?*const @import("general_bfs_sym_bsgs.zig").BsgsGroup = null,
     perms: []const PermMap = &.{},
     flat_perms: []const FlatPerm = &.{},
     direct_sym: DirectSym = .{},
+    history: @import("general_bfs_history_summary.zig").Summary = .{},
     perm_memo: value.EpochMap(u64, ValueId) = .empty,
     perm_work: std.ArrayList(PermFrame) = .empty,
     perm_keys: std.ArrayList(ValueId) = .empty,
@@ -95,8 +97,6 @@ pub const GeneralWorker = struct {
     packed_mismatch_mask: u64 = 0,
     had_table_full: bool = false,
     had_high_deg: bool = false,
-    hit_level_fail: bool = false,
-    failed_inserted_fps: std.ArrayList(value.Fp128) = .empty,
     has_shallow: bool = false,
     local_atomic_ins: u32 = 0,
     local_leaf_ins: u32 = 0,
@@ -134,21 +134,6 @@ pub const GeneralWorker = struct {
     };
 
     pub const seen_cache_len: usize = plan.GeneralThresholds.seen_cache_len;
-
-    pub const PackedBatchItem = struct {
-        key: PackedFpKey,
-        cm: u64,
-        dmask: packed_row.SlotMask,
-        seen_cached: bool = false,
-    };
-
-    pub const PackedPredGroup = struct {
-        parent_invariant_verified: bool = false,
-        preds: []const Pred,
-        compiled: []const general_ir.CompiledPred,
-        entries: []const u32,
-        masks: []const packed_row.SlotMask = &.{},
-    };
 
     pub const init_in_place = gb_worker_stage.init_in_place;
     pub const deinit = gb_worker_stage.deinit;
@@ -198,6 +183,14 @@ pub const GeneralWorker = struct {
     pub const seen_cache_hit = gb_worker_packed.seen_cache_hit;
     pub const seen_cache_put = gb_worker_packed.seen_cache_put;
     pub const invalidate_seen_cache = gb_worker_packed.invalidate_seen_cache;
+
+    pub const PackedBatchItem = struct {
+        key: PackedFpKey,
+        cm: u64,
+        dmask: packed_row.SlotMask,
+        seen_cached: bool = false,
+    };
+
     pub const compute_packed_succ_key = gb_worker_packed.compute_packed_succ_key;
     pub const process_one_batch_succ = gb_worker_packed.process_one_batch_succ;
     pub const prefetch_fp_lanes = gb_worker_packed.prefetch_fp_lanes;
@@ -210,10 +203,18 @@ pub const GeneralWorker = struct {
     pub const process_succ_packed_record_atomic =
         gb_worker_packed.process_succ_packed_record_atomic;
     pub const process_succ_packed_record = gb_worker_packed.process_succ_packed_record;
+
+    pub const PackedPredGroup = struct {
+        parent_invariant_verified: bool = false,
+        preserve_mask: u64 = 0,
+        preds: []const Pred,
+        compiled: []const general_ir.CompiledPred,
+        entries: []const u32,
+        masks: []const packed_row.SlotMask = &.{},
+    };
+
     pub const eval_packed_pred_pair_ok = gb_worker_packed_succ.eval_packed_pred_pair_ok;
     pub const check_constraints_packed = gb_worker_packed_succ.check_constraints_packed;
-    pub const try_lookup_seen_before_constraints =
-        gb_worker_packed_succ.try_lookup_seen_before_constraints;
     pub const check_fast_constraints = gb_worker_packed_succ.check_fast_constraints;
     pub const process_succ_packed = gb_worker_packed_succ.process_succ_packed;
     pub const check_succ_preds_packed = gb_worker_packed_succ.check_succ_preds_packed;

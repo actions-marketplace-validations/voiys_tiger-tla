@@ -218,8 +218,10 @@ pub fn unroll_prop_forall(
     }
     var envs: std.ArrayList(u32) = .empty;
     defer envs.deinit(self.gpa);
+    self.pool.fault_origin = .ordinary;
     self.all_bindings(q.bounds, env, &envs) catch |err| switch (err) {
         error.EvalFailed => {
+            if (self.pool.fault_origin == .module) return error.PropertyDomainFailed;
             self.abort();
             return false;
         },
@@ -366,6 +368,7 @@ pub fn reset_scratch(self: *ModelEnv) void {
     value.truncate_list(&self.lazy_state_vals, self.lazy_vals_frozen);
     self.lazy_index.clear();
     self.memo.clear();
+    self.scratch_pure_calls.clearRetainingCapacity();
     self.scratch_op_memo.clear();
     value.truncate_list(&self.eval_marks, 0);
     value.truncate_list(&self.goals, 0);
@@ -446,6 +449,7 @@ pub fn restore_reuse_snapshot(self: *ModelEnv, snap: *const ReuseSnapshot) void 
     assert(!self.is_worker);
     assert(snap.def_cache_keys.len <= self.def_cache.capacity());
     self.abort();
+    @import("eval_filter_cache.zig").clear(self);
     self.pool.restore_perm_snapshot(&snap.pool);
     value.truncate_list(&self.cells, self.cells_frozen);
     for (self.cells.items) |*c| c.cache = none;
@@ -454,6 +458,10 @@ pub fn restore_reuse_snapshot(self: *ModelEnv, snap: *const ReuseSnapshot) void 
     value.truncate_list(&self.lazy_state_vals, self.lazy_vals_frozen);
     self.lazy_index.clear();
     self.memo.clear();
+    self.pure_calls.clearRetainingCapacity();
+    self.scratch_pure_calls.clearRetainingCapacity();
+    self.memo_nodes = 0;
+    self.memo_ids = 0;
     self.perm_op_memo.clearRetainingCapacity();
     self.scratch_op_memo.clear();
     self.tlc_cache.clearRetainingCapacity();
@@ -476,6 +484,7 @@ pub fn restore_reuse_snapshot(self: *ModelEnv, snap: *const ReuseSnapshot) void 
     self.ce_acts.clearRetainingCapacity();
     self.loaded_trace_rows.clearRetainingCapacity();
     self.loaded_trace_len = 0;
+    self.loaded_trace_lasso = 0;
     value.truncate_list(&self.goals, 0);
     value.truncate_list(&self.scratch_list, 0);
     self.ctx.reset_for_reuse(snap.ctx_rng, snap.ctx_config);
@@ -524,7 +533,10 @@ pub fn restore_scratch_env(self: *ModelEnv, mark: ScratchMark) void {
     value.truncate_list(&self.scopes, mark.scopes);
     value.truncate_list(&self.lazy_fns, mark.lazy);
     if (lazy_shrank) self.trim_lazy_vals();
-    if (scopes_shrank) self.scope_tmp.clear();
+    if (scopes_shrank) {
+        self.scope_tmp.clear();
+        self.scratch_pure_calls.clearRetainingCapacity();
+    }
     if (lazy_shrank) self.lazy_index.clear();
     self.scratch_op_memo.clear();
 }
@@ -584,7 +596,10 @@ pub fn rewind_to_state(
     value.truncate_list(&self.scopes, scopes_len);
     value.truncate_list(&self.lazy_fns, lazy_len);
     if (lazy_shrank) self.trim_lazy_vals();
-    if (scopes_shrank) self.scope_tmp.clear();
+    if (scopes_shrank) {
+        self.scope_tmp.clear();
+        self.scratch_pure_calls.clearRetainingCapacity();
+    }
     if (lazy_shrank) self.lazy_index.clear();
     self.memo.clear();
     self.scratch_op_memo.clear();

@@ -593,25 +593,20 @@ fn intern_insert(self: *ValuePool, h: u64, id: ValueId) Error!void {
 
 fn intern_grow(self: *ValuePool) Error!void {
     assert(self.consistent());
-    var old: std.ArrayList(u32) = .empty;
-    defer old.deinit(self.gpa);
-    try old.appendSlice(self.gpa, self.buckets.items);
     const cap = self.buckets.items.len * 2;
     assert(std.math.isPowerOfTwo(cap));
-    try self.buckets.resize(self.gpa, cap);
-    @memset(self.buckets.items, none);
+    var fresh = try std.ArrayList(u32).initCapacity(self.gpa, cap);
+    fresh.appendNTimesAssumeCapacity(none, cap);
     const mask: u64 = cap - 1;
-    for (old.items) |id| {
+    // Only the bucket array changes. Borrow the complete structural key, including field names.
+    for (self.buckets.items) |id| {
         if (id == none) continue;
         const e = self.get(id);
-        var kids: std.ArrayList(u32) = .empty;
-        defer kids.deinit(self.gpa);
-        if (has_kids(e.tag)) {
-            var k: u32 = 0;
-            while (k < kid_slots(e)) : (k += 1) try kids.append(self.gpa, self.kid(id, k));
-        }
-        var i: u64 = self.struct_hash(e, kids.items) & mask;
-        while (self.buckets.items[@intCast(i)] != none) i = (i + 1) & mask;
-        self.buckets.items[@intCast(i)] = id;
+        const kids = if (has_kids(e.tag)) self.kids_slice(id) else &.{};
+        var i: u64 = self.struct_hash(e, kids) & mask;
+        while (fresh.items[@intCast(i)] != none) i = (i + 1) & mask;
+        fresh.items[@intCast(i)] = id;
     }
+    self.buckets.deinit(self.gpa);
+    self.buckets = fresh;
 }

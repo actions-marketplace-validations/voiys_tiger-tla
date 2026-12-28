@@ -175,7 +175,7 @@ pub const Small = struct {
     // A permutation cannot change record arity or field names. Within a run
     // of identical schemas, minimize the next sorted key one field at a time.
     // Each bit in remaining[i] means key i has yet to be emitted in that image.
-    fn record_domain(
+    pub fn record_domain(
         self: *const Small,
         ds: *const DirectSym,
         pool: *const Pool,
@@ -265,7 +265,7 @@ pub const Small = struct {
         return keep;
     }
 
-    fn minimize(
+    pub fn minimize(
         self: *const Small,
         ds: *DirectSym,
         checker: anytype,

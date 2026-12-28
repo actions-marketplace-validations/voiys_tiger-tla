@@ -562,6 +562,7 @@ fn pack_all_inits_inner(ic: init_mod.InitCtx, env: *eval.ModelEnv) lower_types.E
         env.step_budget = prev_budget;
         env.pool.enum_cap = prev_cap;
     }
+    if (!(env.init_probe_safe() catch |err| return map_eval_err(err))) return error.Bail;
     env.eval_init(&rows) catch |err| return map_eval_err(err);
     for (rows.items) |v| _ = env.pool.value_fp(v) catch |err| return map_eval_err(err);
     const nvars = ic.vars.len;

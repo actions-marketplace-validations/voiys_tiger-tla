@@ -37,16 +37,18 @@ pub const TemporalHit = union(enum) {
         states: []u32,
         actions: []i32,
     },
-    eval_error: []const u8,
+    eval_error: struct { message: []const u8, fault: types.EvalFault },
 
     pub fn deinit(self: TemporalHit, gpa: std.mem.Allocator) void {
         switch (self) {
             .violated => |v| {
+                assert(v.states.len > 0);
+                assert(v.states.len == v.actions.len);
                 gpa.free(v.prop_name);
                 gpa.free(v.states);
                 gpa.free(v.actions);
             },
-            .eval_error => |m| gpa.free(m),
+            .eval_error => |e| gpa.free(e.message),
         }
     }
 };
@@ -116,7 +118,10 @@ pub const LevelCommitOutcome = union(enum) {
 };
 
 pub const TemporalHooks = struct {
+    evidence: ?*@import("pipeline_live_enabled_opt.zig").Evidence = null,
     ctx: *anyopaque,
+    /// Check a single unseen row without inserting it into the real temporal graph.
+    replay_init_fn: ?*const fn (*anyopaque, []const ValueId) value.Error!void = null,
     on_init_fn: ?*const fn (
         ctx: *anyopaque,
         state_id: u32,
@@ -132,6 +137,13 @@ pub const TemporalHooks = struct {
         act: i32,
         all_rows: []const ValueId,
         n: u32,
+    ) BfsError!?TemporalHit = null,
+    on_init_done_fn: ?*const fn (hooks: *TemporalHooks) void = null,
+    on_source_done_fn: ?*const fn (
+        ctx: *anyopaque,
+        src_id: u32,
+        level_end: u32,
+        state_count: u32,
     ) BfsError!?TemporalHit = null,
     on_level_commit_fn: ?*const fn (
         ctx: *anyopaque,
@@ -306,6 +318,7 @@ fn run_general_bfs_impl(
         gpa.destroy(ck);
     }
     ck.allow_packed_record = out_packed != null;
+    if (hooks) |h| ck.evidence = h.evidence;
     ck.seed_rows = seed_rows;
     ck.max_distinct_cap = if (max_distinct_cap > 0) max_distinct_cap else opts.max_states;
     ck.live_obs = live_obs;
@@ -357,7 +370,12 @@ test {
     _ = packed_row;
     _ = @import("general_bfs_tests_core.zig");
     _ = @import("general_bfs_tests_sym.zig");
+    _ = @import("general_bfs_tests_symview.zig");
+    _ = @import("general_bfs_tests_bsgs.zig");
     _ = @import("general_bfs_tests_parallel.zig");
+    _ = @import("general_bfs_tests_packed_masks.zig");
+    _ = @import("wave_p3e_tests.zig");
+    _ = @import("general_bfs_tests_history.zig");
     _ = @import("general_bfs_tests_relaxed.zig");
     _ = @import("general_bfs_tests_ckpt.zig");
     _ = @import("general_bfs_tests_waves1.zig");

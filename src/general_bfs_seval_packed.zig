@@ -66,6 +66,7 @@ pub inline fn eval_pred_packed_with(
     else
         null;
     self.eval_fallbacks += 1;
+    if (nxt_row) |t| return self.vm.ast_endpoints.eval_pair(self.env, p, cur_row, t);
     return self.env.eval_pred(p, cur_row, nxt_row);
 }
 
@@ -81,10 +82,16 @@ pub inline fn first_false_packed_idx(
     pred_cache: ?*const LeafPredCache,
     changed_mask: u64,
     dirty_mask: packed_row.SlotMask,
+    comptime has_preserve: bool,
+    preserve_mask: u64,
 ) value.Error!?usize {
     assert(preds.len <= std.math.maxInt(u32));
     assert(pctx.schema.active);
     for (preds, 0..) |p, k| {
+        if (comptime has_preserve) {
+            if (preserve_mask != 0 and k < 64 and
+                preserve_mask & (@as(u64, 1) << @intCast(k)) != 0) continue;
+        }
         const cp: ?general_ir.CompiledPred = if (k < compiled.len) compiled[k] else null;
         const pe = if (k < packed_entries.len) packed_entries[k] else general_ir.invalid_pc;
         const pm: ?packed_row.SlotMask = if (k < pred_slot_masks.len)
@@ -126,12 +133,31 @@ pub inline fn compute_packed_delta_key(
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
     cur_acc: value.Fp128,
-) BfsError!struct { key: PackedFpKey, cm: u64, dmask: packed_row.SlotMask } {
+) value.Error!struct { key: PackedFpKey, cm: u64, dmask: packed_row.SlotMask } {
     assert(s_slots.len == schema.total_slots);
     assert(t_slots.len == s_slots.len);
     if (sym_plan.active) {
+        if (sym_plan.view != null) {
+            const fp = try @import("general_bfs_psym_view.zig").fingerprint(
+                self,
+                schema,
+                leaves,
+                sym_plan,
+                wbuf,
+                lsym,
+                t_slots,
+            );
+            var cm: u64 = 0;
+            var dirty = packed_row.slot_mask_empty;
+            for (s_slots, t_slots, 0..) |s, t, i| {
+                if (s == t) continue;
+                cm |= @as(u64, 1) << @intCast(schema.slot_var_idx[i]);
+                packed_row.slot_mask_set(&dirty, i);
+            }
+            return .{ .key = .{ .fp = fp, .acc = .zero }, .cm = cm, .dmask = dirty };
+        }
         const od = try self.direct_sym.packed_orbit_delta_fp(
-            self.gpa,
+            &.{ .gpa = self.gpa, .pool = &self.env.pool, .leaves = leaves, .worker = wbuf },
             schema,
             sym_plan,
             lsym,
@@ -410,7 +436,13 @@ pub inline fn eval_pred_packed_inc_fast(
 ) value.Error!?bool {
     const ss = s_slots orelse return null;
     const ci = cp orelse return null;
-    if (ci.source_node != p.node or !ci.masks_closed or !ci.is_pure_total) return null;
+    if (ci.source_node != p.node) return null;
+    if (ci.history_idx != general_ir.invalid_u16 and pctx.parent_invariant_verified) {
+        const plan = &self.env.compiled.histories[ci.history_idx];
+        if (try self.history.holds_packed(&self.env.pool, plan, pctx, ss)) return true;
+        return null;
+    }
+    if (!ci.masks_closed or !ci.is_pure_total) return null;
     if (ci.all_covered or (changed_mask & ci.read_cur_mask) == 0) return true;
     if (pred_slot_mask) |psm| {
         if (packed_row.slot_mask_disjoint(dirty_mask, psm)) return true;

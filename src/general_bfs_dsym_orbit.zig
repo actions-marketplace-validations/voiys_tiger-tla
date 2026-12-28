@@ -491,14 +491,13 @@ pub inline fn packed_orb_slice(
     lsym: ?*const WorkerLocalSym,
     r: PackedOrbRes,
 ) [*]const value.Fp128 {
+    _ = lsym;
     assert(r.src != .const_fp);
     assert(self.small_m >= 2);
     assert(self.small_m == plan.m);
     return switch (r.src) {
         .sym_elem => &self.small_elem_fps[r.off],
-        .global_leaf => plan.leaf_sym_fps.items.ptr + r.off,
-        .local_leaf => if (lsym) |ls| ls.sym_fps.items.ptr + r.off else unreachable,
-        .ephem_leaf => if (lsym) |ls| ls.ephem_sym_fps.items.ptr + r.off else unreachable,
+        .lazy => unreachable,
         .tmp_stk => self.packed_orb_fps.items.ptr + r.off,
         .const_fp => unreachable,
     };
@@ -511,24 +510,13 @@ pub inline fn packed_leaf_orb(
 ) PackedOrbRes {
     assert(plan.active);
     assert(lid != packed_row.leaf_none);
-    if ((lid & packed_row.local_leaf_bit) != 0) {
+    const o = if ((lid & packed_row.local_leaf_bit) != 0) blk: {
         const ls = lsym orelse unreachable;
         const li: usize = lid & packed_row.leaf_idx_mask;
         const is_ephem = (lid & packed_row.ephem_leaf_bit) != 0;
-        const o = if (is_ephem) ls.ephem_orbs.items[li] else ls.orbs.items[li];
-        if (!o.is_sym) return .{ .src = .const_fp, .const_fp = o.const_fp };
-        if ((o.fp_off & orbit_sym_tag) != 0) {
-            return .{ .src = .sym_elem, .off = o.fp_off & ~orbit_sym_tag };
-        }
-        return .{ .src = if (is_ephem) .ephem_leaf else .local_leaf, .off = o.fp_off };
-    }
-    assert(lid < plan.leaf_orbs.items.len);
-    const o = plan.leaf_orbs.items[lid];
-    if (!o.is_sym) return .{ .src = .const_fp, .const_fp = o.const_fp };
-    if ((o.fp_off & orbit_sym_tag) != 0) {
-        return .{ .src = .sym_elem, .off = o.fp_off & ~orbit_sym_tag };
-    }
-    return .{ .src = .global_leaf, .off = o.fp_off };
+        break :blk if (is_ephem) ls.ephem_orbs.items[li] else ls.orbs.items[li];
+    } else plan.leaf_orbs.items[lid];
+    return @import("general_bfs_psym_lazy.zig").descriptor(o, lid);
 }
 
 pub fn packed_eval_bitset_const(

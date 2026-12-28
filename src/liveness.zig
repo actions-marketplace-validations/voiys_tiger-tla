@@ -65,6 +65,41 @@ comptime {
 
 // ---- graph evaluation interface ----
 
+/// Complete rows are directly readable. Only misses consult the partial rows,
+/// where one validity bit covers a word of 64 states or edges.
+pub const BitTable = struct {
+    slices: []const []const u64 = &.{},
+    partial: []const Partial = &.{},
+
+    pub const Partial = struct {
+        bits: []const u64 = &.{},
+        valid: []const u64 = &.{},
+    };
+
+    pub inline fn all_valid(self: *const BitTable, id: u32) bool {
+        assert(id < invalid_id);
+        assert(self.partial.len == 0 or self.partial.len == self.slices.len);
+        return id < self.slices.len and self.slices[id].len > 0;
+    }
+
+    pub inline fn lookup(self: *const BitTable, id: u32, item: u32) ?bool {
+        assert(id < invalid_id);
+        assert(item < invalid_id);
+        const w = item >> 6;
+        if (self.all_valid(id)) {
+            assert(w < self.slices[id].len);
+            return self.slices[id][w] & (@as(u64, 1) << @truncate(item)) != 0;
+        }
+        if (id >= self.partial.len) return null;
+        const row = self.partial[id];
+        if (row.valid.len == 0 or row.valid[w >> 6] & (@as(u64, 1) << @truncate(w)) == 0) {
+            return null;
+        }
+        assert(w < row.bits.len);
+        return row.bits[w] & (@as(u64, 1) << @truncate(item)) != 0;
+    }
+};
+
 /// Evaluates formula atoms against the states of a `types.CsrGraph`. `atom_id` is the `ext_id`
 /// the atom was registered with in the `TempExprPool`. `act_id` is the graph's action index for
 /// the edge, or -1 for an implicit stuttering step (then `src_idx == dst_idx`).
@@ -86,9 +121,9 @@ pub const GraphEvaluator = struct {
     ) EvalError!bool,
     /// Optional precomputed 1-bit-per-state bitsets for `.state_pred` / `.enabled_angle`,
     /// and 1-bit-per-edge bitsets for `.action_pred`, all indexed by `ext_id`.
-    state_bits: []const []const u64 = &.{},
-    enabled_bits: []const []const u64 = &.{},
-    action_bits: []const []const u64 = &.{},
+    state_bits: BitTable = .{},
+    enabled_bits: BitTable = .{},
+    action_bits: BitTable = .{},
 
     pub fn state_atom(self: GraphEvaluator, state_idx: u32, atom_id: u32) EvalError!bool {
         assert(state_idx < invalid_id);
@@ -118,9 +153,11 @@ pub const GraphEvaluator = struct {
 };
 
 /// The state graph seen by liveness: de-duplicated successors plus a stuttering self-loop
-/// (action -1) on every state that has no real self-loop.
+/// (action -1) on every state, including those with real self-loops.
 pub const LiveGraph = struct {
     state_count: u32,
+    // Borrowed slices exclude synthetic edges. All public edge IDs include them.
+    borrowed: bool = false,
     edge_start: []u32,
     edge_to: []u32,
     edge_act: []i32,
@@ -138,14 +175,67 @@ pub const LiveGraph = struct {
         return (@as(u64, dst) << 32) | @as(u32, @bitCast(act));
     }
 
-    fn has_multi_out_edge(csr: *const types.CsrGraph) bool {
+    fn duplicate_free(csr: *const types.CsrGraph) bool {
+        assert(csr.edges.len == csr.edge_acts.len);
         assert(csr.offsets.len == @as(usize, csr.state_count) + 1);
-        assert(csr.state_count < invalid_id);
-        var s: u32 = 0;
-        while (s < csr.state_count) : (s += 1) {
-            if (csr.offsets[s + 1] - csr.offsets[s] > 1) return true;
+        for (0..csr.state_count) |s| {
+            const start = csr.offsets[s];
+            const end = csr.offsets[s + 1];
+            if (end - start < 2) continue;
+            if (end - start > 64) {
+                if (!wide_unique(csr, start, end)) return false;
+                continue;
+            }
+            // A bit collision only requests an exact comparison. Never conflate actions.
+            var seen: u64 = 0;
+            for (start..end) |e| {
+                const dst = csr.edges[e];
+                const bit = @as(u64, 1) << @truncate(dst);
+                if (seen & bit != 0) {
+                    for (start..e) |prev| {
+                        if (csr.edges[prev] != dst) continue;
+                        if (csr.edge_acts[prev] == csr.edge_acts[e]) return false;
+                    }
+                }
+                seen |= bit;
+            }
         }
-        return false;
+        return true;
+    }
+
+    /// Keep a bounded stack table for high fan-out. Check each block against its
+    /// entire suffix, so duplicates crossing block boundaries cannot escape.
+    noinline fn wide_unique(csr: *const types.CsrGraph, start: u32, end: u32) bool {
+        assert(start < end);
+        assert(end <= csr.edges.len);
+        const size = 2048;
+        var table: [size]u32 = undefined;
+        var first = start;
+        while (first < end) {
+            const limit = first + @min(end - first, size / 2);
+            @memset(&table, invalid_id);
+            var e = first;
+            while (e < end) : (e += 1) {
+                const dst = csr.edges[e];
+                const act: u32 = @bitCast(csr.edge_acts[e]);
+                const hash = dst *% 0x9e3779b1 ^ act *% 0x85ebca77;
+                var slot = (hash ^ (hash >> 16)) & (size - 1);
+                // At most half the slots are occupied, even with adversarial collisions.
+                for (0..size / 2 + 1) |_| {
+                    const prev = table[slot];
+                    if (prev == invalid_id) {
+                        if (e < limit) table[slot] = e;
+                        break;
+                    }
+                    if (csr.edges[prev] == dst and csr.edge_acts[prev] == csr.edge_acts[e]) {
+                        return false;
+                    }
+                    slot = (slot + 1) & (size - 1);
+                } else unreachable;
+            }
+            first = limit;
+        }
+        return true;
     }
 
     /// O(1) amortized dedup of `(s, dst, edge_act)`: single-action targets stay in `mark`,
@@ -182,8 +272,26 @@ pub const LiveGraph = struct {
         csr.validate();
         const n = csr.state_count;
         assert(n < invalid_id);
+        if (@as(u64, csr.edges.len) + n >= invalid_id) return error.ProductTooLarge;
+        if (n == 0 or csr.sym_succ_rows.len != 0 or !duplicate_free(csr)) {
+            return build_owned(gpa, csr);
+        }
+        return .{
+            .state_count = n,
+            .borrowed = true,
+            .edge_start = csr.offsets,
+            .edge_to = csr.edges,
+            .edge_act = csr.edge_acts,
+            .edge_csr = &.{},
+        };
+    }
+
+    pub fn build_owned(gpa: std.mem.Allocator, csr: *const types.CsrGraph) Error!LiveGraph {
+        const n = csr.state_count;
+        assert(n < invalid_id);
+        assert(csr.edges.len == csr.edge_acts.len);
         const keep_parallel = csr.sym_succ_rows.len > 0;
-        const needs_dedup = !keep_parallel and has_multi_out_edge(csr);
+        const needs_dedup = !keep_parallel;
         const mark: []EdgeMark = if (needs_dedup) try gpa.alloc(EdgeMark, n) else &.{};
         defer if (mark.len > 0) gpa.free(mark);
         if (mark.len > 0) @memset(mark, .{ .src = invalid_id, .act = 0 });
@@ -249,17 +357,40 @@ pub const LiveGraph = struct {
     pub fn deinit(self: *LiveGraph, gpa: std.mem.Allocator) void {
         assert(self.edge_start.len == @as(usize, self.state_count) + 1);
         assert(self.edge_to.len == self.edge_act.len);
+        defer self.* = undefined;
+        if (self.borrowed) return;
         gpa.free(self.edge_start);
         gpa.free(self.edge_to);
         gpa.free(self.edge_act);
         if (self.edge_csr.len > 0) gpa.free(self.edge_csr);
-        self.* = undefined;
+    }
+
+    pub inline fn edge_begin(self: *const LiveGraph, state: u32) u32 {
+        assert(state <= self.state_count);
+        assert(state < self.edge_start.len);
+        return self.edge_start[state] + if (self.borrowed) state else 0;
+    }
+
+    pub inline fn edge_dst(self: *const LiveGraph, state: u32, edge: u32) u32 {
+        assert(edge >= self.edge_begin(state));
+        assert(edge < self.edge_begin(state + 1));
+        if (!self.borrowed) return self.edge_to[edge];
+        const raw = edge - state;
+        return if (raw == self.edge_start[state + 1]) state else self.edge_to[raw];
+    }
+
+    pub inline fn edge_act_at(self: *const LiveGraph, state: u32, edge: u32) i32 {
+        assert(edge >= self.edge_begin(state));
+        assert(edge < self.edge_begin(state + 1));
+        if (!self.borrowed) return self.edge_act[edge];
+        const raw = edge - state;
+        return if (raw == self.edge_start[state + 1]) -1 else self.edge_act[raw];
     }
 
     pub fn edge_count(self: *const LiveGraph) u32 {
         assert(self.edge_to.len == self.edge_act.len);
         assert(self.edge_to.len < invalid_id);
-        return @intCast(self.edge_to.len);
+        return self.edge_begin(self.state_count);
     }
 };
 
@@ -402,7 +533,7 @@ pub const Product = struct {
         if (self.live_view) {
             const lv = self.live.?;
             assert(lv.edge_to.len == lv.edge_act.len);
-            return lv.edge_to.len;
+            return lv.edge_count();
         }
         assert(self.adj_to.items.len == self.adj_edge.items.len);
         return self.adj_to.items.len;
@@ -438,15 +569,15 @@ pub const Product = struct {
 
     pub inline fn adj_begin(self: *const Product, n: u32) u32 {
         assert(n <= self.node_count());
-        if (self.live_view) return self.live.?.edge_start[n];
+        if (self.live_view) return self.live.?.edge_begin(n);
         assert(n < self.adj_start.items.len);
         return self.adj_start.items[n];
     }
 
-    pub inline fn adj_to_of(self: *const Product, j: u32) u32 {
+    pub inline fn adj_to_of(self: *const Product, n: u32, j: u32) u32 {
         assert(j < self.edge_count());
         assert(!self.live_view or self.live != null);
-        if (self.live_view) return self.live.?.edge_to[j];
+        if (self.live_view) return self.live.?.edge_dst(n, j);
         return self.adj_to.items[j];
     }
 
@@ -522,9 +653,9 @@ fn seed_live_view(
     }
     for (chk.csr.init_indices) |s0| {
         if (!try state_sat_particle(chk, tab, s0, parts.init_part)) continue;
-        var e: u32 = chk.live.edge_start[s0];
-        while (e < chk.live.edge_start[s0 + 1]) : (e += 1) {
-            const t = chk.live.edge_to[e];
+        var e: u32 = chk.live.edge_begin(s0);
+        while (e < chk.live.edge_begin(s0 + 1)) : (e += 1) {
+            const t = chk.live.edge_dst(s0, e);
             if (Checker.get_2bit(mark, t) != 0) continue;
             const ok = try state_sat_particle(chk, tab, t, parts.loop_part);
             Checker.set_2bit(mark, t, if (ok) 3 else 1);
@@ -548,9 +679,9 @@ fn build_live_view_product(chk: *Checker, tab: *const Tableau, parts: LiveViewPa
     var head: usize = 0;
     while (head < queue.items.len) : (head += 1) {
         const s = queue.items[head];
-        var e: u32 = chk.live.edge_start[s];
-        while (e < chk.live.edge_start[s + 1]) : (e += 1) {
-            const t = chk.live.edge_to[e];
+        var e: u32 = chk.live.edge_begin(s);
+        while (e < chk.live.edge_begin(s + 1)) : (e += 1) {
+            const t = chk.live.edge_dst(s, e);
             if (Checker.get_2bit(mark, t) != 0) continue;
             const ok = try state_sat_particle(chk, tab, t, parts.loop_part);
             Checker.set_2bit(mark, t, if (ok) 2 else 1);
@@ -707,9 +838,9 @@ pub fn build_product(chk: *Checker, tab: *const Tableau) Error!Product {
         const s = prod.n_state.items[n];
         const p = prod.n_part.items[n];
         const succs = tab.succ_of(p);
-        var e: u32 = chk.live.edge_start[s];
-        while (e < chk.live.edge_start[s + 1]) : (e += 1) {
-            const t = chk.live.edge_to[e];
+        var e: u32 = chk.live.edge_begin(s);
+        while (e < chk.live.edge_begin(s + 1)) : (e += 1) {
+            const t = chk.live.edge_dst(s, e);
             for (succs) |q| {
                 if (!try pidx.cons(chk, tab, t, q)) continue;
                 const id = try pidx.node(chk.gpa, &prod, t, q);

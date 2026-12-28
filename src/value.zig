@@ -18,6 +18,7 @@
 //! `ValuePool` keeps its fields here; its methods live in the `value_*.zig` siblings and are
 //! bound back below as one-line `pub const` aliases.
 const builtin = @import("builtin");
+const types = @import("types.zig");
 const std = @import("std");
 const assert = std.debug.assert;
 const intern = @import("intern.zig");
@@ -289,6 +290,10 @@ pub const ValuePool = struct {
     empty_tuple: ValueId,
     empty_set: ValueId,
     err_msg: std.ArrayList(u8),
+    // Capture before the evaluator is reused by a diagnostic handler.
+    fault_origin: types.FaultOrigin = .ordinary,
+    fault_operator: ?types.ModuleOp = null,
+    fault_wrapper: types.FaultWrapper = .direct,
     cmp_stack: std.ArrayList(u32),
     eq_stack: std.ArrayList(u32),
     mem_stack: std.ArrayList(u32),
@@ -349,6 +354,12 @@ pub const ValuePool = struct {
     pub const init_worker = v_life.init_worker;
     pub const deinit_worker = v_life.deinit_worker;
     pub const sync_worker = v_life.sync_worker;
+    pub fn fault(self: *const ValuePool, phase: types.EvalPhase) types.EvalFault {
+        assert(self.consistent());
+        assert(phase != .none);
+        return .{ .phase = phase, .origin = self.fault_origin, .operator = self.fault_operator };
+    }
+
     pub const consistent = v_life.consistent;
     pub const reset_scratch = v_life.reset_scratch;
     pub const push_scratch_mark = v_life.push_scratch_mark;

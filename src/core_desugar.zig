@@ -378,6 +378,10 @@ const Desugar = struct {
         loc: SrcLoc,
     ) DesugarError!void {
         assert(env_ref != invalid);
+        // Flattening WITH before ENABLED would alias independent primed witnesses.
+        // Leave this case to the interpreter's instance cutoff.
+        if (kind == .enabled and self.res.crosses_variable_substitution(env_ref))
+            return error.Unsupported;
         if (try self.res.find_shadowed_op(kind, env_ref)) |sid| {
             return self.lower_name(sid, invalid, args, env_ref, phase, loc);
         }

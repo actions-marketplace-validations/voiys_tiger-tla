@@ -157,6 +157,8 @@ pub fn compute_one_imp_proj(
     const schema = sw.schema;
     assert(schema.active);
     assert(sw.rec_entries.len == sw.rec_lens.len);
+    // compile_one_pred already rejects effects and shadowed operators. A pure
+    // partial expression may trap, so only successful Boolean evaluations are stored.
     if (!cp.masks_closed or entry == invalid_pc or len == 0) return .{};
     var wm: [packed_row.max_flat_slots]packed_row.LeafId = @splat(0);
     var stk: [16]SlotFrame = undefined;
@@ -187,7 +189,7 @@ pub fn compute_one_imp_proj(
             .word_mask = wm[si],
         });
     }
-    if (!any_dropped) {
+    if (!any_dropped or items_out.items.len - start > 8) {
         items_out.shrinkRetainingCapacity(start);
         return .{};
     }

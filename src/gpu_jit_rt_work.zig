@@ -99,6 +99,14 @@ fn prep_worker(sh: *aot.Shared, w: *aot.Worker) c_int {
             break :blk_s v;
         } else @atomicRmw(u64, sh.reserved, .Add, blk, .monotonic);
         if (old + blk > sh.grow_at) {
+            // Keep probing duplicates even at the exact cap. A fresh insertion with
+            // zero budget is the first state exceeding it, just as in general BFS.
+            if (single and sh.max_states == sh.grow_at and sh.max_states != 0) {
+                assert(old <= sh.max_states);
+                w.budget += sh.max_states - old;
+                sh.reserved.* = sh.max_states;
+                return 0;
+            }
             if (w.budget >= aot.max_fresh) break;
             if (single) {
                 if (sh.stop.* == 0) sh.stop.* = 1;
@@ -437,7 +445,7 @@ fn cand_init_lanes(comptime L: usize, ctx: *ExecCtx, st: [*]const u64) c_int {
     return 0;
 }
 
-fn rehash_lanes(comptime L: usize, sh: *aot.Shared, old: [*]const u64, lo: u64, hi: u64) c_int {
+pub fn rehash_lanes(comptime L: usize, sh: *aot.Shared, old: [*]const u64, lo: u64, hi: u64) c_int {
     const single = sh.single_worker != 0;
     assert(lo <= hi);
     var i: usize = @intCast(lo);
@@ -447,7 +455,7 @@ fn rehash_lanes(comptime L: usize, sh: *aot.Shared, old: [*]const u64, lo: u64, 
         if (e[L - 1] == emptyk) continue;
         var k: [L]u64 = undefined;
         inline for (0..L) |j| k[j] = e[j];
-        k[L - 1] &= ~topk;
+        k[L - 1] &= if (L == 1) ~topk else sh.tab_last_mask;
         const h = hash_lanes(L, &k);
         if (tab_insert_lanes(L, sh, &k, h, single) != 1) return aot.status_bail;
     }

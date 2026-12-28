@@ -3,13 +3,13 @@ const std = @import("std");
 const assert = std.debug.assert;
 const dispatch_mod = @import("general_bfs_dispatch.zig");
 const eval = @import("eval.zig");
+const general_ir = @import("general_ir.zig");
 const packed_row = @import("packed_row.zig");
 const value = @import("value.zig");
 const PackedFpKey = dispatch_mod.PackedFpKey;
 const LeafPredCache = dispatch_mod.LeafPredCache;
 
 const gb_checker = @import("general_bfs_checker.zig");
-const gb_common = @import("general_bfs_common.zig");
 const gb_worker = @import("general_bfs_worker.zig");
 const gb_worker_succ = @import("general_bfs_worker_succ.zig");
 const general_bfs = @import("general_bfs.zig");
@@ -22,6 +22,45 @@ const GeneralWorker = gb_worker.GeneralWorker;
 
 const PackedPredGroup = GeneralWorker.PackedPredGroup;
 
+inline fn any_false_group(
+    self: *GeneralWorker,
+    ck: *const Checker,
+    state: PackedPredGroup,
+    sctx: *general_ir.PackedExecCtx,
+    s_opt: ?[]const packed_row.LeafId,
+    cm: u64,
+    dm: packed_row.SlotMask,
+) value.Error!bool {
+    assert(sctx.schema.active);
+    if (state.preserve_mask != 0) {
+        @branchHint(.unlikely);
+        return @import("general_bfs_worker_packed.zig").any_false_packed_preserve(
+            self,
+            state.preds,
+            state.compiled,
+            state.entries,
+            state.masks,
+            sctx,
+            s_opt,
+            ck,
+            cm,
+            dm,
+            state.preserve_mask,
+        );
+    }
+    return self.any_false_packed(
+        state.preds,
+        state.compiled,
+        state.entries,
+        state.masks,
+        sctx,
+        s_opt,
+        ck,
+        cm,
+        dm,
+    );
+}
+
 pub inline fn eval_packed_pred_pair_ok(
     self: *GeneralWorker,
     ck: *const Checker,
@@ -33,19 +72,21 @@ pub inline fn eval_packed_pred_pair_ok(
     act: PackedPredGroup,
     comptime err_as_null: bool,
 ) if (err_as_null) BfsError!?bool else value.Error!bool {
+    assert(s_slots.len == t_slots.len);
+    assert(ck.packed_active);
     if (state.preds.len > 0) {
+        // Admitted parents satisfy state constraints even in continue-on-error mode.
+        const verified = err_as_null or state.parent_invariant_verified;
         var sctx = ck.make_pred_pctx(t_slots, null, &self.leaf_buf, &self.op_cache);
         sctx.parent_invariant_verified = state.parent_invariant_verified;
-        const bad = self.any_false_packed(
-            state.preds,
-            state.compiled,
-            state.entries,
-            state.masks,
-            &sctx,
-            s_slots,
+        const bad = any_false_group(
+            self,
             ck,
-            changed_mask,
-            dirty_mask,
+            state,
+            &sctx,
+            if (verified) s_slots else null,
+            if (verified) changed_mask else std.math.maxInt(u64),
+            if (verified) dirty_mask else packed_row.slot_mask_all,
         ) catch |err| return if (err == error.OutOfMemory)
             error.OutOfMemory
         else if (err_as_null)
@@ -107,45 +148,6 @@ pub fn check_constraints_packed(
     );
 }
 
-pub fn try_lookup_seen_before_constraints(
-    self: *GeneralWorker,
-    ck: *const Checker,
-    afps: *FpSet128,
-    sid: u32,
-    t_slots: []const packed_row.LeafId,
-    key: PackedFpKey,
-    dmask: packed_row.SlotMask,
-    ai: i32,
-    ordinal: u32,
-) value.Error!?bool {
-    assert(ck.pure_state_constraints_only);
-    assert(t_slots.len == ck.packed_schema.total_slots);
-    return switch (afps.atomic_lookup(key.fp, sid)) {
-        .old_level => blk: {
-            self.seen_cache_put(key.fp);
-            break :blk true;
-        },
-        .cur_level => |cl| blk: {
-            if (!cl.need_stage) {
-                self.seen_cache_put(key.fp);
-                break :blk true;
-            }
-            const ok = try self.stage_packed_succ(
-                ck,
-                t_slots,
-                dmask,
-                ai,
-                ordinal,
-                cl.slot,
-                key,
-            );
-            if (ok) self.seen_cache_put(key.fp);
-            break :blk ok;
-        },
-        .miss => null,
-    };
-}
-
 pub inline fn check_fast_constraints(
     ck: *const Checker,
     t_slots: []const packed_row.LeafId,
@@ -169,7 +171,8 @@ pub inline fn check_fast_constraints(
 fn finish_fast_succ_packed(
     self: *GeneralWorker,
     ck: *const Checker,
-    ffps: *FastFpSet128,
+    ffps: *const FastFpSet128,
+    sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
     key: PackedFpKey,
@@ -178,46 +181,41 @@ fn finish_fast_succ_packed(
     ai: i32,
     ordinal: u32,
 ) value.Error!bool {
-    const res = ffps.atomic_insert(key.fp, self.worker_count, &self.local_atomic_ins);
-    const unseen = res == .inserted or res == .table_full;
-    if (res == .table_full) self.had_table_full = true;
-    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, unseen)) {
-        if (res == .inserted) try self.failed_inserted_fps.append(self.gpa, key.fp);
-        return false;
+    assert(!ck.record);
+    assert(ck.fast_fps_active);
+    if (ffps.contains(key.fp)) {
+        if (ck.pure_state_constraints_only) self.seen_cache_put(key.fp);
+        if (self.env.implied_actions.items.len == 0) return true;
+        return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, false, ai);
     }
-    if (res != .table_full and ck.pure_state_constraints_only) self.seen_cache_put(key.fp);
-    return switch (res) {
-        .hit => true,
-        .inserted => blk: {
-            const ok = try self.stage_packed_succ(
-                ck,
-                t_slots,
-                dmask,
-                ai,
-                ordinal,
-                gb_common.fast_fp_won,
-                key,
-            );
-            if (!ok) try self.failed_inserted_fps.append(self.gpa, key.fp);
-            break :blk ok;
-        },
-        .table_full => self.stage_packed_succ(
+    // Each worker fetches increasing chunks, so its cache can only suppress
+    // occurrences later than one it already processed in this batch.
+    const claim = ck.worker_pool.?.level_set.reserve(key.fp, sid);
+    if (claim.need_stage or self.env.implied_actions.items.len != 0) {
+        if (!try self.check_succ_preds_packed(
             ck,
+            s_slots,
             t_slots,
+            cm,
             dmask,
+            claim.need_stage,
             ai,
-            ordinal,
-            no_parent,
-            key,
-        ),
-    };
+        )) {
+            return false;
+        }
+    }
+    if (ck.pure_state_constraints_only) self.seen_cache_put(key.fp);
+    if (!claim.need_stage) return true;
+    const slot = claim.slot;
+    if (slot == no_parent or key.fp.lo <= 1) self.had_table_full = true;
+    return self.stage_packed_succ(ck, t_slots, dmask, ai, ordinal, slot, key);
 }
 
 pub fn process_succ_packed(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
@@ -236,20 +234,11 @@ pub fn process_succ_packed(
         !ck.fast_constraints_only)
     {
         if (afps_fast) |ff| {
-            if (ff.atomic_lookup(key.fp) == .hit) {
+            if (ff.contains(key.fp)) {
                 self.seen_cache_put(key.fp);
                 return true;
             }
-        } else if (try self.try_lookup_seen_before_constraints(
-            ck,
-            afps.?,
-            sid,
-            t_slots,
-            key,
-            dmask,
-            ai,
-            ordinal,
-        )) |done| return done;
+        }
     }
     const in_model: bool = if (ck.fast_constraints_only)
         check_fast_constraints(ck, t_slots, dmask) orelse
@@ -258,7 +247,7 @@ pub fn process_succ_packed(
     else
         (try self.check_constraints_packed(ck, s_slots, t_slots, cm, dmask)) orelse
             return false;
-    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true);
+    if (!in_model) return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, true, ai);
     return finish_admitted(
         self,
         ck,
@@ -279,7 +268,7 @@ pub inline fn finish_admitted(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
@@ -292,7 +281,19 @@ pub inline fn finish_admitted(
     assert(!ck.record);
     assert((afps != null) != (afps_fast != null));
     if (afps_fast) |ff| {
-        return finish_fast_succ_packed(self, ck, ff, s_slots, t_slots, key, cm, dmask, ai, ordinal);
+        return finish_fast_succ_packed(
+            self,
+            ck,
+            ff,
+            sid,
+            s_slots,
+            t_slots,
+            key,
+            cm,
+            dmask,
+            ai,
+            ordinal,
+        );
     }
     return self.finish_atomic_succ_packed(
         ck,
@@ -319,6 +320,7 @@ pub fn check_succ_preds_packed(
     changed_mask: u64,
     dirty_mask: packed_row.SlotMask,
     unseen: bool,
+    ai: i32,
 ) value.Error!bool {
     assert(s_slots.len == ck.packed_schema.total_slots);
     assert(t_slots.len == ck.packed_schema.total_slots);
@@ -332,6 +334,14 @@ pub fn check_succ_preds_packed(
         dirty_mask,
         .{
             .parent_invariant_verified = !ck.opts.continue_on_error,
+            .preserve_mask = if (ck.has_action_preserves)
+                @import("general_bfs_smt_preserve.zig").mask(
+                    ck,
+                    ai,
+                    unseen and !ck.opts.continue_on_error,
+                )
+            else
+                0,
             .preds = invs,
             .compiled = env.compiled.invariants,
             .entries = ck.packed_code.inv_entries,

@@ -88,7 +88,7 @@ test "ttla-020 (#647): initial tableau violation stops before successors with ex
             .nxt = n3,
             .prop = "IF x = 0 THEN <>(x = 9) /\\ [](x < 2 \\/ <<1>>[x] = 1) ELSE FALSE",
             .st = .runtime_error,
-            .exit = 75,
+            .exit = 255,
         },
     });
 }
@@ -131,18 +131,18 @@ test "ttla-023 (#684) & ttla-024 (#685): constant IF tautology and liveness atom
         },
         .{ .nxt = n_err, .prop = "IF TRUE THEN TRUE ELSE <>(x = 1)", .st = tt, .exit = 77 },
         .{ .nxt = n2, .prop = "IF TRUE THEN x = 0 \\/ x # 0 ELSE <>(x = 1)", .st = .ok, .exit = 0 },
-        .{ .nxt = n2, .prop = "<>[][x' = x]_(<<1>>[2])", .st = re, .exit = 75 },
-        .{ .nxt = n2, .prop = "<>[][x' = x]_(<<1>>[x + 1])", .st = re, .exit = 75 },
-        .{ .nxt = n2, .prop = "<>(x = 0 \\/ <<1>>[x + 1] = 7)", .st = re, .exit = 75 },
-        .{ .nxt = n2, .prop = "<>(x = 0) \\/ <>(<<1>>[x + 1] = 7)", .st = re, .exit = 75 },
-        .{ .nxt = n2, .prop = "[]<>(x = 5) /\\ <>(<<1>>[x + 1] = 7)", .st = re, .exit = 75 },
-        .{ .nxt = n2, .prop = "[]<><<x' = <<1>>[x + 1]>>_x", .st = re, .exit = 75 },
+        .{ .nxt = n2, .prop = "<>[][x' = x]_(<<1>>[2])", .st = re, .exit = 255 },
+        .{ .nxt = n2, .prop = "<>[][x' = x]_(<<1>>[x + 1])", .st = re, .exit = 255 },
+        .{ .nxt = n2, .prop = "<>(x = 0 \\/ <<1>>[x + 1] = 7)", .st = re, .exit = 255 },
+        .{ .nxt = n2, .prop = "<>(x = 0) \\/ <>(<<1>>[x + 1] = 7)", .st = re, .exit = 255 },
+        .{ .nxt = n2, .prop = "[]<>(x = 5) /\\ <>(<<1>>[x + 1] = 7)", .st = re, .exit = 255 },
+        .{ .nxt = n2, .prop = "[]<><<x' = <<1>>[x + 1]>>_x", .st = re, .exit = 255 },
     });
     const wf_tla = "---- MODULE H24WF ----\nEXTENDS Integers\nVARIABLE x\n" ++
         "Init == x = 0\nNext == x < 2 /\\ x' = x + 1\n" ++
         "Spec == Init /\\ [][Next]_x /\\ WF_x(<<1>>[x + 1] = 1 /\\ x' = x + 1)\n" ++
         "Prop == <>(x = 0)\n====\n";
-    try expect_text_exit(wf_tla, prop_cfg, default_opts, .runtime_error, 75);
+    try expect_text_exit(wf_tla, prop_cfg, default_opts, .runtime_error, 255);
 }
 
 test "ttla-027 (#688): earlier tableau predicate errors precede later invariant violations" {
@@ -150,11 +150,11 @@ test "ttla-027 (#688): earlier tableau predicate errors precede later invariant 
     const re = Status.runtime_error;
     const iv = Status.invariant;
     const cases = [_]struct { inv: []const u8, prop: []const u8, st: Status, exit: u8 }{
-        .{ .inv = "x < 2", .prop = "<>(<<1>>[x + 1] = 2)", .st = re, .exit = 75 },
-        .{ .inv = "x < 2", .prop = "(x = 0) ~> (<<1>>[x + 1] = 2)", .st = re, .exit = 75 },
-        .{ .inv = "x < 2", .prop = "(<<1>>[x + 1] = 1) ~> (x = 7)", .st = re, .exit = 75 },
-        .{ .inv = "x < 2", .prop = "<>(x = 7) /\\ <>(<<1>>[x + 1] = 2)", .st = re, .exit = 75 },
-        .{ .inv = "x < 2", .prop = "<>(x = 2) => <>(<<1>>[x + 1] = 2)", .st = re, .exit = 75 },
+        .{ .inv = "x < 2", .prop = "<>(<<1>>[x + 1] = 2)", .st = re, .exit = 255 },
+        .{ .inv = "x < 2", .prop = "(x = 0) ~> (<<1>>[x + 1] = 2)", .st = re, .exit = 255 },
+        .{ .inv = "x < 2", .prop = "(<<1>>[x + 1] = 1) ~> (x = 7)", .st = re, .exit = 255 },
+        .{ .inv = "x < 2", .prop = "<>(x = 7) /\\ <>(<<1>>[x + 1] = 2)", .st = re, .exit = 255 },
+        .{ .inv = "x < 2", .prop = "<>(x = 2) => <>(<<1>>[x + 1] = 2)", .st = re, .exit = 255 },
         .{ .inv = "x < 2", .prop = "[]<>(<<1>>[x + 1] = 2)", .st = iv, .exit = 12 },
         .{ .inv = "x < 1", .prop = "<>(<<1>>[x + 1] = 2)", .st = iv, .exit = 12 },
     };

@@ -133,10 +133,7 @@ pub fn ev_case(self: *ModelEnv, f: Frame, arms_r: RangeSlice, other: NodeId) Err
         self.top().step = f.step + 1;
         return self.push_eval(arms[f.step].guard, f.env, f.lazy);
     }
-    if (other == invalid) return self.fail(
-        "Attempted to evaluate a CASE expression in which none of the conditions were true.",
-        .{},
-    );
+    if (other == invalid) return self.undefined_case();
     self.top().step = 1000;
     try self.push_eval(other, f.env, f.lazy);
 }
@@ -216,6 +213,12 @@ pub fn eval_bound_sets(self: *ModelEnv, f: Frame, bounds: RangeSlice, lazy_ok: b
             try self.push_op(.force, false, s, 0);
             return null;
         }
+        if (lazy_ok) switch (self.pool.tag(s)) {
+            .subset, .k_subset, .fcn_set, .union_set, .cross, .rec_set, .filter_set => {
+                self.top().deferred_domain = true;
+            },
+            else => {},
+        };
         if (lazy_ok and self.pool.is_set(s) and !self.pool.enumerable(s)) {
             self.top().x = 1;
             if (self.top().d == 0) self.top().d = s;
@@ -464,7 +467,7 @@ pub fn extract_prefix_prune(
     var plan: PrunePlan = .{};
     if (bound.is_tuple or bound.names.len != 1 or self.any_shadowed_ops != 0) return plan;
     const tag = self.pool.tag(s);
-    if (tag != .fcn_set and tag != .cross) return plan;
+    if (tag != .fcn_set and tag != .cross and tag != .rec_set) return plan;
     const f_name = self.str_ids(bound.names)[0];
     var conjs: [32]NodeId = undefined;
     const n_conjs = self.flatten_conjs(pred, &conjs);
@@ -481,13 +484,17 @@ pub fn extract_prefix_prune(
     const sum_safe = @as(i128, shape.n) * @max(@abs(shape.lo), @abs(shape.hi)) <=
         value.tlc_int_max;
     for (conjs[0..n_conjs]) |cj| {
-        const m = try eval_cold.match_mono_conjunct(self, shape.n, f_name, cj, env);
+        const m = if (tag == .rec_set)
+            value.MonoKind.none
+        else
+            try eval_cold.match_mono_conjunct(self, shape.n, f_name, cj, env);
         if (m != .none) {
             if (plan.prune.mono == .none) plan.prune.mono = m;
             continue;
         }
         if (sum_safe) {
-            if (try eval_cold.match_sum_conjunct(self, shape.n, f_name, cj, env)) |sb| {
+            const record = if (tag == .rec_set) s else none;
+            if (try eval_cold.match_sum_conjunct(self, shape.n, f_name, cj, env, record)) |sb| {
                 plan.prune.has_sum = true;
                 plan.prune.sum_lo = @max(plan.prune.sum_lo, sb.lo);
                 plan.prune.sum_hi = @min(plan.prune.sum_hi, sb.hi);
@@ -523,17 +530,23 @@ pub fn int_product_shape(
         }
         return null;
     }
-    if (e.tag == .cross and e.n >= 2 and e.n <= 64) {
-        const f0 = self.pool.kid(s, 0);
+    if ((e.tag == .cross or e.tag == .rec_set) and e.n >= 2 and e.n <= 64) {
+        const offset = if (e.tag == .rec_set) e.n else 0;
+        const f0 = self.pool.kid(s, offset);
         if (self.pool.tag(f0) != .interval) return null;
-        const lo = self.pool.get(f0).i;
-        const hi = self.pool.interval_hi(f0);
+        var lo = self.pool.get(f0).i;
+        var hi = self.pool.interval_hi(f0);
         if (hi < lo or lo < value.tlc_int_min or hi > value.tlc_int_max) return null;
         var k: u32 = 1;
         while (k < e.n) : (k += 1) {
-            const fk = self.pool.kid(s, k);
+            const fk = self.pool.kid(s, offset + k);
             if (self.pool.tag(fk) != .interval) return null;
-            if (self.pool.get(fk).i != lo or self.pool.interval_hi(fk) != hi) return null;
+            const a = self.pool.get(fk).i;
+            const b = self.pool.interval_hi(fk);
+            if (e.tag == .cross and (a != lo or b != hi)) return null;
+            if (b < a or a < value.tlc_int_min or b > value.tlc_int_max) return null;
+            lo = @min(lo, a);
+            hi = @max(hi, b);
         }
         return .{ .n = e.n, .lo = lo, .hi = hi };
     }

@@ -24,6 +24,10 @@ pub fn arith(p: *ValuePool, id: Fn, a: ValueId, b: ValueId) Error!ValueId {
     assert(p.consistent());
     assert(a != none);
     assert(b != none);
+    errdefer {
+        p.fault_origin = .module;
+        p.fault_operator = id;
+    }
     const name = arith_name(id);
     const x = try int_arg(p, a, name, 0);
     const y = try int_arg(p, b, name, 1);

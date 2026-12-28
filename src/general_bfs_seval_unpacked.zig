@@ -117,6 +117,7 @@ pub fn eval_compiled_pred(
         }
     }
     self.eval_fallbacks += 1;
+    if (nxt) |t| return self.vm.ast_endpoints.eval_pair(self.env, p, cur, t);
     return self.env.eval_pred(p, cur, nxt);
 }
 
@@ -273,6 +274,8 @@ pub fn fingerprint_full_with(
     var best_perm: u32 = 0;
     const input = if (self.direct_sym.active())
         try self.direct_sym.canonicalize(self, r)
+    else if (ck.bsgs != null)
+        try @import("general_bfs_sym_search.zig").canonical(self, r)
     else if (perm_maps(self).len > 0)
         try self.canonical(r, seed_perm, &best_perm)
     else
@@ -416,7 +419,18 @@ pub noinline fn permuted_model_slow(
 pub fn permute(self: anytype, root: ValueId, permutation: u32) value.Error!ValueId {
     assert(root != none);
     assert(permutation < perm_maps(self).len);
-    if (try self.permuted(root, permutation)) |id| return id;
+    return permute_with(self, root, permutation, self, perm_idx_lookup);
+}
+
+pub fn permute_with(
+    self: anytype,
+    root: ValueId,
+    permutation: u32,
+    ctx: anytype,
+    comptime lookup: anytype,
+) value.Error!ValueId {
+    assert(root != none);
+    if (try lookup(ctx, &self.env.pool, root, permutation)) |id| return id;
     assert(self.perm_work.items.len == 0);
     try self.perm_work.append(self.gpa, .{ .id = root });
     defer value.truncate_list(&self.perm_work, 0);
@@ -424,7 +438,7 @@ pub fn permute(self: anytype, root: ValueId, permutation: u32) value.Error!Value
         const top = self.perm_work.items.len - 1;
         const fr = self.perm_work.items[top];
         if (!fr.expanded) {
-            if (try self.permuted(fr.id, permutation) != null) {
+            if (try lookup(ctx, &self.env.pool, fr.id, permutation) != null) {
                 value.truncate_list(&self.perm_work, top);
                 continue;
             }
@@ -434,15 +448,15 @@ pub fn permute(self: anytype, root: ValueId, permutation: u32) value.Error!Value
                 try self.env.pool.elems(fr.id);
             self.perm_work.items[top].src = src;
             self.perm_work.items[top].expanded = true;
-            if (try self.permute_push_children(src, permutation)) continue;
+            if (try permute_push_kids(self, src, ctx, permutation, lookup)) continue;
         }
         const cur = self.perm_work.items[top];
-        const image = try self.permute_build(cur.src, permutation);
+        const image = try permute_build_with(self, cur.src, ctx, permutation, true, lookup);
         const key = (@as(u64, permutation) << 32) | cur.id;
         try self.perm_memo.put(self.gpa, key, image);
         value.truncate_list(&self.perm_work, top);
     }
-    return (try self.permuted(root, permutation)).?;
+    return (try lookup(ctx, &self.env.pool, root, permutation)).?;
 }
 
 pub inline fn perm_idx_lookup(
@@ -603,6 +617,9 @@ pub fn canonical_order(self: anytype, base: []const ValueId) void {
     const order = self.perm_order.items;
     assert(order.len == base.len);
     assert(base.len == self.n);
+    // TLC projects the least whole image in setup_vars order. A cheaper comparison
+    // order can select a different VIEW and merge states with different successors.
+    if (self.env.view != null) return;
     if (order.len <= 64) {
         var weights: [64]u64 = undefined;
         for (base, 0..) |v, idx| weights[idx] = self.weight(v);
@@ -640,6 +657,7 @@ pub inline fn first_false_compiled_idx(
     s_row: ?[]const ValueId,
     pins_action: ?general_ir.CompiledAction,
     allow_dirty_skip: bool,
+    preserve_mask: u64,
     which: ?*usize,
 ) value.Error!bool {
     assert(preds.len <= std.math.maxInt(u32));
@@ -649,6 +667,8 @@ pub inline fn first_false_compiled_idx(
     else
         std.math.maxInt(u64);
     for (preds, 0..) |p, k| {
+        if (preserve_mask != 0 and k < 64 and
+            preserve_mask & (@as(u64, 1) << @intCast(k)) != 0) continue;
         if (which) |wp| wp.* = k;
         const cp: ?general_ir.CompiledPred = if (k < compiled.len) compiled[k] else null;
         if (!try self.eval_pred_unpacked_inc(p, cp, cur, nxt, s_row, dirty)) return true;

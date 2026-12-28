@@ -34,10 +34,7 @@ pub fn drv_case(self: *ModelEnv, di: u32, g: Goal, arms_r: RangeSlice, k: u32) E
         return self.push_eval(arms[k].guard, g.env, false);
     }
     const other = self.node(g.node).case_expr.other;
-    if (other == invalid) return self.fail(
-        "Attempted to evaluate a CASE expression in which none of the conditions were true.",
-        .{},
-    );
+    if (other == invalid) return self.undefined_case();
     assert(other != invalid);
     try self.drv_prepend(di, .expr, other, g.env);
 }
@@ -347,15 +344,24 @@ pub fn drv_choose_elem(self: *ModelEnv, di: u32, var_idx: u32, s: ValueId) Error
     const c = try self.pool.elems(s);
     const n = self.pool.elem_count(c);
     if (n == 0) return self.drv_fail(di);
-    if (n > 1) {
+    const cache = @import("eval_filter_cache.zig");
+    const selection = if (self.init_mode and self.selections.items.len != 0)
+        try cache.lookup(self, di, var_idx, c)
+    else
+        invalid;
+    const first = cache.next(self, selection, 0, n);
+    if (first == n) return self.drv_fail(di);
+    const second = cache.next(self, selection, first + 1, n);
+    if (second < n) {
         var cp = self.cp_here(di, .elems);
         cp.set = c;
-        cp.idx = 1;
+        cp.selection = selection;
+        cp.idx = second;
         cp.count = n;
         cp.var_idx = var_idx;
         try self.new_cp(di, cp);
     }
-    try self.drv_assign(di, var_idx, self.pool.elem_at(c, 0));
+    try self.drv_assign(di, var_idx, self.pool.elem_at(c, first));
 }
 
 pub fn drv_bound_done(self: *ModelEnv, di: u32, d: Driver, s: ValueId) Error!void {

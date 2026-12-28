@@ -4,16 +4,13 @@
 //! after Init, and replaces `FpSet128` + `record_curr_accs` with a compact exact ID table.
 const std = @import("std");
 const assert = std.debug.assert;
-const fpset_mod = @import("general_bfs_fpset.zig");
 const general_ir = @import("general_ir.zig");
 const packed_row = @import("packed_row.zig");
-const types = @import("types.zig");
 const value = @import("value.zig");
 const gb_checker = @import("general_bfs_checker.zig");
 const gb_common = @import("general_bfs_common.zig");
 const gb_compact_init = @import("general_bfs_compact_init.zig");
 const gb_compact_par = @import("general_bfs_compact_par.zig");
-const gb_compact_par_commit = @import("general_bfs_compact_par_commit.zig");
 const gb_compact_tbl = @import("general_bfs_compact_tbl.zig");
 const gb_shared_eval = @import("general_bfs_shared_eval.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
@@ -27,7 +24,6 @@ const Failure = gb_sym_util.Failure;
 const LeafId = packed_row.LeafId;
 const SharedEval = gb_shared_eval.SharedEval;
 const maybe_reset_packed_scratch_env = gb_common.maybe_reset_packed_scratch_env;
-const no_parent = fpset_mod.no_parent;
 
 pub const release_scratch_arena = gb_compact_init.release_scratch_arena;
 
@@ -46,6 +42,8 @@ const SerialLevelOutcome = union(enum) {
 pub fn can_try_compact_record(ck: *const Checker) BfsError!bool {
     assert(ck.metadata_valid());
     assert(ck.head == 0);
+    // A monitor may require ordered expansion after seeing the initial tableau.
+    if (ck.hooks) |h| if (h.on_init_done_fn != null) return false;
     if (ck.frontier != null or !ck.record or !ck.allow_packed_record) return false;
     if (ck.seed_rows != null or ck.env.init_preds.items.len == 0) return false;
     if (ck.env.actions.items.len == 0 or ck.env.loaded_trace_len > 0) return false;
@@ -53,6 +51,10 @@ pub fn can_try_compact_record(ck: *const Checker) BfsError!bool {
     if (ck.env.possible.items.len > 0 or ck.env.view != null or ck.has_symmetry()) return false;
     if (ck.opts.dfid_depth > 0 or ck.opts.recover_dir != null) return false;
     if (ck.opts.capture_graph_max > 0 or ck.trace_log != null) return false;
+    // Only a pure generator can be probed for the packed graph layout. Any
+    // generator error is deferred behind the checks on its completed prefix.
+    const or_oom = @import("eval_cold.zig").or_oom;
+    if (!(try or_oom(ck.env.init_probe_safe()) orelse false)) return false;
     return ck.can_init_packed();
 }
 
@@ -62,11 +64,14 @@ pub fn try_run_compact_record(ck: *Checker) BfsError!CompactRunOutcome {
     if (!try can_try_compact_record(ck)) return .not_applicable;
     ck.rows.clearRetainingCapacity();
     ck.env.eval_init(&ck.rows) catch |err| {
-        var f = try ck.spec_eval_failure(err, "", no_parent, null, -1);
-        if (f.status == .runtime_error and
-            std.mem.startsWith(u8, ck.env.error_text(), "Stack overflow"))
-        {
-            f.eval_code = types.eval_code_spec;
+        const checks = @import("general_bfs_ck_checks.zig");
+        const f = try checks.init_failure(ck, err);
+        // Preserve the completed prefix and the generator diagnostic on failure.
+        errdefer ck.gpa.free(f.message.?);
+        const total = ck.rows.items.len / @max(ck.n, 1);
+        if (try commit_prefix(ck, total)) |early| {
+            ck.gpa.free(f.message.?);
+            return .{ .finished = early };
         }
         return .{ .finished = f };
     };
@@ -84,7 +89,7 @@ pub fn try_run_compact_record(ck: *Checker) BfsError!CompactRunOutcome {
     return run_compact_bfs(ck, &tbl);
 }
 
-fn finish_fallback_from_rows(ck: *Checker, total: usize) BfsError!CompactRunOutcome {
+fn commit_prefix(ck: *Checker, total: usize) BfsError!?Failure {
     assert(ck.metadata_valid());
     assert(!ck.packed_active);
     const n = ck.n;
@@ -96,8 +101,15 @@ fn finish_fallback_from_rows(ck: *Checker, total: usize) BfsError!CompactRunOutc
         ck.init_generated += 1;
         if (ck.depth == 0) ck.depth = 1;
         ck.sync_stats(1);
-        if (try ck.initial_one(r)) |f| return .{ .finished = f };
+        if (try ck.initial_one(r)) |f| return f;
     }
+    return null;
+}
+
+fn finish_fallback_from_rows(ck: *Checker, total: usize) BfsError!CompactRunOutcome {
+    assert(ck.head == 0);
+    assert(!ck.packed_active);
+    if (try commit_prefix(ck, total)) |f| return .{ .finished = f };
     ck.perm_memo.clear();
     ck.env.reset_scratch();
     if (ck.env.init_preds.items.len == 0) return .{ .finished = try ck.finish_ok() };
@@ -119,6 +131,7 @@ fn run_compact_bfs(ck: *Checker, tbl: *CompactIdTable) BfsError!CompactRunOutcom
         const lvl = ck.level.items[ck.head];
         const level_start = ck.head;
         const level_end = ck.current_level_end(lvl);
+        if (ck.evidence) |e| try e.reserve(ck.gpa, level_end);
         try ck.maybe_compile_jit(level_end - level_start);
         ck.fps.table_grows = tbl.table_grows;
         ck.fps.compact_bytes = tbl.allocated_bytes();
@@ -383,6 +396,7 @@ fn finish_serial_eval_err(
             },
         }
     }
+    ck.head = sid + 1;
     ck.env.reset_scratch();
     return .{ .finished = f };
 }
@@ -423,9 +437,8 @@ fn check_serial_cand_preds(
         }
         return null;
     }
-    var dmask = packed_row.slot_mask_empty;
-    const cm = gb_compact_par_commit.diff_masks(ck, cur_slots, t_slots, &dmask);
-    const need_inv = unseen and has_invs and (cm & ck.packed_inv_read_mask) != 0;
+    const changes = ck.changed_masks_fast(cur_slots, t_slots);
+    const need_inv = unseen and has_invs and (changes.cm & ck.packed_inv_read_mask) != 0;
     if (!need_inv and !has_imp) {
         if (!ck.skip_step_hooks) {
             ck.fail_sid_passed_step = true;
@@ -435,7 +448,7 @@ fn check_serial_cand_preds(
         }
         return null;
     }
-    return ck.check_serial_packed_preds(sid, lvl, cur_slots, t_slots, cm, ai, unseen, true);
+    return ck.check_serial_packed_preds(sid, lvl, cur_slots, t_slots, &changes, ai, unseen, true);
 }
 
 fn commit_one_serial_succ(
@@ -455,6 +468,7 @@ fn commit_one_serial_succ(
     const stride: usize = ck.packed_schema.total_slots;
     const t_slots = ck.packed_rows.items[k * stride ..][0..stride];
     const ai: i32 = @intCast(ck.acts.items[k]);
+    if (ck.evidence) |e| e.observe_packed(ck, &ck.env.pool, null, sid, cur_slots, t_slots);
     const key = tbl.encode_key(t_slots) orelse return try finish_serial_overflow(
         ck,
         tbl,
@@ -604,7 +618,6 @@ fn finish_serial_overflow(
             t_slots,
             cur_acc,
             ai,
-            @intCast(k),
             fresh,
         )) |f| {
             ck.head = sid + 1;

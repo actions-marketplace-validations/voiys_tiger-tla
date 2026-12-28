@@ -458,7 +458,7 @@ pub const PackedLeafPool = struct {
                 if (!ValuePool.is_scratch(vid)) try self.set_perm_map(gpa, vid, lid);
                 return lid;
             }
-            if (try sh.lookup_master(self, pool, vid, vfp)) |slid| return slid;
+            if (try sh.lookup_existing(self, pool, vid, vfp)) |slid| return slid;
             const pvid = try pool.promote(vid);
             return self.insert_new_base_perm(gpa, pvid, vfp);
         }
@@ -487,7 +487,7 @@ pub const PackedLeafPool = struct {
             return lid;
         }
         if (self.sharded) |sh| {
-            if (try sh.lookup_master(self, pool, pvid, vfp)) |slid| return slid;
+            if (try sh.lookup_existing(self, pool, pvid, vfp)) |slid| return slid;
         }
         return self.insert_new_base_perm(gpa, pvid, vfp);
     }

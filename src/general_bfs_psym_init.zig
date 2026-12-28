@@ -8,13 +8,10 @@ const value = @import("value.zig");
 const mix64 = fast_fpset_mod.mix64;
 const mix64_b = fast_fpset_mod.mix64_b;
 
-const gb_checker = @import("general_bfs_checker.zig");
-const gb_dsym = @import("general_bfs_dsym.zig");
-const gb_psym = @import("general_bfs_psym.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
-const Checker = gb_checker.Checker;
-const DirectSym = gb_dsym.DirectSym;
-const PackedSymPlan = gb_psym.PackedSymPlan;
+const Checker = @import("general_bfs_checker.zig").Checker;
+const DirectSym = @import("general_bfs_dsym.zig").DirectSym;
+const PackedSymPlan = @import("general_bfs_psym.zig").PackedSymPlan;
 const max_small_group = gb_sym_util.max_small_group;
 const pad_group_m = gb_sym_util.pad_group_m;
 
@@ -41,6 +38,10 @@ pub fn deinit(self: *PackedSymPlan, gpa: std.mem.Allocator) void {
         "bit_perm_hi",
     }) |f| {
         if (@field(self, f).len > 0) gpa.free(@field(self, f));
+    }
+    if (self.view) |view| {
+        for (view.bits) |bits| gpa.free(bits);
+        gpa.destroy(view);
     }
     mem_util.deinit_fields(self, gpa);
     self.* = .{};

@@ -2,7 +2,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const intern = @import("intern.zig");
-const packed_row = @import("packed_row.zig");
 const gb_checker = @import("general_bfs_checker.zig");
 const gb_ck_par_packed = @import("general_bfs_ck_par_packed.zig");
 const gb_compact_par = @import("general_bfs_compact_par.zig");
@@ -12,7 +11,6 @@ const general_bfs = @import("general_bfs.zig");
 const BfsError = general_bfs.BfsError;
 const Checker = gb_checker.Checker;
 const CompactParRunner = gb_compact_par.CompactParRunner;
-const LeafId = packed_row.LeafId;
 const invalid = intern.invalid_id;
 
 pub fn commit_par_level(self: *CompactParRunner, ck: *Checker, lvl: u32) BfsError!bool {
@@ -171,22 +169,4 @@ pub fn run_commit_scatter_edges(self: *CompactParRunner, id: u32) void {
         }
         assert(e_idx == cm.edge_offset + cm.edge_count);
     }
-}
-
-pub inline fn diff_masks(
-    ck: *const Checker,
-    s_slots: []const LeafId,
-    t_slots: []const LeafId,
-    dmask: *packed_row.SlotMask,
-) u64 {
-    assert(s_slots.len == t_slots.len);
-    assert(ck.packed_active);
-    const sv = &ck.packed_schema.slot_var_idx;
-    var cm: u64 = 0;
-    for (s_slots, t_slots, 0..) |a, b, si| {
-        if (a == b) continue;
-        cm |= @as(u64, 1) << @intCast(sv[si]);
-        packed_row.slot_mask_set(dmask, si);
-    }
-    return cm;
 }

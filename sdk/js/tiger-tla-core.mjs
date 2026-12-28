@@ -50,7 +50,7 @@ function errorForCode(code, op) {
 
 function allocBytes(exports, bytes) {
   if (bytes.length === 0) return { ptr: 0, len: 0 };
-  const ptr = exports.wasm_alloc(bytes.length);
+  const ptr = exports.wasm_alloc(bytes.length) >>> 0;
   if (ptr === 0) throw errorForCode(RC_OOM, "wasm_alloc");
   new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes);
   return { ptr, len: bytes.length };
@@ -110,8 +110,7 @@ function buildJitEnv(exports) {
 
 function canUseJit(opts = {}) {
   const maxBytes = opts.maxBytes ?? opts.max_bytes ?? 0;
-  const maxStates = opts.maxStates ?? opts.max_states ?? 0;
-  return !maxBytes && !maxStates;
+  return !maxBytes;
 }
 
 function normalizeCheckOpts(opts = {}) {
@@ -145,7 +144,10 @@ export class TraceSession {
   #exports;
   #handle;
 
-  constructor(exports, handle) {
+  #release;
+
+  constructor(exports, handle, release = null) {
+    this.#release = release;
     this.#exports = exports;
     this.#handle = handle;
   }
@@ -166,7 +168,7 @@ export class TraceSession {
     const text = typeof obs === "string" ? obs : JSON.stringify(obs);
     const bytes = encoder.encode(text);
     const req = allocBytes(this.#exports, bytes);
-    const descPtr = this.#exports.wasm_alloc(8);
+    const descPtr = this.#exports.wasm_alloc(8) >>> 0;
     if (descPtr === 0) {
       if (req.ptr) this.#exports.wasm_free(req.ptr, req.len);
       throw errorForCode(RC_OOM, "TraceSession.push");
@@ -183,7 +185,7 @@ export class TraceSession {
 
   finish() {
     const handle = this.#requireOpen("TraceSession.finish");
-    const descPtr = this.#exports.wasm_alloc(8);
+    const descPtr = this.#exports.wasm_alloc(8) >>> 0;
     if (descPtr === 0) throw errorForCode(RC_OOM, "TraceSession.finish");
     try {
       const rc = this.#exports.wasm_session_finish_v1(handle, descPtr);
@@ -202,9 +204,10 @@ export class TraceSession {
 
   close() {
     if (this.#handle !== 0) {
-      const handle = this.#handle;
+      this.#exports.wasm_session_free_v1(this.#handle);
       this.#handle = 0;
-      this.#exports.wasm_session_free_v1(handle);
+      this.#release?.();
+      this.#release = null;
     }
   }
 
@@ -217,6 +220,7 @@ export class Model {
   #exports;
   #handle;
   #tla;
+  #session = null;
   #jitSlots = null;
   #jitInst = null;
   #jitDoneFor = undefined;
@@ -242,7 +246,7 @@ export class Model {
     const handle = this.#requireOpen(op);
     const bytes = encoder.encode(JSON.stringify(payload));
     const req = allocBytes(this.#exports, bytes);
-    const descPtr = this.#exports.wasm_alloc(8);
+    const descPtr = this.#exports.wasm_alloc(8) >>> 0;
     if (descPtr === 0) {
       if (req.ptr) this.#exports.wasm_free(req.ptr, req.len);
       throw errorForCode(RC_OOM, op);
@@ -269,7 +273,7 @@ export class Model {
     const want = Boolean(checkDeadlock);
     if (!this.#tla?._jitEnv || this.#jitDoneFor === want) return;
     const exports = this.#exports;
-    const outPtr = exports.wasm_alloc(8);
+    const outPtr = exports.wasm_alloc(8) >>> 0;
     if (outPtr === 0) return;
     let bytes;
     let nFns;
@@ -299,7 +303,7 @@ export class Model {
         for (let i = 0; i < nFns; i++) {
           table.set(slots[i], inst.exports[`f${i}`]);
         }
-        const buf = exports.wasm_alloc(nFns * 4);
+        const buf = exports.wasm_alloc(nFns * 4) >>> 0;
         if (buf === 0) return;
         try {
           new Uint32Array(exports.memory.buffer, buf, nFns).set(slots);
@@ -342,7 +346,8 @@ export class Model {
 
   startTraceSession(options = null) {
     const handle = this.#requireOpen("Model.startTraceSession");
-    const outPtr = this.#exports.wasm_alloc(4);
+    if (this.#session) throw errorForCode(RC_BUSY, "Model.startTraceSession");
+    const outPtr = this.#exports.wasm_alloc(4) >>> 0;
     if (outPtr === 0) throw errorForCode(RC_OOM, "Model.startTraceSession");
     let req = { ptr: 0, len: 0 };
     try {
@@ -353,7 +358,10 @@ export class Model {
       const rc = this.#exports.wasm_session_create_v1(handle, req.ptr, req.len, outPtr);
       if (rc !== RC_OK) throw errorForCode(rc, "Model.startTraceSession");
       const sessHandle = new Uint32Array(this.#exports.memory.buffer, outPtr, 1)[0];
-      return new TraceSession(this.#exports, sessHandle);
+      this.#session = new TraceSession(this.#exports, sessHandle, () => {
+        this.#session = null;
+      });
+      return this.#session;
     } finally {
       if (req.ptr) this.#exports.wasm_free(req.ptr, req.len);
       this.#exports.wasm_free(outPtr, 4);
@@ -362,10 +370,12 @@ export class Model {
 
   close() {
     if (this.#handle !== 0) {
-      this.#releaseJitSlots();
-      const handle = this.#handle;
+      if (this.#session) throw errorForCode(RC_BUSY, "Model.close");
+      // Older ABI v1 modules returned void on successful teardown.
+      const rc = this.#exports.wasm_model_free_v1(this.#handle) ?? RC_OK;
+      if (rc !== RC_OK) throw errorForCode(rc, "Model.close");
       this.#handle = 0;
-      this.#exports.wasm_model_free_v1(handle);
+      this.#releaseJitSlots();
     }
   }
 
@@ -422,7 +432,7 @@ export class TigerTla {
   #runOneShot(payload, op) {
     const bytes = encoder.encode(JSON.stringify(payload));
     const req = allocBytes(this.#exports, bytes);
-    const descPtr = this.#exports.wasm_alloc(8);
+    const descPtr = this.#exports.wasm_alloc(8) >>> 0;
     if (descPtr === 0) {
       if (req.ptr) this.#exports.wasm_free(req.ptr, req.len);
       throw errorForCode(RC_OOM, op);
@@ -477,8 +487,8 @@ export class TigerTla {
   tryPrepare(workspace) {
     const bytes = encoder.encode(JSON.stringify({ version: 1, ...normalizeWorkspace(workspace) }));
     const req = allocBytes(this.#exports, bytes);
-    const handlePtr = this.#exports.wasm_alloc(4);
-    const descPtr = this.#exports.wasm_alloc(8);
+    const handlePtr = this.#exports.wasm_alloc(4) >>> 0;
+    const descPtr = this.#exports.wasm_alloc(8) >>> 0;
     if (handlePtr === 0 || descPtr === 0) {
       if (req.ptr) this.#exports.wasm_free(req.ptr, req.len);
       if (handlePtr) this.#exports.wasm_free(handlePtr, 4);

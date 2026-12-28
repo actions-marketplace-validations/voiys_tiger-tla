@@ -33,6 +33,8 @@ const is_enabled_state = m_resolve_bind.is_enabled_state;
 
 pub noinline fn push_overflow(self: *ModelEnv) Error!void {
     assert(self.frames.items.len >= frames_max);
+    assert(self.pool.consistent());
+    errdefer self.pool.fault_origin = .overflow;
     return self.fail(
         "Stack overflow while evaluating the specification (recursion too deep).",
         .{},
@@ -117,6 +119,66 @@ pub fn finish(self: *ModelEnv, v: ValueId) Error!void {
     try self.vstack.append(self.gpa, v);
 }
 
+/// TLC defers function bodies until a value is demanded. Capture the demand while the
+/// evaluator still has its frames, before abort() drops the application and its argument.
+fn classify_demand(self: *ModelEnv, depth: usize) void {
+    assert(depth <= self.frames.items.len);
+    assert(self.pool.consistent());
+    if (self.init_mode and initial_format_demand(self, depth)) {
+        self.pool.fault_wrapper = .format;
+        return;
+    }
+    if (self.pool.fault_origin != .module) return;
+    for (self.frames.items[depth..]) |frame| {
+        // Formatting a failed lazy domain lookup can force a second function.
+        if (frame.op == .apply_lazy and frame.step == 5) {
+            self.pool.fault_wrapper = .fingerprint;
+            return;
+        }
+        if (frame.op != .eval or frame.node == invalid) continue;
+        switch (self.node(frame.node)) {
+            .fcn_def => if (frame.step == 1 and !frame.deferred_domain) {
+                self.pool.fault_wrapper = .fingerprint;
+                return;
+            },
+            .fcn_apply => |app| {
+                // A lambda checks its argument against the domain lazily. A named,
+                // materialized function receives the already evaluated argument.
+                if (frame.step == 101 and self.node(app.fcn) == .fcn_def) {
+                    self.pool.fault_wrapper = .fingerprint;
+                    return;
+                }
+            },
+            else => {},
+        }
+    }
+}
+
+/// Init may eagerly force a value which TLC first enumerates during fingerprinting.
+fn initial_format_demand(self: *const ModelEnv, depth: usize) bool {
+    assert(self.init_mode);
+    assert(depth <= self.frames.items.len);
+    if (self.drivers.items.len == 0) return false;
+    const d = self.drivers.items[self.drivers.items.len - 1];
+    // Membership and nested subexpressions are forced during Init itself. Only a
+    // value assigned to a state variable can be forced again by state formatting.
+    if (d.pending != .assign or d.mode != .init) return false;
+    var outer: ?ast.OpKind = null;
+    for (self.frames.items[depth..]) |frame| {
+        if (frame.op != .eval or frame.node == invalid) continue;
+        const n = self.node(frame.node);
+        if (outer) |kind| return frame.deferred_domain and switch (n) {
+            .fcn_def => kind == .set_enum and frame.step == 1,
+            .set_filter => kind == .big_union and frame.step == 2,
+            else => false,
+        };
+        if (n != .op) return false;
+        if (n.op.kind == .set_enum and n.op.args.len < 2) return false;
+        outer = n.op.kind;
+    }
+    return false;
+}
+
 /// Runs until the frame stack is back to `depth` frames, or a top-level driver yields.
 pub fn run(self: *ModelEnv, depth: usize) Error!RunResult {
     assert(self.frames.items.len >= depth);
@@ -132,6 +194,7 @@ pub fn run(self: *ModelEnv, depth: usize) Error!RunResult {
             if (err == error.EvalFailed and try self.catch_assert_error(depth)) continue;
             if (self.frames.items.len > fi) self.err_node = self.frames.items[fi].node;
             self.err_nested = self.frames.items.len > depth + 1;
+            if (err == error.EvalFailed) classify_demand(self, depth);
             return err;
         };
         if (self.yielded) {

@@ -23,6 +23,7 @@ const set_mem_or_null = inc_base.set_mem_or_null;
 const slot_key_or_null = inc_base.slot_key_or_null;
 const packed_clause_single_pc = inc_base.packed_clause_single_pc;
 const eval_packed_with_locals = inc_base.eval_packed_with_locals;
+const clauses_mod = @import("general_ir_packed_clauses.zig");
 
 inline fn check_leaf_in_range(
     pool: *value.ValuePool,
@@ -456,7 +457,7 @@ fn eval_clause_cached_pred_packed(
 
 fn eval_clause_packed_type_inc(
     pool: *value.ValuePool,
-    pctx: *const general_ir.PackedExecCtx,
+    pctx: *general_ir.PackedExecCtx,
     s_slots: []const packed_row.LeafId,
     clause_id: u32,
 ) error{OutOfMemory}!IncCheckOutcome {
@@ -655,6 +656,89 @@ inline fn eval_clause_general_vm(
     return outcome_from_bool(res);
 }
 
+inline fn eval_clause_one(
+    vm: *general_ir.VmExec,
+    env: *ModelEnv,
+    pctx: *general_ir.PackedExecCtx,
+    s_slots: []const packed_row.LeafId,
+    range_cache: ?*const packed_row.LeafRangeCache,
+    pred_cache: ?*const LeafPredCache,
+    changed_mask: u64,
+    cl: general_ir.CompiledInvClause,
+    cid: u32,
+    cmask: packed_row.SlotMask,
+    tcs: []const u16,
+    cheaps: []const bool,
+) error{OutOfMemory}!IncCheckOutcome {
+    assert(pctx.schema.active);
+    assert(cid < env.compiled.inv_clauses.len);
+    if (cl.kind == .general) {
+        const cr = eval_clause_general_cached(pctx, pred_cache, cid);
+        if (cr != .fallback) return cr;
+    }
+    const special: IncCheckOutcome = if (cl.kind == .general and
+        (cid >= tcs.len or tcs[cid] == general_ir.invalid_u16))
+        .fallback
+    else
+        try eval_clause_special_packed(
+            vm,
+            env,
+            cid,
+            cl,
+            pctx,
+            s_slots,
+            range_cache,
+            pred_cache,
+            changed_mask,
+            cmask,
+        );
+    if (special != .fallback) return special;
+    return eval_clause_general_vm(vm, env, pctx, cl, cid, cheaps);
+}
+
+noinline fn eval_clauses_indexed(
+    vm: *general_ir.VmExec,
+    env: *ModelEnv,
+    ci: general_ir.CompiledPred,
+    pctx: *general_ir.PackedExecCtx,
+    s_slots: []const packed_row.LeafId,
+    range_cache: ?*const packed_row.LeafRangeCache,
+    pred_cache: ?*const LeafPredCache,
+    changed_mask: u64,
+    dirty_mask: packed_row.SlotMask,
+) error{OutOfMemory}!?IncCheckOutcome {
+    assert(ci.clause_len >= clauses_mod.min_indexed_clauses);
+    assert(pctx.schema.active);
+    const mask = clauses_mod.active_mask(pctx.pcode, ci, changed_mask, dirty_mask) orelse
+        return null;
+    const clauses = env.compiled.inv_clauses[ci.clause_start..][0..ci.clause_len];
+    const slot_masks = if (pctx.pcode) |pc| pc.clause_slot_masks else &[_]packed_row.SlotMask{};
+    const tcs = if (pctx.pcode) |pc| pc.clause_type_check else &[_]u16{};
+    const cheaps = if (pctx.pcode) |pc| pc.clause_cheap_jit else &[_]bool{};
+    var rem = mask;
+    while (rem != 0) : (rem &= rem - 1) {
+        const c_off: usize = @ctz(rem);
+        const cid = ci.clause_start + @as(u32, @intCast(c_off));
+        const cmask = if (cid < slot_masks.len) slot_masks[cid] else packed_row.slot_mask_all;
+        const r = try eval_clause_one(
+            vm,
+            env,
+            pctx,
+            s_slots,
+            range_cache,
+            pred_cache,
+            changed_mask,
+            clauses[c_off],
+            cid,
+            cmask,
+            tcs,
+            cheaps,
+        );
+        if (r != .hold) return r;
+    }
+    return .hold;
+}
+
 pub fn eval_clauses_packed(
     vm: *general_ir.VmExec,
     env: *ModelEnv,
@@ -668,6 +752,19 @@ pub fn eval_clauses_packed(
 ) error{OutOfMemory}!IncCheckOutcome {
     assert(ci.clause_len > 0);
     assert(pctx.schema.active);
+    if (ci.clause_len >= clauses_mod.min_indexed_clauses and ci.clause_len <= 32) {
+        if (try eval_clauses_indexed(
+            vm,
+            env,
+            ci,
+            pctx,
+            s_slots,
+            range_cache,
+            pred_cache,
+            changed_mask,
+            dirty_mask,
+        )) |res| return res;
+    }
     const clauses = env.compiled.inv_clauses[ci.clause_start..][0..ci.clause_len];
     const slot_masks = if (pctx.pcode) |pc| pc.clause_slot_masks else &[_]packed_row.SlotMask{};
     const tcs = if (pctx.pcode) |pc| pc.clause_type_check else &[_]u16{};
@@ -677,31 +774,21 @@ pub fn eval_clauses_packed(
         const cid = ci.clause_start + @as(u32, @intCast(c_off));
         const cmask = if (cid < slot_masks.len) slot_masks[cid] else packed_row.slot_mask_all;
         if (packed_row.slot_mask_disjoint(dirty_mask, cmask)) continue;
-        if (cl.kind == .general) {
-            const cr = eval_clause_general_cached(pctx, pred_cache, cid);
-            if (cr == .hold) continue;
-            if (cr == .violated) return .violated;
-        }
-        const special: IncCheckOutcome = if (cl.kind == .general and
-            (cid >= tcs.len or tcs[cid] == general_ir.invalid_u16))
-            .fallback
-        else
-            try eval_clause_special_packed(
-                vm,
-                env,
-                cid,
-                cl,
-                pctx,
-                s_slots,
-                range_cache,
-                pred_cache,
-                changed_mask,
-                cmask,
-            );
-        if (special == .hold) continue;
-        if (special == .violated) return .violated;
-        const gr = try eval_clause_general_vm(vm, env, pctx, cl, cid, cheaps);
-        if (gr != .hold) return gr;
+        const r = try eval_clause_one(
+            vm,
+            env,
+            pctx,
+            s_slots,
+            range_cache,
+            pred_cache,
+            changed_mask,
+            cl,
+            cid,
+            cmask,
+            tcs,
+            cheaps,
+        );
+        if (r != .hold) return r;
     }
     return .hold;
 }

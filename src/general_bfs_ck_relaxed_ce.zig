@@ -177,7 +177,7 @@ fn replay_suffix_step(
     path: *std.ArrayList(ValueId),
     rows: *std.ArrayList(ValueId),
     acts: *std.ArrayList(u32),
-) BfsError!void {
+) BfsError!bool {
     const n = ck.n;
     const stride = ck.packed_schema.total_slots;
     assert(path.items.len >= n);
@@ -187,28 +187,13 @@ fn replay_suffix_step(
     acts.clearRetainingCapacity();
     ck.expand_replay_action(@intCast(parent_act), cur, rows, acts) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.EvalFailed => @panic("Next failed while replaying relaxed counterexample"),
+        error.EvalFailed => return false,
     };
     var slot_buf: [packed_row.max_flat_slots]LeafId = undefined;
     const slots = slot_buf[0..stride];
     for (0..acts.items.len) |k| {
         const cand = rows.items[k * n ..][0..n];
-        for (0..n) |vi| {
-            const st = ck.packed_schema.var_slot_start[vi];
-            const cnt = ck.packed_schema.var_slot_count[vi];
-            packed_row.pack_node_master(
-                &ck.packed_schema,
-                &ck.packed_leaves,
-                ck.gpa,
-                &ck.env.pool,
-                ck.packed_schema.var_roots[vi],
-                cand[vi],
-                slots[st..][0..cnt],
-            ) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => @panic("Pack failed while replaying relaxed counterexample"),
-            };
-        }
+        if (!try ck.pack_replay_row(cand, slots)) return false;
         const acc = packed_row.slot_fp_full(&ck.packed_schema, &ck.packed_leaves, slots);
         const cand_fp = fast_fpset_mod.mix128(acc);
         if (ctx.visited.lookup(cand_fp, ctx.canon_shards) == want_cid) {
@@ -219,10 +204,17 @@ fn replay_suffix_step(
                 };
                 path.appendAssumeCapacity(pv);
             }
-            return;
+            return true;
         }
     }
-    @panic("Missing successor while replaying relaxed counterexample");
+    return false;
+}
+
+fn retry_unpacked(ck: *Checker) Failure {
+    assert(ck.packed_active);
+    assert(ck.frontier != null);
+    ck.need_restart_unpacked = true;
+    return .{ .status = .ok };
 }
 
 pub fn reconstruct_failure(ck: *Checker, ctx: *const Ctx, bf: grs.RelaxedFail) BfsError!Failure {
@@ -240,15 +232,12 @@ pub fn reconstruct_failure(ck: *Checker, ctx: *const Ctx, bf: grs.RelaxedFail) B
         cur_cid = p;
     }
     std.mem.reverse(u32, suffix.items);
-    var prefix: std.ArrayList(Checker.TraceStep) = .empty;
+    const seed = ctx.seed_orig.get(suffix.items[0]).?;
+    var prefix = ck.collect_prefix(seed) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => unreachable,
+    };
     defer prefix.deinit(gpa);
-    var psid = ctx.seed_orig.get(suffix.items[0]).?;
-    while (psid != no_parent) {
-        const rec = ck.get_trace_rec(psid) catch unreachable;
-        try prefix.append(gpa, .{ .sid = psid, .ordinal = rec.ordinal, .step_act = rec.step_act });
-        psid = rec.parent;
-    }
-    std.mem.reverse(Checker.TraceStep, prefix.items);
     var path: std.ArrayList(ValueId) = .empty;
     defer path.deinit(gpa);
     try path.ensureTotalCapacity(gpa, @as(usize, bf.d_v) * n);
@@ -265,14 +254,16 @@ pub fn reconstruct_failure(ck: *Checker, ctx: *const Ctx, bf: grs.RelaxedFail) B
         frontier_mod.Frontier.release_arena(&replay_arena, ck.env.gpa);
     }
     ck.env.reset_scratch();
-    try ck.trace_replay_steps(prefix.items, &path, &actions);
+    if (!try ck.trace_replay_steps(prefix.items, &path, &actions)) return retry_unpacked(ck);
     var rows: std.ArrayList(ValueId) = .empty;
     var acts: std.ArrayList(u32) = .empty;
     defer rows.deinit(ck.env.gpa);
     defer acts.deinit(ck.env.gpa);
     for (suffix.items[1..]) |cid| {
         const pact = ctx.get_canon(cid).parent_act;
-        try replay_suffix_step(ck, ctx, cid, pact, &path, &rows, &acts);
+        if (!try replay_suffix_step(ck, ctx, cid, pact, &path, &rows, &acts)) {
+            return retry_unpacked(ck);
+        }
         actions.appendAssumeCapacity(pact);
         ck.env.reset_scratch();
     }

@@ -264,6 +264,7 @@ pub const HoFoldCtx = struct {
 pub const RecSetFoldCtx = struct {
     is_def_fold: bool = false,
     acc_first: bool = false,
+    comb_expr: ExprId = invalid,
     comb_is_builtin: bool = false,
     comb_op: Op = .add,
     comb_builtin: stdlib.Fn = .plus,

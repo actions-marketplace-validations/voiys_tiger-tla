@@ -191,6 +191,16 @@ pub const ExecCtx = extern struct {
     cur_seg_id: u32 = 0,
 };
 
+/// Only native multiword tables can use padding as a hash filter. WASM emits its own probes.
+pub fn last_lane_mask(lanes: u8, bits: u32) u64 {
+    assert(std.math.isPowerOfTwo(lanes));
+    assert(lanes <= 8);
+    assert(bits < @as(u32, lanes) * 64);
+    if (lanes == 1) return ~topk;
+    const used = bits -| (@as(u32, lanes - 1) * 64);
+    return if (used >= 63) ~topk else (@as(u64, 1) << @intCast(used)) - 1;
+}
+
 pub const JitProg = struct {
     code_ptr: ?[*]align(page_size) u8 = null,
     code_len: usize = 0,
@@ -237,6 +247,10 @@ pub const JitProg = struct {
             .work = work_entry,
             .seed = seed_entry,
             .rehash = rehash_entry,
+            .tab_last_mask = if (self.is_wasm_jit)
+                ~topk
+            else
+                last_lane_mask(self.lanes, self.prog.total_bits),
             .lanes = self.lanes,
         };
     }

@@ -130,7 +130,11 @@ pub const ExportedModel = struct {
     vars: []VarMeta,
     use_init_done: bool,
     init_done_state_idx: u32,
+    /// Layout metadata only. Static bounds can omit legal source states.
     exact_domains: bool,
+    /// Requires Init and choice coverage, transition closure, and safe arithmetic widths.
+    /// Both inference paths lack these checks. Default to witness-only exports.
+    proof_certified: bool = false,
     deadlock_encoded: bool,
     action_count: u32,
     constraint_count: u32,

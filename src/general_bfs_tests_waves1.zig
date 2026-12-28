@@ -1,5 +1,6 @@
 //! Packed BFS wave E, G, 14, and 15 regression tests.
 const std = @import("std");
+const build_options = @import("build_options");
 const testing = std.testing;
 const cfg_parser = @import("cfg_parser.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
@@ -597,4 +598,207 @@ test "Neon audit: guard hoist, dispatch index, one-point, and ENABLED error orde
         \\====
     ;
     try expect_audit_case(r6, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .runtime_error, null);
+}
+
+const ordered_cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nPROPERTY Step\n";
+const ordered_start =
+    \\---- MODULE Ordered ----
+    \\EXTENDS Naturals
+    \\VARIABLE x
+    \\Init == x \in 0..63
+    \\Step == [][x' >= x]_x
+    \\
+;
+
+fn ordered_result(
+    model: *th.Model,
+    workers: u32,
+    record: bool,
+) !types.CheckResult {
+    std.debug.assert(model.started);
+    std.debug.assert(workers >= 1);
+    var ck = try general_bfs.Checker.init(
+        testing.allocator,
+        &model.env,
+        .{ .workers = workers },
+        record,
+        record,
+        null,
+    );
+    defer ck.deinit();
+    ck.allow_packed_record = record;
+    ck.parallel_min_frontier = 4;
+    var result = try ck.result(try ck.run());
+    errdefer result.deinit(testing.allocator);
+    try testing.expect(ck.packed_active);
+    if (workers > 1 and build_options.enable_threads) {
+        try testing.expect(ck.worker_pool != null);
+        try testing.expectEqual(!record, ck.fast_fps_active);
+    }
+    return result;
+}
+
+fn expect_ordered(src: []const u8, cfg: []const u8, record: bool, code: u8) !void {
+    std.debug.assert(src.len > 0);
+    std.debug.assert(cfg.len > 0);
+    var m: th.Model = undefined;
+    try th.open_model(&m, src, cfg);
+    defer m.deinit();
+    var serial = try ordered_result(&m, 1, record);
+    defer serial.deinit(testing.allocator);
+    try testing.expectEqual(code, serial.exit_code());
+    for ([_]u32{ 4, 8 }) |workers| {
+        var result = try ordered_result(&m, workers, record);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqual(code, result.exit_code());
+        try testing.expectEqualStrings(
+            serial.violated_name orelse "",
+            result.violated_name orelse "",
+        );
+        try th.expect_results_exact(&serial, &result);
+    }
+}
+
+test "ordered batch: recorded owner takeover validates false and undefined invariants" {
+    // A constraint keeps compact recording out of the way of the atomic record path.
+    const start = ordered_start ++ "Limit == x <= 1024\n";
+    const cfg = ordered_cfg ++ "CONSTRAINT Limit\n";
+    const slow = "Next == x' = IF x = 0 THEN (CHOOSE i \\in 0..1024 : i = 1024)";
+    try expect_ordered(start ++ "Next == x' = 64\nInv == x # 64\n====", cfg, true, 12);
+    try expect_ordered(start ++ slow ++ " ELSE 1024\nInv == x # 1024\n====", cfg, true, 12);
+    try expect_ordered(start ++ slow ++ " - 960 ELSE 64\n" ++
+        "Inv == IF x = 64 THEN 1 \\div 0 = 0 ELSE TRUE\n====", cfg, true, 76);
+}
+
+test "ordered batch: predecessor wins tied and mixed invariant failures" {
+    const start = ordered_start ++
+        "Next == x' = IF x = 0 THEN (CHOOSE z \\in 0..1024 : z = 1024)\n" ++
+        " ELSE IF x = 1 THEN 1025 ELSE 1024\nFirst == x # 1024\nSecond == ";
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT First Second\nPROPERTY Step\n";
+    try expect_ordered(start ++ "x # 1025\n====", cfg, false, 12);
+    try expect_ordered(start ++ "IF x = 1025 THEN 1 \\div 0 = 0 ELSE TRUE\n====", cfg, false, 12);
+    const wide =
+        \\---- MODULE OrderedWide ----
+        \\EXTENDS Integers
+        \\VARIABLES x,y
+        \\Init == /\ x \in 1..32768 /\ y = x
+        \\Next == /\ x' = IF x = 256 \/ x = 751 THEN 1 ELSE IF x = 257 THEN 3 ELSE x
+        \\        /\ y' = IF x = 256 \/ x = 751 \/ x = 257 THEN 2 ELSE y
+        \\Inv == IF x = 3 /\ y = 2 THEN 1 \div (y - 2) = 0 ELSE x = y
+        \\====
+    ;
+    try expect_ordered(wide, "INIT Init\nNEXT Next\nINVARIANT Inv\n", false, 12);
+}
+
+test "ordered batch: expansion and predicate errors follow parent order" {
+    const start = ordered_start ++ "Inv == x < 64\nNext == ";
+    try expect_ordered(
+        start ++ "x # 60 /\\ x' = x + 64\n====",
+        ordered_cfg,
+        false,
+        12,
+    );
+    try expect_ordered(start ++ "x # 0 /\\ x' = x + 64\n====", ordered_cfg, false, 11);
+    try expect_ordered(
+        start ++ "x' = IF x = 60 THEN 1 \\div 0 ELSE x + 64\n====",
+        ordered_cfg,
+        false,
+        12,
+    );
+}
+
+test "ordered batch: preceding successful frontier retains FIFO discovery order" {
+    inline for (.{ "64", "128" }) |n| {
+        const src = "---- MODULE Prior ----\nEXTENDS Naturals\nVARIABLE x\n" ++
+            "Init == x \\in 0..(" ++ n ++ " - 1)\n" ++
+            "Next == x' = IF x = 0 THEN (CHOOSE z \\in 0..4096 : z = 4096)\n" ++
+            " ELSE IF x < " ++ n ++ " THEN IF x = 8 THEN 4096 ELSE x + 128\n" ++
+            " ELSE IF x = 4096 THEN 4097 ELSE IF x = 129 THEN 4098 ELSE x\n" ++
+            "First == x # 4097\nSecond == IF x = 4098 THEN 1 \\div 0 = 0 ELSE TRUE\n" ++
+            "Step == [][x' >= x]_x\n====";
+        const cfg = "INIT Init\nNEXT Next\nINVARIANT First Second\nPROPERTY Step\n";
+        try expect_ordered(src, cfg, false, 12);
+    }
+}
+
+test "ordered batch: losing VIEW failure rolls back then continues with first ordinal" {
+    if (comptime !build_options.enable_threads) return;
+    const spec =
+        \\---- MODULE LosingView ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, y
+        \\Init == x \in 0..63 /\ y = 0
+        \\Next == \/ x < 64 /\ x' = 64 /\ y' = (IF x = 0 THEN 0 ELSE 1)
+        \\        \/ x < 64 /\ x' = 64 /\ y' = 1
+        \\        \/ x = 64 /\ x' = 65 /\ y' = 1
+        \\View == x
+        \\Inv == y = 0
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nVIEW View\n";
+    try expect_ordered(spec, cfg, false, 12);
+    var m: th.Model = undefined;
+    try th.open_model(&m, spec, cfg);
+    defer m.deinit();
+    var ck = try th.init_checker(&m, .{ .workers = 4 });
+    defer ck.deinit();
+    try testing.expect(try ck.run_initial_phase() == null);
+    try testing.expect(ck.packed_active);
+    try ck.ensure_fast_fps_mode(true);
+    const pool = try ck.prepare_parallel_packed_pool(64, 64, true);
+    // Force the invalid representative to claim first, then transfer to parent zero.
+    try testing.expect(pool.run_worker_chunk(&pool.workers[1], &ck, 8, 9));
+    try testing.expectEqual(8, pool.min_fail_parent.raw);
+    try testing.expect(pool.run_worker_chunk(&pool.workers[0], &ck, 0, 1));
+    try testing.expectEqual(1, pool.workers[0].packed_succs.items.len);
+    try testing.expectEqual(0, pool.workers[0].packed_succs.items[0].ordinal);
+    ck.packed_leaves.finish_sharded_parallel();
+    pool.packed_mode = false;
+    try testing.expectEqual(64, ck.fast_fps.count());
+    try testing.expect(try ck.commit_parallel_packed_level(pool, 64, 64, 1, true) == null);
+    try testing.expectEqual(64, ck.head);
+    try testing.expectEqual(65, ck.count());
+    try testing.expectEqual(192, ck.generated);
+    try testing.expectEqual(0, ck.parent.items[64]);
+    const f = (try ck.step_serial_state(2, 65, true)).?;
+    var result = try ck.result(f);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(12, result.exit_code());
+    try testing.expectEqual(3, result.depth);
+    try testing.expectEqual(193, result.generated);
+}
+
+test "ordered batch: a failed record claim cannot certify the earlier owner" {
+    if (comptime !build_options.enable_threads) return;
+    const src = ordered_start ++ "Next == x' = 64\nInv == x # 64\nKeep == x <= 64\n====";
+    var m: th.Model = undefined;
+    try th.open_model(&m, src, ordered_cfg ++ "CONSTRAINT Keep\n");
+    defer m.deinit();
+    var ck = try general_bfs.Checker.init(
+        testing.allocator,
+        &m.env,
+        .{ .workers = 4 },
+        true,
+        true,
+        null,
+    );
+    defer ck.deinit();
+    ck.allow_packed_record = true;
+    try testing.expect(try ck.run_initial_phase() == null);
+    const pool = try ck.prepare_parallel_packed_pool(64, 64, true);
+    try testing.expect(pool.atomic_fps != null);
+    try testing.expect(pool.run_worker_chunk(&pool.workers[1], &ck, 8, 9));
+    try testing.expectEqual(8, pool.min_fail_parent.raw);
+    try testing.expect(pool.run_worker_chunk(&pool.workers[0], &ck, 0, 1));
+    try testing.expectEqual(0, pool.min_fail_parent.raw);
+    try testing.expectEqual(0, pool.workers[0].packed_succs.items.len);
+    ck.packed_leaves.finish_sharded_parallel();
+    pool.packed_mode = false;
+    const failure = (try ck.commit_parallel_packed_level(pool, 64, 64, 1, true)).?;
+    var result = try ck.result(failure);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(12, result.exit_code());
+    try testing.expectEqual(65, result.generated);
+    try testing.expectEqual(65, result.distinct);
+    try testing.expectEqual(63, result.queue);
 }

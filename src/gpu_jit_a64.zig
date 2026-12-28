@@ -106,9 +106,6 @@ fn rules_decline_reason(prog: *const GpuProgram) ?[]const u8 {
         {
             return "aarch64 JIT: delta_rule update range out of bounds";
         }
-        for (prog.rule_updates[dr.update_start..][0..dr.update_len]) |u| {
-            if (u == .sequence) return "aarch64 JIT: sequence delta updates not supported";
-        }
     }
     for (prog.actions) |act| {
         if (act.action_id >= (1 << 24)) return "aarch64 JIT: action_id out of range";

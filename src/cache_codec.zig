@@ -185,6 +185,11 @@ fn encode_stage1_meta(gpa: Allocator, out: *std.ArrayList(u8), e: *const Stage1E
     try disk_store.put_u32(gpa, out, e.symbolic_k);
     try disk_store.put_u32(gpa, out, e.auto_sym_blocks);
     try disk_store.put_u32(gpa, out, e.auto_sym_elems);
+    try disk_store.put_u8(gpa, out, @backingInt(e.fault.phase));
+    try disk_store.put_u8(gpa, out, @backingInt(e.fault.origin));
+    try disk_store.put_u8(gpa, out, @backingInt(e.fault.recovery));
+    const op: u32 = if (e.fault.operator) |id| @backingInt(id) else std.math.maxInt(u32);
+    try disk_store.put_u32(gpa, out, op);
 }
 
 fn decode_outdegree(cur: *disk_store.Cursor) Error!?types.OutdegreeStats {
@@ -198,6 +203,25 @@ fn decode_outdegree(cur: *disk_store.Cursor) Error!?types.OutdegreeStats {
     if (od.min > od.max or od.avg > od.max or od.p95 > od.max) return null;
     assert(od.min <= od.max);
     return od;
+}
+
+fn decode_fault(cur: *disk_store.Cursor) Error!?types.EvalFault {
+    assert(cur.pos > 0);
+    assert(cur.pos <= cur.data.len);
+    const phase = (try soft(cur.read_u8())) orelse return null;
+    const origin = (try soft(cur.read_u8())) orelse return null;
+    const recovery = (try soft(cur.read_u8())) orelse return null;
+    const op = (try soft(cur.read_u32())) orelse return null;
+    const fault: types.EvalFault = .{
+        .operator = if (op == std.math.maxInt(u32)) null else blk: {
+            break :blk std.enums.fromInt(types.ModuleOp, op) orelse return null;
+        },
+        .phase = std.enums.fromInt(types.EvalPhase, phase) orelse return null,
+        .origin = std.enums.fromInt(types.FaultOrigin, origin) orelse return null,
+        .recovery = std.enums.fromInt(types.Recovery, recovery) orelse return null,
+    };
+    if (fault.phase == .none and fault.recovery != .none) return null;
+    return fault;
 }
 
 fn decode_stage1_meta(cur: *disk_store.Cursor) Error!?Stage1Entry {
@@ -233,6 +257,7 @@ fn decode_stage1_meta(cur: *disk_store.Cursor) Error!?Stage1Entry {
     const sym_k = (try soft(cur.read_u32())) orelse return null;
     const sym_blocks = (try soft(cur.read_u32())) orelse return null;
     const sym_elems = (try soft(cur.read_u32())) orelse return null;
+    const fault = (try decode_fault(cur)) orelse return null;
     if (@max(por_comp, por_inv) > std.math.maxInt(u16)) return null;
     if (@max(sym_blocks, sym_elems) > std.math.maxInt(u16)) return null;
     return .{
@@ -247,6 +272,7 @@ fn decode_stage1_meta(cur: *disk_store.Cursor) Error!?Stage1Entry {
         .outdegree = outdegree,
         .used_bitpack = (flags & 8) != 0,
         .eval_code = @intCast(eval_code_u32),
+        .fault = fault,
         .eval_nested = eval_nested,
         .initial_violation = (flags & 2) != 0,
         .safety_temporal = (flags & 4) != 0,
@@ -536,4 +562,35 @@ fn build_stage2_violation(
         .init_distinct = entry.meta.init_distinct,
         .initial_violation = depth <= 1,
     };
+}
+
+test "cache preserves primary diagnostics independently of TLC recovery" {
+    const gpa = std.testing.allocator;
+    for ([_]types.CheckResult{
+        .{
+            .status = .runtime_error,
+            .eval_code = types.eval_code_invariant,
+            .fault = .{ .phase = .succ_inv, .recovery = .module },
+            .message = "Evaluating invariant I failed.",
+        },
+        .{
+            .status = .runtime_error,
+            .eval_code = types.eval_code_spec,
+            .fault = .{ .phase = .next_eval, .recovery = .graph },
+            .message = "Evaluating Next failed.",
+        },
+    }) |primary| {
+        var entry = try Stage1Entry.from_check_result(gpa, &primary, @splat(0));
+        defer entry.deinit(gpa);
+        const payload = try encode_stage1_payload(gpa, &entry);
+        defer gpa.free(payload);
+        var decoded = (try decode_stage1_payload(gpa, payload)).?;
+        defer decoded.deinit(gpa);
+        var result = try decoded.to_check_result(gpa);
+        defer result.deinit(gpa);
+        try std.testing.expectEqual(primary.eval_code, result.eval_code);
+        try std.testing.expectEqualDeep(primary.fault, result.fault);
+        try std.testing.expectEqualStrings(primary.message.?, result.message.?);
+        try std.testing.expectEqual(@as(u8, 255), result.exit_code());
+    }
 }

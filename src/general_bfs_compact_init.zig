@@ -298,7 +298,7 @@ fn initial_checks_compact(
             ck.packed_code.inv_entries,
             &ictx,
             null,
-            std.math.maxInt(u64),
+            &Checker.PackedChanges.all,
             &which,
         ) catch |err| {
             const p = env.invariants.items[which];

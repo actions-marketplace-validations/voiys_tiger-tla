@@ -289,7 +289,7 @@ pub fn finish_module(self: *Parser, active: *Module) !ast.ModuleId {
     defer active.submodules.deinit(self.scratch);
     defer active.use_defs.deinit(self.scratch);
     defer active.recursive.deinit(self.scratch);
-    self.mark_recursive(active.defs.items, active.recursive.items);
+    try self.mark_recursive(active.defs.items, active.recursive.items);
     if (self.imports) |imports| {
         const start: u32 = @intCast(imports.names.items.len);
         const extends = ast.AstStore.get_slice(ast.StrId, &self.store.str_ids, active.extends);

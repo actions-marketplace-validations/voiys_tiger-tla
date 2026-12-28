@@ -162,7 +162,13 @@ pub fn drv_resume_cp(self: *ModelEnv, di: u32, ci: usize, cp: Cp) Error!bool {
         },
         .elems => {
             const x = self.pool.elem_at(cp.set, cp.idx);
-            if (last) self.pop_cp() else self.cps.items[ci].idx += 1;
+            const next = @import("eval_filter_cache.zig").next(
+                self,
+                cp.selection,
+                cp.idx + 1,
+                cp.count,
+            );
+            if (next == cp.count) self.pop_cp() else self.cps.items[ci].idx = next;
             value.truncate_list(&self.aux, cp.aux_base);
             try self.drv_assign(di, cp.var_idx, x);
         },
@@ -304,6 +310,34 @@ pub fn eval_init_limit(
     assert(self.frozen);
     assert(self.frames.items.len == 0);
     if (self.init_preds.items.len == 0) return false;
+    try start_init(self);
+    errdefer self.abort();
+    const exceeded = try collect_init_limited(self, 0, rows, max_states);
+    if (exceeded) {
+        self.abort();
+        return true;
+    }
+    self.init_mode = false;
+    assert(self.frames.items.len == 0);
+    return false;
+}
+
+/// A speculative pass must not consume RNG, print, or observe counters before BFS.
+pub fn init_probe_safe(self: *ModelEnv) Error!bool {
+    assert(self.frozen);
+    assert(self.frames.items.len == 0);
+    for (self.init_preds.items) |p| {
+        const mod = self.scopes.items[self.scope_of(p.env)].module;
+        const info = try self.eval_level(p.node, p.env, mod, &.{});
+        if (info.impure) return false;
+    }
+    return true;
+}
+
+/// Start the shared driver. The caller must exhaust it or abort on early exit.
+pub fn start_init(self: *ModelEnv) Error!void {
+    assert(self.frozen);
+    assert(self.init_preds.items.len > 0);
     self.begin_eval(null, null);
     self.init_mode = true;
     errdefer self.abort();
@@ -316,13 +350,20 @@ pub fn eval_init_limit(
         goals = try self.cons_goal(.expr, p.node, p.env, goals);
     }
     try self.start_driver_goals(.init, goals, goals_base, invalid);
-    const exceeded = try collect_init_limited(self, 0, rows, max_states);
-    if (exceeded) {
-        self.abort();
+}
+
+/// Copy out of state_mem before reentrant predicate evaluation can move it. The
+/// values are borrowed until the next driver step. BFS promotes retained rows.
+pub fn next_init(self: *ModelEnv, row: []ValueId) Error!bool {
+    assert(self.init_mode);
+    assert(row.len == self.var_count());
+    if (try self.run(0) == .solution) {
+        @memcpy(row, self.state_mem.items[0..row.len]);
         return true;
     }
+    _ = self.vstack.pop();
+    assert(self.vstack.items.len == 0);
     self.init_mode = false;
-    assert(self.frames.items.len == 0);
     return false;
 }
 
@@ -717,6 +758,12 @@ pub fn check_assumptions(self: *ModelEnv) Error!?AssumeFailure {
     assert(self.cells.items.len >= self.cells_frozen);
     assert(self.frames.items.len == 0);
     if (self.assumptions_checked) return null;
+    self.record_filters = !self.is_worker and self.var_count() > 0;
+    defer {
+        if (self.record_filters and !self.assumptions_checked)
+            @import("eval_filter_cache.zig").clear(self);
+        self.record_filters = false;
+    }
     var order: std.ArrayList(ModuleId) = .empty;
     defer order.deinit(self.gpa);
     try self.assume_modules(&order);
@@ -813,4 +860,35 @@ pub fn assume_modules(self: *ModelEnv, out: *std.ArrayList(ModuleId)) Error!void
         if (!on_stack) try stack.append(self.gpa, .{ em, 0 });
     }
     assert(out.items[out.items.len - 1] == self.root_module);
+}
+
+/// Evaluate a statically silent expression with a bounded, non-nesting probe.
+/// On failure restore the suspended machine and the original diagnostic.
+pub fn probe(m: *ModelEnv, node: u32, env: u32) Error!?ValueId {
+    assert(m.step_budget == null);
+    assert(m.frames.items.len > 0);
+    const snap = nested_snapshot(m);
+    const origin = m.pool.fault_origin;
+    const operator = m.pool.fault_operator;
+    const wrapper = m.pool.fault_wrapper;
+    const msg = m.pool.err_msg;
+    m.pool.err_msg = .empty;
+    m.step_budget = 65536;
+    defer {
+        m.step_budget = null;
+        m.err_node = snap.err_node;
+        m.err_nested = snap.err_nested;
+        m.ctx.assert_failed = snap.assert_failed;
+        m.except_miss = snap.except_miss;
+        m.pool.err_msg.deinit(m.gpa);
+        m.pool.err_msg = msg;
+        m.pool.fault_origin = origin;
+        m.pool.fault_operator = operator;
+        m.pool.fault_wrapper = wrapper;
+    }
+    return m.eval(node, env) catch |err| {
+        nested_unwind(m, snap);
+        if (err == error.OutOfMemory) return err;
+        return null;
+    };
 }

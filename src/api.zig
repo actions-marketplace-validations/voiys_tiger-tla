@@ -661,8 +661,11 @@ pub const Model = opaque {
     }
 
     pub fn deinit(self: *Model) void {
+        self.tryDeinit() catch return;
+    }
+    pub fn tryDeinit(self: *Model) error{Busy}!void {
         const h = self.impl();
-        assert(!h.active.load(.acquire));
+        if (h.active.swap(true, .acq_rel)) return error.Busy;
         const gpa = h.gpa;
         h.budget.end_cap();
         h.prepared.destroy(h.budget.allocator());

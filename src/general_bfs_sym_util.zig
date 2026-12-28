@@ -14,12 +14,10 @@ const invalid = intern.invalid_id;
 const no_parent = fpset_mod.no_parent;
 
 const gb_dsym = @import("general_bfs_dsym.zig");
-const gb_psym = @import("general_bfs_psym.zig");
 const general_bfs = @import("general_bfs.zig");
 const DirectSym = gb_dsym.DirectSym;
 const BfsError = general_bfs.BfsError;
 const max_sym_elems = general_bfs.max_sym_elems;
-const PackedSymPlan = gb_psym.PackedSymPlan;
 
 pub fn sym_order_weight(p: *const value.ValuePool, v: ValueId) u64 {
     assert(v != none);
@@ -56,10 +54,13 @@ pub const Failure = struct {
     extra_row: ?[]const ValueId = null,
     extra_act: i32 = -1,
     queue_adjust: u64 = 0,
+    replay_generated: u64 = 0,
+    replay_distinct: u32 = 0,
     /// True when the failing successor was already stored in the model.
     stored_extra: bool = false,
     /// TLC's error code for an evaluation error (`eval_code_invariant`/`eval_code_spec`), or 0.
     eval_code: u16 = 0,
+    fault: types.EvalFault = .{},
     /// the evaluation error happened on a state outside the model
     eval_nested: bool = false,
     initial_violation: bool = false,
@@ -245,8 +246,6 @@ pub const max_small_elems: usize = 10;
 
 pub const orbit_cache_size: usize = 8192;
 
-pub const orbit_cache_mask: usize = orbit_cache_size - 1;
-
 pub const orbit_sym_tag: u32 = 0x8000_0000;
 
 pub inline fn pad_group_m(m: usize) usize {
@@ -269,9 +268,7 @@ pub const PackedOrbFrame = struct {
 pub const PackedOrbSrc = enum(u8) {
     const_fp,
     sym_elem,
-    global_leaf,
-    local_leaf,
-    ephem_leaf,
+    lazy,
     tmp_stk,
 };
 
@@ -289,40 +286,23 @@ pub const PackedOrbitDelta = struct {
 
 /// Per-worker orbit cache strictly parallel to `WorkerLeafBuf.vals` and `ephem_live_vals`.
 pub const WorkerLocalSym = struct {
-    flat_mode: bool = false,
     orbs: std.ArrayList(OrbRes) = .empty,
-    sym_fps: std.ArrayList(value.Fp128) = .empty,
-    pm_lo: std.ArrayList(u64) = .empty,
-    pm_hi: std.ArrayList(u64) = .empty,
     ephem_orbs: std.ArrayList(OrbRes) = .empty,
-    ephem_sym_fps: std.ArrayList(value.Fp128) = .empty,
-    ephem_pm_lo: std.ArrayList(u64) = .empty,
-    ephem_pm_hi: std.ArrayList(u64) = .empty,
-
     pub fn deinit(self: *WorkerLocalSym, gpa: std.mem.Allocator) void {
         assert(self.orbs.items.len <= packed_row.max_local_leaves);
-        assert(self.pm_lo.items.len == self.pm_hi.items.len);
         mem_util.deinit_fields(self, gpa);
         self.* = .{};
     }
 
     pub fn reset(self: *WorkerLocalSym) void {
         assert(self.orbs.items.len <= packed_row.max_local_leaves);
-        assert(self.pm_lo.items.len == self.pm_hi.items.len);
         value.truncate_list(&self.orbs, 0);
-        value.truncate_list(&self.sym_fps, 0);
-        value.truncate_list(&self.pm_lo, 0);
-        value.truncate_list(&self.pm_hi, 0);
         self.clear_ephem();
     }
 
     pub fn clear_ephem(self: *WorkerLocalSym) void {
         assert(self.ephem_orbs.items.len <= self.ephem_orbs.capacity);
-        assert(self.ephem_pm_lo.items.len == self.ephem_pm_hi.items.len);
         value.truncate_list(&self.ephem_orbs, 0);
-        value.truncate_list(&self.ephem_sym_fps, 0);
-        value.truncate_list(&self.ephem_pm_lo, 0);
-        value.truncate_list(&self.ephem_pm_hi, 0);
     }
 
     /// Appends the orbit of `vid` to the persistent (`ephem == false`) or ephemeral lane.
@@ -335,21 +315,11 @@ pub const WorkerLocalSym = struct {
         vid: ValueId,
     ) value.Error!bool {
         const lane = if (ephem) &self.ephem_orbs else &self.orbs;
-        const lo = if (ephem) &self.ephem_pm_lo else &self.pm_lo;
-        const hi = if (ephem) &self.ephem_pm_hi else &self.pm_hi;
-        const fps = if (ephem) &self.ephem_sym_fps else &self.sym_fps;
         assert(dsym.small_m >= 2);
         assert(vid != none);
-        assert(lo.items.len == hi.items.len);
         try dsym.ensure_orbit_cache(gpa);
-        const orb = (try dsym.orb_eval_value(gpa, pool, vid)) orelse return false;
-        if (self.flat_mode) {
-            const pad = pad_group_m(dsym.small_m);
-            const m = dsym.small_m;
-            try PackedSymPlan.append_compact_leaf_flat(gpa, dsym, orb, m, pad, lane, lo, hi);
-        } else {
-            try PackedSymPlan.append_compact_leaf(gpa, dsym, orb, dsym.small_m, lane, fps);
-        }
+        const orb = try @import("general_bfs_psym_lazy.zig").header(dsym, gpa, pool, vid);
+        try lane.append(gpa, orb orelse return false);
         return true;
     }
 
@@ -361,20 +331,7 @@ pub const WorkerLocalSym = struct {
     ) error{OutOfMemory}!void {
         assert(ei < self.ephem_orbs.items.len);
         assert(m >= 2);
-        assert(self.pm_lo.items.len == self.pm_hi.items.len);
-        return PackedSymPlan.copy_orbit_leaf(
-            gpa,
-            self.ephem_orbs.items[ei],
-            self.flat_mode,
-            m,
-            &self.orbs,
-            &self.sym_fps,
-            self.ephem_sym_fps.items,
-            &self.pm_lo,
-            &self.pm_hi,
-            self.ephem_pm_lo.items,
-            self.ephem_pm_hi.items,
-        );
+        try self.orbs.append(gpa, self.ephem_orbs.items[ei]);
     }
 };
 

@@ -129,6 +129,59 @@ pub fn is_module_community_op(self: *const ModelEnv, m: ModuleId, name: StrId) b
     return false;
 }
 
+// Lexical binders (including recursive function names) are resolved before this check.
+// EXTENDS and INSTANCE exports have their own source coordinate systems.
+fn check_def_visibility(self: *ModelEnv, m: ModuleId, use: NodeId, d: ast.DefId) SetupError!void {
+    assert(m < self.mod_syms.items.len);
+    assert(d < self.def_module.items.len);
+    if (self.def_module.items[d] != m) return;
+    // Elaborated modules carry algorithm locations, not TLA+ declaration positions.
+    if (self.store.modules.items[m].start_pos == 0) return;
+    const def = self.def_of(d);
+    const pos = loc_pos(self.store.loc_of(use));
+    const end = (@as(u64, def.loc.line_end) << 32) | def.loc.col_end;
+    if (pos == 0 or end == 0 or pos > end) return;
+    if (def.is_recursive and def.recursive_pos < pos) return;
+    return self.parse_fail("Unknown operator {s}.", .{self.name_text(def.name)});
+}
+
+pub fn validate_alias_use(
+    self: *ModelEnv,
+    name: StrId,
+    alias: StrId,
+    it: SemItem,
+    m: ModuleId,
+    binds: *const std.ArrayList(LvlBind),
+) SetupError!void {
+    assert(alias != invalid);
+    assert(m < self.mod_syms.items.len);
+    const text = self.name_text(alias);
+    const head_txt = if (std.mem.indexOfScalar(u8, text, '!')) |i| text[0..i] else text;
+    const hid = self.strings.lookup(head_txt) orelse return self.parse_fail(
+        "Unknown operator or module alias {s}.",
+        .{head_txt},
+    );
+    if (lvl_lookup(binds.items, it.lbind, hid) != null) return;
+    if (self.lookup_sym_with_parent(m, hid)) |sym| {
+        if (sym.kind == .def) try check_def_visibility(self, m, it.node, sym.id);
+        if (self.alias_module(alias, m)) |tmod| {
+            if (self.module_sym(tmod, name)) |ts| {
+                if (!ts.hidden and !ts.local) return;
+            }
+            const tn = self.mod_name(tmod);
+            if (stdlib.is_std_module(tn) or stdlib.is_community_module(tn)) return;
+            if (self.is_module_builtin(tmod, name)) return;
+            return self.parse_fail(
+                "Unknown operator {s}!{s}.",
+                .{ text, self.name_text(name) },
+            );
+        }
+        return;
+    }
+    if (stdlib.is_std_module(head_txt) or stdlib.is_community_module(head_txt)) return;
+    return self.parse_fail("Unknown module or instance alias {s}.", .{head_txt});
+}
+
 pub fn validate_ident_use(
     self: *ModelEnv,
     name: StrId,
@@ -143,6 +196,7 @@ pub fn validate_ident_use(
     if (alias != invalid) return self.validate_alias_use(name, alias, it, m, binds);
     if (lvl_lookup(binds.items, it.lbind, name) != null) return;
     if (self.lookup_sym_with_parent(m, name)) |s| {
+        if (s.kind == .def) try check_def_visibility(self, m, it.node, s.id);
         const is_inst_sym = s.kind == .inst or
             (s.kind == .def and self.def_of(s.id).inst_id != invalid);
         if (is_inst_sym) {
@@ -184,7 +238,97 @@ pub fn validate_ident_use(
     }
 }
 
-pub fn expr_uses_name(self: *const ModelEnv, root: NodeId, name: StrId) Error!bool {
+pub fn substitution_target(
+    self: *ModelEnv,
+    module: ModuleId,
+    subs: []const ast.Subst,
+    index: usize,
+) SetupError!ev_core.Sym {
+    assert(module < self.mod_syms.items.len);
+    assert(index < subs.len);
+    const target = subs[index].target;
+    for (subs[0..index]) |previous| {
+        if (previous.target == target) return self.parse_fail(
+            "Multiple substitutions for {s}.",
+            .{self.name_text(target)},
+        );
+    }
+    if (self.module_sym(module, target)) |sym| {
+        if (sym.kind == .constant or sym.kind == .variable) return sym;
+    }
+    return self.parse_fail(
+        "Illegal substitution target {s}. Expected a declared CONSTANT or VARIABLE.",
+        .{self.name_text(target)},
+    );
+}
+
+fn has_variables(self: *const ModelEnv, m: ModuleId) bool {
+    assert(m < self.mod_syms.items.len);
+    assert(self.mod_ready.items[m]);
+    var symbols = self.mod_syms.items[m].valueIterator();
+    while (symbols.next()) |sym| if (sym.kind == .variable) return true;
+    return false;
+}
+
+pub fn validate_inst_call_levels(
+    self: *ModelEnv,
+    name: StrId,
+    alias: StrId,
+    args: []const NodeId,
+    m: ModuleId,
+    params: []const ast.Param,
+) SetupError!void {
+    assert(name != invalid);
+    assert(m < self.mod_syms.items.len);
+    if (alias == invalid or args.len == 0) return;
+    var module = m;
+    var offset: usize = 0;
+    var parts = std.mem.splitScalar(u8, self.name_text(alias), '!');
+    while (parts.next()) |part| {
+        const id = self.strings.lookup(part) orelse return;
+        const sym = self.lookup_sym_with_parent(module, id) orelse return;
+        const inst = self.sym_inst(sym) orelse return;
+        const in = self.store.insts.items[inst];
+        const target = self.module_by_name(in.module_name) orelse return;
+        const formals = AstStore.get_slice(ast.Param, &self.store.params, in.params);
+        if (offset + formals.len > args.len) return;
+        const actuals = args[offset..][0..formals.len];
+        offset += formals.len;
+        module = target;
+        if (formals.len == 0) continue;
+        const export_mod = self.alias_module(alias, m) orelse return;
+        const selected = self.module_sym(export_mod, name) orelse return;
+        if (selected.kind != .def) return;
+        for (AstStore.get_slice(ast.Subst, &self.store.substs, in.substs)) |sub| {
+            const decl = self.module_sym(target, sub.target) orelse continue;
+            const cap: u8 = switch (decl.kind) {
+                .variable => 1,
+                .constant => if (has_variables(self, target)) 0 else continue,
+                else => continue,
+            };
+            for (formals, actuals, 0..) |formal, actual, k| {
+                if (!try self.expr_uses_name(sub.expr, formal.name)) continue;
+                const level = (try self.eval_level(actual, invalid, m, params)).level;
+                if (level <= cap) continue;
+                if (!try eval_levels.uses_declaration(self, selected.id, export_mod, sub.target)) {
+                    continue;
+                }
+                return self.parse_fail(
+                    "Level error: argument {d} of {s}!{s} exceeds level {d} for {s}.",
+                    .{
+                        offset - formals.len + k + 1,
+                        self.name_text(alias),
+                        self.name_text(name),
+                        cap,
+                        self.name_text(sub.target),
+                    },
+                );
+            }
+        }
+    }
+}
+
+pub fn expr_uses_name(self: *ModelEnv, root: NodeId, name: StrId) Error!bool {
     assert(root != invalid);
     assert(name != invalid);
     var stack: std.ArrayList(NodeId) = .empty;
@@ -192,7 +336,7 @@ pub fn expr_uses_name(self: *const ModelEnv, root: NodeId, name: StrId) Error!bo
     try stack.append(self.gpa, root);
     var visits: u32 = 0;
     while (stack.pop()) |n| : (visits += 1) {
-        if (visits > 1 << 14) break;
+        if (visits > 1 << 20) return self.pool.fail("Substitution too large.", .{});
         if (self.node(n) == .ident and self.node(n).ident.module_alias == invalid and
             self.node(n).ident.name == name) return true;
         try self.node_children(n, &stack);

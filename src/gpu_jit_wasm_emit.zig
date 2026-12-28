@@ -298,6 +298,8 @@ fn emit_miss_branch(
     try fb.ld_off(ls.w_l, off_w_out_cap, true);
     try fb.emit_op(wasm.op_i64_ge_u);
     try fb.br_if(2);
+    // Zero remaining state budget sends the first excess miss to drain_fresh_hit.
+    // Hits still succeed, so an exactly full but exhausted search is conclusive.
     try fb.ld_off(ls.w_l, off_w_budget, true);
     try fb.emit_op(wasm.op_i64_eqz);
     try fb.br_if(2);

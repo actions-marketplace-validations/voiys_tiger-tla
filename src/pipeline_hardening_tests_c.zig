@@ -203,7 +203,11 @@ test "ttla-034 (#720) & ttla-011 & tlx-028: empty-bound fold and tableau short-c
             .st = .ok,
             .exit = 0,
         },
-        .{ .extra = "P == Head(<<>>) = x\nQ == x >= 0", .prop = "P ~> Q" },
+        .{
+            .extra = "P == Head(<<>>) = x\nQ == x >= 0",
+            .prop = "P ~> Q",
+            .exit = 255,
+        },
     });
     try run_box_leads_cases();
     try run_ttla_011_cases();
@@ -220,11 +224,11 @@ fn run_box_leads_cases() !void {
         .{ .prop = "[]b => <>(Head(<<>>) = x)", .st = .ok, .exit = 0 },
         .{ .prop = "[](b => (Head(<<>>) = x))", .st = .ok, .exit = 0 },
         .{ .prop = "[](b /\\ (Head(<<>>) = x)) ~> FALSE", .st = .ok, .exit = 0 },
-        .{ .prop = "b ~> (Head(<<>>) = x)", .st = .runtime_error, .exit = 75 },
-        .{ .prop = "<>b ~> (Head(<<>>) = x)", .st = .runtime_error, .exit = 75 },
-        .{ .prop = "[](b => <>(Head(<<>>) = x))", .st = .runtime_error, .exit = 75 },
-        .{ .prop = "[](x < 1) ~> (Head(<<>>) = x)", .st = .runtime_error, .exit = 75 },
-        .{ .prop = "<>[]b => <>(Head(<<>>) = x)", .st = .runtime_error, .exit = 75 },
+        .{ .prop = "b ~> (Head(<<>>) = x)", .st = .runtime_error, .exit = 255 },
+        .{ .prop = "<>b ~> (Head(<<>>) = x)", .st = .runtime_error, .exit = 255 },
+        .{ .prop = "[](b => <>(Head(<<>>) = x))", .st = .runtime_error, .exit = 255 },
+        .{ .prop = "[](x < 1) ~> (Head(<<>>) = x)", .st = .runtime_error, .exit = 255 },
+        .{ .prop = "<>[]b => <>(Head(<<>>) = x)", .st = .runtime_error, .exit = 255 },
     };
     assert(cases.len == 14);
     assert(prop_cfg.len > 0);
@@ -241,7 +245,7 @@ fn run_ttla_011_cases() !void {
         .{ .prop = "FALSE ~> (P ~> FALSE)", .has_inv = false, .st = .ok, .exit = 0 },
         .{ .prop = "<>[]P", .has_inv = true, .st = .invariant, .exit = 12 },
         .{ .prop = "[]<>P", .has_inv = true, .st = .invariant, .exit = 12 },
-        .{ .prop = "<>P", .has_inv = true, .st = .runtime_error, .exit = 75 },
+        .{ .prop = "<>P", .has_inv = true, .st = .runtime_error, .exit = 255 },
     };
     assert(cases.len == 4);
     assert(prop_cfg.len > 0);

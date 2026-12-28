@@ -544,20 +544,20 @@ test "DirectSym: cached and factored packed orbit delta matches brute-force cano
         const row_a = curr[0..stride];
         const row_b = curr[stride..][0..stride];
         const full_b = try cd.direct_sym.packed_orbit_full_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             row_b,
         );
         const full_a = try cd.direct_sym.packed_orbit_full_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             row_a,
         );
         cd.direct_sym.orbit_parent_sid = no_parent;
         const d_miss = try cd.direct_sym.packed_orbit_delta_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             null,
@@ -566,7 +566,7 @@ test "DirectSym: cached and factored packed orbit delta matches brute-force cano
             row_b,
         );
         const d_hit = try cd.direct_sym.packed_orbit_delta_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             null,
@@ -576,7 +576,7 @@ test "DirectSym: cached and factored packed orbit delta matches brute-force cano
         );
         // Adjacent-parent stepping (sid 0 -> sid 1) and reverse delta back to row_a.
         const d_step = try cd.direct_sym.packed_orbit_delta_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             null,
@@ -783,4 +783,106 @@ test "DirectSym record domains retain all tied permutations across schemas and b
         const actual = try ds.canonicalize(&checker, &row);
         for (actual, brute) |x, y| try testing.expectEqual(.eq, try pool.value_cmp(x, y));
     }
+}
+
+// SANY numbers x before y in both declaration orders. A singleton tuple compares
+// exactly as its element. Enumerate both complete images independently of DirectSym.
+fn order_probe_view(x: u8, y: u8) u8 {
+    assert(x <= 1);
+    assert(y <= 1);
+    var least = [2]u8{ x, y };
+    for ([_]u8{ 0, 1 }) |swap| {
+        const image = [2]u8{ x ^ swap, y ^ swap };
+        if (std.mem.order(u8, &image, &least) == .lt) least = image;
+    }
+    return least[1];
+}
+
+test "OrderProbe minimizes the whole state before VIEW in both symmetry engines" {
+    const head = "---- MODULE OrderProbe ----\nEXTENDS TLC\n";
+    const cfg = "INIT Init\nNEXT Next\nSYMMETRY Sym\nVIEW V\nCONSTANT S = {a,b}\n";
+    const direct = "CONSTANT S\nSym == Permutations(S)\n";
+    // The diagonal swap cannot be represented by independent full blocks.
+    const explicit = "CONSTANTS S, a, b, c, d\n" ++
+        "Sym == {p \\in Permutations({a,b,c,d}) : p[a] \\in S /\\ p[b] \\in S /\\ " ++
+        "((p[a] = a) <=> (p[c] = c))}\n";
+    const extra = "CONSTANTS a = a b = b c = c d = d\n";
+    const tuple = "V == y\nInit == y \\in S /\\ x = <<y>>\nNext == x[1] = y";
+    const scalar = "V == y\nInit == y \\in S /\\ x = y\nNext == x = y";
+    const tail = " /\\ x' = x /\\ y' \\in S \\ {y}\n====\n";
+    const init = order_probe_view(0, 0);
+    try testing.expectEqual(init, order_probe_view(1, 1));
+    try testing.expectEqual(order_probe_view(0, 1), order_probe_view(1, 0));
+    const distinct: u64 = 1 + @as(u64, @intFromBool(init != order_probe_view(0, 1)));
+    try testing.expectEqual(2, distinct);
+    inline for (.{
+        .{ direct, "VARIABLES x, y\n", tuple, "" },
+        .{ direct, "VARIABLES y, x\n", tuple, "" },
+        .{ direct, "VARIABLES x, y\n", scalar, "" },
+        .{ explicit, "VARIABLES x, y\n", tuple, extra },
+    }) |case| {
+        const src = head ++ case[0] ++ case[1] ++ case[2] ++ tail;
+        var model: th.Model = undefined;
+        try th.open_model(&model, src, cfg ++ case[3]);
+        defer model.deinit();
+        for ([_]u32{ 1, 4 }) |workers| {
+            for ([_]bool{ false, true }) |exact| {
+                const opts: types.CheckOptions = .{ .workers = workers, .exact_keys = exact };
+                var ck = try th.init_checker(&model, opts);
+                defer ck.deinit();
+                ck.parallel_min_frontier = 1;
+                var r = try ck.result(try ck.run());
+                defer r.deinit(testing.allocator);
+                try testing.expectEqual(case[3].len == 0, ck.direct_sym.active());
+                try testing.expectEqual(types.CheckStatus.deadlock, r.status);
+                try testing.expectEqual(3, r.generated);
+                try testing.expectEqual(distinct, r.distinct);
+                try testing.expectEqual(2, r.depth);
+            }
+        }
+    }
+}
+
+test "ViewCons checks excluded successors on a seen projection" {
+    const src =
+        \\---- MODULE ViewCons ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, y
+        \\V == x
+        \\Init == x \in 0..2047 /\ y = 0
+        \\Next == x' = x /\ y' = 1
+        \\C == y = 0 \/ x > 2047
+        \\Inv == y = 0
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nVIEW V\nCONSTRAINT C\nINVARIANT Inv\n";
+    var model: th.Model = undefined;
+    try th.open_model(&model, src, cfg);
+    defer model.deinit();
+    for ([_]u32{ 1, 4 }) |workers| {
+        var ck = try th.init_checker(&model, .{ .workers = workers });
+        defer ck.deinit();
+        ck.parallel_min_frontier = 4;
+        var r = try ck.result(try ck.run());
+        defer r.deinit(testing.allocator);
+        const c = model.env.compiled.constraints[0];
+        try testing.expect(c.is_pure_total and c.masks_closed and c.code_len > 0);
+        try testing.expect(ck.packed_active);
+        try testing.expect(!ck.fast_constraints_only);
+        try testing.expect(!ck.pure_state_constraints_only);
+        try testing.expectEqual(types.CheckStatus.invariant, r.status);
+        try testing.expectEqual(2049, r.generated);
+        try testing.expectEqual(2048, r.distinct);
+    }
+}
+
+test "DirectSym orbit hash reaches every allocated slot" {
+    const size = @import("general_bfs_sym_util.zig").orbit_cache_size;
+    var seen: [size]bool = @splat(false);
+    for (0..size * 4) |i| {
+        const slot = DirectSym.orbit_slot_idx(@intCast(i));
+        try testing.expect(slot < size);
+        seen[slot] = true;
+    }
+    try testing.expectEqual(size, std.mem.countScalar(bool, &seen, true));
 }

@@ -842,7 +842,7 @@ test "pipeline: TLC rejects temporal equivalence even under false implication" {
 test "pipeline: constant liveness atoms fail before initial states are enumerated" {
     const cfg = "INIT Empty\nNEXT Next\nPROPERTY ";
     inline for (.{ "NoCase", "NoChoice" }) |prop| {
-        try expect_text_exit(atom_spec, cfg ++ prop ++ "\n", .{}, .runtime_error, 75);
+        try expect_text_exit(atom_spec, cfg ++ prop ++ "\n", .{}, .runtime_error, 255);
     }
     try expect_text_exit(atom_spec, cfg ++ "Skipped State Conservative\n", .{}, .ok, 0);
     try expect_text_exit(atom_spec, cfg ++ "Vacuous\n", .{}, null, 77);

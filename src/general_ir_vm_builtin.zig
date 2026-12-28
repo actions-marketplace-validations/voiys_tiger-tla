@@ -294,24 +294,29 @@ pub fn exec_dyadic_add_fast(self: *VmExec, pool: *ValuePool, base: usize, sp: *u
         return .ok;
     }
     const pb = self.read_dyadic_cached(pool, b) orelse return .miss;
-    if (pa.den <= 0 or pb.den <= 0 or
-        pa.den > value.tlc_int_max or pb.den > value.tlc_int_max) return .miss;
+    const max_den: i64 = @as(i64, 1) << 30;
+    if (pa.den <= 0 or pb.den <= 0 or pa.den > max_den or pb.den > max_den) return .miss;
     if ((pa.den & (pa.den - 1)) != 0 or (pb.den & (pb.den - 1)) != 0) return .miss;
-    if (pb.num == 0 and pb.den == 1 and ((pa.num & 1) != 0 or pa.den == 1) and
-        pa.num >= value.tlc_int_min and pa.num <= value.tlc_int_max)
-    {
+    const upa: u64 = @bitCast(pa.num -% value.tlc_int_min);
+    const upb: u64 = @bitCast(pb.num -% value.tlc_int_min);
+    if ((upa | upb) > 0xffff_ffff) return .miss;
+    if (pb.num == 0 and pb.den == 1 and (pa.den == 1 or (pa.num & 1) != 0)) {
         self.stack[base] = a;
         sp.* = base + 1;
         return .ok;
     }
-    const lcn = @max(pa.den, pb.den);
-    const qn = std.math.mul(i64, pb.num, @divExact(lcn, pb.den)) catch return .miss;
-    const pn = std.math.mul(i64, pa.num, @divExact(lcn, pa.den)) catch return .miss;
-    if (qn < value.tlc_int_min or qn > value.tlc_int_max or
-        pn < value.tlc_int_min or pn > value.tlc_int_max) return .miss;
-    const sum = std.math.add(i64, qn, pn) catch return .miss;
-    if (sum < value.tlc_int_min or sum > value.tlc_int_max) return .miss;
-    self.stack[base] = reduce_dyadic(pool, sum, lcn, pa.fnames, pa.den_first) catch |err| {
+    const ta: u6 = @intCast(@ctz(@as(u64, @intCast(pa.den))));
+    const tb: u6 = @intCast(@ctz(@as(u64, @intCast(pb.den))));
+    const scale: u6 = @max(ta, tb);
+    const qn = pb.num << (scale - tb);
+    const pn = pa.num << (scale - ta);
+    const sum = qn + pn;
+    const uq: u64 = @bitCast(qn -% value.tlc_int_min);
+    const up: u64 = @bitCast(pn -% value.tlc_int_min);
+    const us: u64 = @bitCast(sum -% value.tlc_int_min);
+    if ((uq | up | us) > 0xffff_ffff) return .miss;
+    const d = @as(i64, 1) << scale;
+    self.stack[base] = reduce_dyadic(pool, sum, d, pa.fnames, pa.den_first) catch |err| {
         return if (err == error.OutOfMemory) .oom else .eval_failed;
     };
     sp.* = base + 1;

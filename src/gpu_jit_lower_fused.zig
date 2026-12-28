@@ -106,6 +106,26 @@ fn try_fuse_push(
             try self.emit_store_local_reg(t, @intCast(i + 1), slot, M.R.acc);
             return 2;
         },
+        .int_div_floor, .int_mod => {
+            assert(!t.is_target[i + 1]);
+            assert(h >= 1);
+            if (v == 0 or v > 1 << 30 or !std.math.isPowerOfTwo(v)) return 0;
+            try self.load_slot(t, M.R.acc, h - 1);
+            try M.as_int_jcc(&self.a, M.R.acc, M.R.t2);
+            try self.emit_bail_cond(t, .ne);
+            if (op1 == .int_mod) {
+                try M.and_imm64(&self.a, M.R.acc, M.R.acc, v - 1);
+            } else if (v != 1) {
+                const shift: u6 = @intCast(@ctz(v));
+                if (comptime M.caps.is_a64) {
+                    try M.asr64(&self.a, M.R.acc, shift);
+                } else {
+                    try self.a.shift_ri64(.sar, M.R.acc, shift);
+                }
+            }
+            try self.store_slot(t, h - 1, M.R.acc);
+            return 2;
+        },
         .int_add, .int_sub => return try_fuse_push_addsub(C, self, t, h, v, op1 == .int_add),
         .eq => return emit_fuse_push_cmp(C, self, t, i, h, v, null),
         .int_cmp => |cmp| return emit_fuse_push_cmp(C, self, t, i, h, v, cmp),

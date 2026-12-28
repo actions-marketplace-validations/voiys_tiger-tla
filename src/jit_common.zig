@@ -25,6 +25,18 @@ const JitCtx = rt.JitCtx;
 const invalid_pc: u32 = rt.invalid_pc;
 const invalid_u16: u16 = general_ir.invalid_u16;
 
+/// Both instruction sets own the same compiler scratch allocations.
+pub fn deinit_compiler(self: anytype) void {
+    assert(self.rel_offs.items.len <= self.rel_offs.capacity);
+    assert(self.colds.items.len <= self.colds.capacity);
+    self.a.deinit();
+    self.is_target.deinit(self.gpa);
+    self.block_hw.deinit(self.gpa);
+    self.rel_offs.deinit(self.gpa);
+    self.jumps.deinit(self.gpa);
+    self.colds.deinit(self.gpa);
+}
+
 pub const small_int_base: u32 = rt.small_int_base;
 pub const small_int_count: u32 = 2049;
 pub const small_int_zero: u32 = small_int_base + 1024;

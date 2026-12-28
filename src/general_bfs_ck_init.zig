@@ -124,7 +124,8 @@ pub fn init_in_place(
     errdefer por_plan.deinit(gpa);
     const exact = opts.exact_keys;
     const save_ids = record or exact or hooks != null or por_plan.active();
-    const retain_rows = record or keep_rows or exact or hooks != null or
+    const iterate = !record and hooks == null and opts.iterate_depths();
+    const retain_rows = record or keep_rows or exact or hooks != null or iterate or
         needs_retained_trace(env);
     var fp_cfg = try init_fp_cfg(gpa, env, opts, retain_rows, save_ids);
     errdefer if (fp_cfg.trace_log) |*tl| tl.deinit(gpa);
@@ -169,6 +170,7 @@ pub fn init_in_place(
         .trace_log = fp_cfg.trace_log,
         .content_sig = if (want_sig) content_signature(env) else 0,
     };
+    @import("general_bfs_smt_preserve.zig").init(self);
 }
 
 pub fn deinit(self: *Checker) void {
@@ -204,6 +206,7 @@ pub fn deinit(self: *Checker) void {
     self.perm_memo.deinit(gpa);
     mem_util.deinit_fields_except(self, gpa, &.{ "rows", "acts", "perms" });
     self.direct_sym.deinit(gpa);
+    if (self.bsgs) |*group| group.deinit();
     self.rows.deinit(self.env.gpa);
     self.acts.deinit(self.env.gpa);
     for (self.perms.items) |*m| m.deinit(gpa);
@@ -432,20 +435,22 @@ pub fn compose_perm(
     return out;
 }
 
-pub fn load_perm(gpa: std.mem.Allocator, env: *ModelEnv, f: ValueId) value.Error!PermMap {
+pub fn load_perm(
+    gpa: std.mem.Allocator,
+    env: *ModelEnv,
+    f: ValueId,
+) (value.Error || error{ InvalidSymmetryValue, InvalidSymmetryPair })!PermMap {
     assert(f != none);
-    if (!env.pool.is_fcn_like(f)) return env.pool.fail_value(
-        "A symmetry permutation is not a function: ",
-        f,
-        "",
-    );
+    if (!env.pool.is_fcn_like(f)) return error.InvalidSymmetryValue;
     var m: PermMap = .empty;
     errdefer m.deinit(gpa);
     var j: u32 = 0;
     while (j < env.pool.fcn_len(f)) : (j += 1) {
         const from = try env.pool.fcn_dom_at(f, j);
         const to = env.pool.fcn_val_at(f, j);
-        if (env.pool.tag(from) != .model_v or env.pool.tag(to) != .model_v) continue;
+        if (env.pool.tag(from) != .model_v or env.pool.tag(to) != .model_v) {
+            return error.InvalidSymmetryPair;
+        }
         const a = env.pool.str_of(from);
         const b = env.pool.str_of(to);
         if (a != b) try m.put(gpa, a, b);
@@ -460,8 +465,8 @@ pub fn add_unique_perm(
     m0: PermMap,
 ) error{OutOfMemory}!void {
     var m = m0;
-    assert(self.perms.items.len <= sym_group_max);
-    if (m.count() == 0 or self.perms.items.len >= sym_group_max) {
+    assert(self.bsgs == null);
+    if (m.count() == 0) {
         m.deinit(self.gpa);
         return;
     }
@@ -485,7 +490,7 @@ pub fn add_unique_perm(
 pub fn has_symmetry(self: *const Checker) bool {
     assert(self.perms.items.len <= sym_group_max);
     assert(self.direct_sym.block_count <= max_sym_blocks);
-    return self.perms.items.len > 0 or self.direct_sym.active();
+    return self.perms.items.len > 0 or self.direct_sym.active() or self.bsgs != null;
 }
 
 pub fn push_sym_nodes_rev(

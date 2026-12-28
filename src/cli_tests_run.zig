@@ -214,6 +214,50 @@ test "CLI v0.4.0 flags: -DTLA-Library, --prove, --trace, and --cache" {
     try testing.expect(has(aw.written(), "\"status\":\"ok\""));
 }
 
+test "GPU routing honors trace input and replays semantic failures before reporting" {
+    const gpa = testing.allocator;
+    var tio = tiger_tla.test_support.TmpIo.init(gpa);
+    defer tio.deinit();
+    try tio.write_file("GpuReplay.tla",
+        \\---- MODULE GpuReplay ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\TypeOK == x \in 0..3
+        \\Init == x = 0
+        \\Next == x' = (x + 1) % 4
+        \\Inv == x < 3
+        \\====
+    );
+    try tio.write_file("GpuReplay.cfg", "INIT Init\nNEXT Next\nINVARIANTS TypeOK Inv\n");
+    const path = try tio.join(gpa, "GpuReplay.tla");
+    defer gpa.free(path);
+    const missing = try tio.join(gpa, "missing.json");
+    defer gpa.free(missing);
+    const env = test_env(testing.io);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    for ([_][]const u8{ "--gpu", "--gpu-sim" }) |flag| {
+        aw.clearRetainingCapacity();
+        const args = &.{ flag, "-json", "-loadTrace", "json", missing, path };
+        const rc = try run_cli(gpa, env, args, pipeline_runner, &aw.writer);
+        try testing.expectEqual(151, rc);
+        aw.clearRetainingCapacity();
+        const check = &.{ flag, "-json", path };
+        try testing.expectEqual(12, try run_cli(gpa, env, check, pipeline_runner, &aw.writer));
+        const counts = "\"generated\":4,\"distinct\":4,\"queue\":0,\"depth\":4";
+        try testing.expect(has(aw.written(), counts));
+        aw.clearRetainingCapacity();
+        const itf = &.{ flag, "--dump-itf", "-", path };
+        try testing.expectEqual(12, try run_cli(gpa, env, itf, pipeline_runner, &aw.writer));
+        try testing.expect(has(aw.written(), "\"states\""));
+    }
+    var engine: FakeEngine = .{ .result = .{ .status = .ok } };
+    aw.clearRetainingCapacity();
+    const sim = &.{ "--gpu-sim", "-json", path };
+    try testing.expectEqual(255, try run_cli(gpa, env, sim, engine.runner(), &aw.writer));
+    try testing.expect(has(aw.written(), "GPU/CPU differential error"));
+}
+
 test "wave25: -difftrace, -dumpTrace formats, and -loadTrace CLI round-trip" {
     const gpa = testing.allocator;
     const opts = try parse_ok(&.{

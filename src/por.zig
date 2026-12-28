@@ -182,6 +182,8 @@ fn compiled_masks_covered(slots: *const SlotTable, ca: anytype, m: ActionMask) b
 fn precheck_ineligible(env: *const ModelEnv, opts: types.CheckOptions) ?[]const u8 {
     assert(env.frozen);
     assert(opts.workers >= 1);
+    if (env.loaded_trace_len > 0 or opts.load_trace_path != null) return "-loadTrace active";
+    if (opts.dfid_depth > 0) return "-dfid depth bound active";
     if (env.live_props.items.len > 0) return "temporal properties present";
     if (env.implied_actions.items.len > 0) return "implied action properties present";
     if (opts.record_graph or opts.dump_path != null) return "graph recording or dump active";

@@ -61,7 +61,13 @@ pub const ValueId = value.ValueId;
 pub const ValuePool = value.ValuePool;
 pub const Error = value.Error;
 
-pub const SetupError = error{ ConfigFailed, EvalFailed, OutOfMemory, ParseFailed };
+pub const SetupError = error{
+    ConfigFailed,
+    EvalFailed,
+    OutOfMemory,
+    ParseFailed,
+    PropertyDomainFailed,
+};
 
 const StrId = intern.StrId;
 const NodeId = ast.NodeId;
@@ -207,6 +213,7 @@ pub const ModelEnv = struct {
     /// Optional `-loadTrace` state rows (flattened `loaded_trace_len * var_count()`).
     loaded_trace_rows: std.ArrayList(ValueId) = .empty,
     loaded_trace_len: u32 = 0,
+    loaded_trace_lasso: u32 = 0,
 
     cells_frozen: u32 = 0,
     scopes_frozen: u32 = 0,
@@ -217,6 +224,7 @@ pub const ModelEnv = struct {
     epoch: u32 = 1,
     reads_cur: u64 = 0,
     has_cur_state: bool = false,
+    endpoint_cache: ?*@import("general_bfs_refinement_cache.zig").AstCache = null,
     reads_nxt: u64 = 0,
     impure_calls: u64 = 0,
     cur: u32 = invalid,
@@ -246,8 +254,14 @@ pub const ModelEnv = struct {
     /// Optional Snowcat variable type hints (null when untyped or typecheck had errors).
     var_type_hints: ?typecheck.TypedHints = null,
 
-    const LvlBind = eval_levels.LvlBind;
-    const lvl_lookup = eval_levels.lvl_lookup;
+    scratch_pure_calls: std.AutoHashMapUnmanaged(u64, bool) = .empty,
+    pure_calls: std.AutoHashMapUnmanaged(u64, bool) = .empty,
+    memo_nodes: u32 = 0,
+    memo_ids: u32 = 0,
+    record_filters: bool = false,
+    selections: std.ArrayList(@import("eval_filter_cache.zig").Entry) = .empty,
+    selection_bits: std.ArrayList(u64) = .empty,
+
     const builtin_index = eval_levels.builtin_index;
 
     /// Whether the module of instance `inst` exports a definition named `name`.
@@ -266,6 +280,14 @@ pub const ModelEnv = struct {
         assert(scope < self.scopes.items.len);
         const m = self.scopes.items[scope].module;
         assert(m < self.mod_syms.items.len);
+        return self.module_sym(m, name);
+    }
+
+    /// SANY resolves declarations before configuration overrides. In particular,
+    /// WITH targets must belong to this module, excluding enclosing declarations.
+    pub fn module_sym(self: *const ModelEnv, m: ModuleId, name: StrId) ?Sym {
+        assert(m < self.mod_syms.items.len);
+        assert(name != invalid);
         return self.mod_syms.items[m].get(name);
     }
 
@@ -339,8 +361,9 @@ pub const ModelEnv = struct {
         const in = self.store.insts.items[inst];
         const tm = self.module_by_name(in.module_name) orelse return;
         const tmod = self.store.modules.items[tm];
-        for (AstStore.get_slice(ast.Subst, &self.store.substs, in.substs)) |sub| {
-            const sym = self.mod_syms.items[tm].get(sub.target) orelse continue;
+        const subs = AstStore.get_slice(ast.Subst, &self.store.substs, in.substs);
+        for (subs, 0..) |sub, index| {
+            const sym = try m_sany_b.substitution_target(self, tm, subs, index);
             const li = try self.eval_level(sub.expr, invalid, m, params);
             if (sym.kind == .variable and li.level >= 2) {
                 return self.parse_fail(
@@ -366,73 +389,8 @@ pub const ModelEnv = struct {
         }
     }
 
-    pub fn validate_alias_use(
-        self: *ModelEnv,
-        name: StrId,
-        alias: StrId,
-        it: SemItem,
-        m: ModuleId,
-        binds: *const std.ArrayList(LvlBind),
-    ) SetupError!void {
-        assert(alias != invalid);
-        assert(m < self.mod_syms.items.len);
-        const text = self.name_text(alias);
-        const head_txt = if (std.mem.indexOfScalar(u8, text, '!')) |i| text[0..i] else text;
-        const hid = self.strings.lookup(head_txt) orelse return self.parse_fail(
-            "Unknown operator or module alias {s}.",
-            .{head_txt},
-        );
-        if (lvl_lookup(binds.items, it.lbind, hid) != null) return;
-        if (self.lookup_sym_with_parent(m, hid) != null) {
-            if (self.alias_module(alias, m)) |tmod| {
-                if (self.mod_syms.items[tmod].get(name)) |ts| {
-                    if (!ts.hidden and !ts.local) return;
-                }
-                const tn = self.mod_name(tmod);
-                if (stdlib.is_std_module(tn) or stdlib.is_community_module(tn)) return;
-                if (self.is_module_builtin(tmod, name)) return;
-                return self.parse_fail(
-                    "Unknown operator {s}!{s}.",
-                    .{ text, self.name_text(name) },
-                );
-            }
-            return;
-        }
-        if (stdlib.is_std_module(head_txt) or stdlib.is_community_module(head_txt)) return;
-        return self.parse_fail("Unknown module or instance alias {s}.", .{head_txt});
-    }
-
-    pub fn validate_inst_call_levels(
-        self: *ModelEnv,
-        alias: StrId,
-        args: []const NodeId,
-        m: ModuleId,
-        params: []const ast.Param,
-    ) SetupError!void {
-        if (alias == invalid or args.len == 0) return;
-        assert(m < self.mod_syms.items.len);
-        const text = self.name_text(alias);
-        if (std.mem.indexOfScalar(u8, text, '!') != null) return;
-        const s = self.lookup_sym_with_parent(m, alias) orelse return;
-        const inst = self.sym_inst(s) orelse return;
-        const in = self.store.insts.items[inst];
-        const iparams = AstStore.get_slice(ast.Param, &self.store.params, in.params);
-        if (iparams.len == 0 or iparams.len > args.len) return;
-        const tm = self.module_by_name(in.module_name) orelse return;
-        for (AstStore.get_slice(ast.Subst, &self.store.substs, in.substs)) |sub| {
-            const tsym = self.mod_syms.items[tm].get(sub.target) orelse continue;
-            if (tsym.kind != .variable) continue;
-            for (iparams, 0..) |ip, k| {
-                if (try self.expr_uses_name(sub.expr, ip.name)) {
-                    const al = (try self.eval_level(args[k], invalid, m, params)).level;
-                    if (al >= 2) return self.parse_fail(
-                        "Level error: variable {s} substituted by action/temporal argument.",
-                        .{self.name_text(sub.target)},
-                    );
-                }
-            }
-        }
-    }
+    pub const validate_alias_use = m_sany_b.validate_alias_use;
+    pub const validate_inst_call_levels = m_sany_b.validate_inst_call_levels;
 
     pub fn resolve_cfg_target(self: *ModelEnv, c: ast.CfgConst) SetupError!?Sym {
         assert(c.name != invalid);
@@ -515,6 +473,7 @@ pub const ModelEnv = struct {
     pub const def_params = m_init.def_params;
     pub const bound_at = m_init.bound_at;
     pub const fail = m_init.fail;
+    pub const undefined_case = m_init.undefined_case;
     pub const config_fail = m_init.config_fail;
     pub const undefined_ident = m_init.undefined_ident;
     pub const not_bool = m_init.not_bool;
@@ -953,6 +912,9 @@ pub const ModelEnv = struct {
     pub const load_state = m_entry.load_state;
     pub const begin_eval = m_entry.begin_eval;
     pub const eval_init = m_entry.eval_init;
+    pub const start_init = m_entry.start_init;
+    pub const next_init = m_entry.next_init;
+    pub const init_probe_safe = m_entry.init_probe_safe;
     pub const eval_init_limit = m_entry.eval_init_limit;
     pub const eval_next = m_entry.eval_next;
     pub const eval_next_one = m_entry.eval_next_one;
@@ -985,4 +947,5 @@ pub const TestBuilder = @import("eval_test_builder.zig").TestBuilder;
 test {
     _ = @import("eval_tests_a.zig");
     _ = @import("eval_tests_b.zig");
+    _ = @import("eval_init_opt_tests.zig");
 }

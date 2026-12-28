@@ -499,20 +499,21 @@ pub const LevelSlot = struct {
 };
 
 pub const LevelHit = struct {
+    slot: u32 = no_parent,
     hit: bool,
     need_stage: bool,
 };
 
-/// Lock-free epoch-stamped same-level fingerprint filter shared by workers during parallel BFS.
-/// Entries are published ONLY after a successor passes all state invariants, preserving exact
-/// minimum-parent determinism and never skipping invariant checks on failing states.
+/// A reservation marks the earliest admitted parent, never proof of validation.
+/// Each worker visits its parents and their successors in order. Only a strictly
+/// earlier parent can replace the first occurrence, including within a single chunk.
 pub const AtomicLevelSet = struct {
     slots: []LevelSlot = &.{},
     mask: usize = 0,
     epoch: u32 = 0,
     active: bool = false,
 
-    const max_probe: usize = 8;
+    const max_probe: usize = 64;
     const max_slots: usize = 1 << 20;
     const max_epoch: u32 = (1 << 30) - 1;
 
@@ -570,33 +571,43 @@ pub const AtomicLevelSet = struct {
         while (p < max_probe) : (p += 1) {
             const sl = &self.slots[idx];
             var m = sl.meta.load(.acquire);
-            if (m == ready) {
-                if (sl.fp_lo == fp.lo and sl.fp_hi == fp.hi) {
-                    const prev = sl.min_sid.fetchMin(sid, .acq_rel);
-                    return .{ .hit = true, .need_stage = sid < prev };
-                }
-            } else if ((m >> 2) != ep) {
+            if ((m >> 2) != ep) {
                 if (!do_insert) return .{ .hit = false, .need_stage = true };
-                if (sl.meta.cmpxchgWeak(m, busy, .acq_rel, .acquire) == null) {
+                if (sl.meta.cmpxchgStrong(m, busy, .acq_rel, .acquire)) |observed| {
+                    m = observed;
+                } else {
                     sl.fp_lo = fp.lo;
                     sl.fp_hi = fp.hi;
                     sl.min_sid.store(sid, .monotonic);
                     sl.meta.store(ready, .release);
-                    return .{ .hit = false, .need_stage = true };
-                }
-                m = sl.meta.load(.acquire);
-                if (m == ready and sl.fp_lo == fp.lo and sl.fp_hi == fp.hi) {
-                    const prev = sl.min_sid.fetchMin(sid, .acq_rel);
-                    return .{ .hit = true, .need_stage = sid < prev };
+                    return .{ .hit = false, .need_stage = true, .slot = @intCast(idx) };
                 }
             }
-            idx = (idx + 1) & self.mask;
+            // Never probe past an unfinished publication of this same key.
+            while (m == busy) {
+                std.atomic.spinLoopHint();
+                m = sl.meta.load(.acquire);
+            }
+            assert(m == ready);
+            if (sl.fp_lo == fp.lo and sl.fp_hi == fp.hi) {
+                const lowered = sid < sl.min_sid.load(.monotonic) and
+                    sid < sl.min_sid.fetchMin(sid, .monotonic);
+                return .{ .hit = true, .need_stage = lowered, .slot = @intCast(idx) };
+            }
+            idx = (idx + p + 1) & self.mask;
         }
+        // A probe overflow stages all contenders for ordered serial deduplication.
         return .{ .hit = false, .need_stage = true };
     }
 
     pub fn lookup(self: *AtomicLevelSet, fp: value.Fp128, sid: u32) LevelHit {
         return self.probe_mode(fp, sid, false);
+    }
+
+    pub fn reserve(self: *AtomicLevelSet, fp: value.Fp128, sid: u32) LevelHit {
+        assert(self.active);
+        assert(sid != no_parent);
+        return self.probe_mode(fp, sid, true);
     }
 
     pub fn insert_ok(self: *AtomicLevelSet, fp: value.Fp128, sid: u32) bool {

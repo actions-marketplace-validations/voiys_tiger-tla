@@ -536,3 +536,26 @@ test "fcn_find and fcn_apply on perm functions with lazy keys leave no stale dem
     try t.expect_text(try p.fcn_apply(perm_ks, fresh_ks), "7");
     try testing.expectEqual(none, p.demand);
 }
+
+test "intern growth preserves structural keys across scratch resets" {
+    var t: TestPools = undefined;
+    try t.init();
+    defer t.deinit();
+    const p = &t.pool;
+    const initial = p.buckets.items.len;
+    var roots: [640]ValueId = undefined;
+    for (0..2) |pass| {
+        for (&roots, 0..) |*root, i| {
+            const n = try p.mk_int(@intCast(i + 5000));
+            const set = try p.mk_set(&.{ n, try p.mk_int(0) });
+            const tuple = try p.mk_tuple(&.{ n, set });
+            const rec = try p.mk_record(&.{p.str_of(try t.str("field"))}, &.{tuple});
+            const f = try p.mk_fcn_sorted(.scratch, &.{n}, &.{rec});
+            try testing.expectEqual(Tag.fcn, p.get(f).tag);
+            const id = try p.promote(try p.mk_tuple(&.{ set, tuple, rec, f }));
+            if (pass == 0) root.* = id else try testing.expectEqual(root.*, id);
+            p.reset_scratch();
+        }
+        try testing.expect(p.buckets.items.len >= 4 * initial);
+    }
+}

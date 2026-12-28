@@ -215,6 +215,11 @@ pub fn init_worker(
     target.lazy_state_vals = .empty;
     target.lazy_index = .empty;
     target.memo = .empty;
+    target.selections = .empty;
+    target.selection_bits = .empty;
+    target.record_filters = false;
+    target.scratch_pure_calls = .empty;
+    target.pure_calls = .empty;
     target.perm_op_memo = .empty;
     target.scratch_op_memo = .empty;
     target.eval_marks = .empty;
@@ -236,6 +241,7 @@ pub fn init_worker(
     target.node_cache = .empty;
     target.def_strict_mask = .empty;
     target.op_memo = &.{};
+    target.endpoint_cache = null;
     target.op_memo_pending = .empty;
     target.op_memo_promotes = 0;
     target.op_memo_probes = 0;
@@ -386,13 +392,12 @@ pub fn loaded_trace_matches(
 ) value.Error!bool {
     assert(level >= 1);
     assert(row.len == self.var_count());
-    if (self.loaded_trace_len == 0) return true;
-    if (level > self.loaded_trace_len) return false;
+    if (level > self.loaded_trace_len) return true;
     const n = self.var_count();
     const off = @as(usize, level - 1) * n;
     const expected = self.loaded_trace_rows.items[off .. off + n];
     for (row, expected) |actual, exp| {
-        if (!try self.pool.value_eq(actual, exp)) return false;
+        if (exp != none and !try self.pool.value_eq(actual, exp)) return false;
     }
     return true;
 }
@@ -459,6 +464,17 @@ pub fn fail(self: *ModelEnv, comptime fmt: []const u8, args: anytype) Error {
     return self.pool.fail(fmt, args);
 }
 
+pub fn undefined_case(self: *ModelEnv) Error {
+    assert(self.pool.consistent());
+    const err = self.fail(
+        "Attempted to evaluate a CASE expression in which none of the conditions were true.",
+        .{},
+    );
+    assert(err == error.EvalFailed or err == error.OutOfMemory);
+    self.pool.fault_origin = .runtime;
+    return err;
+}
+
 pub fn config_fail(self: *ModelEnv, comptime fmt: []const u8, args: anytype) SetupError {
     assert(fmt.len <= std.math.maxInt(u32));
     assert(fmt.len > 0);
@@ -470,10 +486,12 @@ pub fn config_fail(self: *ModelEnv, comptime fmt: []const u8, args: anytype) Set
 pub fn undefined_ident(self: *ModelEnv, name: StrId) Error {
     assert(self.cells.items.len >= self.cells_frozen);
     assert(name != invalid);
-    return self.fail(
+    const err = self.fail(
         "In evaluation, the identifier {s} is either undefined or not an operator.",
         .{self.name_text(name)},
     );
+    self.pool.fault_origin = .undefined_ident;
+    return err;
 }
 
 pub fn not_bool(self: *ModelEnv, what: []const u8, v: ValueId) Error {
@@ -485,6 +503,7 @@ pub fn not_bool(self: *ModelEnv, what: []const u8, v: ValueId) Error {
         .{what},
     );
     try self.pool.msg_val(v);
+    self.pool.fault_origin = .runtime;
     return error.EvalFailed;
 }
 

@@ -37,6 +37,22 @@ pub fn run_check(
     runner: EngineRunner,
     w: *std.Io.Writer,
 ) !u8 {
+    assert(opts.workers > 0);
+    assert(paths.spec_path.len > 0);
+    return run_checked(gpa, env, opts, paths, library_dirs, runner, w, null);
+}
+
+/// Replay GPU failures before emitting anything derived from the verdict.
+pub fn run_checked(
+    gpa: std.mem.Allocator,
+    env: RunEnv,
+    opts: *const CliOptions,
+    paths: *const SpecPaths,
+    library_dirs: []const []const u8,
+    runner: EngineRunner,
+    w: *std.Io.Writer,
+    gpu_failure: ?types.CheckStatus,
+) !u8 {
     assert(opts.spec != null);
     assert(paths.spec_path.len > 0);
     const start = std.Io.Timestamp.now(env.io, .awake);
@@ -56,6 +72,16 @@ pub fn run_check(
     var result: types.CheckResult = .{};
     defer if (!env.skip_teardown) result.deinit(gpa);
     try execute_check_request(gpa, env, opts, &request, runner, &result);
+    if (gpu_failure) |gpu| {
+        if (result.status == .ok) {
+            result.deinit(gpa);
+            result = .{ .status = .runtime_error, .message = try std.fmt.allocPrint(
+                gpa,
+                "GPU/CPU differential error: GPU reported {s}, CPU replay succeeded.",
+                .{gpu.label()},
+            ) };
+        }
+    }
     if (opts.dump_itf) |itf_path| {
         try write_dump_itf(gpa, env.io, itf_path, paths.spec_path, &result, w);
     }

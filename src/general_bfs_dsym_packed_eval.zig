@@ -26,7 +26,7 @@ const term_cache_mask = DirectSym.term_cache_mask;
 const TermCacheKey = DirectSym.TermCacheKey;
 const UnorderedOrbAcc = DirectSym.UnorderedOrbAcc;
 const mix_fcn_pair = DirectSym.mix_fcn_pair;
-const packed_leaf_orb = DirectSym.packed_leaf_orb;
+const lazy = @import("general_bfs_psym_lazy.zig");
 const packed_eval_bitset_const = DirectSym.packed_eval_bitset_const;
 const FlatV4 = DirectSym.FlatV4;
 const FlatAcc = DirectSym.FlatAcc;
@@ -231,7 +231,7 @@ pub fn packed_eval_step_child(
     slots: []const packed_row.LeafId,
     stack: *[packed_row.max_shape_depth + 2]PackedOrbFrame,
     sp: *usize,
-) BfsError!bool {
+) value.Error!bool {
     assert(sp.* > 0);
     assert(sp.* <= stack.len);
     const fr = &stack[sp.* - 1];
@@ -240,7 +240,7 @@ pub fn packed_eval_step_child(
     if (nd.uniform and schema.nodes[nd.child_node].kind == .leaf) {
         try self.packed_orb_res.ensureUnusedCapacity(gpa, nd.len);
         for (slots[fr.slot_base..][0..nd.len]) |lid| {
-            self.packed_orb_res.appendAssumeCapacity(packed_leaf_orb(plan, lsym, lid));
+            self.packed_orb_res.appendAssumeCapacity(try lazy.raw(self, plan, lsym, lid));
         }
         fr.next_child = nd.len;
         return false;
@@ -250,7 +250,7 @@ pub fn packed_eval_step_child(
     const cslot = fr.slot_base + step.rel_slot;
     const cnd = schema.nodes[step.child_node];
     if (cnd.kind == .leaf) {
-        try self.packed_orb_res.append(gpa, packed_leaf_orb(plan, lsym, slots[cslot]));
+        try self.packed_orb_res.append(gpa, try lazy.raw(self, plan, lsym, slots[cslot]));
         return true;
     }
     if (cnd.kind == .bitset_set) {
@@ -285,15 +285,15 @@ pub fn packed_eval_node(
     root_idx: u16,
     slot_base: u16,
     slots: []const packed_row.LeafId,
-) BfsError!PackedOrbRes {
+) value.Error!PackedOrbRes {
     assert(schema.active);
     assert(plan.active);
     assert(root_idx < schema.nodes.len);
     assert(slot_base < slots.len);
     const nd0 = schema.nodes[root_idx];
-    if (nd0.kind == .leaf) return packed_leaf_orb(plan, lsym, slots[slot_base]);
     value.truncate_list(&self.packed_orb_res, 0);
     value.truncate_list(&self.packed_orb_fps, 0);
+    if (nd0.kind == .leaf) return lazy.raw(self, plan, lsym, slots[slot_base]);
     if (nd0.kind == .bitset_set) {
         return self.packed_eval_bitset(gpa, schema, plan, root_idx, slot_base, slots);
     }
@@ -519,32 +519,18 @@ pub inline fn flat_bitset_word(
 }
 
 pub inline fn packed_orb_pm_ptrs(
-    self: *const DirectSym,
-    plan: *const PackedSymPlan,
-    lsym: ?*const WorkerLocalSym,
+    self: *DirectSym,
+    si: usize,
     r: PackedOrbRes,
-) FlatPmPtrs {
-    assert(plan.flat_active);
+) value.Error!FlatPmPtrs {
     assert(r.src != .const_fp);
     assert(self.small_m >= 2);
-    assert(self.small_m == plan.m);
     return switch (r.src) {
         .sym_elem => .{
             .lo = &self.small_elem_pm_lo[r.off],
             .hi = &self.small_elem_pm_hi[r.off],
         },
-        .global_leaf => .{
-            .lo = plan.leaf_pm_lo.items.ptr + r.off,
-            .hi = plan.leaf_pm_hi.items.ptr + r.off,
-        },
-        .local_leaf => if (lsym) |ls| .{
-            .lo = ls.pm_lo.items.ptr + r.off,
-            .hi = ls.pm_hi.items.ptr + r.off,
-        } else unreachable,
-        .ephem_leaf => if (lsym) |ls| .{
-            .lo = ls.ephem_pm_lo.items.ptr + r.off,
-            .hi = ls.ephem_pm_hi.items.ptr + r.off,
-        } else unreachable,
+        .lazy => lazy.premix(self, si, r.off),
         .const_fp, .tmp_stk => unreachable,
     };
 }

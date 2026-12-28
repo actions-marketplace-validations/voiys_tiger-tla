@@ -9,6 +9,7 @@ const types = @import("types.zig");
 const unicode_norm = @import("unicode_norm.zig");
 
 const testing = std.testing;
+const TmpIo = @import("test_support.zig").TmpIo;
 
 fn check_por_spec(
     tla: []const u8,
@@ -521,4 +522,115 @@ test "unicode_norm: detects and fixes LLM cross-lang operators, duplicate header
     defer chk.deinit(gpa);
     try testing.expectEqual(types.CheckStatus.ok, chk.status);
     try testing.expectEqual(@as(u64, 3), chk.distinct);
+}
+
+test "Init visits each state before resuming the generator" {
+    const tla =
+        \\---- MODULE Ordered ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x \in 1..2 /\ IF x = 1 THEN TRUE ELSE (1 \div (2 - x)) = 0
+        \\Next == UNCHANGED x
+        \\Inv == x # 1
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\n";
+    for ([_]types.TierMode{ .auto, .force_general }) |tier| {
+        for ([_]bool{ true, false }) |check| {
+            const config = if (check) cfg ++ "INVARIANT Inv\n" else cfg;
+            var res = check_por_spec(tla, config, .{ .tier_mode = tier });
+            defer res.deinit(testing.allocator);
+            try testing.expectEqual(@as(u8, if (check) 12 else 75), res.exit_code());
+            try testing.expectEqual(1, res.generated);
+            try testing.expectEqual(1, res.distinct);
+            try testing.expectEqual(1, res.queue);
+            try testing.expectEqual(1, res.depth);
+        }
+    }
+}
+
+const trace_model =
+    \\---- MODULE Replay ----
+    \\EXTENDS Naturals
+    \\VARIABLES x, y
+    \\Init == x = 0 /\ y = 0
+    \\A == x < 4 /\ x' = x + 1 /\ UNCHANGED y
+    \\B == y < 1 /\ y' = y + 1 /\ UNCHANGED x
+    \\Next == A \/ B
+    \\Inv == x < 4
+    \\Early == x < 2
+    \\====
+;
+
+test "POR declines bounded search and preserves iterative generation counts" {
+    for ([_]u32{ 1, 4 }) |workers| {
+        var res = check_por_spec(trace_model, "INIT Init\nNEXT Next\nINVARIANT Early\n", .{
+            .workers = workers,
+            .por = true,
+            .dfid_depth = 3,
+        });
+        defer res.deinit(testing.allocator);
+        try testing.expect(!res.por_active and res.por_fallback_reason != null);
+        try testing.expectEqual(types.CheckStatus.invariant, res.status);
+        try testing.expectEqual(7, res.generated);
+        try testing.expectEqual(5, res.distinct);
+        try testing.expectEqual(3, res.depth);
+    }
+}
+
+test "POR declines loaded traces, matching shared variables only through the prefix" {
+    const gpa = testing.allocator;
+    var tio = TmpIo.init(gpa);
+    defer tio.deinit();
+    try tio.write_file("trace.json",
+        \\{"vars":["x"],"counterexample":{"action":[],
+        \\ "state":[[1,{"x":0}],[2,{"x":1}],[3,{"x":2}]]}}
+    );
+    const path = try tio.join(gpa, "trace.json");
+    defer gpa.free(path);
+    var res = check_por_spec(trace_model, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .{
+        .workers = 4,
+        .por = true,
+        .load_trace_path = path,
+        .load_trace_format = .json,
+    });
+    defer res.deinit(gpa);
+    try testing.expect(!res.por_active and res.por_fallback_reason != null);
+    try testing.expectEqual(types.CheckStatus.invariant, res.status);
+    try testing.expectEqual(8, res.generated);
+    try testing.expectEqual(6, res.distinct);
+    try testing.expectEqual(1, res.queue);
+    try testing.expectEqual(5, res.depth);
+}
+
+test "trace VIEW separates repeated prefix levels even under exact-key collisions" {
+    const gpa = testing.allocator;
+    var tio = TmpIo.init(gpa);
+    defer tio.deinit();
+    try tio.write_file("repeat.json",
+        \\{"state":[{"x":0},{"x":0},{"x":1}]}
+    );
+    const path = try tio.join(gpa, "repeat.json");
+    defer gpa.free(path);
+    const tla =
+        \\---- MODULE Repeat ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == (x < 3 /\ x' = x + 1) \/ UNCHANGED x
+        \\Inv == x < 3
+        \\====
+    ;
+    for ([_]bool{ false, true }) |exact| {
+        var res = check_por_spec(tla, "INIT Init\nNEXT Next\nINVARIANT Inv\n", .{
+            .load_trace_path = path,
+            .load_trace_format = .json,
+            .exact_keys = exact,
+            .force_zero_fp = exact,
+        });
+        defer res.deinit(gpa);
+        try testing.expectEqual(types.CheckStatus.invariant, res.status);
+        try testing.expectEqual(5, res.depth);
+        try testing.expectEqual(6, res.distinct);
+    }
 }

@@ -13,9 +13,8 @@ const mix128 = fast_fpset_mod.mix128;
 const gb_dsym = @import("general_bfs_dsym.zig");
 const gb_psym = @import("general_bfs_psym.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
-const general_bfs = @import("general_bfs.zig");
 const DirectSym = gb_dsym.DirectSym;
-const BfsError = general_bfs.BfsError;
+const Source = @import("general_bfs_psym_lazy.zig").Source;
 const PackedSymPlan = gb_psym.PackedSymPlan;
 const PackedOrbitDelta = gb_sym_util.PackedOrbitDelta;
 const WorkerLocalSym = gb_sym_util.WorkerLocalSym;
@@ -40,7 +39,7 @@ pub inline fn flat_apply_delta_slot(
     sl: packed_row.LeafId,
     tl: packed_row.LeafId,
     st: *FlatDeltaState,
-) void {
+) value.Error!void {
     assert(plan.flat_active);
     assert(si < schema.total_slots);
     assert(sl != tl);
@@ -50,7 +49,7 @@ pub inline fn flat_apply_delta_slot(
         &self.orbit_work_flat
     else
         &self.orbit_parent_flat;
-    if (self.flat_apply_slot_delta_core(
+    if (try self.flat_apply_slot_delta_core(
         schema,
         plan,
         lsym,
@@ -72,13 +71,14 @@ pub fn packed_orbit_delta_flat(
     sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
-) BfsError!PackedOrbitDelta {
+) value.Error!PackedOrbitDelta {
     const m: usize = self.small_m;
     assert(plan.flat_active);
     assert(m >= 2);
     assert(s_slots.len == schema.total_slots);
     assert(t_slots.len == s_slots.len);
     if (self.orbit_parent_sid != sid or self.orbit_parent_level != self.orbit_level_epoch) {
+        self.lazy.prefixes.clearRetainingCapacity();
         try self.flat_step_parent_acc(gpa, schema, plan, lsym, s_slots);
         self.orbit_parent_min_fp = min_orbit_acc_flat(&self.orbit_parent_flat, m);
         self.orbit_parent_sid = sid;
@@ -86,6 +86,8 @@ pub fn packed_orbit_delta_flat(
     } else {
         try self.ensure_term_cache(gpa, plan.m_pad);
     }
+    self.lazy.in_delta = true;
+    defer self.lazy.in_delta = false;
     var st: FlatDeltaState = .{};
     var s_base: usize = 0;
     while (s_base + 8 <= s_slots.len) : (s_base += 8) {
@@ -95,14 +97,14 @@ pub fn packed_orbit_delta_flat(
         while (diff != 0) {
             const si = s_base + @ctz(diff);
             diff &= diff - 1;
-            self.flat_apply_delta_slot(schema, plan, lsym, si, s_slots[si], t_slots[si], &st);
+            try self.flat_apply_delta_slot(schema, plan, lsym, si, s_slots[si], t_slots[si], &st);
         }
     }
     while (s_base < s_slots.len) : (s_base += 1) {
         const sl = s_slots[s_base];
         const tl = t_slots[s_base];
         if (sl != tl) {
-            self.flat_apply_delta_slot(schema, plan, lsym, s_base, sl, tl, &st);
+            try self.flat_apply_delta_slot(schema, plan, lsym, s_base, sl, tl, &st);
         }
     }
     if (st.changed_mask == 0) return .{ .fp = self.orbit_parent_min_fp, .changed_mask = 0 };
@@ -119,14 +121,18 @@ pub fn packed_orbit_delta_flat(
 
 pub fn packed_orbit_delta_fp(
     self: *DirectSym,
-    gpa: std.mem.Allocator,
+    src: *const Source,
     schema: *const packed_row.PackedSchema,
     plan: *const PackedSymPlan,
     lsym: ?*const WorkerLocalSym,
     sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
-) BfsError!PackedOrbitDelta {
+) value.Error!PackedOrbitDelta {
+    const gpa = src.gpa;
+    assert(self.lazy.source == null);
+    self.lazy.source = src;
+    defer self.lazy.source = null;
     const m: usize = self.small_m;
     assert(m >= 2);
     assert(m == plan.m);
@@ -205,18 +211,22 @@ pub fn mark_changed_var_slots(
 
 pub fn packed_orbit_full_fp(
     self: *DirectSym,
-    gpa: std.mem.Allocator,
+    src: *const Source,
     schema: *const packed_row.PackedSchema,
     plan: *const PackedSymPlan,
     slots: []const packed_row.LeafId,
-) BfsError!value.Fp128 {
+) value.Error!value.Fp128 {
+    const gpa = src.gpa;
+    assert(self.lazy.source == null);
+    self.lazy.source = src;
+    defer self.lazy.source = null;
     const m: usize = self.small_m;
     assert(m >= 2);
     assert(m == plan.m);
     assert(slots.len == schema.total_slots);
     if (plan.flat_active) {
         var facc: FlatAcc = undefined;
-        self.flat_full_acc(schema, plan, null, slots, &facc);
+        try self.flat_full_acc(schema, plan, null, slots, &facc);
         return min_orbit_acc_flat(&facc, m);
     }
     var acc: [max_small_group]value.Fp128 = undefined;

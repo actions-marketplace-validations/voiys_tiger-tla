@@ -170,10 +170,10 @@ pub const CliOptions = struct {
         assert(self.workers <= workers_max);
         const ckpt_dir: ?[]const u8 = if (self.store_dir) |d|
             d
-        else if (self.metadir) |d|
-            d
         else if (self.checkpoint_mins > 0 or self.checkpoint_levels > 0)
-            "states"
+            self.metadir orelse "states"
+        else if (self.recover_dir != null)
+            self.metadir
         else
             null;
         return .{

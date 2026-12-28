@@ -287,15 +287,13 @@ pub fn expect_results_exact(a: *const types.CheckResult, b: *const types.CheckRe
     }
 }
 
-/// FastFpSet128 parallel BFS has non-deterministic CAS winner order within a level:
-/// status, depth, message, and trace length match always; counts, queue, and avg outdegree
-/// match exactly on `.ok` (on violations, `sid' > fail_sid` may have already inserted siblings
-/// because FastFpSet128 has no `owner_sids` rollback).
+/// Fast membership is published only after sealing the batch in serial order.
 pub fn expect_results_fast_fp(a: *const types.CheckResult, b: *const types.CheckResult) !void {
     assert(a.distinct <= a.generated or a.status != .ok);
     assert(b.distinct <= b.generated or b.status != .ok);
     try testing.expectEqual(a.status, b.status);
     try testing.expectEqual(a.depth, b.depth);
+    try expect_results_exact(a, b);
     if (a.status == .ok) {
         try testing.expectEqual(a.generated, b.generated);
         try testing.expectEqual(a.distinct, b.distinct);

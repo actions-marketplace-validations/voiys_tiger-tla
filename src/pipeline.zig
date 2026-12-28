@@ -353,7 +353,7 @@ pub const PreparedModel = struct {
         check.skip_teardown = false;
         check.use_cache = false;
         check.record_graph = self.model.env.live_props.items.len > 0 or check.wants_exact_graph();
-        if (check.max_states > 0 or check.cancel_flag != null) {
+        if (check.cancel_flag != null) {
             check.tier_mode = .force_general;
         }
         const run: Run = .{
@@ -683,6 +683,7 @@ fn run_cached_model(
 test {
     _ = @import("pipeline_core_tests.zig");
     _ = @import("pipeline_liveness_tests.zig");
+    _ = @import("pipeline_liveness_opt_tests.zig");
     _ = @import("pipeline_storage_tests.zig");
     _ = @import("pipeline_symbolic_tests.zig");
     _ = @import("pipeline_features_tests.zig");
@@ -692,7 +693,9 @@ test {
     _ = @import("pipeline_cache_tests.zig");
     _ = @import("pipeline_corpus_tests.zig");
     _ = @import("pipeline_tlc18_tests.zig");
+    _ = @import("pipeline_conformance_tests.zig");
     _ = @import("pipeline_hardening_tests.zig");
     _ = @import("pipeline_hardening_tests_b.zig");
+    _ = @import("pipeline_recovery_tests.zig");
     _ = @import("pipeline_hardening_tests_c.zig");
 }

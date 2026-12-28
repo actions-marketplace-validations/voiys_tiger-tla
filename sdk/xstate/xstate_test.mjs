@@ -92,6 +92,46 @@ try {
   assert.equal(bugChk.trace_itf["#meta"].format, "ITF");
   assert.equal(bugChk.trace_itf.states.length, 4);
 
+  const booleanSkel = machineToTlaSkeleton({
+    id: "Flags", initial: "idle", states: { idle: {} }, context: { ready: true, done: false },
+  });
+  assert.match(booleanSkel.tla, /ready = TRUE/);
+  assert.match(booleanSkel.tla, /done = FALSE/);
+  const flags = ttla.prepare({
+    root: { name: booleanSkel.moduleName, source: booleanSkel.tla }, config: booleanSkel.cfg,
+  });
+  flags.close();
+
+  const opts = { ignoreUnhandled: true };
+  const live = createXStateOracle(okModel, opts);
+  const recorder = createXStateNdjsonRecorder();
+  const root = { id: "lease", sessionId: "x:0" };
+  const child = { id: "child", sessionId: "x:1" };
+  const snapshot = { status: "active", value: "idle", context: { attempts: 0 } };
+  const transition = {
+    type: "@xstate.transition", rootId: "x:0", actorRef: root, snapshot,
+    actions: [], microsteps: [], eventType: "IGNORE",
+  };
+  for (const event of [
+    { ...transition, eventType: "xstate.init" },
+    { ...transition, actorRef: child, snapshot: { ...snapshot } },
+    transition,
+  ]) {
+    live.inspect(event);
+    recorder.inspect(event);
+  }
+  const liveResult = live.finish();
+  live.close();
+  assert.equal(liveResult.status, "ok");
+  assert.equal(liveResult.states_matched, 1);
+  assert.deepEqual(recorder.lines.map((s) => JSON.parse(s).unhandled), [false, false, true]);
+  assert.deepEqual(validateXStateNdjson(okModel, recorder.toNdjson(), opts), liveResult);
+  recorder.inspect({ ...transition, snapshot: { ...snapshot } });
+  assert.equal(JSON.parse(recorder.lines.at(-1)).unhandled, false);
+  recorder.clear();
+  recorder.inspect(transition);
+  assert.equal(JSON.parse(recorder.lines[0]).unhandled, false);
+
   // ---- 3. Runtime -> Spec with real XState v6 (if installed) or synthetic protocol ----
   let xstateMod = null;
   let statelyTestPaths = null;

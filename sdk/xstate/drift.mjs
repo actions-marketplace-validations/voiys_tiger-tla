@@ -331,9 +331,11 @@ export function machineToTlaSkeleton(machineJson, options = {}) {
   for (const k of contextVars) {
     const v = machineJson.context[k];
     const tlaLit =
-      typeof v === "number" || typeof v === "boolean" || typeof v === "string"
-        ? JSON.stringify(v)
-        : "0";
+      typeof v === "boolean"
+        ? (v ? "TRUE" : "FALSE")
+        : typeof v === "number" || typeof v === "string"
+          ? JSON.stringify(v)
+          : "0";
     initLines.push(`  /\\ ${sanitizeTlaIdent(k, "ctx")} = ${tlaLit}`);
   }
 
