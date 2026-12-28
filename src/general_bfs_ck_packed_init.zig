@@ -518,6 +518,9 @@ pub fn compute_pure_state_constraints_only(self: *const Checker) bool {
     if (self.env.action_constraints.items.len > 0) return false;
     if (self.env.implied_actions.items.len > 0) return false;
     if (self.env.constraints.items.len == 0) return true;
+    // A seen VIEW says nothing about hidden fields. Excluded successors still need
+    // their invariant checks even when the projected fingerprint is already present.
+    if (self.env.view != null) return false;
     if (self.env.compiled.constraints.len < self.env.constraints.items.len) return false;
     for (self.env.constraints.items, 0..) |c, i| {
         const ci = self.env.compiled.constraints[i];

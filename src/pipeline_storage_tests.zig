@@ -622,11 +622,12 @@ test "CoreIR declines lazy initial functions without querying the set enumeratio
 }
 
 test "ASSUME follows nullary and parameterized INSTANCE substitutions through wrappers" {
-    const head =
+    const prefix =
         \\---- MODULE LevelChain ----
         \\VARIABLE x
         \\---- MODULE Inner ----
-        \\VARIABLE a
+    ;
+    const suffix =
         \\Val == a
         \\Test(b) == a = b
         \\====
@@ -634,11 +635,16 @@ test "ASSUME follows nullary and parameterized INSTANCE substitutions through wr
         \\Next == UNCHANGED x
         \\M == INSTANCE Inner WITH a <-
     ;
+    const head = prefix ++ "\nVARIABLE a\n" ++ suffix;
+    const constant = prefix ++ "\nCONSTANT a\n" ++ suffix;
     const body = "\nAlias == M!Val\nWrapper == Alias\nCheck(b) == M!Test(b)\nASSUME ";
     const cfg = "INIT Init\nNEXT Next\n";
     inline for (.{ "Wrapper", "Check(TRUE)" }) |expr| {
         const tail = body ++ expr ++ "\n====\n";
-        try expect_text_exit(head ++ " TRUE" ++ tail, cfg, .{}, .ok, 0);
+        // SANY retains the level of a used VARIABLE even when replaced by TRUE.
+        try expect_text_exit(head ++ " TRUE" ++ tail, cfg, .{}, .parse_error, 150);
+        try expect_text_exit(constant ++ " TRUE" ++ tail, cfg, .{}, .ok, 0);
+        try expect_text_exit(constant ++ " x" ++ tail, cfg, .{}, .parse_error, 150);
         try expect_text_exit(head ++ " x" ++ tail, cfg, .{}, .parse_error, 150);
     }
 }

@@ -458,3 +458,171 @@ fn expect_step_trace(trace: []const u8, limit: u32) !void {
     }
     try testing.expect(lines.next() == null);
 }
+
+test "SANY checks forwarded actuals independently of sibling order and short circuit" {
+    const head =
+        \\---- MODULE Forward ----
+        \\VARIABLE x
+        \\Id(a) == a
+        \\Wrap(b) == Id(b)
+        \\H(u) == u
+        \\G(v) == H(v)
+        \\F(w) == G(w)
+        \\Init == x = 0
+        \\Next == UNCHANGED x
+        \\ASSUME TRUE \/
+    ;
+    const cfg = "INIT Init\nNEXT Next\n";
+    inline for (.{
+        "Wrap(x) = Wrap(0)",
+        "Wrap(0) = Wrap(x)",
+        "Id(x) = Id(0)",
+        "Wrap(x) = Wrap(x)",
+        "F(x) = F(0)",
+        "F(0) = F(x)",
+        "F(G(H(x))) = F(G(H(0)))",
+        "F(G(H(0))) = F(G(H(x)))",
+        "LET K(t) == Wrap(t) IN K(x) = K(0)",
+        "LET K(t) == Wrap(t) IN K(0) = K(x)",
+    }) |expr| {
+        try expect_text_exit(head ++ " (" ++ expr ++ ")\n====\n", cfg, .{}, .parse_error, 150);
+    }
+    try expect_text_exit(head ++ " (Wrap(1) = Wrap(0))\n====\n", cfg, .{}, .ok, 0);
+}
+
+test "temporal actuals forwarded through a shared body are independent of sibling order" {
+    const head =
+        \\---- MODULE Siblings ----
+        \\VARIABLE x
+        \\Init == x = TRUE
+        \\Next == UNCHANGED x
+        \\I(t) == t
+        \\W(u) == I(u)
+        \\P ==
+    ;
+    const cfg = "INIT Init\nNEXT Next\nPROPERTY P\n";
+    inline for (.{ "W(<>x) \\/ W(FALSE)", "W(FALSE) \\/ W(<>x)" }) |expr| {
+        try expect_text_exit(head ++ " " ++ expr ++ "\n====\n", cfg, .{}, .runtime_error, 255);
+    }
+    try expect_text_exit(head ++ " I(<>x)\n====\n", cfg, .{}, .ok, 0);
+}
+
+test "SANY validates INSTANCE targets and only constrains used constant parameters" {
+    const head =
+        \\---- MODULE ParamLevel ----
+        \\EXTENDS Integers
+        \\VARIABLE x
+        \\---- MODULE Shifted ----
+        \\EXTENDS Integers
+        \\CONSTANT C
+        \\VARIABLE u
+        \\D == u + C
+        \\Via == D
+        \\Unused == u
+        \\Fixed == 1
+        \\====
+        \\Init == x = 0
+        \\Next == UNCHANGED x
+        \\I(p) == INSTANCE Shifted WITH C <- p, u <- x
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    const good = "\nInv == I(x)!Unused = x /\\ I(1)!D = x + 1\n====\n";
+    try expect_text_exit(head ++ good, cfg, .{}, .ok, 0);
+    const fixed = "\nASSUME I(x)!Fixed = 1\n" ++ good;
+    try expect_text_exit(head ++ fixed, cfg, .{}, .ok, 0);
+    inline for (.{ ", C <- p", ", Absent <- 1", ", D <- 1" }) |bad| {
+        try expect_text_exit(head ++ bad ++ good, cfg, .{}, .parse_error, 150);
+    }
+    inline for (.{ "D", "Via" }) |op| {
+        const bad = "\nInv == I(x)!Unused = x /\\ I(x)!" ++ op ++ " = x + x\n====\n";
+        try expect_text_exit(head ++ bad, cfg, .{}, .parse_error, 150);
+    }
+}
+
+test "SANY preserves a substituted variable's level only where the body uses it" {
+    const head =
+        \\---- MODULE VarLevel ----
+        \\EXTENDS Naturals
+        \\VARIABLE y
+        \\---- MODULE Leaf ----
+        \\EXTENDS Naturals
+        \\VARIABLE v
+        \\Plus(p, q) == p + q
+        \\====
+        \\---- MODULE MidCase ----
+        \\EXTENDS Naturals
+        \\VARIABLE w
+        \\O == INSTANCE Leaf WITH v <- w
+        \\Sum(p, q) == O!Plus(p, q)
+        \\Used(p, q) == w + q
+        \\====
+        \\Init == y = 0
+        \\Next == UNCHANGED y
+        \\N == INSTANCE MidCase WITH w <-
+    ;
+    const cfg = "INIT Init\nNEXT Next\n";
+    const bad = head ++ " 1\nASSUME N!Used(1, 2) >= 1\n====\n";
+    const good = head ++ " y\nASSUME N!Sum(1, 2) = 3\n====\n";
+    try expect_text_exit(bad, cfg, .{}, .parse_error, 150);
+    try expect_text_exit(good, cfg, .{}, .ok, 0);
+}
+
+test "higher-order INSTANCE substitution keeps its state level through a label" {
+    const src =
+        \\---- MODULE higher_order_inst_level ----
+        \\---- MODULE M ----
+        \\CONSTANT F(_)
+        \\Op == F(0)
+        \\====
+        \\VARIABLE x
+        \\G(n) == x = n
+        \\I == INSTANCE M WITH F <- G
+        \\Wrap == L :: I!Op
+        \\Inv == Wrap!L
+        \\Init == I!Op
+        \\Next == x' = 1
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    try expect_text_exit(src, cfg, .{}, .invariant, 12);
+}
+
+test "TLCGet level in a constraint through an unnamed INSTANCE is state dependent" {
+    const src =
+        \\---- MODULE InstanceLevel ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\---- MODULE Counter ----
+        \\EXTENDS TLC, Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 5 /\ x' = x + 1
+        \\====
+        \\INSTANCE Counter
+        \\C == TLCGet("level") < 3
+        \\====
+    ;
+    const cfg = "INIT Init\nNEXT Next\nCONSTRAINT C\nCHECK_DEADLOCK FALSE\n";
+    try expect_text(src, cfg, .{}, .{ .generated = 3, .distinct = 2, .depth = 2 });
+}
+
+test "SANY ignores the output argument of TLC printing operators only" {
+    const head =
+        \\---- MODULE PrintLevel ----
+        \\EXTENDS TLC
+        \\VARIABLE y
+        \\---- MODULE Source ----
+        \\VARIABLE v
+        \\Val == v
+        \\====
+        \\N == INSTANCE Source WITH v <- TRUE
+        \\Init == y = 0
+        \\Next == UNCHANGED y
+        \\ASSUME
+    ;
+    const cfg = "INIT Init\nNEXT Next\n";
+    const good = head ++ " PrintT(N!Val) /\\ Print(N!Val, TRUE)\n====\n";
+    const bad = head ++ " Print(TRUE, N!Val)\n====\n";
+    try expect_text_exit(good, cfg, .{}, .ok, 0);
+    try expect_text_exit(bad, cfg, .{}, .parse_error, 150);
+}

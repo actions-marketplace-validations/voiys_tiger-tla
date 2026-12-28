@@ -90,7 +90,7 @@ const Local = union(enum) {
     /// a bound value (a quantifier variable, a literal argument)
     value,
     /// an argument evaluated lazily: its node in the caller's environment
-    thunk: Walk,
+    thunk: struct { node: NodeId, env: u32, cell: u32 },
     /// a LET definition, operator argument or instance
     other,
 };
@@ -117,6 +117,7 @@ pub const Lowerer = struct {
     err_text: std.ArrayList(u8) = .empty,
     name: StrId = invalid,
     in_fairness: bool = false,
+    property_cells: u32 = 0,
     why: []const u8 = "",
     why_node: NodeId = invalid,
 
@@ -159,6 +160,7 @@ pub const Lowerer = struct {
         assert(p.node != invalid);
         assert(self.stack.items.len == 0);
         self.name = p.name;
+        self.property_cells = self.env.cells_frozen;
         const base = self.results.items.len;
         try self.push_item(p.node, p.env, 0);
         var steps: u32 = 0;
@@ -491,6 +493,11 @@ pub const Lowerer = struct {
         const def = resolved orelse {
             if (alias == invalid) switch (self.local_binding(item.env, name)) {
                 .thunk => |t| if (try self.level(t.node, t.env) >= liveness.level_temporal) {
+                    // SpecProcessor expands top-level calls before lowering. TLC rejects
+                    // a temporal formal introduced by expanding a residual application.
+                    if (t.cell >= self.property_cells) {
+                        return self.unsupported(item.node, "a temporal formal");
+                    }
                     return self.push_item(t.node, t.env, item.depth + 1);
                 },
                 else => {},
@@ -542,7 +549,7 @@ pub const Lowerer = struct {
             if (cell.kind == .root) return .none;
             if (cell.kind != .inst_open and cell.name == name) return switch (cell.kind) {
                 .val => .value,
-                .thunk => .{ .thunk = .{ .node = cell.a, .env = cell.b } },
+                .thunk => .{ .thunk = .{ .node = cell.a, .env = cell.b, .cell = c } },
                 else => .other,
             };
             c = cell.next;

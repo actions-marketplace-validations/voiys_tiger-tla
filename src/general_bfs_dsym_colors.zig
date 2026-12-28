@@ -29,7 +29,6 @@ const ensure_len_uninit = gb_sym_util.ensure_len_uninit;
 const max_perm_cells = gb_sym_util.max_perm_cells;
 const max_small_elems = gb_sym_util.max_small_elems;
 const max_small_group = gb_sym_util.max_small_group;
-const orbit_cache_mask = gb_sym_util.orbit_cache_mask;
 const orbit_cache_size = gb_sym_util.orbit_cache_size;
 const orbit_sym_tag = gb_sym_util.orbit_sym_tag;
 const sat_factorial = gb_sym_util.sat_factorial;
@@ -495,7 +494,10 @@ pub inline fn orbit_epoch(self: *const DirectSym, pool: *const value.ValuePool, 
 
 pub inline fn orbit_slot_idx(id: ValueId) usize {
     assert(id != none);
-    return @as(usize, @truncate((id *% 0x9E37_79B1) >> 20)) & orbit_cache_mask;
+    comptime assert(std.math.isPowerOfTwo(orbit_cache_size));
+    const shift = 32 - @ctz(@as(u32, orbit_cache_size));
+    comptime assert(std.math.maxInt(u32) >> shift == orbit_cache_size - 1);
+    return (id *% 0x9E37_79B1) >> shift;
 }
 
 pub inline fn orb_res_fp(self: *const DirectSym, r: OrbRes, p: usize) value.Fp128 {

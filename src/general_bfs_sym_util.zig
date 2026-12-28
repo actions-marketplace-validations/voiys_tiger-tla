@@ -245,8 +245,6 @@ pub const max_small_elems: usize = 10;
 
 pub const orbit_cache_size: usize = 8192;
 
-pub const orbit_cache_mask: usize = orbit_cache_size - 1;
-
 pub const orbit_sym_tag: u32 = 0x8000_0000;
 
 pub inline fn pad_group_m(m: usize) usize {

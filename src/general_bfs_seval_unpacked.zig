@@ -603,6 +603,9 @@ pub fn canonical_order(self: anytype, base: []const ValueId) void {
     const order = self.perm_order.items;
     assert(order.len == base.len);
     assert(base.len == self.n);
+    // TLC projects the least whole image in setup_vars order. A cheaper comparison
+    // order can select a different VIEW and merge states with different successors.
+    if (self.env.view != null) return;
     if (order.len <= 64) {
         var weights: [64]u64 = undefined;
         for (base, 0..) |v, idx| weights[idx] = self.weight(v);

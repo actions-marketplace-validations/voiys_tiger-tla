@@ -458,10 +458,10 @@ pub fn add_unique_perm(
     self: *Checker,
     seen: *std.StringHashMapUnmanaged(void),
     m0: PermMap,
-) error{OutOfMemory}!void {
+) error{ OutOfMemory, SymmetryLimit }!void {
     var m = m0;
     assert(self.perms.items.len <= sym_group_max);
-    if (m.count() == 0 or self.perms.items.len >= sym_group_max) {
+    if (m.count() == 0) {
         m.deinit(self.gpa);
         return;
     }
@@ -479,6 +479,9 @@ pub fn add_unique_perm(
         const removed = seen.remove(key);
         assert(removed);
     }
+    // At capacity, identities and duplicates still certify closure. Only a new
+    // element proves that the group cannot fit in the explicit representation.
+    if (self.perms.items.len == sym_group_max) return error.SymmetryLimit;
     try self.perms.append(self.gpa, m);
 }
 

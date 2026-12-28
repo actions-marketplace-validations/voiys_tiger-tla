@@ -266,6 +266,14 @@ pub const ModelEnv = struct {
         assert(scope < self.scopes.items.len);
         const m = self.scopes.items[scope].module;
         assert(m < self.mod_syms.items.len);
+        return self.module_sym(m, name);
+    }
+
+    /// SANY resolves declarations before configuration overrides. In particular,
+    /// WITH targets must belong to this module, excluding enclosing declarations.
+    pub fn module_sym(self: *const ModelEnv, m: ModuleId, name: StrId) ?Sym {
+        assert(m < self.mod_syms.items.len);
+        assert(name != invalid);
         return self.mod_syms.items[m].get(name);
     }
 
@@ -339,8 +347,9 @@ pub const ModelEnv = struct {
         const in = self.store.insts.items[inst];
         const tm = self.module_by_name(in.module_name) orelse return;
         const tmod = self.store.modules.items[tm];
-        for (AstStore.get_slice(ast.Subst, &self.store.substs, in.substs)) |sub| {
-            const sym = self.mod_syms.items[tm].get(sub.target) orelse continue;
+        const subs = AstStore.get_slice(ast.Subst, &self.store.substs, in.substs);
+        for (subs, 0..) |sub, index| {
+            const sym = try m_sany_b.substitution_target(self, tm, subs, index);
             const li = try self.eval_level(sub.expr, invalid, m, params);
             if (sym.kind == .variable and li.level >= 2) {
                 return self.parse_fail(
@@ -402,37 +411,7 @@ pub const ModelEnv = struct {
         return self.parse_fail("Unknown module or instance alias {s}.", .{head_txt});
     }
 
-    pub fn validate_inst_call_levels(
-        self: *ModelEnv,
-        alias: StrId,
-        args: []const NodeId,
-        m: ModuleId,
-        params: []const ast.Param,
-    ) SetupError!void {
-        if (alias == invalid or args.len == 0) return;
-        assert(m < self.mod_syms.items.len);
-        const text = self.name_text(alias);
-        if (std.mem.indexOfScalar(u8, text, '!') != null) return;
-        const s = self.lookup_sym_with_parent(m, alias) orelse return;
-        const inst = self.sym_inst(s) orelse return;
-        const in = self.store.insts.items[inst];
-        const iparams = AstStore.get_slice(ast.Param, &self.store.params, in.params);
-        if (iparams.len == 0 or iparams.len > args.len) return;
-        const tm = self.module_by_name(in.module_name) orelse return;
-        for (AstStore.get_slice(ast.Subst, &self.store.substs, in.substs)) |sub| {
-            const tsym = self.mod_syms.items[tm].get(sub.target) orelse continue;
-            if (tsym.kind != .variable) continue;
-            for (iparams, 0..) |ip, k| {
-                if (try self.expr_uses_name(sub.expr, ip.name)) {
-                    const al = (try self.eval_level(args[k], invalid, m, params)).level;
-                    if (al >= 2) return self.parse_fail(
-                        "Level error: variable {s} substituted by action/temporal argument.",
-                        .{self.name_text(sub.target)},
-                    );
-                }
-            }
-        }
-    }
+    pub const validate_inst_call_levels = m_sany_b.validate_inst_call_levels;
 
     pub fn resolve_cfg_target(self: *ModelEnv, c: ast.CfgConst) SetupError!?Sym {
         assert(c.name != invalid);

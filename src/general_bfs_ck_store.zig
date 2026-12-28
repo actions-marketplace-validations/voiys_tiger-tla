@@ -141,7 +141,7 @@ pub fn build_direct_from_orbits(
 
 /// SYMMETRY: closes the generator permutations under composition into the symmetry group,
 /// or installs the direct-product stabilizer-chain fast path when `|G| >= 2`.
-pub fn load_symmetry(self: *Checker) value.Error!void {
+pub fn load_symmetry(self: *Checker) (value.Error || error{SymmetryLimit})!void {
     assert(self.metadata_valid());
     const p = self.env.symmetry orelse return;
     const env = self.env;
@@ -171,7 +171,7 @@ pub fn load_symmetry(self: *Checker) value.Error!void {
     }
     const gen_count = self.perms.items.len;
     var i: usize = 0;
-    while (i < self.perms.items.len and self.perms.items.len < sym_group_max) : (i += 1) {
+    while (i < self.perms.items.len) : (i += 1) {
         for (0..gen_count) |j| {
             const comp = try Checker.compose_perm(
                 self.gpa,
@@ -179,10 +179,10 @@ pub fn load_symmetry(self: *Checker) value.Error!void {
                 &self.perms.items[j],
             );
             try self.add_unique_perm(&seen, comp);
-            if (self.perms.items.len >= sym_group_max) break;
         }
     }
     assert(self.perms.items.len <= sym_group_max);
+    assert(i == self.perms.items.len);
     try self.build_flat_perms();
 }
 

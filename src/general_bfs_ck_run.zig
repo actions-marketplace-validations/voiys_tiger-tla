@@ -27,19 +27,37 @@ const disk_parallel_batch_max = Checker.disk_parallel_batch_max;
 const disk_parallel_batch_tight = Checker.disk_parallel_batch_tight;
 const disk_batch_arena_cap = Checker.disk_batch_arena_cap;
 
+fn prepare_symmetry(self: *Checker) BfsError!?Failure {
+    assert(self.metadata_valid());
+    assert(self.head == 0);
+    self.load_symmetry() catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SymmetryLimit => return .{
+            .status = .config_error,
+            .message = try std.fmt.allocPrint(
+                self.gpa,
+                "SYMMETRY group exceeds the explicit limit of {d} nonidentity permutations.",
+                .{general_bfs.sym_group_max},
+            ),
+        },
+        else => |e| return try self.spec_eval_failure(
+            e,
+            "Evaluating the symmetry set failed.\n",
+            no_parent,
+            null,
+            -1,
+        ),
+    };
+    return null;
+}
+
 pub fn run_once(self: *Checker) BfsError!Failure {
     assert(self.metadata_valid());
     assert(self.head == 0);
     if (try self.validate_checkpoint_config()) |f| return f;
     if (try self.assumptions()) |f| return f;
     if (self.env.possible.items.len > 0) try self.publish_possible();
-    self.load_symmetry() catch |err| return self.spec_eval_failure(
-        err,
-        "Evaluating the symmetry set failed.\n",
-        no_parent,
-        null,
-        -1,
-    );
+    if (try prepare_symmetry(self)) |f| return f;
     if (try self.run_initial_phase()) |r| return r;
     if (self.live_obs) |obs| {
         if (obs.disabled and obs.promoted_declined == null) {

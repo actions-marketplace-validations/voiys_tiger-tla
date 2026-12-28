@@ -267,7 +267,7 @@ pub fn validate_expr_step(
         .apply => |a| {
             const args = self.node_ids(a.args);
             try self.validate_ident_use(a.op_name, a.module_alias, args, it, m, binds);
-            try self.validate_inst_call_levels(a.module_alias, args, m, params);
+            try self.validate_inst_call_levels(a.op_name, a.module_alias, args, m, params);
             for (args) |arg| try work.append(self.gpa, .{
                 .node = arg,
                 .lbind = it.lbind,
