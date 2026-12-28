@@ -53,7 +53,7 @@ pub const CheckStatus = enum(u8) {
     }
 };
 
-/// TLC's EC 2100: spec/init/next/property/constraint evaluation failure -> exit 75.
+/// Internal diagnostic tag for a specification failure. Java's nested-expression EC is 2103.
 pub const eval_code_spec: u16 = 2100;
 /// TLC's EC 2111: "Evaluating invariant <name> failed."
 pub const eval_code_invariant: u16 = 2111;
@@ -61,6 +61,72 @@ pub const eval_code_invariant: u16 = 2111;
 pub const exit_eval_nested: u8 = 75;
 /// TLC's exit code for an evaluation error while checking an invariant.
 pub const exit_eval_invariant: u8 = 76;
+
+pub const ModuleOp = @import("stdlib_table.zig").Fn;
+pub const FaultWrapper = enum { direct, fingerprint, format };
+
+pub const FaultOrigin = enum(u8) {
+    ordinary,
+    module,
+    runtime,
+    fingerprint,
+    format,
+    unsupported,
+    overflow,
+    undefined_ident,
+};
+
+pub const EvalPhase = enum(u8) {
+    none,
+    prop_setup,
+    temporal_lower,
+    init_enum,
+    init_tableau,
+    init_inv,
+    next_eval,
+    succ_inv,
+    succ_action_prop,
+    succ_monitor,
+    final_liveness,
+};
+
+/// Outcome of the diagnostic handler. The caller retains the original message and trace.
+pub const Recovery = enum(u8) {
+    none,
+    returned,
+    nested,
+    fingerprint,
+    module,
+    graph,
+    format,
+    unavailable,
+};
+
+pub const EvalFault = struct {
+    phase: EvalPhase = .none,
+    origin: FaultOrigin = .ordinary,
+    operator: ?ModuleOp = null,
+    recovery: Recovery = .none,
+
+    pub fn exit_code(self: EvalFault, primary: u16, nested: bool) u8 {
+        assert(!nested or primary != 0);
+        assert(self.phase != .none or self.recovery == .none);
+        switch (self.recovery) {
+            .nested, .fingerprint => return exit_eval_nested,
+            .module, .graph, .format => return 255,
+            .none, .returned, .unavailable => {},
+        }
+        switch (self.phase) {
+            .temporal_lower, .succ_monitor, .final_liveness => return 255,
+            .init_tableau => if (self.recovery == .returned) return 255,
+            .next_eval => if (self.origin == .module) return 255,
+            else => {},
+        }
+        if (nested or primary == eval_code_spec) return exit_eval_nested;
+        if (primary == eval_code_invariant) return exit_eval_invariant;
+        return 255;
+    }
+};
 
 pub fn keep_eval_255(text: []const u8) bool {
     assert(text.len < std.math.maxInt(u32));
@@ -275,6 +341,7 @@ pub const CheckResult = struct {
     /// TLC's error code for a runtime error, or 0: `eval_code_invariant` (EC 2111) when
     /// evaluating an invariant failed.
     eval_code: u16 = 0,
+    fault: EvalFault = .{},
     /// The evaluation error happened on a state outside the model (TLC prints the nested
     /// expressions it was evaluating and exits 75).
     eval_nested: bool = false,
@@ -318,9 +385,7 @@ pub const CheckResult = struct {
         assert(!self.eval_nested or self.eval_code != 0);
         assert(self.eval_code == 0 or self.status == .runtime_error);
         if (self.status != .runtime_error) return self.status.exit_code();
-        if (self.eval_nested or self.eval_code == eval_code_spec) return exit_eval_nested;
-        if (self.eval_code == eval_code_invariant) return exit_eval_invariant;
-        return self.status.exit_code();
+        return self.fault.exit_code(self.eval_code, self.eval_nested);
     }
 
     pub fn deinit(self: *CheckResult, gpa: std.mem.Allocator) void {

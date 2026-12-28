@@ -273,6 +273,7 @@ pub fn refine_invariant_eval_nested(
     assert(env.frozen);
     if (res.status != .runtime_error or res.eval_code != types.eval_code_invariant) return;
     if (!res.eval_nested or res.initial_violation) return;
+    if (!@import("general_bfs_recovery.zig").pure(env)) return;
     const msg = res.message orelse return;
     const is_cmp_or_eq = std.mem.indexOf(u8, msg, "Attempted to compare ") != null or
         std.mem.indexOf(u8, msg, "Attempted to check equality of ") != null;

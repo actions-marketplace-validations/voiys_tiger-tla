@@ -628,6 +628,7 @@ const LiveGroupJob = struct {
     win_cx: ?liveness.Counterexample = null,
     win_err: ?liveness.Error = null,
     win_err_text: []u8 = &.{},
+    win_fault: types.EvalFault = .{},
 
     fn deinit(self: *LiveGroupJob) void {
         assert(self.win_group == invalid or self.win_cx != null or self.win_err != null);
@@ -644,6 +645,7 @@ const LiveGroupJob = struct {
         cx_in: ?liveness.Counterexample,
         err_in: ?liveness.Error,
         err_msg: []const u8,
+        pool: ?*const value.ValuePool,
     ) void {
         assert((cx_in != null) != (err_in != null));
         assert(group < self.low.norm.groups.items.len);
@@ -663,6 +665,7 @@ const LiveGroupJob = struct {
         self.win_group = group;
         self.win_cx = cx_in;
         self.win_err = err_in;
+        self.win_fault = if (pool) |p| p.fault(.final_liveness) else .{};
         self.win_err_text = if (err_in != null and err_msg.len > 0)
             self.gpa.dupe(u8, err_msg) catch blk: {
                 self.oom.store(true, .release);
@@ -682,7 +685,7 @@ fn live_group_worker_cb(ctx_ptr: *anyopaque, tid: u32) void {
     assert(job.live.state_count == job.graph.state_count);
     var w_env: eval.ModelEnv = undefined;
     eval.ModelEnv.init_worker(&w_env, job.gpa, job.master_env) catch
-        return job.record_result(0, null, error.OutOfMemory, &.{});
+        return job.record_result(0, null, error.OutOfMemory, &.{}, null);
     defer w_env.deinit_worker();
     var vm: general_ir.VmExec = .{ .memo_scale_shift = job.memo_shift };
     defer vm.deinit(job.gpa);
@@ -712,18 +715,18 @@ fn live_group_worker_cb(ctx_ptr: *anyopaque, tid: u32) void {
         job.graph,
         job.live,
         ctx.evaluator(),
-    ) catch |err| return job.record_result(0, null, err, err_text.items);
+    ) catch |err| return job.record_result(0, null, err, err_text.items, &w_env.pool);
     defer runner.deinit();
     while (true) {
         const g = job.next_group.fetchAdd(1, .acq_rel);
         if (g >= total or g >= job.best_group.load(.acquire)) break;
         err_text.clearRetainingCapacity();
         const maybe_cx = runner.check_group(&job.low.norm, g) catch |err| {
-            job.record_result(g, null, err, err_text.items);
+            job.record_result(g, null, err, err_text.items, &w_env.pool);
             break;
         };
         if (maybe_cx) |cx| {
-            job.record_result(g, cx, null, &.{});
+            job.record_result(g, cx, null, &.{}, null);
             break;
         }
     }
@@ -750,10 +753,10 @@ pub fn check_rows_parallel(
     const gpa = run.gpa;
     const ev = main_ctx.evaluator();
     var pre = liveness.GroupRunner.init(gpa, &low.pool, graph, live, ev) catch |err|
-        return live_failure(gpa, err, err_text.items, r);
+        return live_failure(gpa, err, err_text.items, r, run.env.pool.fault(.final_liveness));
     pre.precheck_atoms(&low.norm) catch |err| {
         pre.deinit();
-        return live_failure(gpa, err, err_text.items, r);
+        return live_failure(gpa, err, err_text.items, r, run.env.pool.fault(.final_liveness));
     };
     pre.deinit();
     run.env.reset_scratch();
@@ -784,7 +787,7 @@ pub fn check_rows_parallel(
         pool.dispatch(@ptrCast(&job), live_group_worker_cb);
     }
     if (job.oom.load(.acquire)) return error.OutOfMemory;
-    if (job.win_err) |err| return live_failure(gpa, err, job.win_err_text, r);
+    if (job.win_err) |err| return live_failure(gpa, err, job.win_err_text, r, job.win_fault);
     if (job.win_cx) |*cx| try report_violation(run, main_ctx, cx, r);
 }
 

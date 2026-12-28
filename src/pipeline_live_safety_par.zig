@@ -397,10 +397,10 @@ pub const ParSafetyMonitor = struct {
                 if (self.pending_hit) |*h| h.deinit(self.gpa);
                 self.pending_hit = null;
                 self.pending_state = invalid;
-                if (self.run.env.pool.fault_origin == .runtime) {
-                    return .{ .hit = .{ .runtime_exception = msg } };
-                }
-                return .{ .hit = .{ .eval_error = msg } };
+                return .{ .hit = .{ .eval_error = .{
+                    .message = msg,
+                    .fault = self.run.env.pool.fault(.succ_monitor),
+                } } };
             },
             .violated => |hit| {
                 self.record_pending(hit, hit.states[hit.states.len - 1]);

@@ -573,6 +573,8 @@ pub fn restore_perm_snapshot(self: *ValuePool, snap: *const PermSnapshot) void {
     truncate_list(&self.pro_stack, 0);
     self.pro_map.clear();
     self.fault_origin = .ordinary;
+    self.fault_operator = null;
+    self.fault_wrapper = .direct;
     self.err_msg.clearRetainingCapacity();
     self.demand = none;
     self.reset_scratch();
@@ -602,6 +604,8 @@ pub fn restore_perm_snapshot(self: *ValuePool, snap: *const PermSnapshot) void {
 pub fn fail(self: *ValuePool, comptime fmt: []const u8, args: anytype) Error {
     assert(fmt.len > 0);
     self.fault_origin = .ordinary;
+    self.fault_operator = null;
+    self.fault_wrapper = .direct;
     self.err_msg.clearRetainingCapacity();
     try self.err_msg.print(self.gpa, fmt, args);
     assert(self.err_msg.items.len > 0);
@@ -623,6 +627,8 @@ pub fn msg_reset(self: *ValuePool) void {
     assert(self.consistent());
     assert(self.err_msg.items.len <= std.math.maxInt(u32));
     self.fault_origin = .ordinary;
+    self.fault_operator = null;
+    self.fault_wrapper = .direct;
     self.err_msg.clearRetainingCapacity();
 }
 

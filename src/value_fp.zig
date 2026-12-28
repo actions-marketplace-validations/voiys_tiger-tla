@@ -473,11 +473,15 @@ fn fp_target(self: *ValuePool, x: ValueId) Error!ValueId {
     if (e.tag == .set_enum and e.b != 0) return self.enum_for_core(x);
     if (!is_set_tag(e.tag) or e.tag == .set_enum or e.tag == .interval) return x;
     if (!e.fin) {
-        return self.fail_value(
+        const err = self.fail_value(
             "Attempted to compute the fingerprint of the non-enumerable set ",
             x,
             ".",
         );
+        self.fault_origin = .fingerprint;
+        // Rendering a lazy UNION would enumerate the same non-enumerable operand again.
+        if (e.tag == .union_set) self.fault_wrapper = .format;
+        return err;
     }
     return self.enum_for_core(x);
 }

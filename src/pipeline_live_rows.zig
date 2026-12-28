@@ -265,12 +265,12 @@ fn check_single_group_ufscc(
     if (!try pipe_live_morsels.ensure_live_pool(gpa, run.env.ctx.io, pool_opt, nt)) return false;
     const ev = main_ctx.evaluator();
     var main_chk = liveness.Checker.init(gpa, &low.pool, graph, live, ev) catch |err| {
-        try live_failure(gpa, err, err_text.items, r);
+        try live_failure(gpa, err, err_text.items, r, run.env.pool.fault(.final_liveness));
         return true;
     };
     defer main_chk.deinit();
     main_chk.precheck_atoms(&low.norm) catch |err| {
-        try live_failure(gpa, err, err_text.items, r);
+        try live_failure(gpa, err, err_text.items, r, run.env.pool.fault(.final_liveness));
         return true;
     };
     run.env.reset_scratch();
@@ -302,7 +302,7 @@ fn check_single_group_ufscc(
         nt,
         factory,
     ) catch |err| {
-        try live_failure(gpa, err, err_text.items, r);
+        try live_failure(gpa, err, err_text.items, r, run.env.pool.fault(.final_liveness));
         return true;
     };
     if (maybe_cx) |cx_in| {
@@ -326,13 +326,14 @@ fn check_rows_serial_live(
     assert(live.state_count == graph.state_count);
     const gpa = run.gpa;
     var runner = liveness.GroupRunner.init(gpa, &low.pool, graph, live, ctx.evaluator()) catch |err|
-        return live_failure(gpa, err, err_text.items, r);
+        return live_failure(gpa, err, err_text.items, r, run.env.pool.fault(.final_liveness));
     defer runner.deinit();
-    runner.precheck_atoms(&low.norm) catch |err| return live_failure(gpa, err, err_text.items, r);
+    runner.precheck_atoms(&low.norm) catch |err|
+        return live_failure(gpa, err, err_text.items, r, run.env.pool.fault(.final_liveness));
     var group: u32 = 0;
     while (group < low.norm.groups.items.len) : (group += 1) {
         const maybe_cx = runner.check_group(&low.norm, group) catch |err|
-            return live_failure(gpa, err, err_text.items, r);
+            return live_failure(gpa, err, err_text.items, r, run.env.pool.fault(.final_liveness));
         if (maybe_cx) |cx_in| {
             var cx = cx_in;
             defer cx.deinit(gpa);
@@ -354,7 +355,7 @@ fn build_live_and_action_bits(
     assert(d.live_opt.* == null);
     if (!(d.want_par or d.want_ufscc or d.want_act)) return true;
     d.live_opt.* = liveness.LiveGraph.build(run.gpa, graph) catch |err| {
-        try live_failure(run.gpa, err, d.err_text.items, r);
+        try live_failure(run.gpa, err, d.err_text.items, r, run.env.pool.fault(.final_liveness));
         return false;
     };
     if (!d.want_act) return true;
@@ -495,7 +496,8 @@ fn dispatch_rows(
         &low.norm,
         graph,
         d.ctx.evaluator(),
-    ) catch |err| return live_failure(run.gpa, err, d.err_text.items, r);
+    ) catch |err|
+        return live_failure(run.gpa, err, d.err_text.items, r, run.env.pool.fault(.final_liveness));
     switch (verdict) {
         .satisfied => return,
         .violated => |cx_in| {

@@ -428,6 +428,10 @@ fn finish_general_temporal(
     const safety_done = hooks_ctx.ordered or hooks_ctx.safety_mon_done();
     const lp = low_ptr orelse return;
     if (is_mid_bfs_error(r.status) and !r.safety_temporal and !r.initial_violation) {
+        if (!@import("general_bfs_recovery.zig").pure(run.env)) return;
+        if (r.fault.phase == .next_eval and lp.norm.branch_count() > 0) {
+            try pipe_live_report.recover_next(run, lp, graph, rows, pg_opt, r);
+        }
         if (!run.opts.continue_on_error and lp.safety_mon != null and
             !use_online_safety_mon(run, lp) and !safety_done and
             hooks_ctx.pending_hit_state() == intern.invalid_id)
@@ -575,6 +579,7 @@ fn reset_err_for_safety_hit(gpa: Allocator, r: *types.CheckResult) void {
     r.safety_temporal = false;
     r.eval_code = 0;
     r.eval_nested = false;
+    r.fault = .{};
     r.fail_sid_passed_step = false;
     r.fail_sid_passed_edges = 0;
     r.status = .ok;

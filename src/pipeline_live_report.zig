@@ -335,6 +335,7 @@ pub fn probe_safety_graph(
     atom_bits: liveness.BitTable,
 ) OomError!SafetyProbe {
     assert(run.env.frozen);
+    assert(low.lw.pool == &low.pool);
     const mon = &(low.safety_mon orelse return .none);
     if (graph.state_count >= 512 or low.live_ir.packed_schema_hash != 0) {
         try low.live_ir.ensure_jit(
@@ -374,9 +375,9 @@ pub fn probe_safety_graph(
     const hit = mon.check_graph(graph, ev, all_cached) catch |err| {
         var er: types.CheckResult = .{};
         if (err == error.EvalFailed) {
-            try set_safety_eval_failure(run.gpa, err_text.items, &er);
+            try set_safety_eval_failure(run.gpa, err_text.items, &run.env.pool, &er);
         } else {
-            try live_failure(run.gpa, err, err_text.items, &er);
+            try live_failure(run.gpa, err, err_text.items, &er, .{});
         }
         return .{ .err = er };
     };
@@ -398,6 +399,7 @@ pub fn copy_failure_fields(dst: *types.CheckResult, src: types.CheckResult) void
     dst.initial_violation = src.initial_violation;
     dst.safety_temporal = src.safety_temporal;
     dst.eval_code = src.eval_code;
+    dst.fault = src.fault;
     dst.eval_nested = src.eval_nested;
 }
 
@@ -430,16 +432,20 @@ pub fn check_safety_graph_ext(
 pub fn set_safety_eval_failure(
     gpa: Allocator,
     text: []const u8,
+    pool: *const value.ValuePool,
     r: *types.CheckResult,
 ) OomError!void {
-    const is_undef = std.mem.indexOf(u8, text, "is either undefined or not an operator.") != null;
-    if (is_undef) {
+    assert(r.status == .ok);
+    assert(text.len <= std.math.maxInt(u32));
+    r.fault = pool.fault(.succ_monitor);
+    const origin = r.fault.origin;
+    if (origin == .undefined_ident) {
         try set_failure(gpa, r, .config_error, "{s}", .{text});
         r.eval_code = 0;
         return;
     }
     try set_failure(gpa, r, .runtime_error, "Evaluating a temporal property failed:\n{s}", .{text});
-    if (!types.keep_eval_255(text)) r.eval_code = types.eval_code_spec;
+    r.eval_code = if (origin == .overflow) 0 else types.eval_code_spec;
 }
 
 fn eval_tableau_preds(
@@ -522,6 +528,7 @@ pub fn probe_live_tableau_graph(
     pg_opt: ?*const general_bfs.PackedGraph,
 ) OomError!?types.CheckResult {
     assert(run.env.frozen);
+    assert(low.lw.pool == &low.pool);
     var err_text: std.ArrayList(u8) = .empty;
     defer err_text.deinit(run.gpa);
     var vm: general_ir.VmExec = .{};
@@ -542,7 +549,7 @@ pub fn probe_live_tableau_graph(
         if (grp.tableau.pred_ids.items.len == 0) continue;
         if (try probe_one_live_tableau(run.gpa, &low.pool, &grp.tableau, graph, ev)) {
             var er: types.CheckResult = .{ .status = .ok };
-            try set_safety_eval_failure(run.gpa, err_text.items, &er);
+            try set_safety_eval_failure(run.gpa, err_text.items, &run.env.pool, &er);
             return er;
         }
     }
@@ -712,4 +719,126 @@ fn write_lasso(
     } else {
         try out.print(gpa, "\nState {d}: Stuttering\n", .{len + 1});
     }
+}
+
+/// A worker still adds the partial successor set (including stuttering) after Next throws.
+/// A second graph fault suppresses outer call-stack recovery, not the primary diagnostic.
+pub fn recover_next(
+    run: Run,
+    low: *const Lowered,
+    graph: *const types.CsrGraph,
+    rows: []const ValueId,
+    pg: ?*const general_bfs.PackedGraph,
+    r: *types.CheckResult,
+) OomError!void {
+    assert(r.fault.phase == .next_eval);
+    assert(run.env.frozen);
+    if (r.status != .runtime_error or r.completed_expands >= graph.state_count) return;
+    if (r.fault.origin == .module or run.opts.continue_on_error) return;
+    const saved = run.env.step_budget;
+    run.env.step_budget = 1 << 16;
+    defer run.env.step_budget = saved;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(run.gpa);
+    const ctx: LiveCtx = .{
+        .gpa = run.gpa,
+        .env = run.env,
+        .rows = rows,
+        .packed_graph = pg,
+        .force_stutter_subscript = true,
+        .atoms = low.lw.atoms.items,
+        .err_text = &text,
+        .n = run.env.var_count(),
+    };
+    const failed = partial_source(&ctx, low, graph, @intCast(r.completed_expands)) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (err == error.EvalFailed and run.env.step_budget != 0) {
+            switch (run.env.pool.fault_origin) {
+                .module, .runtime, .undefined_ident => r.fault.recovery = .graph,
+                else => {},
+            }
+        }
+        return;
+    };
+    if (failed) r.fault.recovery = .graph;
+}
+
+fn partial_source(
+    ctx: *const LiveCtx,
+    low: *const Lowered,
+    graph: *const types.CsrGraph,
+    src: u32,
+) liveness.Error!bool {
+    assert(src < graph.state_count);
+    assert(graph.offsets.len == graph.state_count + 1);
+    var live = try liveness.LiveGraph.build(ctx.gpa, graph);
+    defer live.deinit(ctx.gpa);
+    var check = try liveness.Checker.init(ctx.gpa, &low.pool, graph, &live, ctx.evaluator());
+    defer check.deinit();
+    // TLC checks action obligations before state obligations. In particular SF has
+    // separate action and state roots, whereas WF short-circuits inside one root.
+    for (low.norm.lits.items) |lit| {
+        if (low.pool.level(lit) != liveness.level_action) continue;
+        for (live.edge_begin(src)..live.edge_begin(src + 1)) |e| {
+            _ = try check.eval_pred(lit, src, @intCast(e));
+        }
+    }
+    for (low.norm.lits.items) |lit| {
+        if (low.pool.level(lit) < liveness.level_action) _ = try check.eval_pred(lit, src, null);
+    }
+    // At the first source the known pairs are exactly the consistent initial ones.
+    // The diagnostic pass sees the pairs inserted by the worker before Next threw.
+    if (src != 0 or graph.init_indices.len == 0) return false;
+    for (low.norm.groups.items) |*group| {
+        if (low.pool.node(group.tf).kind == .bool_const) return false;
+        const twice = try repeats_next(ctx.gpa, &check, &group.tableau);
+        if (twice) |result| return result;
+    }
+    return false;
+}
+
+/// A newly met particle expands its first unseen consistent successor before it
+/// requests Next. That request throws, so its siblings remain for the diagnostic pass.
+/// A fully written source or a finite counterexample ends replay without another throw.
+fn repeats_next(
+    gpa: Allocator,
+    check: *liveness.Checker,
+    tab: *const liveness.Tableau,
+) liveness.Error!?bool {
+    assert(check.live.state_count > 0);
+    assert(tab.init.items.len <= tab.particles.items.len);
+    const met = try gpa.alloc(bool, tab.particles.items.len);
+    defer gpa.free(met);
+    @memset(met, false);
+    var order: std.ArrayList(u32) = .empty;
+    defer order.deinit(gpa);
+    for (tab.init.items) |p| {
+        if (met[p] or !try liveness.state_sat_particle(check, tab, 0, p)) continue;
+        met[p] = true;
+        try order.append(gpa, p);
+    }
+    var pass: u32 = 0;
+    while (pass < 2) : (pass += 1) {
+        const before = order.items.len;
+        for (0..before) |i| {
+            var p = order.items[i];
+            var had_edge = false;
+            while (true) {
+                for (tab.succ_of(p)) |q| {
+                    if (!met[q] and !try liveness.state_sat_particle(check, tab, 0, q)) continue;
+                    had_edge = true;
+                    if (met[q]) continue;
+                    if (tab.particles.items[q].next.len == 0) return false;
+                    met[q] = true;
+                    try order.append(gpa, q);
+                    p = q;
+                    break;
+                } else break;
+            }
+            if (order.items.len > before) break;
+            if (had_edge and pass == 0) return false;
+        }
+        if (order.items.len == before) return null;
+    }
+    return true;
 }

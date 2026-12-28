@@ -37,8 +37,7 @@ pub const TemporalHit = union(enum) {
         states: []u32,
         actions: []i32,
     },
-    eval_error: []const u8,
-    runtime_exception: []const u8,
+    eval_error: struct { message: []const u8, fault: types.EvalFault },
 
     pub fn deinit(self: TemporalHit, gpa: std.mem.Allocator) void {
         switch (self) {
@@ -49,7 +48,7 @@ pub const TemporalHit = union(enum) {
                 gpa.free(v.states);
                 gpa.free(v.actions);
             },
-            .eval_error, .runtime_exception => |m| gpa.free(m),
+            .eval_error => |e| gpa.free(e.message),
         }
     }
 };
@@ -120,6 +119,8 @@ pub const LevelCommitOutcome = union(enum) {
 
 pub const TemporalHooks = struct {
     ctx: *anyopaque,
+    /// Check a single unseen row without inserting it into the real temporal graph.
+    replay_init_fn: ?*const fn (*anyopaque, []const ValueId) value.Error!void = null,
     on_init_fn: ?*const fn (
         ctx: *anyopaque,
         state_id: u32,

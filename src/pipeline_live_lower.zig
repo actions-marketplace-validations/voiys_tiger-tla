@@ -124,7 +124,7 @@ pub const Lowerer = struct {
     property_cells: u32 = 0,
     why: []const u8 = "",
     why_node: NodeId = invalid,
-    module_fault: bool = false,
+    fault: @import("types.zig").EvalFault = .{},
 
     pub fn deinit(self: *Lowerer) void {
         assert(self.atoms.items.len < invalid);
@@ -155,7 +155,7 @@ pub const Lowerer = struct {
     /// Keeps the evaluator's error text for the report and drops its scratch state.
     fn eval_failed(self: *Lowerer, err: eval.Error) LowerError {
         assert(self.env.frozen);
-        self.module_fault = self.env.pool.fault_origin == .module;
+        self.fault = self.env.pool.fault(.temporal_lower);
         const res = record_eval_error(self.gpa, self.env, &self.err_text, err);
         // Only the persistent bindings made before the failure are left.
         assert(self.env.cells.items.len == self.env.cells_frozen);

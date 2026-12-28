@@ -344,6 +344,7 @@ pub fn ev_set_filter_init(
     pred: NodeId,
 ) Error!bool {
     assert(self.frames.items.len > 0);
+    assert(f.step == 1 or f.step == 10);
     const s = self.take();
     if (!self.pool.is_set(s)) return self.pool.fail_value(
         "Attempted to filter the non-set value ",
@@ -357,6 +358,7 @@ pub fn ev_set_filter_init(
         .subset, .k_subset, .fcn_set, .union_set, .cross, .rec_set, .filter_set => true,
         else => !self.pool.enumerable(s),
     };
+    self.top().deferred_domain = s_lazy;
     if ((f.set_lazy and s_lazy) or !self.pool.enumerable(s)) {
         try self.finish(try self.pool.mk_filter_set(s, try self.lazy_handle(f.node, f.env)));
         return true;

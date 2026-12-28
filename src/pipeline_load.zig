@@ -311,6 +311,9 @@ fn setup_failure(
         },
     };
     var r = try failure(gpa, status, "{s}", .{if (text.len > 0) text else fallback});
+    if (err == error.PropertyDomainFailed) {
+        r.fault = .{ .phase = .prop_setup, .origin = .module };
+    }
     if (err == error.EvalFailed and !keep_eval_255(text)) r.eval_code = types.eval_code_spec;
     return r;
 }

@@ -5,7 +5,6 @@ const disk_store = @import("disk_store.zig");
 const eval = @import("eval.zig");
 const fpset_mod = @import("general_bfs_fpset.zig");
 const intern = @import("intern.zig");
-const packed_row = @import("packed_row.zig");
 const plan = @import("plan.zig");
 const simulate = @import("simulate.zig");
 const types = @import("types.zig");
@@ -16,7 +15,7 @@ const invalid = intern.invalid_id;
 const no_parent = fpset_mod.no_parent;
 
 const gb_checker = @import("general_bfs_checker.zig");
-const gb_ck_expand = @import("general_bfs_ck_expand.zig");
+const recovery = @import("general_bfs_recovery.zig");
 const gb_ck_par_init = @import("general_bfs_ck_par_init.zig");
 const gb_common = @import("general_bfs_common.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
@@ -437,7 +436,18 @@ pub fn spec_eval_failure(
     extra_act: i32,
 ) BfsError!Failure {
     assert(prefix.len <= std.math.maxInt(u32));
+    assert(self.env.frozen);
     var f = try self.eval_failure(err, prefix, trace_to, extra, extra_act);
+    if (trace_to == no_parent) {
+        f.fault.phase = .init_enum;
+        if (self.env.pool.fault_wrapper == .format) {
+            f.fault.recovery = .format;
+            f.extra_row = null;
+        }
+    } else if (extra == null) {
+        f.fault.phase = .next_eval;
+        if (self.env.pool.fault_wrapper == .fingerprint) f.fault.recovery = .fingerprint;
+    }
     if (f.status == .runtime_error) {
         const txt = self.env.error_text();
         const keep_255 = std.mem.startsWith(u8, txt, "Stack overflow") or
@@ -475,6 +485,7 @@ pub fn eval_failure(
     assert(msg.items.len >= prefix.len);
     return .{
         .status = status,
+        .fault = .{ .origin = env.pool.fault_origin, .operator = env.pool.fault_operator },
         .message = try msg.toOwnedSlice(self.gpa),
         .trace_to = trace_to,
         .extra_row = extra,
@@ -503,6 +514,7 @@ pub fn invariant_failure(
     var f = try self.eval_failure(err, prefix, at.sid, at.t, at.ai);
     if (f.status != .runtime_error) return f;
     f.eval_code = types.eval_code_invariant;
+    f.fault.phase = if (at.sid == no_parent) .init_inv else .succ_inv;
     const err_txt = self.env.error_text();
     const is_cmp_or_eq = std.mem.startsWith(u8, err_txt, "Attempted to compare ") or
         std.mem.startsWith(u8, err_txt, "Attempted to check equality of ");
@@ -513,6 +525,10 @@ pub fn invariant_failure(
     );
     f.eval_nested = !in_model or (at.sid == no_parent and !is_override) or is_cmp_or_eq;
     // A successor in the model was stored but is not on the queue yet.
+    if (f.fault.phase == .succ_inv and !f.eval_nested) {
+        errdefer if (f.message) |msg| self.gpa.free(msg);
+        f.fault.recovery = try recovery.invariant(self, at);
+    }
     f.queue_adjust = @intFromBool(in_model and at.ai >= 0);
     return f;
 }
@@ -691,31 +707,6 @@ pub fn initial_temporal_failure(
     if (hit == .violated) return self.temporal_hit_failure(hit, r, -1, true);
     errdefer hit.deinit(self.gpa);
     var failure = try self.temporal_hit_failure(hit, &.{}, -1, true);
-    if (failure.status == .config_error and try replay_init_failed(self, id)) {
-        failure.status = .runtime_error;
-        failure.eval_code = types.eval_code_spec;
-    }
+    try recovery.initial(self, &failure);
     return failure;
-}
-
-/// TLC rechecks initial predicates after an undefined temporal identifier.
-/// Only an evaluation error changes the exit code. The hook reset scratch, so
-/// read the stored state (or rebuild it from permanent packed leaves).
-fn replay_init_failed(self: *Checker, id: u32) BfsError!bool {
-    assert(id != no_parent);
-    assert(id < self.init_distinct);
-    var buf: [packed_row.max_vars]ValueId = undefined;
-    const row = gb_ck_expand.temporal_hit_row(self, id, &.{}, &buf) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.EvalFailed => return true,
-    };
-    var which: usize = 0;
-    for ([_][]const Pred{ self.env.invariants.items, self.env.implied_inits.items }) |preds| {
-        const violated = self.first_false(preds, row, null, &which) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.EvalFailed => return true,
-        };
-        if (violated and !self.opts.continue_on_error) break;
-    }
-    return false;
 }

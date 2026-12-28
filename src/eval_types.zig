@@ -234,6 +234,8 @@ pub const Frame = struct {
     d: u32 = 0,
     x: u64 = 0,
     y: u64 = 0,
+    // TLC defers function bodies and set filters over symbolic domains.
+    deferred_domain: bool = false,
     _pad: u64 = 0,
 
     comptime {

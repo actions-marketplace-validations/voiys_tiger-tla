@@ -28,19 +28,20 @@ const Failure = gb_sym_util.Failure;
 const PorC3Result = Checker.PorC3Result;
 const Succ = Checker.Succ;
 
-fn temporal_eval_err_failure(msg: []const u8) Failure {
-    const is_undef = std.mem.indexOf(
-        u8,
-        msg,
-        "is either undefined or not an operator.",
-    ) != null;
-    const detail = if (std.mem.indexOfScalar(u8, msg, '\n')) |nl| msg[nl + 1 ..] else msg;
-    const keep_255 = is_undef or types.keep_eval_255(detail);
-    return .{
-        .status = if (is_undef) .config_error else .runtime_error,
-        .message = msg,
-        .eval_code = if (keep_255) 0 else types.eval_code_spec,
+fn temporal_eval_failure(fault: types.EvalFault, message: []const u8, is_init: bool) Failure {
+    assert(message.len > 0);
+    assert(fault.phase == .succ_monitor);
+    var f: Failure = .{
+        .status = if (fault.origin == .undefined_ident) .config_error else .runtime_error,
+        .message = message,
+        .eval_code = switch (fault.origin) {
+            .undefined_ident, .overflow => 0,
+            else => types.eval_code_spec,
+        },
+        .fault = fault,
     };
+    if (is_init) f.fault.phase = .init_tableau;
+    return f;
 }
 
 pub fn temporal_hit_failure(
@@ -53,8 +54,7 @@ pub fn temporal_hit_failure(
     assert(extra_row.len == 0 or extra_row.len == self.n);
     assert(self.env.frozen);
     switch (hit) {
-        .eval_error => |msg| return temporal_eval_err_failure(msg),
-        .runtime_exception => |msg| return .{ .status = .runtime_error, .message = msg },
+        .eval_error => |e| return temporal_eval_failure(e.fault, e.message, is_init),
         .violated => |v| {
             var name_transferred = false;
             defer if (!name_transferred) self.gpa.free(v.prop_name);
@@ -597,7 +597,9 @@ pub fn successor_checks(
         null,
     ) catch |err| {
         const what = "Evaluating an action property failed.\n";
-        return try self.spec_eval_failure(err, what, x.sid, x.t, x.ai);
+        var f = try self.spec_eval_failure(err, what, x.sid, x.t, x.ai);
+        f.fault.phase = .succ_action_prop;
+        return f;
     };
     if (bad and !self.opts.continue_on_error) {
         const p = env.implied_actions.items[which];
@@ -702,6 +704,16 @@ pub fn outdegree(self: *const Checker) types.OutdegreeStats {
     unreachable;
 }
 
+fn apply_replay_counts(self: *Checker, f: Failure, r: *types.CheckResult) void {
+    assert(self.head == 0);
+    assert(f.fault.phase == .init_tableau);
+    r.generated = f.replay_generated;
+    r.init_generated = r.generated;
+    r.distinct += f.replay_distinct;
+    r.init_distinct = r.distinct;
+    r.queue += f.replay_distinct;
+}
+
 pub fn result(self: *Checker, f: Failure) BfsError!types.CheckResult {
     assert(self.metadata_valid());
     if (f.periodic_result) |pr| return pr;
@@ -724,6 +736,7 @@ pub fn result(self: *Checker, f: Failure) BfsError!types.CheckResult {
         .init_distinct = self.init_distinct,
         .outdegree = self.outdegree(),
         .eval_code = f.eval_code,
+        .fault = f.fault,
         .eval_nested = f.eval_nested,
         .initial_violation = f.initial_violation,
         .safety_temporal = f.safety_temporal,
@@ -745,6 +758,7 @@ pub fn result(self: *Checker, f: Failure) BfsError!types.CheckResult {
         .perf = self.collect_perf_stats(),
     };
     errdefer r.deinit(self.gpa);
+    if (f.replay_generated != 0) apply_replay_counts(self, f, &r);
     if (r.trace_text == null and (f.trace_to != no_parent or f.extra_row != null)) {
         r.trace_text = self.trace_text(f) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -760,6 +774,6 @@ pub fn result(self: *Checker, f: Failure) BfsError!types.CheckResult {
             return r;
         };
     }
-    assert(r.distinct == self.count());
+    assert(r.distinct == self.count() + f.replay_distinct);
     return r;
 }

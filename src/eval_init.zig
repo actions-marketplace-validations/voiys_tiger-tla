@@ -480,10 +480,12 @@ pub fn config_fail(self: *ModelEnv, comptime fmt: []const u8, args: anytype) Set
 pub fn undefined_ident(self: *ModelEnv, name: StrId) Error {
     assert(self.cells.items.len >= self.cells_frozen);
     assert(name != invalid);
-    return self.fail(
+    const err = self.fail(
         "In evaluation, the identifier {s} is either undefined or not an operator.",
         .{self.name_text(name)},
     );
+    self.pool.fault_origin = .undefined_ident;
+    return err;
 }
 
 pub fn not_bool(self: *ModelEnv, what: []const u8, v: ValueId) Error {
@@ -495,6 +497,7 @@ pub fn not_bool(self: *ModelEnv, what: []const u8, v: ValueId) Error {
         .{what},
     );
     try self.pool.msg_val(v);
+    self.pool.fault_origin = .runtime;
     return error.EvalFailed;
 }
 

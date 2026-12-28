@@ -403,6 +403,7 @@ pub fn check_serial_packed_implied(
             t_slots,
             ai,
         );
+        f.fault.phase = .succ_action_prop;
         f.stored_extra = in_model and unseen;
         return f;
     };

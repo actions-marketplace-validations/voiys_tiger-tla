@@ -148,7 +148,7 @@ test "T437-2-r2: adv3a and adv3b multi-tracker prefix replay matches 1w" {
         adv3_tla,
         base ++ "PROPERTY PropA1\nPROPERTY PropBReach\n",
         .runtime_error,
-        75,
+        255,
         null,
         .{},
     );
@@ -177,7 +177,7 @@ test "T437-2-r3: AdvNew1Stats preserves non-zero BFS stats on temporal eval erro
     var r1 = check_text(tla, cfg, .{ .workers = 1, .tier_mode = .force_general });
     defer r1.deinit(testing.allocator);
     try testing.expectEqual(types.CheckStatus.runtime_error, r1.status);
-    try testing.expectEqual(@as(u8, 75), r1.exit_code());
+    try testing.expectEqual(@as(u8, 255), r1.exit_code());
     try testing.expect(r1.generated > 0 and r1.distinct > 0 and r1.depth > 0);
     try testing.expect(r1.init_distinct > 0);
     for ([_]u32{ 4, 8 }) |w| {

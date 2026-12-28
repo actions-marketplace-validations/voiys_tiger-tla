@@ -58,15 +58,14 @@ test "wave30: miss_1..3/7 property constant check, tlc_bound level, and temporal
     try testing.expectEqual(@as(u8, 12), m7.exit_code());
 
     // Sibling: temporal IF with failing constant guard falls back to disjunctive expansion
-    // (does not fail with exit 151 at config time); per ttla-005, TLC evaluates tableau
-    // initial-state predicates before invariants, so this stops with exit 75 on Init.
+    // The failed temporal guard escapes translation before invariant checking.
     var tif = w30_check(
         base ++ "Prop == IF (CHOOSE y \\in {1}: FALSE) = 0 THEN <>x ELSE FALSE",
         cfg,
     );
     defer tif.deinit(gpa);
     try testing.expectEqual(types.CheckStatus.runtime_error, tif.status);
-    try testing.expectEqual(@as(u8, 75), tif.exit_code());
+    try testing.expectEqual(@as(u8, 255), tif.exit_code());
 }
 
 test "wave30: property top-level constant FALSE, theorem, bool_lit, and 0-arity const ident" {

@@ -130,6 +130,7 @@ pub const LiveHooksCtx = struct {
             (self.low.safety_mon != null and !use_on_step and !use_par_lvl);
         return .{
             .ctx = self,
+            .replay_init_fn = if (check_init) replay_init else null,
             .on_init_fn = if (check_init) on_init else null,
             .on_init_done_fn = if (use_par_lvl) on_init_done else null,
             .on_step_fn = if (use_on_step) on_step else null,
@@ -283,6 +284,52 @@ pub const LiveHooksCtx = struct {
         };
     }
 
+    fn replay_init(raw: *anyopaque, row: []const ValueId) value.Error!void {
+        const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
+        assert(row.len == self.run.env.var_count());
+        assert(self.low.lw.pool == &self.low.pool);
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(self.run.gpa);
+        const ctx = self.make_atom_ctx(row, row, @intCast(row.len), &text);
+        var cache: InitAtomCache = .{ .inner = ctx.safety_eval(), .last_state = 0 };
+        const ev = cache.safety_eval();
+        if (self.low.safety_mon) |*mon| {
+            for (mon.trackers.items) |*tracker| {
+                try self.probe_initial_particles(&tracker.tab, ev);
+            }
+        }
+        for (self.low.norm.groups.items) |*group| {
+            try self.probe_initial_particles(&group.tableau, ev);
+        }
+    }
+
+    fn probe_initial_particles(
+        self: *LiveHooksCtx,
+        tab: *const liveness.Tableau,
+        ev: liveness.SafetyEval,
+    ) value.Error!void {
+        assert(self.run.env.frozen);
+        assert(self.low.lw.pool == &self.low.pool);
+        for (tab.init.items) |pi| {
+            for (tab.preds_of(pi)) |pred| {
+                const holds = liveness.eval_state_temp(&self.low.pool, pred, 0, ev) catch |err| {
+                    if (err == error.OutOfMemory) return error.OutOfMemory;
+                    return error.EvalFailed;
+                };
+                if (!holds) break;
+            }
+        }
+    }
+
+    fn temporal_error(self: *LiveHooksCtx, msg: []const u8) general_bfs.TemporalHit {
+        assert(self.run.env.frozen);
+        assert(msg.len > 0);
+        return .{ .eval_error = .{
+            .message = msg,
+            .fault = self.run.env.pool.fault(.succ_monitor),
+        } };
+    }
+
     fn on_init(
         raw: *anyopaque,
         state_id: u32,
@@ -312,10 +359,7 @@ pub const LiveHooksCtx = struct {
             const hit = mon.on_init(state_id, ev) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 const msg = try pipe_live_report.format_eval_err(self.run.gpa, err_text.items);
-                if (self.run.env.pool.fault_origin == .runtime) {
-                    return .{ .runtime_exception = msg };
-                }
-                return .{ .eval_error = msg };
+                return temporal_error(self, msg);
             };
             if (hit) |h| self.record_hit(h, state_id);
         }
@@ -349,7 +393,7 @@ pub const LiveHooksCtx = struct {
                             self.run.gpa,
                             err_text.items,
                         );
-                        return .{ .eval_error = msg };
+                        return temporal_error(self, msg);
                     };
                     if (!ok) {
                         ok_all = false;
@@ -403,10 +447,7 @@ pub const LiveHooksCtx = struct {
         const hit = self.low.safety_mon.?.on_step(src_id, dst_id, act, ev) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             const msg = try pipe_live_report.format_eval_err(self.run.gpa, err_text.items);
-            self.pending_error = if (self.run.env.pool.fault_origin == .runtime)
-                .{ .runtime_exception = msg }
-            else
-                .{ .eval_error = msg };
+            self.pending_error = temporal_error(self, msg);
             return null;
         };
         if (hit) |h| self.record_hit(h, dst_id);

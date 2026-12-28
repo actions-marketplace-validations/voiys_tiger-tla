@@ -164,10 +164,7 @@ pub fn call_builtin(self: *ModelEnv, id: stdlib.Fn, args: []const ValueId) Error
     if (is_impure(id)) self.impure_calls +%= 1;
     self.ctx.assert_failed = false;
     self.ctx.prime_depth = self.prime_depth;
-    const v = stdlib.call(&self.ctx, id, copy[0..args.len]) catch |err| {
-        if (err == error.EvalFailed) self.pool.fault_origin = .module;
-        return err;
-    };
+    const v = try stdlib.call(&self.ctx, id, copy[0..args.len]);
     assert(v != none);
     return v;
 }

@@ -287,6 +287,7 @@ pub const LiveCtx = struct {
     action_bits: liveness.BitTable = .{},
     packed_graph: ?*const general_bfs.PackedGraph = null,
     unch_cache: ?*UnchFpCache = null,
+    force_stutter_subscript: bool = false,
 
     pub fn evaluator(self: *const LiveCtx) liveness.GraphEvaluator {
         assert(self.packed_graph != null or self.rows.len % @max(self.n, 1) == 0);
@@ -588,7 +589,7 @@ pub const LiveCtx = struct {
     ) liveness.EvalError!bool {
         assert(a.what == .unchanged);
         assert(a.node != invalid);
-        if (cur.ptr == nxt.ptr) return true;
+        if (cur.ptr == nxt.ptr and !self.force_stutter_subscript) return true;
         if (a.has_unchanged_vars) {
             for (a.unchanged_vars[0..a.unchanged_len]) |vi| {
                 const cv = cur[vi];

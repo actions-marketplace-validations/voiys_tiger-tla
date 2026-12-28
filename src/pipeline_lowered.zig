@@ -110,7 +110,7 @@ pub const Lowered = struct {
                 fair.items,
                 live_props.items,
             ) catch |err| {
-                try live_failure(gpa, err, "", r);
+                try live_failure(gpa, err, "", r, .{ .phase = .temporal_lower });
                 return false;
             };
             self.tautology_hit = self.safety_mon == null and
@@ -139,7 +139,7 @@ pub const Lowered = struct {
             );
             if (can_split and !is_live_form) {
                 const tab = liveness.build_safety_tableau(gpa, &self.pool, pt) catch |err| {
-                    try live_failure(gpa, err, "", r);
+                    try live_failure(gpa, err, "", r, .{ .phase = .temporal_lower });
                     return false;
                 };
                 if (tab) |t| {
@@ -149,7 +149,7 @@ pub const Lowered = struct {
                     self.safety_mon.?.add_tracker(@intCast(pi), t) catch |err| {
                         var t_mut = t;
                         t_mut.deinit(gpa);
-                        try live_failure(gpa, err, "", r);
+                        try live_failure(gpa, err, "", r, .{ .phase = .temporal_lower });
                         return false;
                     };
                     continue;
@@ -543,13 +543,15 @@ fn lower_failure(
         error.Unsupported => return unsupported_failure(run, lw, r),
         else => |e| e,
     };
-    try live_failure(run.gpa, live_err, lw.err_text.items, r);
-    if (lw.module_fault) r.eval_code = 0;
+    try live_failure(run.gpa, live_err, lw.err_text.items, r, lw.fault);
+    // Translation fails before enumeration. Retain the EC 1000 report without a BFS summary.
+    if (lw.fault.phase == .temporal_lower) r.eval_code = 0;
 }
 
 fn unsupported_failure(run: Run, lw: *const Lowerer, r: *types.CheckResult) OomError!void {
     assert(lw.why.len > 0);
     assert(lw.why_node != invalid);
+    r.fault = .{ .phase = .temporal_lower, .origin = .unsupported };
     var at: std.ArrayList(u8) = .empty;
     defer at.deinit(run.gpa);
     run.env.loc_text(lw.why_node, &at) catch return error.OutOfMemory;

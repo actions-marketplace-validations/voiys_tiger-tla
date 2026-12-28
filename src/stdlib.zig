@@ -184,6 +184,10 @@ pub const Ctx = struct {
 pub fn call(ctx: *Ctx, id: Fn, args: []const ValueId) Error!ValueId {
     assert(ctx.reg_keys.items.len == ctx.reg_vals.items.len);
     const p = ctx.pool;
+    errdefer {
+        p.fault_origin = .module;
+        p.fault_operator = id;
+    }
     for (args) |a| assert(a != none);
     // Every builtin after `shift_r` lives in community.zig (some take no arguments).
     if (@backingInt(id) > @backingInt(Fn.shift_r)) return community.call(ctx, id, args);

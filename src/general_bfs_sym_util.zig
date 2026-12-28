@@ -56,10 +56,13 @@ pub const Failure = struct {
     extra_row: ?[]const ValueId = null,
     extra_act: i32 = -1,
     queue_adjust: u64 = 0,
+    replay_generated: u64 = 0,
+    replay_distinct: u32 = 0,
     /// True when the failing successor was already stored in the model.
     stored_extra: bool = false,
     /// TLC's error code for an evaluation error (`eval_code_invariant`/`eval_code_spec`), or 0.
     eval_code: u16 = 0,
+    fault: types.EvalFault = .{},
     /// the evaluation error happened on a state outside the model
     eval_nested: bool = false,
     initial_violation: bool = false,

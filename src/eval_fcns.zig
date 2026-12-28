@@ -213,6 +213,12 @@ pub fn eval_bound_sets(self: *ModelEnv, f: Frame, bounds: RangeSlice, lazy_ok: b
             try self.push_op(.force, false, s, 0);
             return null;
         }
+        if (lazy_ok) switch (self.pool.tag(s)) {
+            .subset, .k_subset, .fcn_set, .union_set, .cross, .rec_set, .filter_set => {
+                self.top().deferred_domain = true;
+            },
+            else => {},
+        };
         if (lazy_ok and self.pool.is_set(s) and !self.pool.enumerable(s)) {
             self.top().x = 1;
             if (self.top().d == 0) self.top().d = s;

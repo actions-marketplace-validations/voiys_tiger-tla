@@ -395,6 +395,7 @@ fn finish_serial_eval_err(
             },
         }
     }
+    ck.head = sid + 1;
     ck.env.reset_scratch();
     return .{ .finished = f };
 }
