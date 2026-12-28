@@ -102,12 +102,54 @@ pub fn reserve_packed_level(
     }
 }
 
+const retain_bytes = 256 * 1024;
+
+fn list_bytes(group: anytype) usize {
+    const info = @typeInfo(@TypeOf(group.*)).@"struct";
+    comptime assert(info.field_names.len > 0);
+    var bytes: usize = 0;
+    inline for (info.field_names, info.field_types) |name, T| {
+        if (comptime mem_util.is_unmanaged_container(T) and @hasField(T, "items")) {
+            const list = @field(group, name);
+            assert(list.items.len <= list.capacity);
+            bytes += std.mem.sliceAsBytes(list.allocatedSlice()).len;
+        }
+    }
+    return bytes;
+}
+
+/// Called after promotion, before scatter. Staged rows still refer to the remap.
+pub fn release_leaf_storage(self: *GeneralWorker) void {
+    assert(self.initialized);
+    assert(self.env == &self.env_storage);
+    const sym = &self.local_sym;
+    const buf = &self.leaf_buf;
+    const kept = &self.kept_arena;
+    const remap = buf.remap;
+    buf.remap = .empty;
+    defer buf.remap = remap;
+    const buckets = std.mem.sliceAsBytes(buf.fp_table.buckets).len;
+    if (list_bytes(sym) + list_bytes(buf) + buckets + list_bytes(kept) <= retain_bytes) {
+        sym.reset();
+        buf.reset();
+        kept.reset();
+        return;
+    }
+    const flat = sym.flat_mode;
+    sym.deinit(self.gpa);
+    sym.flat_mode = flat;
+    buf.deinit(self.gpa);
+    kept.deinit(self.gpa);
+    kept.* = .{};
+}
+
 pub fn reset_level(self: *GeneralWorker) void {
     assert(self.initialized);
     assert(self.env == &self.env_storage);
-    self.kept_arena.reset();
-    self.leaf_buf.reset();
-    self.local_sym.reset();
+    release_leaf_storage(self);
+    if (self.leaf_buf.remap.capacity > retain_bytes / @sizeOf(u32)) {
+        self.leaf_buf.remap.clearAndFree(self.gpa);
+    } else self.leaf_buf.remap.clearRetainingCapacity();
     self.packed_shape_mismatch = false;
     self.packed_mismatch_mask = 0;
     self.had_table_full = false;

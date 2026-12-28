@@ -18,6 +18,7 @@ const gb_common = @import("general_bfs_common.zig");
 const gb_pool = @import("general_bfs_pool.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
 const gb_worker = @import("general_bfs_worker.zig");
+const worker_stage = @import("general_bfs_worker_stage.zig");
 const general_bfs = @import("general_bfs.zig");
 const pr_leaf_shard = @import("packed_row_leaf_shard.zig");
 
@@ -178,6 +179,8 @@ pub fn merge_worker_leaves(
     assert(self.packed_active);
     assert(pool.workers.len <= max_general_workers);
     for (pool.workers) |*w| {
+        // LIFO restores the worker arena before releasing its backing allocations.
+        defer worker_stage.release_leaf_storage(w);
         if (w.leaf_buf.vals.items.len == 0) continue;
         if (!try self.mark_used_worker_leaves(w)) continue;
         self.env.pool.pro_map.clear();

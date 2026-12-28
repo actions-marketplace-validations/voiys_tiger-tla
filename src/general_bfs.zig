@@ -358,6 +358,7 @@ test {
     _ = @import("general_bfs_tests_core.zig");
     _ = @import("general_bfs_tests_sym.zig");
     _ = @import("general_bfs_tests_parallel.zig");
+    _ = @import("general_bfs_tests_packed_masks.zig");
     _ = @import("general_bfs_tests_relaxed.zig");
     _ = @import("general_bfs_tests_ckpt.zig");
     _ = @import("general_bfs_tests_waves1.zig");

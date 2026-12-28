@@ -32,7 +32,11 @@ pub inline fn eval_packed_pred_pair_ok(
     act: PackedPredGroup,
     comptime err_as_null: bool,
 ) if (err_as_null) BfsError!?bool else value.Error!bool {
+    assert(s_slots.len == t_slots.len);
+    assert(ck.packed_active);
     if (state.preds.len > 0) {
+        // Admitted parents satisfy state constraints even in continue-on-error mode.
+        const verified = err_as_null or state.parent_invariant_verified;
         var sctx = ck.make_pred_pctx(t_slots, null, &self.leaf_buf, &self.op_cache);
         sctx.parent_invariant_verified = state.parent_invariant_verified;
         const bad = self.any_false_packed(
@@ -41,10 +45,10 @@ pub inline fn eval_packed_pred_pair_ok(
             state.entries,
             state.masks,
             &sctx,
-            s_slots,
+            if (verified) s_slots else null,
             ck,
-            changed_mask,
-            dirty_mask,
+            if (verified) changed_mask else std.math.maxInt(u64),
+            if (verified) dirty_mask else packed_row.slot_mask_all,
         ) catch |err| return if (err == error.OutOfMemory)
             error.OutOfMemory
         else if (err_as_null)

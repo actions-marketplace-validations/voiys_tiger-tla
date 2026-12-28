@@ -437,7 +437,7 @@ fn cand_init_lanes(comptime L: usize, ctx: *ExecCtx, st: [*]const u64) c_int {
     return 0;
 }
 
-fn rehash_lanes(comptime L: usize, sh: *aot.Shared, old: [*]const u64, lo: u64, hi: u64) c_int {
+pub fn rehash_lanes(comptime L: usize, sh: *aot.Shared, old: [*]const u64, lo: u64, hi: u64) c_int {
     const single = sh.single_worker != 0;
     assert(lo <= hi);
     var i: usize = @intCast(lo);
@@ -447,7 +447,7 @@ fn rehash_lanes(comptime L: usize, sh: *aot.Shared, old: [*]const u64, lo: u64, 
         if (e[L - 1] == emptyk) continue;
         var k: [L]u64 = undefined;
         inline for (0..L) |j| k[j] = e[j];
-        k[L - 1] &= ~topk;
+        k[L - 1] &= if (L == 1) ~topk else sh.tab_last_mask;
         const h = hash_lanes(L, &k);
         if (tab_insert_lanes(L, sh, &k, h, single) != 1) return aot.status_bail;
     }

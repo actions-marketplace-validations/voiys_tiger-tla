@@ -427,7 +427,9 @@ pub const CompactParRunner = struct {
         const unseen = res == .inserted or (res == .cur_level and res.cur_level.need_stage);
         var dmask = packed_row.slot_mask_empty;
         if ((unseen and self.has_invs) or self.has_imp) {
-            const cm = gb_compact_par_commit.diff_masks(self.ck, s_slots, t_slots, &dmask);
+            const changes = self.ck.changed_masks_fast(s_slots, t_slots);
+            const cm = changes.cm;
+            dmask = changes.dmask;
             const need_inv = unseen and self.has_invs and (cm & self.ck.packed_inv_read_mask) != 0;
             if (need_inv or self.has_imp) {
                 if (!try w.check_succ_preds_packed(

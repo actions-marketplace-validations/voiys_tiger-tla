@@ -85,9 +85,15 @@ fn check_miss_dom(comptime L: usize, ctx: *ExecCtx, k: *const [L]u64) c_int {
 
 /// Control word that beat us when claiming empty slot `e` for `k`, or null when this thread
 /// published `k`: one-lane keys claim with the tag itself, wider keys park `busyk` first.
-inline fn tab_claim(comptime L: usize, e: [*]u64, k: *const [L]u64, tag: u64) ?u64 {
+inline fn tab_claim(
+    comptime L: usize,
+    e: [*]u64,
+    k: *const [L]u64,
+    tag: u64,
+    last_mask: u64,
+) ?u64 {
     assert((k[L - 1] & topk) == 0);
-    assert(tag == (k[L - 1] | topk));
+    assert((tag & (last_mask | topk)) == (k[L - 1] | topk));
     const want = if (L == 1) tag else busyk;
     if (@cmpxchgStrong(u64, &e[L - 1], emptyk, want, .acq_rel, .acquire)) |prev| {
         assert(prev != emptyk);
@@ -107,9 +113,10 @@ inline fn tab_key_eq(
     e: [*]u64,
     k: *const [L]u64,
     ctl: u64,
+    last_mask: u64,
 ) bool {
     assert((k[L - 1] & topk) == 0);
-    assert(ctl == (k[L - 1] | topk));
+    assert((ctl & (last_mask | topk)) == (k[L - 1] | topk));
     var eq = true;
     inline for (0..L - 1) |i| {
         const word = if (atomic) @atomicLoad(u64, &e[i], .monotonic) else e[i];
@@ -134,7 +141,12 @@ fn tab_insert(
     h: u64,
 ) c_int {
     const mask = sh.tab_mask;
-    const tag = k[L - 1] | topk;
+    const last_mask = if (L == 1) ~topk else sh.tab_last_mask;
+    assert((k[L - 1] & ~last_mask) == 0);
+    const tag_mask = ~topk & ~last_mask;
+    const tag = k[L - 1] | (h & tag_mask) | topk;
+    assert(tag != emptyk);
+    assert(tag != busyk);
     var slot = h & mask;
     var dom_ok = false;
     assert(mask > 0);
@@ -155,7 +167,7 @@ fn tab_insert(
                 e[L - 1] = tag;
                 return 1;
             }
-            ctl = tab_claim(L, e, k, tag) orelse return 1;
+            ctl = tab_claim(L, e, k, tag, last_mask) orelse return 1;
         }
         if (atomic) {
             while (ctl == busyk) {
@@ -163,7 +175,7 @@ fn tab_insert(
                 ctl = @atomicLoad(u64, &e[L - 1], .acquire);
             }
         }
-        if (ctl == tag and tab_key_eq(L, atomic, e, k, ctl)) return 0;
+        if (ctl == tag and tab_key_eq(L, atomic, e, k, ctl, last_mask)) return 0;
         slot = (slot + 1) & mask;
     }
     assert(p > mask);
@@ -464,8 +476,9 @@ pub fn cand_lanes(
     ctx.pend_sid[idx] = @intCast(sid);
     ctx.st_rem[sid] += 1;
     const slot_ptr = ctx.sh.tab + @as(usize, @intCast(h & ctx.sh.tab_mask)) * L;
-    // Use non-temporal prefetch for >L3 tables (>= 8 MiB) so random probes don't evict hot lines.
-    if (ctx.sh.tab_mask >= (1 << 20)) {
+    // Scale by slot width. The mask is one less than the number of slots.
+    const streaming_slots = comptime (32 * 1024 * 1024) / (L * @sizeOf(u64));
+    if (ctx.sh.tab_mask >= streaming_slots - 1) {
         @prefetch(slot_ptr, .{ .rw = .read, .locality = 0, .cache = .data });
     } else {
         @prefetch(slot_ptr, .{ .rw = .read, .locality = 1, .cache = .data });

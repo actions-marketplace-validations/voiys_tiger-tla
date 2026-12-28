@@ -15,7 +15,7 @@ const host_rt = @import("gpu_host_rt.zig");
 const plan = @import("plan.zig");
 const simulate = @import("simulate.zig");
 const types = @import("types.zig");
-const wasm_pool = @import("aot_wasm_pool.zig");
+const table = @import("aot_table.zig");
 const WorkerPool = @import("worker_pool.zig").WorkerPool;
 
 const Allocator = std.mem.Allocator;
@@ -285,6 +285,7 @@ pub const Shared = extern struct {
     morsel_count: u64 = 0,
     segs: ?[*]const [*]const u64 = null,
     seed_min_fail: ?*u64 = null,
+    tab_last_mask: u64 = std.math.maxInt(u63),
 };
 
 pub const Worker = extern struct {
@@ -323,6 +324,7 @@ pub const Library = struct {
     work: WorkFn,
     seed: SeedFn,
     rehash: RehashFn,
+    tab_last_mask: u64 = std.math.maxInt(u63),
     lanes: u32,
 };
 
@@ -396,7 +398,6 @@ const rehash_chunk_bytes: u64 = rehash_pol.chunk_bytes;
 const rehash_dontneed_min_bytes: u64 = rehash_pol.dontneed_min_bytes;
 const dense_load_min_bytes: u64 = plan.AotThresholds.dense_load_min_bytes;
 const par_seed_min_inits: usize = plan.AotThresholds.par_seed_min_inits;
-const hugepage_min_bytes: usize = plan.AotThresholds.hugepage_min_bytes;
 
 pub const Engine = struct {
     gpa: Allocator,
@@ -439,15 +440,16 @@ pub const Engine = struct {
             .lib = lib,
             .lanes = lib.lanes,
             .shared = undefined,
-            .tab = try table_alloc(gpa, n_slots * lib.lanes),
+            .tab = try table.alloc(gpa, n_slots * lib.lanes),
             .ws = &.{},
             .bags = undefined,
             .pool = undefined,
         };
-        errdefer table_free(gpa, self.tab);
+        errdefer table.free(gpa, self.tab);
         self.shared = .{
             .tab = self.tab.ptr,
             .tab_mask = n_slots - 1,
+            .tab_last_mask = lib.tab_last_mask,
             .grow_at = grow_limit(n_slots, lib.lanes),
             .reserved = &self.reserved,
             .stop = &self.stop,
@@ -482,7 +484,7 @@ pub const Engine = struct {
         self.bags.deinit();
         if (self.front_buf.len > 0) self.gpa.free(self.front_buf);
         self.gpa.free(self.ws);
-        table_free(self.gpa, self.tab);
+        table.free(self.gpa, self.tab);
         self.* = undefined;
     }
 
@@ -729,7 +731,7 @@ pub const Engine = struct {
         assert(new_slots <= 1 << 40);
         const parallel = self.ws.len > 1 and old.len / self.lanes >= 32768;
         if (parallel) try self.pool.ensure_threads();
-        const fresh = try table_alloc(self.gpa, new_slots * self.lanes);
+        const fresh = try table.alloc(self.gpa, new_slots * self.lanes);
         self.tab = fresh;
         self.shared.tab = fresh.ptr;
         self.shared.tab_mask = new_slots - 1;
@@ -746,7 +748,7 @@ pub const Engine = struct {
             self.run_job(0);
         }
         self.old_tab = &.{};
-        table_free(self.gpa, old);
+        table.free(self.gpa, old);
         self.mem.set_usage(.seen, @as(u64, self.tab.len) * @sizeOf(u64));
         self.grows += 1;
         assert(self.rehash_failed.load(.monotonic) == 0);
@@ -797,7 +799,7 @@ pub const Engine = struct {
                 self.rehash_failed.store(1, .monotonic);
                 return;
             }
-            release_old_chunk(self.old_tab, c);
+            table.release_old_chunk(self.old_tab, c);
         }
     }
 
@@ -883,32 +885,6 @@ pub fn outdegree_stats(
     return .{ .min = min.?, .avg = avg, .p95 = p95.?, .max = max };
 }
 
-/// Zero-filled table mapping (all-zero = empty slot, no init pass needed on mmap).
-fn table_alloc(gpa: Allocator, len: u64) Error![]u64 {
-    assert(len > 0);
-    if (comptime is_wasm_or_freestanding) return wasm_pool.alloc(gpa, len);
-    assert(len <= std.math.maxInt(usize) / 8);
-    const mem = std.posix.mmap(null, len * 8, .{ .READ = true, .WRITE = true }, .{
-        .TYPE = .PRIVATE,
-        .ANONYMOUS = true,
-    }, -1, 0) catch return error.OutOfMemory;
-    if (comptime builtin.os.tag == .linux) {
-        if (len * 8 >= hugepage_min_bytes) {
-            _ = std.os.linux.madvise(mem.ptr, len * 8, std.os.linux.MADV.HUGEPAGE);
-        }
-    }
-    const words: [*]u64 = @ptrCast(@alignCast(mem.ptr));
-    return words[0..len];
-}
-
-fn table_free(gpa: Allocator, tab: []u64) void {
-    assert(tab.len > 0);
-    if (comptime is_wasm_or_freestanding) return wasm_pool.free(gpa, tab);
-    const bytes: []align(std.heap.page_size_min) u8 = @alignCast(std.mem.sliceAsBytes(tab));
-    assert(bytes.len == tab.len * 8);
-    std.posix.munmap(bytes);
-}
-
 pub fn grow_limit(n_slots: u64, lanes: usize) u64 {
     assert(n_slots >= 8);
     assert(lanes >= 1);
@@ -922,19 +898,6 @@ pub fn grow_factor(table_bytes: u64) u64 {
     assert(table_bytes > 0);
     assert(table_bytes % @sizeOf(u64) == 0);
     return if (table_bytes < grow_quad_max_bytes) 4 else 2;
-}
-
-fn release_old_chunk(old_tab: []u64, chunk_idx: u64) void {
-    const old_bytes: u64 = @as(u64, old_tab.len) * @sizeOf(u64);
-    assert(old_bytes >= rehash_dontneed_min_bytes);
-    assert((chunk_idx + 1) * rehash_chunk_bytes <= old_bytes);
-    if (comptime builtin.os.tag == .linux) {
-        const base: [*]u8 = @ptrCast(old_tab.ptr);
-        const ptr: [*]align(std.heap.page_size_min) u8 = @alignCast(
-            base + @as(usize, @intCast(chunk_idx * rehash_chunk_bytes)),
-        );
-        _ = std.os.linux.madvise(ptr, rehash_chunk_bytes, std.os.linux.MADV.DONTNEED);
-    }
 }
 
 pub fn table_slots(workers: u32, n_init: usize) u64 {

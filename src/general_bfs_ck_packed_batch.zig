@@ -61,12 +61,13 @@ pub fn commit_serial_packed_fast(
                 ai,
             );
             if ((c.changed_mask & inv_mask) != 0) {
+                const ch = self.changes_for_pred(cur_slots, t_slots, c.changed_mask);
                 if (try self.check_serial_packed_preds(
                     sid,
                     lvl,
                     cur_slots,
                     t_slots,
-                    c.changed_mask,
+                    &ch,
                     ai,
                     true,
                     true,
@@ -154,12 +155,13 @@ pub fn check_batch_cand_preds(
     assert(t_slots.len == stride);
     const c_off = (psid - front_first) * stride;
     const cur_slots = self.frontier.?.curr_packed.items[c_off..][0..stride];
+    const ch = self.changes_for_pred(cur_slots, t_slots, c.changed_mask);
     const f = (try self.check_serial_packed_preds(
         psid,
         lvl,
         cur_slots,
         t_slots,
-        c.changed_mask,
+        &ch,
         ai,
         true,
         true,
@@ -472,20 +474,43 @@ pub fn step_serial_packed_batch(
     return self.maybe_periodic_live();
 }
 
-pub inline fn changed_var_mask_fast(
+pub inline fn changes_for_pred(
     self: *const Checker,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
-) u64 {
+    cm: u64,
+) Checker.PackedChanges {
+    assert(s_slots.len == t_slots.len);
+    assert(self.packed_active);
+    if (!self.packed_code.has_narrow_clause_slots) {
+        return .{ .cm = cm, .dmask = packed_row.slot_mask_all };
+    }
+    return self.changed_masks_fast(s_slots, t_slots);
+}
+
+pub inline fn changed_masks_fast(
+    self: *const Checker,
+    s_slots: []const packed_row.LeafId,
+    t_slots: []const packed_row.LeafId,
+) Checker.PackedChanges {
     assert(s_slots.len == t_slots.len);
     assert(s_slots.len == self.packed_schema.total_slots);
     assert(self.packed_active);
     const sv = &self.packed_schema.slot_var_idx;
-    var m: u64 = 0;
-    for (s_slots, t_slots, 0..) |a, b, si| {
-        if (a != b) m |= @as(u64, 1) << @intCast(sv[si]);
+    if (!self.packed_code.has_narrow_clause_slots) {
+        var cm: u64 = 0;
+        for (s_slots, t_slots, 0..) |a, b, si| {
+            if (a != b) cm |= @as(u64, 1) << @intCast(sv[si]);
+        }
+        return .{ .cm = cm, .dmask = packed_row.slot_mask_all };
     }
-    return m;
+    var changes: Checker.PackedChanges = .{ .cm = 0, .dmask = packed_row.slot_mask_empty };
+    for (s_slots, t_slots, 0..) |a, b, si| {
+        if (a == b) continue;
+        changes.cm |= @as(u64, 1) << @intCast(sv[si]);
+        packed_row.slot_mask_set(&changes.dmask, si);
+    }
+    return changes;
 }
 
 pub fn collect_dense_cands(self: *Checker, base: usize, end: usize) usize {
@@ -520,14 +545,14 @@ pub fn check_dense_cand_preds(
     assert(self.packed_active);
     assert(self.dense_active);
     assert(cur_slots.len == t_slots.len);
-    const cm = self.changed_var_mask_fast(cur_slots, t_slots);
-    if (!force and (cm & self.packed_inv_read_mask) == 0) return null;
+    const changes = self.changed_masks_fast(cur_slots, t_slots);
+    if (!force and (changes.cm & self.packed_inv_read_mask) == 0) return null;
     const res = try self.check_serial_packed_preds(
         sid,
         lvl,
         cur_slots,
         t_slots,
-        cm,
+        &changes,
         ai,
         !force,
         true,
@@ -616,14 +641,14 @@ pub fn process_serial_packed_dense_one(
         self.need_restart_unpacked = true;
         return null;
     }
-    const cm = self.changed_var_mask_fast(cur_slots, t_slots);
+    const changes = self.changed_masks_fast(cur_slots, t_slots);
     const idx = self.encode_dense_state(t_slots) orelse {
         const bad = try self.check_serial_packed_preds(
             sid,
             lvl,
             cur_slots,
             t_slots,
-            cm,
+            &changes,
             ai,
             false,
             true,
@@ -638,6 +663,6 @@ pub fn process_serial_packed_dense_one(
     w.* |= bit;
     fresh.* += 1;
     _ = try self.store_serial_packed_state(sid, lvl, t_slots, .zero, ai);
-    if ((cm & self.packed_inv_read_mask) == 0) return null;
-    return self.check_serial_packed_preds(sid, lvl, cur_slots, t_slots, cm, ai, true, true);
+    if ((changes.cm & self.packed_inv_read_mask) == 0) return null;
+    return self.check_serial_packed_preds(sid, lvl, cur_slots, t_slots, &changes, ai, true, true);
 }

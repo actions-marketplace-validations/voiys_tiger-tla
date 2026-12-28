@@ -347,8 +347,9 @@ fn process_constrained_sym(
     var ready: OrbitMask = .empty;
     for (self.acts.items, 0..) |ai, k| {
         const slots = self.packed_rows.items[k * cur.len ..][0..cur.len];
-        const cm = ck.changed_var_mask_fast(cur, slots);
-        const dirty = packed_row.slot_mask_all;
+        const changes = ck.changed_masks_fast(cur, slots);
+        const cm = changes.cm;
+        const dirty = changes.dmask;
         const accepted = try self.check_constraints_packed(ck, cur, slots, cm, dirty) orelse
             return false;
         if (!accepted) {

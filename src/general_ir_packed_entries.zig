@@ -88,6 +88,7 @@ pub fn build(
         .rec_lens = rec_info.lens,
     };
     try build_clause_entries(&sw, pool, &out, &res);
+    try @import("general_ir_packed_clauses.zig").build(gpa, model, schema.total_slots, &res);
     try attach_pred_slot_masks(gpa, &sw, &res, inv_info.lens, con_info.lens);
     try build_imp_proj_masks(gpa, &sw, &res, imp_info.lens);
     if (out.code.items.len == 0) {
@@ -206,7 +207,24 @@ pub fn is_cheap_jit_clause(slice: []const Inst) bool {
     return packed_dom.is_cheap_jit_clause(Inst, slice);
 }
 
-pub fn build_clause_entries(
+pub fn is_subvar_narrow(
+    schema: *const packed_row.PackedSchema,
+    read_cur_mask: u64,
+    smask: packed_row.SlotMask,
+) bool {
+    assert(schema.active);
+    assert(schema.total_slots <= packed_row.max_flat_slots);
+    if (schema.total_slots <= schema.n_vars or packed_row.slot_mask_is_all(smask)) return false;
+    var si: usize = 0;
+    while (si < schema.total_slots) : (si += 1) {
+        const vi = schema.slot_var_idx[si];
+        if (vi < 64 and (read_cur_mask & (@as(u64, 1) << @intCast(vi))) != 0 and
+            !packed_row.slot_mask_has(smask, si)) return true;
+    }
+    return false;
+}
+
+fn build_clause_entries(
     sw: *const SlotWalkCtx,
     pool: *ValuePool,
     out: *BuildOut,
@@ -259,7 +277,11 @@ pub fn build_clause_entries(
                 }
             }
         }
-        res.clause_slot_masks[ci] = compute_unit_slot_mask(sw, pe, plen, cl.read_cur_mask);
+        const smask = compute_unit_slot_mask(sw, pe, plen, cl.read_cur_mask);
+        res.clause_slot_masks[ci] = smask;
+        if (is_subvar_narrow(schema, cl.read_cur_mask, smask)) {
+            res.has_narrow_clause_slots = true;
+        }
     }
 }
 

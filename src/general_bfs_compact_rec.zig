@@ -11,7 +11,6 @@ const gb_checker = @import("general_bfs_checker.zig");
 const gb_common = @import("general_bfs_common.zig");
 const gb_compact_init = @import("general_bfs_compact_init.zig");
 const gb_compact_par = @import("general_bfs_compact_par.zig");
-const gb_compact_par_commit = @import("general_bfs_compact_par_commit.zig");
 const gb_compact_tbl = @import("general_bfs_compact_tbl.zig");
 const gb_shared_eval = @import("general_bfs_shared_eval.zig");
 const gb_sym_util = @import("general_bfs_sym_util.zig");
@@ -434,9 +433,8 @@ fn check_serial_cand_preds(
         }
         return null;
     }
-    var dmask = packed_row.slot_mask_empty;
-    const cm = gb_compact_par_commit.diff_masks(ck, cur_slots, t_slots, &dmask);
-    const need_inv = unseen and has_invs and (cm & ck.packed_inv_read_mask) != 0;
+    const changes = ck.changed_masks_fast(cur_slots, t_slots);
+    const need_inv = unseen and has_invs and (changes.cm & ck.packed_inv_read_mask) != 0;
     if (!need_inv and !has_imp) {
         if (!ck.skip_step_hooks) {
             ck.fail_sid_passed_step = true;
@@ -446,7 +444,7 @@ fn check_serial_cand_preds(
         }
         return null;
     }
-    return ck.check_serial_packed_preds(sid, lvl, cur_slots, t_slots, cm, ai, unseen, true);
+    return ck.check_serial_packed_preds(sid, lvl, cur_slots, t_slots, &changes, ai, unseen, true);
 }
 
 fn commit_one_serial_succ(

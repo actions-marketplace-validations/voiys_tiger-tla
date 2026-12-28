@@ -222,6 +222,16 @@ pub const Checker = struct {
     pub const dense_max_states: u64 = plan.GeneralThresholds.dense_max_states;
     pub const dense_min_states: u64 = plan.GeneralThresholds.dense_min_states;
 
+    pub const PackedChanges = struct {
+        cm: u64,
+        dmask: packed_row.SlotMask,
+
+        pub const all: PackedChanges = .{
+            .cm = std.math.maxInt(u64),
+            .dmask = packed_row.slot_mask_all,
+        };
+    };
+
     pub const FastPackedCand = struct {
         k: usize,
         fp: value.Fp128,
@@ -498,7 +508,8 @@ pub const Checker = struct {
     pub const expand_batch_packed_loop = gb_ck_packed_batch.expand_batch_packed_loop;
     pub const handle_batch_step_res = gb_ck_packed_batch.handle_batch_step_res;
     pub const step_serial_packed_batch = gb_ck_packed_batch.step_serial_packed_batch;
-    pub const changed_var_mask_fast = gb_ck_packed_batch.changed_var_mask_fast;
+    pub const changes_for_pred = gb_ck_packed_batch.changes_for_pred;
+    pub const changed_masks_fast = gb_ck_packed_batch.changed_masks_fast;
     pub const collect_dense_cands = gb_ck_packed_batch.collect_dense_cands;
     pub const check_dense_cand_preds = gb_ck_packed_batch.check_dense_cand_preds;
     pub const commit_serial_packed_dense = gb_ck_packed_batch.commit_serial_packed_dense;
