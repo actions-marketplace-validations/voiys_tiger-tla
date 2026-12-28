@@ -52,6 +52,7 @@ pub const GeneralWorker = struct {
     perms: []const PermMap = &.{},
     flat_perms: []const FlatPerm = &.{},
     direct_sym: DirectSym = .{},
+    history: @import("general_bfs_history_summary.zig").Summary = .{},
     perm_memo: value.EpochMap(u64, ValueId) = .empty,
     perm_work: std.ArrayList(PermFrame) = .empty,
     perm_keys: std.ArrayList(ValueId) = .empty,

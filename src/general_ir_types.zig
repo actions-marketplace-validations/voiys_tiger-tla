@@ -187,6 +187,7 @@ pub const CompiledInvClause = struct {
 };
 
 pub const CompiledPred = struct {
+    history_idx: u16 = invalid_u16,
     entry: u32 = invalid_pc,
     code_len: u32 = 0,
     source_node: NodeId = invalid,

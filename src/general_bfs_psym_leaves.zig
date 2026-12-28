@@ -16,8 +16,6 @@ const OrbRes = gb_sym_util.OrbRes;
 const WorkerLocalSym = gb_sym_util.WorkerLocalSym;
 const ensure_len_uninit = gb_sym_util.ensure_len_uninit;
 const max_small_group = gb_sym_util.max_small_group;
-const orbit_sym_tag = gb_sym_util.orbit_sym_tag;
-const pad_group_m = gb_sym_util.pad_group_m;
 
 pub fn init_flat_perm(
     self: *PackedSymPlan,
@@ -95,73 +93,6 @@ pub fn append_orb_entry(
     }
 }
 
-pub inline fn append_compact_leaf_header(
-    gpa: std.mem.Allocator,
-    orb: OrbRes,
-    orbs: *std.ArrayList(OrbRes),
-) error{OutOfMemory}!bool {
-    if (!orb.is_sym) {
-        try orbs.append(gpa, .{ .is_sym = false, .const_fp = orb.const_fp, .fp_off = 0 });
-        return true;
-    }
-    if ((orb.fp_off & orbit_sym_tag) != 0) {
-        try orbs.append(gpa, .{ .is_sym = true, .const_fp = .zero, .fp_off = orb.fp_off });
-        return true;
-    }
-    return false;
-}
-
-pub fn append_compact_leaf(
-    gpa: std.mem.Allocator,
-    dsym: *const DirectSym,
-    orb: OrbRes,
-    m: usize,
-    orbs: *std.ArrayList(OrbRes),
-    sym_fps: *std.ArrayList(value.Fp128),
-) error{OutOfMemory}!void {
-    assert(m >= 2);
-    assert(m <= max_small_group);
-    assert(sym_fps.items.len % m == 0);
-    if (try append_compact_leaf_header(gpa, orb, orbs)) return;
-    const off: u32 = @intCast(sym_fps.items.len);
-    try ensure_len_uninit(gpa, sym_fps, @as(usize, off) + m);
-    for (0..m) |p| sym_fps.items[@as(usize, off) + p] = dsym.orb_res_fp(orb, p);
-    try orbs.append(gpa, .{ .is_sym = true, .const_fp = .zero, .fp_off = off });
-}
-
-pub fn append_compact_leaf_flat(
-    gpa: std.mem.Allocator,
-    dsym: *const DirectSym,
-    orb: OrbRes,
-    m: usize,
-    m_pad: usize,
-    orbs: *std.ArrayList(OrbRes),
-    pm_lo: *std.ArrayList(u64),
-    pm_hi: *std.ArrayList(u64),
-) error{OutOfMemory}!void {
-    assert(m >= 2);
-    assert(m <= max_small_group);
-    assert(m_pad == pad_group_m(m));
-    assert(pm_lo.items.len == pm_hi.items.len);
-    assert(pm_lo.items.len % m_pad == 0);
-    if (try append_compact_leaf_header(gpa, orb, orbs)) return;
-    const off: u32 = @intCast(pm_lo.items.len);
-    try ensure_len_uninit(gpa, pm_lo, @as(usize, off) + m_pad);
-    errdefer value.truncate_list(pm_lo, off);
-    try ensure_len_uninit(gpa, pm_hi, @as(usize, off) + m_pad);
-    errdefer value.truncate_list(pm_hi, off);
-    const dlo = pm_lo.items[off..][0..m_pad];
-    const dhi = pm_hi.items[off..][0..m_pad];
-    for (0..m) |p| {
-        const pm = DirectSym.flat_premix(dsym.orb_res_fp(orb, p));
-        dlo[p] = pm.lo;
-        dhi[p] = pm.hi;
-    }
-    @memset(dlo[m..m_pad], 0);
-    @memset(dhi[m..m_pad], 0);
-    try orbs.append(gpa, .{ .is_sym = true, .const_fp = .zero, .fp_off = off });
-}
-
 pub fn sync_global_leaves(
     self: *PackedSymPlan,
     gpa: std.mem.Allocator,
@@ -175,61 +106,15 @@ pub fn sync_global_leaves(
     assert(self.synced_leaves <= target);
     if (self.synced_leaves == target) return true;
     try dsym.ensure_orbit_cache(gpa);
-    const m: usize = self.m;
     try self.leaf_orbs.ensureTotalCapacity(gpa, target);
     var lid = self.synced_leaves;
     while (lid < target) : (lid += 1) {
         const vid = leaves.val_of(lid);
-        const orb = (try dsym.orb_eval_value(gpa, pool, vid)) orelse return false;
-        if (self.flat_active) {
-            try append_compact_leaf_flat(
-                gpa,
-                dsym,
-                orb,
-                m,
-                self.m_pad,
-                &self.leaf_orbs,
-                &self.leaf_pm_lo,
-                &self.leaf_pm_hi,
-            );
-        } else {
-            try append_compact_leaf(gpa, dsym, orb, m, &self.leaf_orbs, &self.leaf_sym_fps);
-        }
+        const orb = try @import("general_bfs_psym_lazy.zig").header(dsym, gpa, pool, vid);
+        self.leaf_orbs.appendAssumeCapacity(orb orelse return false);
         self.synced_leaves = lid + 1;
     }
     return true;
-}
-
-pub inline fn copy_orbit_leaf(
-    gpa: std.mem.Allocator,
-    o: OrbRes,
-    flat_mode: bool,
-    m: usize,
-    dst_orbs: *std.ArrayList(OrbRes),
-    dst_fps: *std.ArrayList(value.Fp128),
-    src_fps: []const value.Fp128,
-    dst_lo: *std.ArrayList(u64),
-    dst_hi: *std.ArrayList(u64),
-    src_lo: []const u64,
-    src_hi: []const u64,
-) error{OutOfMemory}!void {
-    if (!o.is_sym or (o.fp_off & orbit_sym_tag) != 0) {
-        try dst_orbs.append(gpa, o);
-        return;
-    }
-    if (flat_mode) {
-        const mp = pad_group_m(m);
-        const off: u32 = @intCast(dst_lo.items.len);
-        try dst_lo.appendSlice(gpa, src_lo[o.fp_off..][0..mp]);
-        errdefer value.truncate_list(dst_lo, off);
-        try dst_hi.appendSlice(gpa, src_hi[o.fp_off..][0..mp]);
-        errdefer value.truncate_list(dst_hi, off);
-        try dst_orbs.append(gpa, .{ .is_sym = true, .const_fp = .zero, .fp_off = off });
-        return;
-    }
-    const off: u32 = @intCast(dst_fps.items.len);
-    try dst_fps.appendSlice(gpa, src_fps[o.fp_off..][0..m]);
-    try dst_orbs.append(gpa, .{ .is_sym = true, .const_fp = .zero, .fp_off = off });
 }
 
 pub fn copy_from_worker(
@@ -242,19 +127,8 @@ pub fn copy_from_worker(
     assert(self.m >= 2);
     assert(li < lsym.orbs.items.len);
     assert(self.synced_leaves == self.leaf_orbs.items.len);
-    assert(!self.flat_active or lsym.flat_mode);
-    try copy_orbit_leaf(
-        gpa,
-        lsym.orbs.items[li],
-        self.flat_active,
-        self.m,
-        &self.leaf_orbs,
-        &self.leaf_sym_fps,
-        lsym.sym_fps.items,
-        &self.leaf_pm_lo,
-        &self.leaf_pm_hi,
-        lsym.pm_lo.items,
-        lsym.pm_hi.items,
-    );
+    // A lazy descriptor carries no worker-local identity. The destination
+    // leaf ID names the promoted value in the global pool.
+    try self.leaf_orbs.append(gpa, lsym.orbs.items[li]);
     self.synced_leaves += 1;
 }

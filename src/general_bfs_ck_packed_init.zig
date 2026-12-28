@@ -155,25 +155,18 @@ pub fn try_init_packed(self: *Checker) BfsError!void {
     var leaves: packed_row.PackedLeafPool = .empty;
     errdefer leaves.deinit(self.gpa);
     const dst_list = if (self.frontier) |*front| &front.curr_packed else &self.packed_rows;
-    if (!try self.pack_init_rows(&schema, &leaves, dst_list, n_inits)) {
+    var sym_plan: PackedSymPlan = .{};
+    errdefer sym_plan.deinit(self.gpa);
+    const ok = try self.pack_init_rows(&schema, &leaves, dst_list, n_inits) and
+        (!self.has_symmetry() or try self.init_packed_sym_plan(&schema, &leaves, &sym_plan));
+    const rows = dst_list.items;
+    if (!ok or !try self.rehash_inits_packed(&schema, &leaves, &sym_plan, rows, n_inits)) {
+        sym_plan.deinit(self.gpa);
         dst_list.clearRetainingCapacity();
         leaves.deinit(self.gpa);
         schema.deinit(self.gpa);
         return;
     }
-    var sym_plan: PackedSymPlan = .{};
-    errdefer sym_plan.deinit(self.gpa);
-    if (self.has_symmetry()) {
-        const sym_ok = try self.init_packed_sym_plan(&schema, &leaves, &sym_plan);
-        if (!sym_ok) {
-            sym_plan.deinit(self.gpa);
-            dst_list.clearRetainingCapacity();
-            leaves.deinit(self.gpa);
-            schema.deinit(self.gpa);
-            return;
-        }
-    }
-    try self.rehash_inits_packed(&schema, &leaves, &sym_plan, dst_list.items, n_inits);
     if (self.frontier == null) {
         var store = packed_row.PackedRowStore.init(schema.total_slots, schema.has_raw_slots);
         errdefer store.deinit(self.gpa);

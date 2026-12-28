@@ -207,7 +207,7 @@ pub fn serial_packed_fp(
     t_slots: []const packed_row.LeafId,
     cur_acc: value.Fp128,
     changed_mask: *u64,
-) BfsError!PackedFpKey {
+) value.Error!PackedFpKey {
     assert(self.packed_active);
     assert(s_slots.len == t_slots.len);
     const r = try SharedEval.compute_packed_delta_key(
@@ -327,7 +327,8 @@ pub fn process_serial_packed_one(
         self.need_restart_unpacked = true;
         return null;
     }
-    const key = try self.serial_packed_fp(sid, s_slots, t_slots, cur_acc, &changed_mask);
+    const key = self.serial_packed_fp(sid, s_slots, t_slots, cur_acc, &changed_mask) catch |err|
+        return @import("general_bfs_ck_packed_batch.zig").restart(self, err);
     const unseen = try admit_successor(self, key, sid, lvl, t_slots, ai, fresh);
     const changes = if (unseen)
         self.changes_for_pred(s_slots, t_slots, changed_mask)
@@ -447,6 +448,7 @@ pub fn check_serial_packed_preds(
         self.sync_stats(lvl + 1);
         var ictx = self.make_pred_pctx(t_slots, null, pending_buffer(self), &self.packed_op_cache);
         ictx.parent_invariant_verified = !self.opts.continue_on_error;
+        if (env.compiled.histories.len != 0) self.history.begin(sid);
         var which: usize = 0;
         const bad = self.first_false_packed_master(
             env.invariants.items,

@@ -457,7 +457,7 @@ fn eval_clause_cached_pred_packed(
 
 fn eval_clause_packed_type_inc(
     pool: *value.ValuePool,
-    pctx: *const general_ir.PackedExecCtx,
+    pctx: *general_ir.PackedExecCtx,
     s_slots: []const packed_row.LeafId,
     clause_id: u32,
 ) error{OutOfMemory}!IncCheckOutcome {

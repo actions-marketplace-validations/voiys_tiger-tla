@@ -167,18 +167,18 @@ test "packed masks release large symmetric histories before scatter and survive 
     try testing.expect(ck.packed_sym.active);
     const pool = ck.worker_pool.?;
     for (pool.workers) |*w| {
-        try testing.expectEqual(ck.packed_sym.flat_active, w.local_sym.flat_mode);
-        try testing.expect(w.local_sym.pm_lo.capacity <= 32 * 1024);
+        try testing.expect(w.direct_sym.lazy.keys.len <= 2048);
+        try testing.expect(w.local_sym.orbs.capacity <= 32 * 1024);
         try testing.expect(w.kept_arena.ids.capacity <= 64 * 1024);
         try testing.expect(w.leaf_buf.fps.capacity <= 16 * 1024);
-        try w.local_sym.pm_lo.ensureTotalCapacity(w.gpa, 65536);
+        try w.local_sym.orbs.ensureTotalCapacity(w.gpa, 65536);
         try w.leaf_buf.fps.ensureTotalCapacity(w.gpa, 32768);
         try w.kept_arena.ids.ensureTotalCapacity(w.gpa, 131072);
         try w.leaf_buf.remap.append(w.gpa, 42);
     }
     try testing.expect(try ck.merge_worker_leaves(pool));
     for (pool.workers) |*w| {
-        try testing.expectEqual(0, w.local_sym.pm_lo.capacity);
+        try testing.expectEqual(0, w.local_sym.orbs.capacity);
         try testing.expectEqual(0, w.kept_arena.ids.capacity);
         try testing.expectEqual(0, w.leaf_buf.fps.capacity);
         try testing.expectEqualSlices(u32, &.{42}, w.leaf_buf.remap.items);

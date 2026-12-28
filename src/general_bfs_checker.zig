@@ -128,6 +128,7 @@ pub const Checker = struct {
     flat_perms: std.ArrayList(FlatPerm) = .empty,
     state_perm: std.ArrayList(u32) = .empty,
     direct_sym: DirectSym = .{},
+    history: @import("general_bfs_history_summary.zig").Summary = .{},
     rows: std.ArrayList(ValueId),
     acts: std.ArrayList(u32),
     perm_memo: value.EpochMap(u64, ValueId) = .empty,

@@ -544,20 +544,20 @@ test "DirectSym: cached and factored packed orbit delta matches brute-force cano
         const row_a = curr[0..stride];
         const row_b = curr[stride..][0..stride];
         const full_b = try cd.direct_sym.packed_orbit_full_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             row_b,
         );
         const full_a = try cd.direct_sym.packed_orbit_full_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             row_a,
         );
         cd.direct_sym.orbit_parent_sid = no_parent;
         const d_miss = try cd.direct_sym.packed_orbit_delta_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             null,
@@ -566,7 +566,7 @@ test "DirectSym: cached and factored packed orbit delta matches brute-force cano
             row_b,
         );
         const d_hit = try cd.direct_sym.packed_orbit_delta_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             null,
@@ -576,7 +576,7 @@ test "DirectSym: cached and factored packed orbit delta matches brute-force cano
         );
         // Adjacent-parent stepping (sid 0 -> sid 1) and reverse delta back to row_a.
         const d_step = try cd.direct_sym.packed_orbit_delta_fp(
-            gpa,
+            &.{ .gpa = gpa, .pool = &cd.env.pool, .leaves = &cd.packed_leaves },
             &cd.packed_schema,
             &cd.packed_sym,
             null,

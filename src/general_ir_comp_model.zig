@@ -118,6 +118,8 @@ pub fn compile_model(self: *Compiler) error{OutOfMemory}!CompiledModel {
     try group_roots(self, .invariant, &list);
     const invs = try self.compile_preds(list.items, false, true, &parallel_safe);
     errdefer self.gpa.free(invs);
+    const histories = try @import("general_ir_comp_history.zig").compile(self, list.items, invs);
+    errdefer self.gpa.free(histories);
     try group_roots(self, .constraint, &list);
     const cons = try self.compile_preds(list.items, false, false, &parallel_safe);
     errdefer self.gpa.free(cons);
@@ -149,7 +151,9 @@ pub fn compile_model(self: *Compiler) error{OutOfMemory}!CompiledModel {
         }
     }
     try self.compile_pending_rec_defs();
-    return self.finish_model(invs, cons, acons, imps, view_c, acts, parallel_safe);
+    var result = try self.finish_model(invs, cons, acons, imps, view_c, acts, parallel_safe);
+    result.histories = histories;
+    return result;
 }
 
 pub fn compile_host_exprs(

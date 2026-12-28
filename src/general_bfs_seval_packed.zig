@@ -126,12 +126,12 @@ pub inline fn compute_packed_delta_key(
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
     cur_acc: value.Fp128,
-) BfsError!struct { key: PackedFpKey, cm: u64, dmask: packed_row.SlotMask } {
+) value.Error!struct { key: PackedFpKey, cm: u64, dmask: packed_row.SlotMask } {
     assert(s_slots.len == schema.total_slots);
     assert(t_slots.len == s_slots.len);
     if (sym_plan.active) {
         const od = try self.direct_sym.packed_orbit_delta_fp(
-            self.gpa,
+            &.{ .gpa = self.gpa, .pool = &self.env.pool, .leaves = leaves, .worker = wbuf },
             schema,
             sym_plan,
             lsym,
@@ -410,7 +410,13 @@ pub inline fn eval_pred_packed_inc_fast(
 ) value.Error!?bool {
     const ss = s_slots orelse return null;
     const ci = cp orelse return null;
-    if (ci.source_node != p.node or !ci.masks_closed or !ci.is_pure_total) return null;
+    if (ci.source_node != p.node) return null;
+    if (ci.history_idx != general_ir.invalid_u16 and pctx.parent_invariant_verified) {
+        const plan = &self.env.compiled.histories[ci.history_idx];
+        if (try self.history.holds_packed(&self.env.pool, plan, pctx, ss)) return true;
+        return null;
+    }
+    if (!ci.masks_closed or !ci.is_pure_total) return null;
     if (ci.all_covered or (changed_mask & ci.read_cur_mask) == 0) return true;
     if (pred_slot_mask) |psm| {
         if (packed_row.slot_mask_disjoint(dirty_mask, psm)) return true;

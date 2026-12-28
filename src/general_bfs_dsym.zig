@@ -111,6 +111,7 @@ pub const DirectSym = struct {
     orbit_parent_slots_len: u16 = 0,
     orbit_parent_vars: std.ArrayList(value.Fp128) = .empty,
     orbit_parent_vids: std.ArrayList(ValueId) = .empty,
+    lazy: @import("general_bfs_psym_lazy.zig").Cache = .{},
     orbit_slots: []OrbitSlot = &.{},
     orbit_fps: []value.Fp128 = &.{},
     term_cache_keys: []TermCacheKey = &.{},

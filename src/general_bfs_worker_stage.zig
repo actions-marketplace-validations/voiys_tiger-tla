@@ -48,7 +48,6 @@ pub fn init_in_place(
     if (ck.direct_sym.active()) {
         self.direct_sym = try DirectSym.clone_config(&ck.direct_sym, gpa);
     }
-    self.local_sym.flat_mode = ck.packed_sym.flat_active;
     self.vm.memo_scale_shift = general_ir.VmExec.memo_shift_for_workers(
         @max(ck.opts.workers, 1),
         ck.opts.fp_mem_mib > 0,
@@ -135,9 +134,7 @@ pub fn release_leaf_storage(self: *GeneralWorker) void {
         kept.reset();
         return;
     }
-    const flat = sym.flat_mode;
     sym.deinit(self.gpa);
-    sym.flat_mode = flat;
     buf.deinit(self.gpa);
     kept.deinit(self.gpa);
     kept.* = .{};

@@ -95,6 +95,7 @@ pub fn expand_actions_packed(
     assert(cur_slots.len == ck.packed_schema.total_slots);
     const env = self.env;
     const cm = &env.compiled;
+    if (cm.histories.len != 0) self.history.parent = value.none;
     var ictx: WorkerInternCtx = .{
         .w = self,
         .leaves = &ck.packed_leaves,
@@ -191,8 +192,8 @@ pub inline fn compute_packed_succ_key(
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
     cur_acc: value.Fp128,
-) BfsError!PackedBatchItem {
-    const r = try SharedEval.compute_packed_delta_key(
+) value.Error!PackedBatchItem {
+    const r = SharedEval.compute_packed_delta_key(
         self,
         &ck.packed_schema,
         &ck.packed_leaves,
@@ -203,7 +204,10 @@ pub inline fn compute_packed_succ_key(
         s_slots,
         t_slots,
         cur_acc,
-    );
+    ) catch |err| {
+        if (err == error.EvalFailed) self.packed_shape_mismatch = true;
+        return err;
+    };
     return .{ .key = r.key, .cm = r.cm, .dmask = r.dmask };
 }
 

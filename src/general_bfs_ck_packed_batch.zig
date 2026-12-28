@@ -20,6 +20,14 @@ const intern_leaf_master_cb = Checker.intern_leaf_master_cb;
 const MasterExpRes = Checker.MasterExpRes;
 const BatchStepOut = Checker.BatchStepOut;
 
+pub fn restart(self: *Checker, err: value.Error) BfsError!?Failure {
+    assert(self.packed_active);
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    assert(self.packed_sym.active);
+    self.need_restart_unpacked = true;
+    return null;
+}
+
 pub fn commit_serial_packed_fast(
     self: *Checker,
     sid: u32,
@@ -46,7 +54,14 @@ pub fn commit_serial_packed_fast(
     var base: usize = range.first;
     while (base < n_succ) {
         const end = @min(n_succ, base + self.fast_cands.len);
-        const n_cands = try self.collect_fast_packed_cands(sid, cur_slots, cur_acc, base, end);
+        const n_cands = self.collect_fast_packed_cands(
+            sid,
+            cur_slots,
+            cur_acc,
+            base,
+            end,
+        ) catch |err|
+            return restart(self, err);
         if (!self.fast_fps_active and n_cands >= 2) self.prefetch_fp_lanes(n_cands);
         for (self.fast_cands[0..n_cands]) |c| {
             if (try self.put_fast_or_fps(c.fp)) continue;
@@ -103,7 +118,7 @@ pub fn collect_batch_packed_cands(
     p_cur: *usize,
     base: usize,
     end: usize,
-) BfsError!usize {
+) value.Error!usize {
     assert(self.packed_active);
     assert(self.frontier != null);
     assert(base <= end);
@@ -196,13 +211,14 @@ pub fn commit_batch_packed(
     var base: usize = 0;
     while (base < n_succ) {
         const end = @min(n_succ, base + self.fast_cands.len);
-        const n_cands = try self.collect_batch_packed_cands(
+        const n_cands = self.collect_batch_packed_cands(
             front_first,
             n_states,
             &p_cur,
             base,
             end,
-        );
+        ) catch |err|
+            return restart(self, err);
         if (!self.fast_fps_active and n_cands >= 2) self.prefetch_fp_lanes(n_cands);
         for (self.fast_cands[0..n_cands]) |c| {
             if (try self.put_fast_or_fps(c.fp)) continue;
