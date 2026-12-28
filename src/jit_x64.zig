@@ -88,16 +88,7 @@ pub const JitCompiler = struct {
     jumps: std.ArrayList(JumpPatch) = .empty,
     colds: std.ArrayList(ColdStub) = .empty,
 
-    pub fn deinit(self: *JitCompiler) void {
-        assert(self.rel_offs.items.len <= self.rel_offs.capacity);
-        assert(self.colds.items.len <= self.colds.capacity);
-        self.a.deinit();
-        self.is_target.deinit(self.gpa);
-        self.block_hw.deinit(self.gpa);
-        self.rel_offs.deinit(self.gpa);
-        self.jumps.deinit(self.gpa);
-        self.colds.deinit(self.gpa);
-    }
+    pub const deinit = jc.deinit_compiler;
 
     // ---------------------------------------------------------------- shared lowering hooks
     // TOS/cold plumbing and slot loaders live in `jit_lower_tos`; they resolve at comptime here.
@@ -143,7 +134,6 @@ pub const JitCompiler = struct {
     pub const emit_eq_op = lo.emit_eq_op;
     pub const emit_bool_ctrl_op = lo.emit_bool_ctrl_op;
     pub const emit_inst_rest = lo.emit_inst_rest;
-    pub const emit_tier_a_stack_call = lcl.emit_tier_a_stack_call;
     pub const emit_tier_a_inst_stack = lcl.emit_tier_a_inst_stack;
     pub const emit_tier_a_load_var_inline = lcl.emit_tier_a_load_var_inline;
     pub const emit_tier_a_eval_enabled = lcl.emit_tier_a_eval_enabled;
@@ -690,14 +680,15 @@ pub const JitCompiler = struct {
         try self.a.mov_mr32(.r13, -8, .rax);
         try self.a.alu_ri64(.sub, .r13, 4);
         const j_ok = try self.a.jmp_rel32();
-        const miss_pos = self.a.pos();
-        for ([_]u32{ j1, j2, j3, j4, j5 }) |jp| self.a.patch_rel32(jp, miss_pos);
-        try self.emit_tier_a_stack_call(
-            .u32_arg,
-            @intFromPtr(&rt.jit_op_binary_stdlib),
-            @as(u32, @backingInt(inst.op)) | (@as(u32, inst.flags) << 8),
-            abs_pc,
-        );
+        const arg = @as(u32, @backingInt(inst.op)) | (@as(u32, inst.flags) << 8);
+        const miss = @import("jit_rt_ops.zig").jit_op_binary_stdlib_miss;
+        for ([_]u32{ j3, j4, j5 }) |jp| self.a.patch_rel32(jp, self.a.pos());
+        const miss_arg = arg | (@as(u32, cop) << 16);
+        try lcl.emit_tier_a_u32_stack(self, @intFromPtr(&miss), miss_arg, abs_pc);
+        const j_filled = try self.a.jmp_rel32();
+        for ([_]u32{ j1, j2 }) |jp| self.a.patch_rel32(jp, self.a.pos());
+        try lcl.emit_tier_a_u32_stack(self, @intFromPtr(&rt.jit_op_binary_stdlib), arg, abs_pc);
+        self.a.patch_rel32(j_filled, self.a.pos());
         self.a.patch_rel32(j_ok, self.a.pos());
     }
 

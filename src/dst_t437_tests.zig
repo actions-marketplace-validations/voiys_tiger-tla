@@ -517,12 +517,12 @@ test "t437: LiveActionBits slices match serial action_atom on every edge" {
         checked += 1;
         var s: u32 = 0;
         while (s < live.state_count) : (s += 1) {
-            var e = live.edge_start[s];
-            while (e < live.edge_start[s + 1]) : (e += 1) {
+            var e = live.edge_begin(s);
+            while (e < live.edge_begin(s + 1)) : (e += 1) {
                 const want = try ev.action_atom(
                     s,
-                    live.edge_to[e],
-                    live.edge_act[e],
+                    live.edge_dst(s, e),
+                    live.edge_act_at(s, e),
                     liveness.invalid_id,
                     @intCast(id),
                 );

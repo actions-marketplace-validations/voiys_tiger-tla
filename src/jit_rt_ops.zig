@@ -255,6 +255,31 @@ inline fn try_op_cache_hit(
     return oc.get(cop, a, b);
 }
 
+pub fn jit_op_binary_stdlib_miss(ctx: *JitCtx, arg: u32) callconv(.c) u32 {
+    const vm: *VmExec = @ptrFromInt(ctx.vm_ptr);
+    const rc: *const RunCtx = @ptrFromInt(ctx.rc_ptr);
+    var sp: usize = (ctx.sp_ptr - ctx.stack_base) >> 2;
+    assert(sp >= 2);
+    assert(rc.packed_ctx.?.op_cache != null);
+    const op: Op = @fromBackingInt(@truncate(arg));
+    const flags: u8 = @truncate(arg >> 8);
+    const cop: u8 = @intCast(arg >> 16);
+    const setops = @import("general_ir_vm_setops.zig");
+    const st = VmExec.to_jit_status(setops.exec_binary_set_miss(
+        vm,
+        op,
+        flags == 1,
+        rc.packed_ctx.?,
+        rc.pool,
+        cop,
+        vm.stack[sp - 1],
+        &sp,
+    ));
+    ctx.sp_ptr = ctx.stack_base + sp * @sizeOf(ValueId);
+    rt.refresh_perm(ctx, rc.pool);
+    return rt.jit_status_to_u32(ctx, st);
+}
+
 pub fn jit_op_binary_stdlib(ctx: *JitCtx, op_u32: u32) callconv(.c) u32 {
     const vm: *VmExec = @ptrFromInt(ctx.vm_ptr);
     const rc: *const RunCtx = @ptrFromInt(ctx.rc_ptr);

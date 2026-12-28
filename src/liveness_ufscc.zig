@@ -277,7 +277,7 @@ const UfsccWorker = struct {
 
     fn handle_edge(self: *UfsccWorker, u: u32, j: u32) Error!bool {
         const sh = self.job.shared;
-        const w = self.job.prod.adj_to_of(j);
+        const w = self.job.prod.adj_to_of(u, j);
         assert(u < sh.n);
         assert(w < sh.n);
         if (!self.job.prod.is_active(w)) return false;
@@ -429,7 +429,7 @@ const UfsccWorker = struct {
 fn check_scc_accepting(search: *Search, members: []const u32, cid: u32) Error!bool {
     assert(members.len > 0);
     assert(search.comp[members[0]] == cid);
-    if (members.len == 1 and try search.find_edge(members, cid, null) == null) return false;
+    if (!try search.has_cycle(members, cid)) return false;
     if (!try search.fill_promises(members)) return false;
     const base = search.targets.items.len;
     search.masks.reset_scc();

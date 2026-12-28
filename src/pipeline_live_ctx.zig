@@ -283,8 +283,8 @@ pub const LiveCtx = struct {
     diameter: i64 = 0,
     live_ir: ?*const general_ir.LiveCompiled = null,
     vm: ?*general_ir.VmExec = null,
-    atom_bits: []const []const u64 = &.{},
-    action_bits: []const []const u64 = &.{},
+    atom_bits: liveness.BitTable = .{},
+    action_bits: liveness.BitTable = .{},
     packed_graph: ?*const general_bfs.PackedGraph = null,
     unch_cache: ?*UnchFpCache = null,
 
@@ -354,11 +354,7 @@ pub const LiveCtx = struct {
         const self: *const LiveCtx = @ptrCast(@alignCast(ctx));
         assert(atom_id < self.atoms.len);
         assert(self.atoms[atom_id].what != .unchanged);
-        if (atom_id < self.atom_bits.len and self.atom_bits[atom_id].len > 0) {
-            const w = s >> 6;
-            assert(w < self.atom_bits[atom_id].len);
-            return (self.atom_bits[atom_id][w] & (@as(u64, 1) << @intCast(s & 63))) != 0;
-        }
+        if (self.atom_bits.lookup(atom_id, s)) |hit| return hit;
         if (self.graph) |g| {
             if (s < g.level.len) self.env.ctx.stats.level = g.level[s];
             self.env.ctx.stats.distinct = @as(i64, s) + 1;

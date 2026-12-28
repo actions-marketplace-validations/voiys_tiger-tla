@@ -52,29 +52,133 @@ pub fn morsel_words_for(words: u32, n_threads: u32) u32 {
 pub fn find_src_for_edge(edge_start: []const u32, edge: u32) u32 {
     assert(edge_start.len >= 2);
     assert(edge < edge_start[edge_start.len - 1]);
+    return find_src(edge_start, edge, false);
+}
+
+fn find_src(edge_start: []const u32, edge: u32, borrowed: bool) u32 {
+    assert(edge_start.len >= 2);
+    assert(edge < edge_start[edge_start.len - 1] + if (borrowed) edge_start.len - 1 else 0);
     var lo: usize = 0;
     var hi: usize = edge_start.len - 1;
     while (lo + 1 < hi) {
         const mid = lo + (hi - lo) / 2;
-        if (edge_start[mid] <= edge) lo = mid else hi = mid;
+        if (edge_start[mid] + (if (borrowed) mid else 0) <= edge) lo = mid else hi = mid;
     }
     assert(edge >= edge_start[lo]);
-    assert(edge < edge_start[lo + 1]);
+    assert(edge < edge_start[lo + 1] + if (borrowed) lo + 1 else 0);
     return @intCast(lo);
 }
 
 /// Precomputed per-atom 1-bit-per-state (or per-edge) bitsets indexed by `ext_id`.
 pub const LiveBits = struct {
     slices: [][]u64 = &.{},
+    word_valid: [][]u64 = &.{},
+
+    partial: []liveness.BitTable.Partial = &.{},
+
+    pub fn view(self: *const LiveBits) liveness.BitTable {
+        assert(self.slices.len <= std.math.maxInt(u32));
+        assert(self.partial.len == 0 or self.partial.len == self.slices.len);
+        return .{ .slices = self.slices, .partial = self.partial };
+    }
 
     pub fn deinit(self: *LiveBits, gpa: Allocator) void {
         assert(self.slices.len <= std.math.maxInt(u32));
-        for (self.slices) |sl| if (sl.len > 0) gpa.free(sl);
-        if (self.slices.len > 0) gpa.free(self.slices);
-        self.slices = &.{};
+        for (self.slices) |sl| gpa.free(sl);
+        for (self.word_valid) |sl| gpa.free(sl);
+        for (self.partial) |row| gpa.free(row.bits);
+        gpa.free(self.partial);
+        gpa.free(self.slices);
+        gpa.free(self.word_valid);
+        self.* = .{};
         assert(self.slices.len == 0);
     }
+
+    fn init(gpa: Allocator, n: usize, eligible: []const u32, words: u32) OomError!LiveBits {
+        assert(words > 0);
+        assert(eligible.len <= n);
+        var bits: LiveBits = .{ .slices = try gpa.alloc([]u64, n) };
+        @memset(bits.slices, &.{});
+        errdefer bits.deinit(gpa);
+        bits.word_valid = try gpa.alloc([]u64, n);
+        @memset(bits.word_valid, &.{});
+        for (eligible) |id| {
+            bits.slices[id] = try gpa.alloc(u64, words);
+            bits.word_valid[id] = try gpa.alloc(u64, (words + 63) / 64);
+            // The table is private until all workers join. A successful job visited every
+            // word, so only null results need a shared write. Aborted jobs are discarded.
+            const valid = bits.word_valid[id];
+            @memset(valid, std.math.maxInt(u64));
+            valid[valid.len - 1] >>= @truncate(0 -% words);
+        }
+        return bits;
+    }
+
+    fn finish(self: *LiveBits, gpa: Allocator, eligible: []const u32) OomError!void {
+        assert(self.word_valid.len == self.slices.len);
+        var kept = false;
+        for (eligible) |id| {
+            var completed: usize = 0;
+            for (self.word_valid[id]) |v| completed += @popCount(v);
+            assert(completed <= self.slices[id].len);
+            if (completed != 0) kept = true;
+            if (completed == 0 or completed == self.slices[id].len) {
+                gpa.free(self.word_valid[id]);
+                self.word_valid[id] = &.{};
+            } else {
+                if (self.partial.len == 0) {
+                    self.partial = try gpa.alloc(liveness.BitTable.Partial, self.slices.len);
+                    @memset(self.partial, .{});
+                }
+                self.partial[id] = .{ .bits = self.slices[id], .valid = self.word_valid[id] };
+                self.slices[id] = &.{};
+            }
+            if (completed == 0) {
+                gpa.free(self.slices[id]);
+                self.slices[id] = &.{};
+            }
+        }
+        if (self.partial.len == 0) {
+            gpa.free(self.word_valid);
+            self.word_valid = &.{};
+        }
+        if (!kept) self.deinit(gpa);
+    }
 };
+
+fn mark_incomplete(valid: []u64, word: u32, parallel: bool) void {
+    assert(valid.len > 0);
+    assert(word >> 6 < valid.len);
+    const ptr = &valid[word >> 6];
+    const bit = @as(u64, 1) << @truncate(word);
+    if (is_wasm_target or !parallel) {
+        ptr.* &= ~bit;
+    } else {
+        _ = @atomicRmw(u64, ptr, .And, ~bit, .release);
+    }
+}
+
+const atom_bail_fails: u32 = 4;
+const atom_has_pass: u32 = 0x8000_0000;
+const atom_abandoned: u32 = 0x4000_0000;
+
+fn note_atom_word_pass(state: *std.atomic.Value(u32)) void {
+    assert(atom_has_pass != atom_abandoned);
+    assert(atom_bail_fails < atom_abandoned);
+    if ((state.load(.monotonic) & atom_has_pass) == 0) {
+        _ = state.fetchOr(atom_has_pass, .monotonic);
+    }
+}
+
+fn note_atom_word_fail(state: *std.atomic.Value(u32)) void {
+    assert(atom_bail_fails >= 1);
+    assert(atom_has_pass != 0);
+    var cur = state.load(.monotonic);
+    while ((cur & (atom_has_pass | atom_abandoned)) == 0) {
+        const next = if (cur + 1 >= atom_bail_fails) atom_abandoned else cur + 1;
+        cur = state.cmpxchgWeak(cur, next, .acq_rel, .monotonic) orelse return;
+    }
+}
 
 const LiveAtomJob = struct {
     gpa: Allocator,
@@ -95,7 +199,8 @@ const LiveAtomJob = struct {
     is_action: bool = false,
     eligible: []const u32,
     slices: [][]u64,
-    atom_failed: []std.atomic.Value(bool),
+    word_valid: [][]u64 = &.{},
+    atom_state: []std.atomic.Value(u32) = &.{},
     next_word: std.atomic.Value(u32) align(std.atomic.cache_line) = .init(0),
     aborted: std.atomic.Value(bool) align(std.atomic.cache_line) = .init(false),
     eval_failed: std.atomic.Value(bool) align(std.atomic.cache_line) = .init(false),
@@ -146,6 +251,8 @@ fn eval_safety_atom_one(
     return w_env.eval_pred(p, sr, null);
 }
 
+const Endpoints = struct { src: u32, dst: u32 };
+
 fn eval_word_atoms(
     job: *LiveAtomJob,
     w_env: *eval.ModelEnv,
@@ -154,21 +261,21 @@ fn eval_word_atoms(
     w: u32,
     base: u32,
     rem: u32,
-    srcs: []const u32,
+    edges: []const Endpoints,
 ) OomError!void {
     assert(w < job.words);
     assert(rem <= 64);
-    assert(!job.is_action or srcs.len == rem);
+    assert(!job.is_action or edges.len == rem);
     const start_bit: u32 = if (job.low != null and w == job.first_word) job.first_bit else 0;
     const keep: u64 = if (start_bit == 0) 0 else (@as(u64, 1) << @intCast(start_bit)) - 1;
     for (job.eligible) |id| {
         if (job.aborted.load(.acquire)) return;
-        if (job.low == null and job.atom_failed[id].load(.acquire)) continue;
+        if (job.low == null and (job.atom_state[id].load(.acquire) & atom_abandoned) != 0) continue;
         var mask: u64 = if (job.low != null) job.slices[id][w] & keep else 0;
         var bit: u32 = start_bit;
         var ok_all = true;
         while (bit < rem) : (bit += 1) {
-            const src = if (job.is_action) srcs[bit] else base + bit;
+            const src = if (job.is_action) edges[bit].src else base + bit;
             const ok = if (job.low != null)
                 eval_safety_atom_one(job, w_env, vm, wbuf, id, src) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
@@ -179,7 +286,7 @@ fn eval_word_atoms(
                     },
                 }
             else blk: {
-                const dst: ?u32 = if (job.is_action) job.live.?.edge_to[base + bit] else null;
+                const dst: ?u32 = if (job.is_action) edges[bit].dst else null;
                 break :blk try eval_live_plan_one(
                     job.gpa,
                     job.live_ir,
@@ -193,7 +300,6 @@ fn eval_word_atoms(
                     src,
                     dst,
                 ) orelse {
-                    job.atom_failed[id].store(true, .release);
                     ok_all = false;
                     break;
                 };
@@ -201,7 +307,14 @@ fn eval_word_atoms(
             if (ok) mask |= (@as(u64, 1) << @intCast(bit));
             if (job.low != null and w_env.pool.scratch_count() >= 4096) w_env.reset_scratch();
         }
-        if (ok_all) job.slices[id][w] = mask;
+        if (ok_all) {
+            job.slices[id][w] = mask;
+            if (job.low == null) note_atom_word_pass(&job.atom_state[id]);
+        } else {
+            assert(job.low == null);
+            mark_incomplete(job.word_valid[id], w, job.n_threads > 1);
+            note_atom_word_fail(&job.atom_state[id]);
+        }
     }
 }
 
@@ -215,9 +328,9 @@ fn eval_live_range(
 ) OomError!void {
     assert(w_start < w_end);
     assert(w_end <= job.words);
-    var src_buf: [64]u32 = undefined;
+    var edges: [64]Endpoints = undefined;
     var s_cur: u32 = if (job.is_action)
-        find_src_for_edge(job.live.?.edge_start, w_start * 64)
+        find_src(job.live.?.edge_start, w_start * 64, job.live.?.borrowed)
     else
         0;
     var w: u32 = w_start;
@@ -226,14 +339,15 @@ fn eval_live_range(
         const base: u32 = w * 64;
         const rem: u32 = @min(64, job.item_count - base);
         if (job.is_action) {
-            const es = job.live.?.edge_start;
+            const live = job.live.?;
             var b: u32 = 0;
             while (b < rem) : (b += 1) {
-                while (base + b >= es[s_cur + 1]) s_cur += 1;
-                src_buf[b] = s_cur;
+                while (base + b >= live.edge_begin(s_cur + 1)) s_cur += 1;
+                // Resolve virtual stutters once per edge across all eligible predicates.
+                edges[b] = .{ .src = s_cur, .dst = live.edge_dst(s_cur, base + b) };
             }
         }
-        try eval_word_atoms(job, w_env, vm, wbuf, w, base, rem, src_buf[0..rem]);
+        try eval_word_atoms(job, w_env, vm, wbuf, w, base, rem, edges[0..rem]);
         w_env.reset_scratch();
     }
 }
@@ -372,7 +486,6 @@ pub fn fill_safety_atom_bits(
         .memo_shift = general_ir.VmExec.memo_shift_for_workers(nt, run.opts.fp_mem_mib > 0),
         .eligible = eligible,
         .slices = slices,
-        .atom_failed = &.{},
         .next_word = .init(fw),
     };
     const ok = try run_live_bit_job(&job, pool_opt);
@@ -394,16 +507,11 @@ fn build_bits_common(
     assert(item_count > 0);
     assert(eligible.len > 0);
     const words: u32 = @intCast((@as(u64, item_count) + 63) / 64);
-    var bits: LiveBits = .{ .slices = try run.gpa.alloc([]u64, low.lw.atoms.items.len) };
-    @memset(bits.slices, &.{});
+    var bits = try LiveBits.init(run.gpa, low.lw.atoms.items.len, eligible, words);
     errdefer bits.deinit(run.gpa);
-    for (eligible) |id| {
-        bits.slices[id] = try run.gpa.alloc(u64, words);
-        @memset(bits.slices[id], 0);
-    }
-    const failed = try run.gpa.alloc(std.atomic.Value(bool), low.lw.atoms.items.len);
-    defer run.gpa.free(failed);
-    for (failed) |*f| f.* = .init(false);
+    const atom_state = try run.gpa.alloc(std.atomic.Value(u32), low.lw.atoms.items.len);
+    defer run.gpa.free(atom_state);
+    for (atom_state) |*st| st.* = .init(0);
     run.env.reset_scratch();
     const nt: u32 = @intCast(@min(run.opts.workers, @min(words, max_general_workers)));
     var job: LiveAtomJob = .{
@@ -422,25 +530,19 @@ fn build_bits_common(
         .is_action = is_action,
         .eligible = eligible,
         .slices = bits.slices,
-        .atom_failed = failed,
+        .word_valid = bits.word_valid,
+        .atom_state = atom_state,
     };
     if (!try run_live_bit_job(&job, pool_opt)) {
         bits.deinit(run.gpa);
         return .{};
     }
-    var kept: usize = 0;
     for (eligible) |id| {
-        if (!failed[id].load(.acquire)) {
-            kept += 1;
-            continue;
+        if ((atom_state[id].load(.acquire) & atom_abandoned) != 0) {
+            @memset(bits.word_valid[id], 0);
         }
-        run.gpa.free(bits.slices[id]);
-        bits.slices[id] = &.{};
     }
-    if (kept == 0) {
-        bits.deinit(run.gpa);
-        return .{};
-    }
+    try bits.finish(run.gpa, eligible);
     return bits;
 }
 
@@ -512,8 +614,8 @@ const LiveGroupJob = struct {
     live: *const liveness.LiveGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
-    action_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
+    action_bits: liveness.BitTable,
     n_vars: u32,
     memo_shift: u3,
     active_threads: u32,
@@ -634,8 +736,8 @@ pub fn check_rows_parallel(
     live: *const liveness.LiveGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
-    action_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
+    action_bits: liveness.BitTable,
     main_ctx: *const LiveCtx,
     err_text: *std.ArrayList(u8),
     pool_opt: *?WorkerPool,
@@ -684,4 +786,90 @@ pub fn check_rows_parallel(
     if (job.oom.load(.acquire)) return error.OutOfMemory;
     if (job.win_err) |err| return live_failure(gpa, err, job.win_err_text, r);
     if (job.win_cx) |*cx| try report_violation(run, main_ctx, cx, r);
+}
+
+test "partial ENABLED coverage retains completed words and matches uncached liveness" {
+    const Fixture = struct {
+        calls: u32 = 0,
+
+        fn enabled(raw: *const anyopaque, s: u32, id: u32) liveness.EvalError!bool {
+            assert(id == 0);
+            assert(s < 193);
+            const self: *@This() = @ptrCast(@alignCast(@constCast(raw)));
+            self.calls += 1;
+            return s != 128;
+        }
+    };
+    const core = @import("liveness_tests_core.zig");
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    var pool = try liveness.TempExprPool.init(gpa);
+    defer pool.deinit(gpa);
+    const enabled = try pool.add_atom(gpa, .enabled_angle, 0);
+    const prop = try pool.eventually(gpa, enabled);
+    var norm = try liveness.normalize_temporal(gpa, &pool, &.{}, &.{prop});
+    defer norm.deinit(gpa);
+    var graph = try core.test_graph(gpa, 193, &.{128}, &.{});
+    defer graph.deinit(gpa);
+    var counter: Fixture = .{};
+    const dummy: core.TestModel = .{
+        .state_truth = &.{},
+        .enabled_truth = &.{},
+        .angle_act = &.{},
+    };
+    var ev = dummy.evaluator();
+    ev.ctx = &counter;
+    ev.enabled_angle_fn = Fixture.enabled;
+    var ref = try core.expect_violation(try liveness.check_liveness(gpa, &pool, &norm, &graph, ev));
+    defer ref.deinit(gpa);
+    try testing.expectEqual(193, counter.calls);
+    counter.calls = 0;
+    const eligible = [_]u32{ 0, 1, 2 };
+    var bits = try LiveBits.init(gpa, 3, &eligible, 4);
+    defer bits.deinit(gpa);
+    // Word 2 bails before publication. Word 3 is a successful partial final word.
+    for (0..4) |w| {
+        bits.slices[1][w] = 0;
+        mark_incomplete(bits.word_valid[2], @intCast(w), false);
+        if (w == 2) {
+            mark_incomplete(bits.word_valid[0], @intCast(w), true);
+            continue;
+        }
+        bits.slices[0][w] = std.math.maxInt(u64);
+    }
+    try bits.finish(gpa, &eligible);
+    ev.enabled_bits = bits.view();
+    try testing.expect(ev.enabled_bits.all_valid(1));
+    try testing.expectEqual(4, bits.partial[0].bits.len);
+    try testing.expect(!ev.enabled_bits.all_valid(0));
+    try testing.expectEqual(0, bits.slices[2].len);
+    try testing.expectEqual(0, bits.word_valid[2].len);
+    try testing.expectEqual(true, ev.enabled_bits.lookup(0, 127).?);
+    try testing.expectEqual(null, ev.enabled_bits.lookup(0, 128));
+    try testing.expectEqual(true, ev.enabled_bits.lookup(0, 192).?);
+    const result = try liveness.check_liveness(gpa, &pool, &norm, &graph, ev);
+    var cx = try core.expect_violation(result);
+    defer cx.deinit(gpa);
+    try testing.expectEqual(64, counter.calls);
+    try testing.expectEqualSlices(u32, ref.states, cx.states);
+    try testing.expectEqualSlices(i32, ref.actions, cx.actions);
+    try testing.expectEqual(ref.loop_to, cx.loop_to);
+    try testing.expectEqual(ref.loop_action, cx.loop_action);
+}
+
+test "bulk atom state abandons after consecutive failures without a prior pass" {
+    const testing = std.testing;
+    var never_passed = std.atomic.Value(u32).init(0);
+    for (0..atom_bail_fails - 1) |_| {
+        note_atom_word_fail(&never_passed);
+        try testing.expectEqual(@as(u32, 0), never_passed.load(.acquire) & atom_abandoned);
+    }
+    note_atom_word_fail(&never_passed);
+    try testing.expect((never_passed.load(.acquire) & atom_abandoned) != 0);
+
+    var partial = std.atomic.Value(u32).init(0);
+    note_atom_word_fail(&partial);
+    note_atom_word_pass(&partial);
+    for (0..atom_bail_fails * 2) |_| note_atom_word_fail(&partial);
+    try testing.expectEqual(@as(u32, 0), partial.load(.acquire) & atom_abandoned);
 }

@@ -105,6 +105,77 @@ function assertParity(label, ws, opts = {}, expect = {}) {
   return { jit, gen };
 }
 
+log("\n=== Bounded JIT searches ===");
+{
+  function counter(next, safe = null) {
+    return inlineSpec(
+      "Bounded",
+      [
+        "EXTENDS Naturals",
+        "VARIABLE x",
+        "Init == x = 0",
+        "TypeOK == x \\in 0..100",
+        "Next == " + next,
+        "Inv == TypeOK /\\ x # " + (safe ?? 101),
+      ].join("\n"),
+      "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n" + (safe === null ? "" : "INVARIANT Inv\n"),
+    );
+  }
+  const finite = "x < 100 /\\ x' = x + 1";
+  for (const [label, ws, cap, status, usedBitpack] of [
+    ["under cap", counter(finite, 101), 500000, "ok", true],
+    ["exact cap", counter(finite, 101), 101, "ok", true],
+    ["finite cap", counter(finite), 5, "state_limit", true],
+    ["infinite cap", counter("x' = x + 1"), 1000, "state_limit"],
+    ["early violation", counter(finite, 3), 50, "invariant"],
+    ["late violation", counter(finite, 50), 5, "state_limit"],
+    ["boundary violation", counter(finite, 5), 5, "invariant"],
+  ]) {
+    const { jit, gen } = assertParity(
+      label, ws, { maxStates: cap, checkDeadlock: false }, { status, usedBitpack },
+    );
+    assert.equal(jit.trace_text, gen.trace_text);
+    if (status === "state_limit") {
+      assert.equal(jit.message, "Search stopped: max_states limit reached.");
+      assert.notEqual(jit.exit_code, 0);
+    }
+  }
+  const tree = inlineSpec(
+    "Tree",
+    [
+      "EXTENDS Naturals",
+      "VARIABLE x",
+      "Init == x = 1",
+      "Next == x < 32768 /\\ (x' = x * 2 \\/ x' = x * 2 + 1)",
+      "TypeOK == x \\in 1..65535",
+      "Safe == x # 50001",
+    ].join("\n"),
+    "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nINVARIANT TypeOK\n",
+  );
+  assertParity("wide under cap", tree, { maxStates: 500000 }, { status: "ok", usedBitpack: true });
+  assertParity("mid-expansion cap", tree, { maxStates: 50001 }, { status: "state_limit" });
+  tree.config += "INVARIANT Safe\n";
+  const { jit, gen } = assertParity(
+    "wide same-level violation", tree, { maxStates: 50000 }, { status: "invariant" },
+  );
+  assert.equal(jit.trace_text, gen.trace_text);
+  const deadlock = counter("x < 3 /\\ x' = x + 1", 101);
+  deadlock.config = deadlock.config.replace("CHECK_DEADLOCK FALSE", "CHECK_DEADLOCK TRUE");
+  assertParity("early deadlock", deadlock, { maxStates: 50 }, { status: "deadlock" });
+  assertParity("late deadlock", deadlock, { maxStates: 2 }, { status: "state_limit" });
+  const action = counter(finite, 101);
+  action.root.source = action.root.source.replace("====", "Step == [][x' # 3]_x\n====");
+  action.config += "PROPERTY Step\n";
+  for (const [maxStates, status] of [
+    [2, "state_limit"], [3, "action_property"], [50, "action_property"],
+  ]) {
+    const result = assertParity(
+      "capped implied action " + maxStates, action, { maxStates }, { status },
+    );
+    assert.equal(result.jit.trace_text, result.gen.trace_text);
+  }
+}
+
 log("=== 1. Real specs from examples/ ===");
 const exampleCases = [
   {

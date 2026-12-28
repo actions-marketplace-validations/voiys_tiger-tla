@@ -110,8 +110,7 @@ function buildJitEnv(exports) {
 
 function canUseJit(opts = {}) {
   const maxBytes = opts.maxBytes ?? opts.max_bytes ?? 0;
-  const maxStates = opts.maxStates ?? opts.max_states ?? 0;
-  return !maxBytes && !maxStates;
+  return !maxBytes;
 }
 
 function normalizeCheckOpts(opts = {}) {

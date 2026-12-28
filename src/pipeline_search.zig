@@ -165,8 +165,8 @@ fn jit_caller_decline(run: *const Run, jit_opts: types.CheckOptions) OomError!?[
     if (run.stage2_out != null) return "stage2 cache needs the default engine";
     if (run.env.live_props.items.len > 0) return "temporal properties need the default engine";
     if (run.opts.record_graph) return "state-graph recording needs the default engine";
-    if (run.opts.max_states > 0 or run.opts.cancel_flag != null) {
-        return "-maxStates/cancellation need the default engine";
+    if (run.opts.cancel_flag != null) {
+        return "cancellation needs the default engine";
     }
     return aot.jit_pre_decline(run.env, jit_opts);
 }
@@ -215,7 +215,8 @@ fn auto_run_with_obs(
         res.jit_decline_reason = ep.degrade_reason;
         return res;
     }
-    if (run.skip_live_obs) {
+    // An observed handoff imports an already populated table without a reservation cap.
+    if (run.skip_live_obs or jit_opts.max_states != 0) {
         var pm = static_plan;
         pm.deinit(run.gpa);
         return general(run.*);
@@ -273,7 +274,7 @@ fn wasm_jit_step(run: *Run, wj: *pipe_base.WasmJitCache) OomError!pipe_base.JitS
 fn search_auto_wasm(run: Run, wasm_jit: ?*pipe_base.WasmJitCache) OomError!types.CheckResult {
     assert(run.opts.tier_mode == .auto);
     assert(run.env.frozen);
-    if (run.opts.max_states > 0 or run.opts.cancel_flag != null) return general(run);
+    if (run.opts.cancel_flag != null) return general(run);
     if (run.opts.por) return search_auto_por(run);
     var cur = run;
     var jit_decline: ?[]const u8 = null;
@@ -496,7 +497,7 @@ fn check_deferred_safety_on_err(
         &prefix_graph,
         &clamped_offsets,
     )) &prefix_graph else graph;
-    switch (try probe_safety_graph(run, low, probe_graph, rows, pg_opt, &.{})) {
+    switch (try probe_safety_graph(run, low, probe_graph, rows, pg_opt, .{})) {
         .none => return,
         .hit => |h| {
             const dst = h.states[h.states.len - 1];

@@ -15,6 +15,8 @@ const GpuOp = gpu_ir.GpuOp;
 const WordVal = gpu_ir.WordVal;
 const ExecCtx = jrt.ExecCtx;
 const supported = jit.supported;
+const x64 = @import("gpu_jit_x64.zig");
+const native = if (x64.supported) x64 else jit;
 const compile = jit.compile;
 const deinit_prog = jit.deinit_prog;
 
@@ -36,10 +38,10 @@ pub fn test_eval_pred(
     cur: *const WordVal,
     nx: ?*const WordVal,
 ) !PredEvalRes {
-    assert(supported);
+    assert(native.supported);
     assert(prog_in.invariants.len == 1);
-    var jp = try compile(gpa, prog_in);
-    defer deinit_prog(&jp, gpa);
+    var jp = try native.compile(gpa, prog_in);
+    defer if (comptime x64.supported) jp.deinit(gpa) else deinit_prog(&jp, gpa);
     var dummy_tab: [16]u64 = @splat(0);
     var reserved: u64 = 0;
     var stop: u32 = 0;
@@ -74,7 +76,7 @@ pub fn test_run_pred_ops(
     nx: ?WordVal,
 ) !PredEvalRes {
     assert(ops.len > 0);
-    assert(supported);
+    assert(native.supported);
     const dummy_act = [_]gpu_ir.GpuBitRule{.{
         .guard_mask = gpu_ir.word_zero,
         .guard_val = .{ 1, 0, 0, 0, 0, 0, 0, 0 },
@@ -204,6 +206,71 @@ pub fn test_run_jit_bfs(
         };
     }
     return test_bfs_levels(gpa, &sh, &w, out_buf, lanes);
+}
+
+fn check_native_pred(ops: []const GpuOp, expected: bool) !void {
+    assert(native.supported);
+    assert(ops.len >= 2);
+    const zero = gpu_ir.word_zero;
+    var prog = test_base_prog(.w64, 8, .{ 255, 0, 0, 0, 0, 0, 0, 0 });
+    prog.ops = ops;
+    const sim = @import("gpu_sim_eval.zig");
+    const result = try sim.eval_predicate(&prog, zero, .{ .start = 0, .len = @intCast(ops.len) });
+    try std.testing.expectEqual(expected, result);
+    const r = try test_run_pred_ops(std.testing.allocator, ops, &.{}, zero, null);
+    try std.testing.expectEqual(0, r.status);
+    try std.testing.expectEqual(@as(u32, @intFromBool(expected)), r.ok);
+}
+
+test "native JIT unsigned range boundaries and invalid tags" {
+    if (comptime !native.supported) return error.SkipZigTest;
+    const min = std.math.minInt(i32);
+    const max = std.math.maxInt(i32);
+    const ranges = [_][2]i32{
+        .{ 5, 2 },     .{ 0, 15 },  .{ -4, 9 },    .{ -7, -2 },   .{ 8, 8 },
+        .{ min, max }, .{ min, 0 }, .{ min, min }, .{ max, max },
+    };
+    for (ranges) |bounds| {
+        const lo, const hi = bounds;
+        const op: GpuOp = .{ .int_in_range = .{ .lo = lo, .hi = hi } };
+        for ([_]i32{ lo -% 1, lo, hi, hi +% 1 }) |x| {
+            try check_native_pred(&.{ .{ .push = ir.int_value(x) }, op }, lo <= x and x <= hi);
+        }
+        const ops = [_]GpuOp{ .{ .push = 1 << 40 }, op };
+        const r = try test_run_pred_ops(std.testing.allocator, &ops, &.{}, gpu_ir.word_zero, null);
+        try std.testing.expectEqual(1, r.status);
+    }
+}
+
+test "native JIT power-of-two floor division and modulo agree with runtime and simulator" {
+    if (comptime !native.supported) return error.SkipZigTest;
+    const rt = @import("gpu_jit_rt_ops.zig");
+    const iv = ir.int_value;
+    for ([_]GpuOp{ .int_div_floor, .int_mod }) |op| {
+        const zero = [_]GpuOp{ .{ .push = iv(1) }, .{ .push = 0 }, op, .drop, .{ .push = 1 } };
+        const gpa = std.testing.allocator;
+        const r = try test_run_pred_ops(gpa, &zero, &.{}, gpu_ir.word_zero, null);
+        try std.testing.expectEqual(1, r.status);
+    }
+    for ([_]i32{ 1, 2, 4, 1 << 30 }) |d| {
+        for ([_]GpuOp{ .int_div_floor, .int_mod }) |op| {
+            const helper = if (op == .int_mod) &rt.jit_int_mod else &rt.jit_int_div_floor;
+            for ([_]i32{ std.math.minInt(i32), -4, -1, 0, 7, std.math.maxInt(i32) }) |x| {
+                var out: u64 = undefined;
+                try std.testing.expectEqual(0, helper(iv(x), iv(d), &out));
+                const ops = [_]GpuOp{
+                    .{ .push = iv(x) }, .{ .push = iv(d) }, op, .{ .push = out }, .eq,
+                };
+                try check_native_pred(&ops, true);
+            }
+            const bad = [_]GpuOp{
+                .{ .push = 1 << 40 }, .{ .push = iv(d) }, op, .drop, .{ .push = 1 },
+            };
+            const gpa = std.testing.allocator;
+            const r = try test_run_pred_ops(gpa, &bad, &.{}, gpu_ir.word_zero, null);
+            try std.testing.expectEqual(1, r.status);
+        }
+    }
 }
 
 test "gpu_jit_a64: native arithmetic, overflow traps, floor div, mod, cmp, range, mask, slice" {

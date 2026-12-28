@@ -199,6 +199,26 @@ pub fn exec_binary_set_cached(
         self.stack[sp.* - 1] = hit;
         return .ok;
     }
+    return try exec_binary_set_miss(self, op, is_elem, pctx, pool, cop, cache_b, sp);
+}
+
+/// A native permanent-key miss and the VM's normalized singleton share the same fill path.
+pub fn exec_binary_set_miss(
+    self: *VmExec,
+    op: Op,
+    is_elem: bool,
+    pctx: *PackedExecCtx,
+    pool: *ValuePool,
+    cop: u8,
+    cache_b: ValueId,
+    sp: *usize,
+) error{OutOfMemory}!StepStatus {
+    assert(sp.* >= 2);
+    assert(!ValuePool.is_scratch(cache_b));
+    const oc = pctx.op_cache.?;
+    const a = self.stack[sp.* - 2];
+    const b = self.stack[sp.* - 1];
+    assert(!ValuePool.is_scratch(a));
     const r = eval_set_cup_diff(op, is_elem, pool, a, b) catch |err|
         return try map_err(err);
     const final_r = if (!ValuePool.is_scratch(r)) blk: {
@@ -634,4 +654,57 @@ pub fn map_err(err: value.Error) error{OutOfMemory}!StepStatus {
     if (err == error.OutOfMemory) return error.OutOfMemory;
     assert(err == error.EvalFailed);
     return .eval_failed;
+}
+
+test "permanent set miss fills frozen leaves and scratch singleton keeps its element key" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    var strings: intern.StringPool = undefined;
+    try strings.init_in_place(gpa);
+    defer strings.deinit(gpa);
+    var pool: ValuePool = undefined;
+    try pool.init_in_place(gpa, &strings);
+    defer pool.deinit();
+    const one = try pool.promote(try pool.mk_int(1));
+    const two = try pool.promote(try pool.mk_int(2));
+    const a = try pool.promote(try pool.mk_set(&.{one}));
+    const b = try pool.promote(try pool.mk_set(&.{two}));
+    const both = try pool.promote(try pool.mk_set(&.{ one, two }));
+    var leaves: packed_row.PackedLeafPool = .{};
+    defer leaves.deinit(gpa);
+    for ([_]ValueId{ a, b, both }) |v| _ = try leaves.intern_master(gpa, &pool, v);
+    const Cache = packed_row.WorkerOpCache;
+    var cache: Cache = .{};
+    var pctx: PackedExecCtx = .{
+        .schema = &.{ .active = true },
+        .leaves = &leaves,
+        .op_cache = &cache,
+    };
+    var vm: VmExec = .{};
+    defer vm.deinit(gpa);
+    for ([_]Op{ .set_cup, .set_diff }) |op| {
+        const cop = if (op == .set_cup) Cache.op_cup else Cache.op_diff;
+        const lhs = if (op == .set_cup) a else both;
+        const expected = if (op == .set_cup) both else a;
+        var sp: usize = 2;
+        vm.stack[0] = lhs;
+        vm.stack[1] = b;
+        const st = try exec_binary_set_miss(&vm, op, false, &pctx, &pool, cop, b, &sp);
+        try testing.expectEqual(StepStatus.ok, st);
+        try testing.expectEqual(1, sp);
+        try testing.expectEqual(expected, vm.stack[0]);
+        try testing.expectEqual(expected, cache.get(cop, lhs, b).?);
+    }
+    const scratch = try pool.mk_set_sorted(.scratch, &.{two});
+    try testing.expect(ValuePool.is_scratch(scratch));
+    var sp: usize = 2;
+    vm.stack[0] = a;
+    vm.stack[1] = scratch;
+    const st = try exec_binary_set_cached(&vm, .set_cup, false, &pctx, &pool, a, scratch, &sp);
+    try testing.expectEqual(StepStatus.ok, st.?);
+    try testing.expectEqual(both, cache.get(Cache.op_cup_elem, a, two).?);
+    pctx.op_cache = null;
+    sp = 2;
+    const uncached = try exec_binary_set_cached(&vm, .set_diff, false, &pctx, &pool, both, b, &sp);
+    try testing.expectEqual(null, uncached);
 }

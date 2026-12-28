@@ -80,11 +80,11 @@ pub fn check_temporal_graph_ext(
     if (!safety_done and !run.opts.continue_on_error and
         low.safety_mon != null and !use_online_safety_mon(run, low))
     {
-        try check_safety_graph_ext(run, low, graph, rows, packed_graph, atom_bits.slices, r);
+        try check_safety_graph_ext(run, low, graph, rows, packed_graph, atom_bits.view(), r);
         if (r.status != .ok) return;
     }
     if (low.norm.branch_count() > 0) {
-        try check_rows_with_bits(run, low, graph, rows, packed_graph, atom_bits.slices, &pool, r);
+        try check_rows_with_bits(run, low, graph, rows, packed_graph, atom_bits.view(), &pool, r);
     }
 }
 
@@ -125,7 +125,7 @@ pub fn check_rows(
     defer if (pool) |*p| p.deinit();
     var atom_bits = try pipe_live_morsels.build_live_atom_bits(run, low, graph, rows, null, &pool);
     defer if (!run.opts.skip_teardown) atom_bits.deinit(run.gpa);
-    try check_rows_with_bits(run, low, graph, rows, null, atom_bits.slices, &pool, r);
+    try check_rows_with_bits(run, low, graph, rows, null, atom_bits.view(), &pool, r);
 }
 
 fn init_live_vm(opts: types.CheckOptions) general_ir.VmExec {
@@ -189,8 +189,8 @@ const UfsccFactoryCtx = struct {
     graph: *const types.CsrGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
-    action_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
+    action_bits: liveness.BitTable,
     n_vars: u32,
     memo_shift: u3,
     diameter: i64,
@@ -251,8 +251,8 @@ fn check_single_group_ufscc(
     live: *const liveness.LiveGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
-    action_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
+    action_bits: liveness.BitTable,
     main_ctx: *const LiveCtx,
     err_text: *std.ArrayList(u8),
     pool_opt: *?WorkerPool,
@@ -377,7 +377,7 @@ fn check_rows_with_bits(
     graph: *const types.CsrGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
     pool_opt: *?WorkerPool,
     r: *types.CheckResult,
 ) OomError!void {
@@ -449,14 +449,14 @@ fn dispatch_rows(
     graph: *const types.CsrGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
     d: *RowsDispatch,
     r: *types.CheckResult,
 ) OomError!void {
     assert(r.status == .ok);
     assert(!(d.want_par and d.want_ufscc));
     if (!try build_live_and_action_bits(run, low, graph, rows, packed_graph, d, r)) return;
-    d.ctx.action_bits = d.action_bits.slices;
+    d.ctx.action_bits = d.action_bits.view();
     const lv_p: ?*const liveness.LiveGraph = if (d.live_opt.*) |*lv| lv else null;
     if (d.want_par) {
         return pipe_live_morsels.check_rows_parallel(
@@ -467,7 +467,7 @@ fn dispatch_rows(
             rows,
             packed_graph,
             atom_bits,
-            d.action_bits.slices,
+            d.action_bits.view(),
             d.ctx,
             d.err_text,
             d.pool_opt,
@@ -482,7 +482,7 @@ fn dispatch_rows(
         rows,
         packed_graph,
         atom_bits,
-        d.action_bits.slices,
+        d.action_bits.view(),
         d.ctx,
         d.err_text,
         d.pool_opt,

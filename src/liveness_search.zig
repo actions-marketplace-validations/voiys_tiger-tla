@@ -48,6 +48,7 @@ pub const Search = struct {
     low: []u32,
     comp: []u32,
     active_comp: []const u32,
+    singleton_first: ?u32 = null,
     active_ea_a: []const TempId = &.{},
     sub: SubTarjan = .{},
     masks: SccMasks = .{},
@@ -215,7 +216,7 @@ pub const Search = struct {
     pub fn internal(self: *Search, n: u32, j: u32, cid: u32) Error!bool {
         assert(self.active_comp.len == self.index.len);
         assert(j < self.prod.edge_count());
-        if (self.active_comp[self.prod.adj_to_of(j)] != cid) return false;
+        if (self.active_comp[self.prod.adj_to_of(n, j)] != cid) return false;
         if (!try self.edge_ok(n, j)) return false;
         if (self.active_ea_a.len == 0) return true;
         const s = self.prod.state_of(n);
@@ -345,13 +346,9 @@ pub const Search = struct {
     ) Error!?u32 {
         assert(self.call_n.items[frame] == n);
         assert(j_start <= end);
-        const adj_to: []const u32 = if (comptime !check_ea)
-            (if (self.prod.live_view) self.prod.live.?.edge_to else self.prod.adj_to.items)
-        else
-            &.{};
         var j = j_start;
         while (j < end) : (j += 1) {
-            const w = if (comptime !check_ea) adj_to[j] else self.prod.adj_to_of(j);
+            const w = self.prod.adj_to_of(n, j);
             if (!self.prod.is_active(w)) continue;
             if (comptime check_ea) {
                 if (!try self.edge_ok(n, j)) continue;
@@ -443,10 +440,24 @@ pub const Search = struct {
         return true;
     }
 
+    /// Reuse the first eligible loop for every action and Streett scan of this SCC.
+    /// A live-view node always has a stutter unless an edge constraint excludes it.
+    pub fn has_cycle(self: *Search, members: []const u32, cid: u32) Error!bool {
+        assert(members.len > 0);
+        assert(self.active_comp[members[0]] == cid);
+        self.singleton_first = null;
+        if (members.len > 1) return true;
+        if (self.prod.live_view and self.ea_action.items.len == 0 and
+            self.active_ea_a.len == 0) return true;
+        const first = try self.find_edge(members, cid, null) orelse return false;
+        self.singleton_first = first.adj;
+        return true;
+    }
+
     fn check_component(self: *Search, members: []const u32, cid: u32) Error!?Counterexample {
         assert(members.len > 0);
         assert(self.comp[members[0]] == cid);
-        if (members.len == 1 and try self.find_edge(members, cid, null) == null) return null;
+        if (!try self.has_cycle(members, cid)) return null;
         if (!try self.fill_promises(members)) return null;
         const base = self.targets.items.len;
         self.masks.reset_scc();

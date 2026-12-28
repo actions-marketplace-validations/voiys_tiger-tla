@@ -72,7 +72,7 @@ pub fn eval_class_ae_action(self: *Search, members: []const u32, cid: u32, ci: u
     const lits = self.masks.class_ae_a.items;
     for (members) |m| {
         const s = self.prod.state_of(m);
-        var j = self.prod.adj_begin(m);
+        var j = self.singleton_first orelse self.prod.adj_begin(m);
         const end = self.prod.adj_begin(m + 1);
         while (j < end) : (j += 1) {
             if (!try self.internal(m, j, cid)) continue;
@@ -164,7 +164,7 @@ pub fn streett_edge_pass(
     assert(self.masks.sp_ae_a.items.len == mask_words_len(pairs.len));
     for (members) |m| {
         if (ae_a_left.* == 0 and ea_a_left.* == 0) break;
-        var j = self.prod.adj_begin(m);
+        var j = self.singleton_first orelse self.prod.adj_begin(m);
         const end = self.prod.adj_begin(m + 1);
         while (j < end) : (j += 1) {
             if (!try self.internal(m, j, cid)) continue;
@@ -315,7 +315,9 @@ pub fn refine_streett(self: *Search, outer_members: []const u32, pem: Pem) Error
     self.sub.work_ea_a.clearRetainingCapacity();
     self.sub.frames.clearRetainingCapacity();
     try self.push_streett_frame(outer_members, &.{});
+    const parent_first = self.singleton_first;
     defer {
+        self.singleton_first = parent_first;
         self.active_comp = self.comp;
         self.active_ea_a = &.{};
     }
@@ -333,7 +335,7 @@ pub fn refine_streett(self: *Search, outer_members: []const u32, pem: Pem) Error
         try self.run_sub_tarjan(nodes);
         for (self.sub.scc_ranges.items, self.sub.scc_cids.items) |sr, scid| {
             const sm = self.sub.scc_nodes.items[sr.start..][0..sr.len];
-            if (sm.len == 1 and try self.find_edge(sm, scid, null) == null) continue;
+            if (!try self.has_cycle(sm, scid)) continue;
             if (!try self.fill_promises(sm)) continue;
             if (!try self.collect_pem_targets(sm, scid, pem)) continue;
             if (try self.check_streett_pairs(sm, scid, pem)) {
@@ -381,7 +383,7 @@ pub fn sub_advance(self: *Search, n: u32, gen: u32) Error!?u32 {
     var j = sub.call_j.items[frame];
     assert(j <= end);
     while (j < end) : (j += 1) {
-        const w = self.prod.adj_to_of(j);
+        const w = self.prod.adj_to_of(n, j);
         if (sub.member_gen[w] != gen) continue;
         if (!try self.edge_ok(n, j)) continue;
         if (self.active_ea_a.len > 0) {

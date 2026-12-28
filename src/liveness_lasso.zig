@@ -107,7 +107,7 @@ pub fn collect_pem_ae_action(
     var left = lits.len;
     for (members) |m| {
         const s = self.prod.state_of(m);
-        var j = self.prod.adj_begin(m);
+        var j = self.singleton_first orelse self.prod.adj_begin(m);
         const end = self.prod.adj_begin(m + 1);
         while (j < end and left > 0) : (j += 1) {
             if (!try self.internal(m, j, cid)) continue;
@@ -167,9 +167,9 @@ pub fn bfs_from_inits(self: *Search, cid: u32) Error!bool {
     const live = self.chk.live;
     for (self.chk.csr.init_indices) |s0| {
         if (!try state_sat_particle(self.chk, self.tab, s0, self.prod.init_part)) continue;
-        var e: u32 = live.edge_start[s0];
-        while (e < live.edge_start[s0 + 1]) : (e += 1) {
-            const t = live.edge_to[e];
+        var e: u32 = live.edge_begin(s0);
+        while (e < live.edge_begin(s0 + 1)) : (e += 1) {
+            const t = live.edge_dst(s0, e);
             if (!self.prod.is_loop_init(t) or self.prev[t] != unvisited) continue;
             self.prev[t] = -3 - @as(i64, s0);
             self.prev_e[t] = e;
@@ -219,7 +219,7 @@ pub fn bfs_expand(self: *Search, n: u32, link: i64, cid: ?u32) Error!void {
     assert(link != unvisited);
     var j = self.prod.adj_begin(n);
     while (j < self.prod.adj_begin(n + 1)) : (j += 1) {
-        const w = self.prod.adj_to_of(j);
+        const w = self.prod.adj_to_of(n, j);
         if (!self.prod.is_active(w)) continue;
         if (cid) |c| {
             if (!try self.internal(n, j, c)) continue;
@@ -283,7 +283,7 @@ pub fn counterexample(self: *Search, cid: u32) Error!Counterexample {
             cur = t.node;
         }
         if (t.adj != invalid_id) {
-            cur = self.prod.adj_to_of(t.adj);
+            cur = self.prod.adj_to_of(t.node, t.adj);
             try self.cyc_nodes.append(gpa, cur);
             try self.cyc_edges.append(gpa, self.prod.adj_edge_of(t.adj));
         }
@@ -315,15 +315,15 @@ fn action_formula_differs(
 pub fn is_nonstutter_self_loop(self: *Search, state: u32, edge: u32) Error!bool {
     const live = self.chk.live;
     assert(state < live.state_count);
-    assert(edge >= live.edge_start[state]);
-    assert(edge < live.edge_start[state + 1]);
-    assert(live.edge_to[edge] == state);
-    if (live.edge_act[edge] < 0) return false;
+    assert(edge >= live.edge_begin(state));
+    assert(edge < live.edge_begin(state + 1));
+    assert(live.edge_dst(state, edge) == state);
+    if (live.edge_act_at(state, edge) < 0) return false;
     if (live.edge_csr.len > 0) return live.edge_csr[edge] != invalid_id;
     var stutter_e: u32 = invalid_id;
-    var e: u32 = live.edge_start[state];
-    while (e < live.edge_start[state + 1]) : (e += 1) {
-        if (live.edge_act[e] < 0) {
+    var e: u32 = live.edge_begin(state);
+    while (e < live.edge_begin(state + 1)) : (e += 1) {
+        if (live.edge_act_at(state, e) < 0) {
             stutter_e = e;
             break;
         }
@@ -371,7 +371,10 @@ pub fn project(self: *Search) Error!Counterexample {
         if (st == last and !is_loop) continue;
         last = st;
         try states.append(gpa, last);
-        const act = if (i == 0) -1 else live.edge_act[self.pre_edges.items[i - 1]];
+        const act = if (i == 0) -1 else live.edge_act_at(
+            self.prod.state_of(self.pre_nodes.items[i - 1]),
+            self.pre_edges.items[i - 1],
+        );
         try actions.append(gpa, act);
     }
     const loop_start = states.items.len - 1;
@@ -382,7 +385,7 @@ pub fn project(self: *Search) Error!Counterexample {
         const edge = self.cyc_edges.items[i - 1];
         const is_loop = st == last and try self.is_nonstutter_self_loop(st, edge);
         if (st == last and !is_loop) continue;
-        const act = live.edge_act[edge];
+        const act = live.edge_act_at(self.prod.state_of(cyc[i - 1]), edge);
         if (i == cyc.len - 1) {
             loop_action = act;
             break;

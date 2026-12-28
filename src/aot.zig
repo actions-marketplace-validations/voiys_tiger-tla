@@ -136,6 +136,7 @@ pub const status_out_full: i32 = 2;
 pub const status_stopped: i32 = 3;
 pub const status_violation: i32 = 4;
 pub const status_bail: i32 = 5;
+pub const status_limit: i32 = 6;
 
 pub const viol_invariant: u32 = 1;
 pub const viol_deadlock: u32 = 2;
@@ -285,6 +286,7 @@ pub const Shared = extern struct {
     morsel_count: u64 = 0,
     segs: ?[*]const [*]const u64 = null,
     seed_min_fail: ?*u64 = null,
+    max_states: u64 = 0,
     tab_last_mask: u64 = std.math.maxInt(u63),
 };
 
@@ -330,16 +332,18 @@ pub const Library = struct {
 
 // ====================================================================== engine
 
-pub const Stats = struct {
-    generated: u64 = 0,
-    distinct: u64 = 0,
-    init_generated: u64 = 0,
-    init_distinct: u64 = 0,
-    depth: u32 = 0,
-    outdegree: types.OutdegreeStats = .{},
-};
+pub const Stats = @import("aot_stats.zig").Stats;
+pub const outdegree_stats = @import("aot_stats.zig").outdegree_stats;
 
-pub const RunEnd = union(enum) { ok, declined: []const u8 };
+pub const RunEnd = union(enum) { ok, state_limit, declined: []const u8 };
+
+pub fn worker_count(requested: u32) u32 {
+    assert(workers_max > 0);
+    if (comptime is_wasm_or_freestanding) return 1;
+    const count = @min(@max(requested, 1), workers_max);
+    assert(count <= workers_max);
+    return count;
+}
 
 pub fn run_jit_program(
     gpa: Allocator,
@@ -351,10 +355,11 @@ pub fn run_jit_program(
 ) Error!Outcome {
     assert(prog.init_states.len <= gpu_ir.max_init_states);
     assert(lib.lanes == gpu_ir.kind_lanes(prog.word_kind));
-    const workers: u32 = if (comptime is_wasm_or_freestanding)
-        1
-    else
-        @min(@max(opts.workers, 1), workers_max);
+    const workers = worker_count(opts.workers);
+    // A cap inside the initial enumeration needs ordered general-engine diagnostics.
+    if (opts.max_states != 0 and prog.init_states.len > opts.max_states) {
+        return .{ .declined = "state limit may interrupt initial enumeration" };
+    }
     const deadlock = opts.check_deadlock and prog.check_deadlock;
     var hrt: ?host_rt.HostRuntime = if (prog.host_regions.len > 0)
         try host_rt.HostRuntime.init(gpa, env, prog, workers)
@@ -365,20 +370,32 @@ pub fn run_jit_program(
     try eng.init(gpa, lib, workers, deadlock, prog.init_states.len);
     defer eng.deinit();
     eng.shared.jit_ctx = @constCast(jp);
+    eng.shared.max_states = opts.max_states;
     eng.has_sym = jp.sym != null;
     if (hrt) |*h| {
         eng.shared.host_ctx = h;
         eng.shared.host_eval = host_rt.HostRuntime.eval_c;
     }
     var stats: Stats = .{};
-    switch (try eng.run(prog.init_states, &stats)) {
+    const end = try eng.run(prog.init_states, &stats);
+    switch (end) {
         .ok => {},
+        .state_limit => {
+            // The general engine checks the cap at search boundaries. Replay ambiguous
+            // levels in its exact order, including predicates on filtered successors.
+            if (jp.inv_fns.len != 0 or jp.impl_fns.len != 0 or
+                eng.bags.curr_bag.len > 1)
+            {
+                return .{ .declined = "state limit overlaps a possible violation" };
+            }
+        },
         .declined => |why| return .{ .declined = why },
     }
     const subtier: types.SubTier = if (prog.host_regions.len > 0) .jit_host_rt else .jit_pure;
     const peak_bytes = @as(u64, eng.tab.len) * @sizeOf(u64);
     return .{ .checked = .{
         .status = .ok,
+        .hit_state_limit = end == .state_limit,
         .generated = stats.generated,
         .distinct = stats.distinct,
         .depth = stats.depth,
@@ -498,6 +515,7 @@ pub const Engine = struct {
         assert(self.ws.len >= 1);
         assert(stats.distinct == 0);
         switch (try self.seed(inits)) {
+            .state_limit => unreachable,
             .ok => {},
             .declined => |why| return .{ .declined = why },
         }
@@ -510,6 +528,12 @@ pub const Engine = struct {
         while (front.len > 0) {
             stats.depth += 1;
             switch (try self.run_bag_level()) {
+                .state_limit => {
+                    // BFS depth includes the discovered successor that crossed the cap.
+                    stats.depth += 1;
+                    self.finish_stats(stats);
+                    return .state_limit;
+                },
                 .ok => {},
                 .declined => |why| return .{ .declined = why },
             }
@@ -627,6 +651,10 @@ pub const Engine = struct {
         assert(self.ws.len >= 1);
         assert(n_rest > 0);
         if (self.ws.len == 1 or n_rest < @max(@as(u64, 256), self.ws.len * 64)) return 1;
+        // Only the last partial reservation needs serial ownership. Earlier rounds
+        // still use the parallel worker pool without a per-insertion atomic counter.
+        const cap = self.shared.max_states;
+        if (cap != 0 and cap - self.total_distinct() < self.ws.len * 2 * reserve_block) return 1;
         return self.ws.len;
     }
 
@@ -660,7 +688,7 @@ pub const Engine = struct {
                 try self.dispatch_job(.work);
             }
             if (self.bags.roll_oom.load(.acquire) != 0) return error.OutOfMemory;
-            if (self.round_failure()) |why| return .{ .declined = why };
+            if (self.round_failure()) |result| return result;
             remaining = try self.collect_leftovers();
         }
         return .ok;
@@ -694,14 +722,24 @@ pub const Engine = struct {
         self.shared.morsel_count = self.bags.morsels.items.len;
         self.shared.segs = self.bags.seg_ptrs.items.ptr;
         self.shared.chunk = 1;
-        assert(self.shared.grow_at == grow_limit(self.slots(), self.lanes));
+        const cap = self.shared.max_states;
+        const threshold = grow_limit(self.slots(), self.lanes);
+        self.shared.grow_at = if (cap == 0) threshold else @min(cap, threshold);
+        assert(self.shared.grow_at >= self.reserved);
     }
 
-    fn round_failure(self: *const Engine) ?[]const u8 {
+    fn round_failure(self: *const Engine) ?RunEnd {
         assert(self.ws.len >= 1);
         for (self.ws) |*w| {
             const r: c_int = @intCast(w.status);
-            if (r == status_violation or r == status_bail) return status_reason(r, w);
+            if (r == status_limit) {
+                assert(self.shared.single_worker != 0);
+                assert(self.total_distinct() == self.shared.max_states + 1);
+                return .state_limit;
+            }
+            if (r == status_violation or r == status_bail) {
+                return .{ .declined = status_reason(r, w) };
+            }
         }
         assert(self.stop <= 2);
         return null;
@@ -857,32 +895,6 @@ fn status_reason(r: c_int, w: *const Worker) []const u8 {
         viol_deadlock => "AOT found a deadlock; the default engine renders the TLC trace",
         else => "AOT found an action-property violation; the default engine renders the TLC trace",
     };
-}
-
-/// `general_bfs.Checker.outdegree`: histogram over the fresh-successor count of every
-/// expanded state.
-pub fn outdegree_stats(
-    hist: *const [deg_cap]u64,
-    expanded: u64,
-    deg_sum: u64,
-) types.OutdegreeStats {
-    assert(deg_sum <= expanded * max_fresh);
-    if (expanded == 0) return .{};
-    const rank = (expanded * 95 + 99) / 100;
-    var min: ?u32 = null;
-    var max: u32 = 0;
-    var p95: ?u32 = null;
-    var scanned: u64 = 0;
-    for (hist, 0..) |freq, degree| {
-        if (freq == 0) continue;
-        if (min == null) min = @intCast(degree);
-        max = @intCast(degree);
-        scanned += freq;
-        if (p95 == null and scanned >= rank) p95 = @intCast(degree);
-    }
-    assert(scanned == expanded);
-    const avg: u32 = @intCast((deg_sum * 2 + expanded) / (2 * expanded));
-    return .{ .min = min.?, .avg = avg, .p95 = p95.?, .max = max };
 }
 
 pub fn grow_limit(n_slots: u64, lanes: usize) u64 {

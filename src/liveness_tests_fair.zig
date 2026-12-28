@@ -175,7 +175,7 @@ test "wave30: sparse tableau product (>8 particles) and precomputed state_bits" 
     const truth: [8]u32 = @splat(0);
     const model: TestModel = .{ .state_truth = &truth, .enabled_truth = &.{}, .angle_act = &.{} };
     var ev = model.evaluator();
-    ev.state_bits = &slices;
+    ev.state_bits = .{ .slices = &slices };
     const res_ok = try check_liveness(gpa, &pool, &norm, &graph, ev);
     try testing.expect(res_ok == .satisfied);
     // Case B: Q3 cleared -> 0 -> 1 -> 1... violates all 4 leads-to; tests lazy BFS prev path.
@@ -212,7 +212,7 @@ test "fairness cache and precomputed bits do not alias state_pred with enabled_a
         .angle_act = &.{0},
     };
     var ev = model.evaluator();
-    ev.state_bits = &state_slices;
+    ev.state_bits = .{ .slices = &state_slices };
 
     var norm = try normalize_temporal(gpa, &pool, &.{wf_a}, &.{prop});
     defer norm.deinit(gpa);
@@ -227,8 +227,8 @@ test "fairness cache and precomputed bits do not alias state_pred with enabled_a
         .angle_act = &.{0},
     };
     var ev2 = model_en_bits.evaluator();
-    ev2.state_bits = &state_slices;
-    ev2.enabled_bits = &en_slices;
+    ev2.state_bits = .{ .slices = &state_slices };
+    ev2.enabled_bits = .{ .slices = &en_slices };
     try testing.expect(try check_liveness(gpa, &pool, &norm, &graph, ev2) == .satisfied);
 }
 

@@ -99,6 +99,14 @@ fn prep_worker(sh: *aot.Shared, w: *aot.Worker) c_int {
             break :blk_s v;
         } else @atomicRmw(u64, sh.reserved, .Add, blk, .monotonic);
         if (old + blk > sh.grow_at) {
+            // Keep probing duplicates even at the exact cap. A fresh insertion with
+            // zero budget is the first state exceeding it, just as in general BFS.
+            if (single and sh.max_states == sh.grow_at and sh.max_states != 0) {
+                assert(old <= sh.max_states);
+                w.budget += sh.max_states - old;
+                sh.reserved.* = sh.max_states;
+                return 0;
+            }
             if (w.budget >= aot.max_fresh) break;
             if (single) {
                 if (sh.stop.* == 0) sh.stop.* = 1;

@@ -49,7 +49,7 @@ pub const SafetyAtomCtx = struct {
     live_ir: ?*const general_ir.LiveCompiled = null,
     vm: ?*general_ir.VmExec = null,
     packed_graph: ?*const general_bfs.PackedGraph = null,
-    atom_bits: []const []const u64 = &.{},
+    atom_bits: liveness.BitTable = .{},
     graph: ?*const types.CsrGraph = null,
 
     pub fn safety_eval(self: *const SafetyAtomCtx) liveness.SafetyEval {
@@ -61,14 +61,8 @@ pub const SafetyAtomCtx = struct {
     pub fn eval_atom(raw: *const anyopaque, state_id: u32, atom_id: u32) liveness.EvalError!bool {
         const self: *const SafetyAtomCtx = @ptrCast(@alignCast(raw));
         assert(atom_id < self.atoms.len);
-        if (state_id != liveness.invalid_id and
-            atom_id < self.atom_bits.len and self.atom_bits[atom_id].len > 0)
-        {
-            const w = state_id >> 6;
-            assert(w < self.atom_bits[atom_id].len);
-            return (self.atom_bits[atom_id][w] & (@as(u64, 1) << @intCast(state_id & 63))) != 0;
-        }
         if (state_id != liveness.invalid_id) {
+            if (self.atom_bits.lookup(atom_id, state_id)) |hit| return hit;
             if (self.graph) |g| {
                 if (state_id < g.level.len) self.env.ctx.stats.level = g.level[state_id];
                 self.env.ctx.stats.distinct = @as(i64, state_id) + 1;
@@ -328,7 +322,7 @@ pub fn check_safety_graph(
 ) OomError!void {
     assert(r.status == .ok);
     assert(run.env.frozen);
-    try check_safety_graph_ext(run, low, graph, rows, null, &.{}, r);
+    try check_safety_graph_ext(run, low, graph, rows, null, .{}, r);
 }
 
 pub fn probe_safety_graph(
@@ -337,7 +331,7 @@ pub fn probe_safety_graph(
     graph: *const types.CsrGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
 ) OomError!SafetyProbe {
     assert(run.env.frozen);
     const mon = &(low.safety_mon orelse return .none);
@@ -367,10 +361,10 @@ pub fn probe_safety_graph(
         .graph = graph,
     };
     const ev = actx.safety_eval();
-    var all_cached = atom_bits.len >= low.lw.atoms.items.len and atom_bits.len > 0;
+    var all_cached = atom_bits.slices.len >= low.lw.atoms.items.len;
     if (all_cached) {
         for (low.lw.atoms.items, 0..) |a, ai| {
-            if (a.kind != .action_pred and atom_bits[ai].len == 0) {
+            if (a.kind != .action_pred and !atom_bits.all_valid(@intCast(ai))) {
                 all_cached = false;
                 break;
             }
@@ -412,7 +406,7 @@ pub fn check_safety_graph_ext(
     graph: *const types.CsrGraph,
     rows: []const ValueId,
     packed_graph: ?*const general_bfs.PackedGraph,
-    atom_bits: []const []const u64,
+    atom_bits: liveness.BitTable,
     r: *types.CheckResult,
 ) OomError!void {
     assert(r.status == .ok);

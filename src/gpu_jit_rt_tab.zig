@@ -279,6 +279,12 @@ inline fn drain_fresh_hit(comptime L: usize, ctx: *ExecCtx, sid: usize, idx: usi
     ctx.st_fresh[sid] += 1;
     if (ctx.st_fresh[sid] > aot.max_fresh or w.budget == 0) {
         ctx.bail_slot = @intCast(sid);
+        if (w.budget == 0 and ctx.sh.max_states != 0) {
+            // General BFS completes a source before stopping. Replay if we interrupted
+            // that expansion or another candidate is still waiting for its probe.
+            if (ctx.st_done[sid] == 0 or ctx.pend_head != ctx.pend_tail) return aot.status_bail;
+            return aot.status_limit;
+        }
         return aot.status_bail;
     }
     const er = ensure_out_slot(ctx, sid);

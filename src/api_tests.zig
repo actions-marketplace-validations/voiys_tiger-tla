@@ -416,3 +416,81 @@ test "api: TraceSession OOM mid-push forces terminal failed state and recovers o
     try testing.expectEqual(TraceStatus.ok, fin.status);
     try testing.expectEqual(@as(u32, 4), fin.states_matched);
 }
+
+test "api: capped JIT agrees with ordered BFS at and across a violation" {
+    const gpa = testing.allocator;
+    const cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nINVARIANT TypeOK\n";
+    const tla =
+        \\---- MODULE Capped ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 0
+        \\Next == x < 50000 /\ x' = x + 1
+        \\TypeOK == x \in 0..50000
+        \\Safe == x # 3
+        \\====
+    ;
+    var ws: Workspace = .{ .root = .{ .name = "Capped", .bytes = tla }, .config = cfg };
+    for ([_]u32{ 1, 4 }) |workers| {
+        var ok = try check(gpa, ws, .{ .workers = workers, .limits = .{ .max_states = 500000 } });
+        defer ok.deinit();
+        try testing.expectEqual(CheckStatus.ok, ok.status);
+        try testing.expectEqual(50001, ok.distinct);
+        try testing.expectEqual(50001, ok.generated);
+        if (@import("gpu_jit_a64.zig").supported or @import("gpu_jit_x64.zig").supported) {
+            try testing.expect(ok.used_bitpack);
+        }
+    }
+    ws.config = cfg ++ "INVARIANT Safe\n";
+    for ([_]u64{ 1, 3, 50 }) |cap| {
+        var ref = try check(gpa, ws, .{ .limits = .{ .max_states = cap, .max_bytes = 1 << 28 } });
+        defer ref.deinit();
+        for ([_]u32{ 1, 4 }) |workers| {
+            const limits: api.Limits = .{ .max_states = cap };
+            var r = try check(gpa, ws, .{ .workers = workers, .limits = limits });
+            defer r.deinit();
+            try testing.expectEqual(ref.status, r.status);
+            try testing.expectEqual(ref.exit_code, r.exit_code);
+            try testing.expectEqualStrings(ref.message.?, r.message.?);
+            if (cap == 1) {
+                try testing.expectEqual(CheckStatus.state_limit, r.status);
+            } else {
+                try testing.expectEqual(CheckStatus.invariant, r.status);
+                try testing.expectEqualStrings(ref.trace_text.?, r.trace_text.?);
+            }
+        }
+    }
+}
+
+test "api: capped parallel JIT preserves BFS batches and same-level violations" {
+    const gpa = testing.allocator;
+    const cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nINVARIANT TypeOK\n";
+    const tree =
+        \\---- MODULE Tree ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x = 1
+        \\Next == x < 32768 /\ (x' = x * 2 \/ x' = x * 2 + 1)
+        \\TypeOK == x \in 1..65535
+        \\Safe == x # 50001
+        \\====
+    ;
+    var ws: Workspace = .{ .root = .{ .name = "Tree", .bytes = tree }, .config = cfg };
+    for ([_]bool{ false, true }) |with_safety| {
+        if (with_safety) ws.config = cfg ++ "INVARIANT Safe\n";
+        for ([_]u64{ 50001, 65535 }) |cap| {
+            const opts: api.CheckOptions = .{ .workers = 4, .limits = .{ .max_states = cap } };
+            var general = opts;
+            general.limits.max_bytes = 1 << 28;
+            var ref = try check(gpa, ws, general);
+            defer ref.deinit();
+            var actual = try check(gpa, ws, opts);
+            defer actual.deinit();
+            try testing.expectEqual(ref.status, actual.status);
+            try testing.expectEqual(ref.distinct, actual.distinct);
+            try testing.expectEqual(ref.generated, actual.generated);
+            try testing.expectEqual(ref.depth, actual.depth);
+            if (with_safety) try testing.expectEqualStrings(ref.trace_text.?, actual.trace_text.?);
+        }
+    }
+}

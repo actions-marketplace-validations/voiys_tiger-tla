@@ -353,7 +353,7 @@ pub const PreparedModel = struct {
         check.skip_teardown = false;
         check.use_cache = false;
         check.record_graph = self.model.env.live_props.items.len > 0 or check.wants_exact_graph();
-        if (check.max_states > 0 or check.cancel_flag != null) {
+        if (check.cancel_flag != null) {
             check.tier_mode = .force_general;
         }
         const run: Run = .{
