@@ -141,7 +141,9 @@ pub fn build_direct_from_orbits(
 
 /// SYMMETRY: closes the generator permutations under composition into the symmetry group,
 /// or installs the direct-product stabilizer-chain fast path when `|G| >= 2`.
-pub fn load_symmetry(self: *Checker) (value.Error || error{SymmetryLimit})!void {
+pub fn load_symmetry(
+    self: *Checker,
+) (value.Error || error{ InvalidSymmetryValue, InvalidSymmetryPair })!void {
     assert(self.metadata_valid());
     const p = self.env.symmetry orelse return;
     const env = self.env;
@@ -158,18 +160,39 @@ pub fn load_symmetry(self: *Checker) (value.Error || error{SymmetryLimit})!void 
         while (it.next()) |kp| self.gpa.free(kp.*);
         seen.deinit(self.gpa);
     }
+    const body = env.node(p.node);
+    const literal = body == .op and body.op.kind == .set_enum;
+    var bijective = true;
     var k: u32 = 0;
     while (k < env.pool.elem_count(c)) : (k += 1) {
-        const m = try Checker.load_perm(self.gpa, env, env.pool.elem_at(c, k));
+        // Tool.getSymmetryPerms warns and skips invalid singleton sets in a
+        // literal list. MVPerms checks domain and range on evaluated sets.
+        var m = Checker.load_perm(self.gpa, env, env.pool.elem_at(c, k)) catch |err| {
+            if (literal and err == error.InvalidSymmetryPair) continue;
+            return err;
+        };
+        const valid = is_permutation(self.gpa, &m) catch {
+            m.deinit(self.gpa);
+            return error.OutOfMemory;
+        };
+        if (!valid and literal) {
+            m.deinit(self.gpa);
+            continue;
+        }
+        bijective = bijective and valid;
         try self.add_unique_perm(&seen, m);
     }
-    if (self.perms.items.len > 0 and try self.try_init_direct_from_gens()) {
+    if (bijective and self.perms.items.len > 0 and try self.try_init_direct_from_gens()) {
         for (self.perms.items) |*m| m.deinit(self.gpa);
         self.perms.clearRetainingCapacity();
         env.reset_scratch();
         return;
     }
     const gen_count = self.perms.items.len;
+    // Avoid allocating a large explicit prefix for a compact generating set.
+    // Small groups retain their original ordering and checkpoint seed indices.
+    if (bijective and gen_count > 0 and try use_chain(self)) return;
+    if (gen_count > sym_group_max) return invalid_action(self);
     var i: usize = 0;
     while (i < self.perms.items.len) : (i += 1) {
         for (0..gen_count) |j| {
@@ -179,11 +202,50 @@ pub fn load_symmetry(self: *Checker) (value.Error || error{SymmetryLimit})!void 
                 &self.perms.items[j],
             );
             try self.add_unique_perm(&seen, comp);
+            if (self.perms.items.len > sym_group_max) return invalid_action(self);
         }
     }
     assert(self.perms.items.len <= sym_group_max);
     assert(i == self.perms.items.len);
     try self.build_flat_perms();
+}
+
+// TLC also accepts finite transformation semigroups. Keep them on the explicit
+// path and never infer inverses or independent blocks from non-bijections.
+fn is_permutation(gpa: std.mem.Allocator, gen: *const gb_sym_util.PermMap) !bool {
+    if (gen.count() == 0) return true;
+    var images: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer images.deinit(gpa);
+    var it = gen.valueIterator();
+    while (it.next()) |v| {
+        if (!gen.contains(v.*) or (try images.getOrPut(gpa, v.*)).found_existing) return false;
+    }
+    assert(images.count() == gen.count());
+    return true;
+}
+
+fn invalid_action(self: *Checker) value.Error {
+    assert(self.perms.items.len > sym_group_max);
+    return self.env.pool.fail("SYMMETRY maps are not bijections on model values.", .{});
+}
+
+fn use_chain(self: *Checker) value.Error!bool {
+    assert(self.perms.items.len != 0);
+    assert(self.bsgs == null);
+    // Eight moved points generate at most 8! elements. This upper bound also
+    // avoids constructing any tables for the common tiny cyclic groups.
+    var support_bound: u64 = 0;
+    for (self.perms.items) |m| support_bound += m.count();
+    if (support_bound < 9) return false;
+    const Group = @import("general_bfs_sym_bsgs.zig").BsgsGroup;
+    var group = try Group.build(self.gpa, self.perms.items);
+    defer if (self.bsgs == null) group.deinit();
+    if (group.order_at_most(sym_group_max + 1) != null) return false;
+    if (!try group.promote(self)) self.bsgs = group;
+    for (self.perms.items) |*m| m.deinit(self.gpa);
+    self.perms.clearAndFree(self.gpa);
+    self.env.reset_scratch();
+    return true;
 }
 
 pub fn build_flat_perms(self: *Checker) value.Error!void {

@@ -32,13 +32,12 @@ fn prepare_symmetry(self: *Checker) BfsError!?Failure {
     assert(self.head == 0);
     self.load_symmetry() catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.SymmetryLimit => return .{
-            .status = .config_error,
-            .message = try std.fmt.allocPrint(
-                self.gpa,
-                "SYMMETRY group exceeds the explicit limit of {d} nonidentity permutations.",
-                .{general_bfs.sym_group_max},
-            ),
+        error.InvalidSymmetryValue, error.InvalidSymmetryPair => return .{
+            .status = .runtime_error,
+            .message = try self.gpa.dupe(u8, if (err == error.InvalidSymmetryValue)
+                "The symmetry values must be function records."
+            else
+                "Symmetry function must have model values as domain and range."),
         },
         else => |e| return try self.spec_eval_failure(
             e,

@@ -10,7 +10,6 @@ const packed_row = @import("packed_row.zig");
 const plan_mod = @import("plan.zig");
 const value = @import("value.zig");
 const ValueId = value.ValueId;
-const none = value.none;
 const node_all_direct_leaves = dispatch_mod.node_all_direct_leaves;
 
 const gb_checker = @import("general_bfs_checker.zig");
@@ -38,7 +37,7 @@ pub fn peel_view_node(
     var nid = nid0;
     var env_id = env0;
     var hops: u8 = 0;
-    while (hops < 8) : (hops += 1) {
+    while (hops < 16) : (hops += 1) {
         switch (self.env.node(nid)) {
             .label => |lb| nid = lb.body,
             .ident => |id| {
@@ -51,17 +50,9 @@ pub fn peel_view_node(
                     return .{ .nid = nid, .env_id = env_id, .var_idx = @intCast(vi) };
                 }
                 if (res.sym.kind != .def) return null;
-                var d = res.sym.id;
-                var sc = res.scope;
-                var oh: u8 = 0;
-                while (oh < 8) : (oh += 1) {
-                    if (self.env.def_impure.items[d]) return null;
-                    const ov = self.env.def_over.get(d) orelse break;
-                    if (ov.val != none or ov.def == intern.invalid_id or ov.table_len > 0 or
-                        ov.builtin != intern.invalid_id) return null;
-                    d = ov.def;
-                    sc = self.env.over_scope(ov);
-                } else return null;
+                const d = res.sym.id;
+                const sc = res.scope;
+                if (self.env.def_impure.items[d] or self.env.def_over.contains(d)) return null;
                 const def = self.env.def_of(d);
                 if (def.body == intern.invalid_id or def.is_recursive or
                     self.env.def_params(d).len != 0) return null;
@@ -74,36 +65,40 @@ pub fn peel_view_node(
     return null;
 }
 
-pub fn resolve_single_view_var(
-    self: *const Checker,
-    nid0: ast.NodeId,
-    env0: u32,
-) BfsError!?u6 {
-    assert(nid0 != intern.invalid_id);
-    assert(env0 < self.env.cells.items.len);
-    assert(self.n <= 64);
-    const head = (try self.peel_view_node(nid0, env0)) orelse return null;
-    return head.var_idx;
-}
-
+/// A pure tuple tree is injective on its leaves, including aliases and repeats.
+/// Bound both depth and DAG expansion. Uncertain references use the evaluator.
 pub fn resolve_view_var_mask(self: *const Checker) BfsError!?u64 {
     assert(self.env.frozen);
     assert(self.n == self.env.var_count());
     const v = self.env.view orelse return std.math.maxInt(u64);
     if (self.n == 0 or self.n > 64) return null;
-    const head = (try self.peel_view_node(v.node, v.env)) orelse return null;
-    if (head.var_idx) |vi| return @as(u64, 1) << vi;
-    const o = switch (self.env.node(head.nid)) {
-        .op => |o| o,
-        else => return null,
-    };
-    if (o.kind != .tuple) return null;
-    const args = self.env.node_ids(o.args);
-    if (args.len == 0) return null;
+    const Frame = struct { args: []const ast.NodeId, env: u32 };
+    var stack: [17]Frame = undefined;
+    stack[0] = .{ .args = (&v.node)[0..1], .env = v.env };
+    var depth: usize = 1;
+    var budget: usize = 4096;
     var mask: u64 = 0;
-    for (args) |arg| {
-        const vi = (try self.resolve_single_view_var(arg, head.env_id)) orelse return null;
-        mask |= @as(u64, 1) << vi;
+    while (depth > 0) {
+        const f = &stack[depth - 1];
+        if (f.args.len == 0) {
+            depth -= 1;
+            continue;
+        }
+        if (budget == 0) return null;
+        budget -= 1;
+        const h = (try self.peel_view_node(f.args[0], f.env)) orelse return null;
+        f.args = f.args[1..];
+        if (h.var_idx) |vi| {
+            mask |= @as(u64, 1) << vi;
+            continue;
+        }
+        if (depth == stack.len) return null;
+        const nd = self.env.node(h.nid);
+        if (nd != .op or nd.op.kind != .tuple) return null;
+        const args = self.env.node_ids(nd.op.args);
+        if (args.len == 0) return null;
+        stack[depth] = .{ .args = args, .env = h.env_id };
+        depth += 1;
     }
     return if (mask != 0) mask else null;
 }
@@ -118,7 +113,7 @@ pub fn can_init_packed(self: *const Checker) BfsError!bool {
         if (h.periodic_live_fn != null and h.periodic_live_packed_fn == null) return false;
     }
     const bad_view = (try self.resolve_view_var_mask()) == null or
-        (self.env.view != null and (self.has_symmetry() or self.record));
+        (self.env.view != null and (self.direct_sym.small_m > 24 or self.record));
     const bad_sym = self.has_symmetry() and (self.direct_sym.small_m < 2 or self.record);
     return !(self.disk_frontier_active() or self.opts.store_dir != null or
         self.fp_spill_limit > 0 or self.opts.checkpoint_mins > 0 or
@@ -533,6 +528,9 @@ pub fn init_packed_sym_plan(
     assert(!self.record);
     assert(self.frontier != null);
     defer self.env.reset_scratch();
+    if (self.env.view != null) {
+        return @import("general_bfs_psym_view.zig").init(self, schema, leaves, out);
+    }
     var plan = PackedSymPlan.init(
         self.gpa,
         schema,

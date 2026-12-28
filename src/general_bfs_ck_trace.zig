@@ -51,6 +51,8 @@ pub fn collect_perf_stats(self: *const Checker) types.PerfStats {
         (if (self.direct_sym.small_m > 0) .direct_small else .direct_general)
     else if (self.perms.items.len > 0)
         .perm_list
+    else if (self.bsgs != null)
+        .bsgs
     else
         .none;
     const has_vm = sum.ir_actions_compiled > 0 or sum.ir_preds_compiled > 0 or

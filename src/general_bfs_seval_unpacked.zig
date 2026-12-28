@@ -273,6 +273,8 @@ pub fn fingerprint_full_with(
     var best_perm: u32 = 0;
     const input = if (self.direct_sym.active())
         try self.direct_sym.canonicalize(self, r)
+    else if (ck.bsgs != null)
+        try @import("general_bfs_sym_search.zig").canonical(self, r)
     else if (perm_maps(self).len > 0)
         try self.canonical(r, seed_perm, &best_perm)
     else
@@ -416,7 +418,18 @@ pub noinline fn permuted_model_slow(
 pub fn permute(self: anytype, root: ValueId, permutation: u32) value.Error!ValueId {
     assert(root != none);
     assert(permutation < perm_maps(self).len);
-    if (try self.permuted(root, permutation)) |id| return id;
+    return permute_with(self, root, permutation, self, perm_idx_lookup);
+}
+
+pub fn permute_with(
+    self: anytype,
+    root: ValueId,
+    permutation: u32,
+    ctx: anytype,
+    comptime lookup: anytype,
+) value.Error!ValueId {
+    assert(root != none);
+    if (try lookup(ctx, &self.env.pool, root, permutation)) |id| return id;
     assert(self.perm_work.items.len == 0);
     try self.perm_work.append(self.gpa, .{ .id = root });
     defer value.truncate_list(&self.perm_work, 0);
@@ -424,7 +437,7 @@ pub fn permute(self: anytype, root: ValueId, permutation: u32) value.Error!Value
         const top = self.perm_work.items.len - 1;
         const fr = self.perm_work.items[top];
         if (!fr.expanded) {
-            if (try self.permuted(fr.id, permutation) != null) {
+            if (try lookup(ctx, &self.env.pool, fr.id, permutation) != null) {
                 value.truncate_list(&self.perm_work, top);
                 continue;
             }
@@ -434,15 +447,15 @@ pub fn permute(self: anytype, root: ValueId, permutation: u32) value.Error!Value
                 try self.env.pool.elems(fr.id);
             self.perm_work.items[top].src = src;
             self.perm_work.items[top].expanded = true;
-            if (try self.permute_push_children(src, permutation)) continue;
+            if (try permute_push_kids(self, src, ctx, permutation, lookup)) continue;
         }
         const cur = self.perm_work.items[top];
-        const image = try self.permute_build(cur.src, permutation);
+        const image = try permute_build_with(self, cur.src, ctx, permutation, true, lookup);
         const key = (@as(u64, permutation) << 32) | cur.id;
         try self.perm_memo.put(self.gpa, key, image);
         value.truncate_list(&self.perm_work, top);
     }
-    return (try self.permuted(root, permutation)).?;
+    return (try lookup(ctx, &self.env.pool, root, permutation)).?;
 }
 
 pub inline fn perm_idx_lookup(

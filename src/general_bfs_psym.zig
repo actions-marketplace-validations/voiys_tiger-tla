@@ -14,6 +14,7 @@ const gb_psym_leaves = @import("general_bfs_psym_leaves.zig");
 pub const PackedSymPlan = struct {
     pub const max_slot_orb: usize = 8;
 
+    view: ?*@import("general_bfs_psym_view.zig").Plan = null,
     active: bool = false,
     m: u8 = 0,
     node_meta_off: []u32 = &.{},

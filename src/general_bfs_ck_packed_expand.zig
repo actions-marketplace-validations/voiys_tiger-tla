@@ -147,12 +147,23 @@ pub fn rehash_inits_packed(
     while (i < n_inits) : (i += 1) {
         const prow = init_packed[i * stride ..][0..stride];
         if (sym_plan.active) {
-            const fp = self.direct_sym.packed_orbit_full_fp(
-                &.{ .gpa = self.gpa, .pool = &self.env.pool, .leaves = leaves },
-                schema,
-                sym_plan,
-                prow,
-            ) catch |err| {
+            const fp = (if (sym_plan.view != null)
+                @import("general_bfs_psym_view.zig").fingerprint(
+                    self,
+                    schema,
+                    leaves,
+                    sym_plan,
+                    null,
+                    null,
+                    prow,
+                )
+            else
+                self.direct_sym.packed_orbit_full_fp(
+                    &.{ .gpa = self.gpa, .pool = &self.env.pool, .leaves = leaves },
+                    schema,
+                    sym_plan,
+                    prow,
+                )) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 fresh.deinit(self.gpa);
                 return false;

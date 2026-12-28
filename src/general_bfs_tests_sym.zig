@@ -876,34 +876,6 @@ test "ViewCons checks excluded successors on a seen projection" {
     }
 }
 
-test "explicit S9 from a cycle and transposition cannot run with a partial closure" {
-    const src =
-        \\---- MODULE Cycle ----
-        \\EXTENDS TLC
-        \\CONSTANTS a,b,c,d,e,f,g,h,i
-        \\VARIABLE x
-        \\Cycle9 == (a :> b) @@ (b :> c) @@ (c :> d) @@ (d :> e) @@ (e :> f) @@
-        \\          (f :> g) @@ (g :> h) @@ (h :> i) @@ (i :> a)
-        \\Sym == {Cycle9, (a :> b) @@ (b :> a)}
-        \\Init == x = a
-        \\Next == UNCHANGED x
-        \\====
-    ;
-    const cfg = "CONSTANTS a=a b=b c=c d=d e=e f=f g=g h=h i=i\n" ++
-        "INIT Init\nNEXT Next\nSYMMETRY Sym\n";
-    var model: th.Model = undefined;
-    try th.open_model(&model, src, cfg);
-    defer model.deinit();
-    // Batch the many small permutation allocations under the test leak checker.
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    var r = try general_bfs.run_general_bfs(arena.allocator(), &model.env, .{}, null);
-    defer r.deinit(arena.allocator());
-    try testing.expectEqual(types.CheckStatus.config_error, r.status);
-    try testing.expect(std.mem.indexOf(u8, r.message.?, "explicit limit") != null);
-    try testing.expectEqual(0, r.generated);
-}
-
 test "DirectSym orbit hash reaches every allocated slot" {
     const size = @import("general_bfs_sym_util.zig").orbit_cache_size;
     var seen: [size]bool = @splat(false);

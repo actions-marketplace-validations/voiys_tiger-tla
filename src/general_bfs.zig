@@ -368,6 +368,8 @@ test {
     _ = packed_row;
     _ = @import("general_bfs_tests_core.zig");
     _ = @import("general_bfs_tests_sym.zig");
+    _ = @import("general_bfs_tests_symview.zig");
+    _ = @import("general_bfs_tests_bsgs.zig");
     _ = @import("general_bfs_tests_parallel.zig");
     _ = @import("general_bfs_tests_packed_masks.zig");
     _ = @import("general_bfs_tests_history.zig");

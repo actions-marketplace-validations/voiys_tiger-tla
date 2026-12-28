@@ -49,6 +49,7 @@ pub const GeneralWorker = struct {
     stutter_count: u32 = 0,
     por_ords: std.ArrayList(u32) = .empty,
     por_keys: std.ArrayList(Checker.StateKey) = .empty,
+    bsgs: ?*const @import("general_bfs_sym_bsgs.zig").BsgsGroup = null,
     perms: []const PermMap = &.{},
     flat_perms: []const FlatPerm = &.{},
     direct_sym: DirectSym = .{},

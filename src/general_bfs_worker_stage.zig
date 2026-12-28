@@ -39,6 +39,7 @@ pub fn init_in_place(
         .env_storage = undefined,
         .env = undefined,
         .n = ck.n,
+        .bsgs = if (ck.bsgs) |*group| group else null,
         .perms = ck.perms.items,
         .flat_perms = ck.flat_perms.items,
     };

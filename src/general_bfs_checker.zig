@@ -124,6 +124,7 @@ pub const Checker = struct {
     last_edge_from: u32 = no_parent,
     last_edge_start: usize = 0,
     edge_raw_rows: std.ArrayList(ValueId) = .empty,
+    bsgs: ?@import("general_bfs_sym_bsgs.zig").BsgsGroup = null,
     perms: std.ArrayList(PermMap),
     flat_perms: std.ArrayList(FlatPerm) = .empty,
     state_perm: std.ArrayList(u32) = .empty,
@@ -454,7 +455,6 @@ pub const Checker = struct {
     pub const read_packed_row = gb_ck_ckpt_load.read_packed_row;
     pub const advance_record_accs = gb_ck_ckpt_load.advance_record_accs;
     pub const peel_view_node = gb_ck_packed_init.peel_view_node;
-    pub const resolve_single_view_var = gb_ck_packed_init.resolve_single_view_var;
     pub const resolve_view_var_mask = gb_ck_packed_init.resolve_view_var_mask;
     pub const can_init_packed = gb_ck_packed_init.can_init_packed;
     pub const try_init_packed = gb_ck_packed_init.try_init_packed;

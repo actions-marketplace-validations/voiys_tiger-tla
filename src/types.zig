@@ -278,9 +278,10 @@ pub const DirectSymMode = enum(u8) {
     perm_list,
     direct_small,
     direct_general,
+    bsgs,
 
     pub fn label(self: DirectSymMode) []const u8 {
-        assert(@backingInt(self) <= @backingInt(DirectSymMode.direct_general));
+        assert(@backingInt(self) <= @backingInt(DirectSymMode.bsgs));
         const name = @tagName(self);
         assert(name.len > 0);
         return name;
