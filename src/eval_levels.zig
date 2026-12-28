@@ -4,6 +4,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
+const limits = @import("eval_level_limits.zig");
 const eval_cold = @import("eval_cold.zig");
 const et = @import("eval_types.zig");
 const intern = @import("intern.zig");
@@ -24,7 +25,7 @@ const invalid = intern.invalid_id;
 const open_name = et.open_name;
 const Res = et.Res;
 
-pub const LevelInfo = struct { level: u8, impure: bool };
+pub const LevelInfo = struct { level: u8, impure: bool, violation: NodeId = invalid };
 
 pub const LvlBindKind = enum(u8) { bound, let_def, param_arg, inst_alias, inst_open };
 
@@ -48,6 +49,7 @@ const LevelItem = struct {
     mod: ModuleId,
     lbind: u32,
     under: bool,
+    capped: bool = false,
 };
 
 /// Shared state of one `eval_level_opts` walk: binder chain, work list, dedup set, result.
@@ -62,6 +64,7 @@ const LevelCtx = struct {
     info: LevelInfo = .{ .level = 0, .impure = false },
     tlc_bound: bool = false,
     sany: bool = false,
+    check_caps: bool = false,
     cache_check: bool = false,
 };
 
@@ -69,7 +72,10 @@ const LevelCtx = struct {
 inline fn lvl_child(it: LevelItem, nid: NodeId, lbind: u32) LevelItem {
     assert(nid != invalid);
     assert(it.mod != invalid);
-    return .{ .node = nid, .env = it.env, .mod = it.mod, .lbind = lbind, .under = it.under };
+    var child = it;
+    child.node = nid;
+    child.lbind = lbind;
+    return child;
 }
 
 fn lvl_bind_bound(self: anytype, cx: *LevelCtx, name: StrId, next: u32) Error!u32 {
@@ -201,7 +207,7 @@ pub fn eval_level_sany(
 ) Error!LevelInfo {
     assert(root != invalid);
     assert(mod0 < self.mod_syms.items.len);
-    return eval_level_impl(self, root, env0, mod0, &.{}, false, true);
+    return eval_level_impl(self, root, env0, mod0, &.{}, .sany);
 }
 
 /// `tlc_bound`: TLC's conservative `Tool.getLevelBound` (SpecProcessor's constant-definition
@@ -217,21 +223,28 @@ pub fn eval_level_opts(
 ) Error!LevelInfo {
     assert(root != invalid);
     assert(mod0 < self.mod_syms.items.len);
-    return eval_level_impl(self, root, env0, mod0, init_params, tlc_bound, false);
+    const mode: LevelMode = if (tlc_bound) .bound else .normal;
+    return eval_level_impl(self, root, env0, mod0, init_params, mode);
 }
 
-fn eval_level_impl(
+const LevelMode = enum { normal, bound, sany, check_caps };
+
+/// Track the action-level ceiling through used formals in their caller's context.
+pub fn eval_level_impl(
     self: anytype,
     root: NodeId,
     env0: u32,
     mod0: ModuleId,
     init_params: []const ast.Param,
-    tlc_bound: bool,
-    sany: bool,
+    mode: LevelMode,
 ) Error!LevelInfo {
     assert(root != invalid);
     assert(mod0 < self.mod_syms.items.len);
-    var cx: LevelCtx = .{ .tlc_bound = tlc_bound, .sany = sany };
+    var cx: LevelCtx = .{
+        .tlc_bound = mode == .bound,
+        .sany = mode == .sany or mode == .check_caps,
+        .check_caps = mode == .check_caps,
+    };
     defer mem_util.deinit_fields(&cx, self.gpa);
     var head: u32 = invalid;
     for (init_params) |prm| head = try lvl_bind_bound(self, &cx, prm.name, head);
@@ -252,7 +265,7 @@ fn walk_levels(self: anytype, cx: *LevelCtx, budget: u32) Error!void {
     for (0..budget) |_| {
         const it = cx.work.pop() orelse return;
         try eval_level_step(self, it, cx);
-        if (cx.referenced) return;
+        if (cx.referenced or cx.info.violation != invalid) return;
     }
     if (cx.work.items.len != 0) return self.pool.fail("Level analysis budget exceeded.", .{});
 }
@@ -313,6 +326,7 @@ fn lvl_note_name(
     assert(name != invalid);
     const l = try lvl_name(self, it, name, alias, args, cx);
     assert(l <= 3);
+    if (it.capped and l == 3) cx.info.violation = it.node;
     cx.info.level = @max(cx.info.level, if (it.under and l == 2) 1 else l);
 }
 
@@ -331,6 +345,7 @@ fn eval_level_extra(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
             try cx.work.append(self.gpa, lvl_child(it, l.body, lb));
         },
         .temporal_quant => |t| {
+            if (it.capped) cx.info.violation = it.node;
             cx.info.level = 3;
             for (self.str_ids(t.names)) |v| lb = try lvl_bind_bound(self, cx, v, lb);
             try cx.work.append(self.gpa, lvl_child(it, t.body, lb));
@@ -355,6 +370,9 @@ fn lvl_push_plain_kids(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
         },
         else => 0,
     };
+    if (it.capped and here == 3) cx.info.violation = it.node;
+    const cap = if (cx.check_caps) limits.symbol(self, it, cx.binds.items) else .inherit;
+    if (cap == .ignored) return;
     const clamped: u8 = if (it.under and here == 2) 1 else here;
     cx.info.level = @max(cx.info.level, clamped);
     var kids: std.ArrayList(NodeId) = .empty;
@@ -364,6 +382,7 @@ fn lvl_push_plain_kids(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
     for (kids.items) |k| {
         var item = lvl_child(it, k, it.lbind);
         item.under = marks;
+        item.capped = it.capped or cap == .action;
         try cx.work.append(self.gpa, item);
     }
     assert(cx.info.level <= 3);
@@ -406,7 +425,11 @@ fn lvl_let(
     }
     for (cx.binds.items[first..]) |*b| b.lbind = lb;
     assert(cx.binds.items.len >= first);
-    if (cx.tlc_bound) try lvl_push_let_defs(self, it, defs, lb, cx);
+    if (cx.tlc_bound or cx.check_caps) {
+        var local = it;
+        local.capped = false;
+        try lvl_push_let_defs(self, local, defs, lb, cx);
+    }
     try cx.work.append(self.gpa, lvl_child(it, body, lb));
 }
 
@@ -486,7 +509,16 @@ fn lvl_push_args(
 ) Error!void {
     assert(it.node != invalid);
     assert(args.len <= std.math.maxInt(u32));
-    for (args) |a| try cx.work.append(self.gpa, lvl_child(it, a, it.lbind));
+    // Bound analysis visits actuals both at the application and at builtin resolution.
+    // Queue each closed argument once so nested calls cost linear work.
+    for (args) |a| {
+        const child = lvl_child(it, a, it.lbind);
+        if (cx.tlc_bound) {
+            try lvl_push_dedup(self, cx, child);
+        } else {
+            try cx.work.append(self.gpa, child);
+        }
+    }
 }
 
 fn lvl_push_dedup(self: anytype, cx: *LevelCtx, next: LevelItem) Error!void {
@@ -559,7 +591,9 @@ fn lvl_builtin(
     // In TLC.tla, Print(out, val) == val and PrintT(out) == TRUE. SANY assigns
     // zero weight to out. Evaluation and cache checks still depend on that argument.
     const skip = cx.sany and (bid == .print_t or bid == .print) and args.len != 0;
-    try lvl_push_args(self, it, args[@intFromBool(skip)..], cx);
+    var call = it;
+    if (cx.check_caps and limits.builtin(bid)) call.capped = true;
+    try lvl_push_args(self, call, args[@intFromBool(skip)..], cx);
     return if (bid == .tlc_get and !cx.sany) lvl_tlc_get_level(self, args) else 0;
 }
 
@@ -664,6 +698,7 @@ fn lvl_call_def(
         .mod = dmod,
         .lbind = lb,
         .under = it.under,
+        .capped = it.capped,
     });
     return 0;
 }
@@ -677,6 +712,7 @@ fn lvl_scoped_name(
     cx: *LevelCtx,
 ) Error!u8 {
     assert(it.env != invalid);
+    assert(name != invalid);
     const first_cell = self.cells.items.len;
     const res = self.resolve_ref(name, alias, it.env, args) catch |err| switch (err) {
         error.EvalFailed => {
@@ -718,6 +754,7 @@ fn lvl_scoped_name(
                 .mod = em,
                 .lbind = invalid,
                 .under = it.under,
+                .capped = it.capped,
             });
             return 0;
         },
@@ -791,6 +828,7 @@ fn lvl_local_cell(
                 .mod = cm,
                 .lbind = cx.captures.get(cell) orelse invalid,
                 .under = it.under,
+                .capped = it.capped,
             });
         },
         .let_val, .op_let, .op_def => {
@@ -822,6 +860,7 @@ fn lvl_subexpr(self: anytype, it: LevelItem, cx: *LevelCtx) Error!void {
         .mod = sm,
         .lbind = invalid,
         .under = it.under,
+        .capped = it.capped,
     });
 }
 
@@ -849,6 +888,7 @@ fn lvl_local_bind(
                 .mod = b.mod,
                 .lbind = b.lbind,
                 .under = it.under,
+                .capped = it.capped,
             });
             return 0;
         },

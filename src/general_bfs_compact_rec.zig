@@ -42,6 +42,8 @@ const SerialLevelOutcome = union(enum) {
 pub fn can_try_compact_record(ck: *const Checker) BfsError!bool {
     assert(ck.metadata_valid());
     assert(ck.head == 0);
+    // A monitor may require ordered expansion after seeing the initial tableau.
+    if (ck.hooks) |h| if (h.on_init_done_fn != null) return false;
     if (ck.frontier != null or !ck.record or !ck.allow_packed_record) return false;
     if (ck.seed_rows != null or ck.env.init_preds.items.len == 0) return false;
     if (ck.env.actions.items.len == 0 or ck.env.loaded_trace_len > 0) return false;

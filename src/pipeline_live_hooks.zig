@@ -23,7 +23,6 @@ const Run = pipe_lowered.Run;
 const Lowered = pipe_lowered.Lowered;
 const SafetyAtomCtx = pipe_live_report.SafetyAtomCtx;
 const use_online_safety_mon = pipe_live_report.use_online_safety_mon;
-const report_safety_hit = pipe_live_report.report_safety_hit;
 const check_temporal_graph_ext = pipe_live_rows.check_temporal_graph_ext;
 const pipe_live_safety_par = @import("pipeline_live_safety_par.zig");
 const ParSafetyMonitor = pipe_live_safety_par.ParSafetyMonitor;
@@ -62,6 +61,9 @@ pub const LiveHooksCtx = struct {
     vm: general_ir.VmExec = .{},
     pending_hit: ?liveness.SafetyHit = null,
     pending_state: u32 = invalid,
+    pending_error: ?general_bfs.TemporalHit = null,
+    ordered: bool = false,
+    stutter_seen: bool = false,
     par_safety: ?ParSafetyMonitor = null,
 
     pub fn init_par_safety(self: *LiveHooksCtx) OomError!void {
@@ -97,6 +99,11 @@ pub const LiveHooksCtx = struct {
     }
 
     fn clear_pending_hit(self: *LiveHooksCtx) void {
+        assert(self.run.env.frozen);
+        assert((self.pending_hit == null) == (self.pending_state == invalid));
+        if (self.pending_error) |err| err.deinit(self.run.gpa);
+        self.pending_error = null;
+        self.stutter_seen = false;
         if (self.pending_hit) |*h| h.deinit(self.run.gpa);
         self.pending_hit = null;
         self.pending_state = invalid;
@@ -115,18 +122,71 @@ pub const LiveHooksCtx = struct {
         assert(self.run.env.frozen);
         assert(self.low.lw.pool == &self.low.pool);
         const check_init = self.low.safety_mon != null or self.has_init_tableau_preds();
-        const use_on_step = use_online_safety_mon(self.run, self.low);
+        const use_on_step = self.low.safety_mon != null and
+            (self.par_safety == null or use_online_safety_mon(self.run, self.low));
+        self.ordered = use_on_step;
         const use_par_lvl = !use_on_step and self.par_safety != null;
         const has_periodic = self.low.norm.branch_count() > 0 or
             (self.low.safety_mon != null and !use_on_step and !use_par_lvl);
         return .{
             .ctx = self,
             .on_init_fn = if (check_init) on_init else null,
+            .on_init_done_fn = if (use_par_lvl) on_init_done else null,
             .on_step_fn = if (use_on_step) on_step else null,
+            .on_source_done_fn = if (use_on_step or use_par_lvl) on_source_done else null,
             .on_level_commit_fn = if (use_par_lvl) on_level_commit else null,
             .periodic_live_fn = if (has_periodic) periodic_live else null,
             .periodic_live_packed_fn = if (has_periodic) periodic_live_packed else null,
         };
+    }
+
+    // The initial tableau can already have an accepting particle. Commit those
+    // sources in order before enabling packed or speculative level expansion.
+    fn on_init_done(h: *general_bfs.TemporalHooks) void {
+        const self: *LiveHooksCtx = @ptrCast(@alignCast(h.ctx));
+        assert(self.par_safety != null);
+        assert(h.on_level_commit_fn != null);
+        const ps = &self.par_safety.?;
+        const dst = ps.pending_state;
+        const hit = ps.take_pending_raw() orelse return;
+        ps.deinit();
+        self.par_safety = null;
+        self.defer_hit(hit, dst);
+        h.* = self.hooks();
+    }
+
+    fn on_source_done(
+        raw: *anyopaque,
+        src_id: u32,
+        level_end: u32,
+        state_count: u32,
+    ) OomError!?general_bfs.TemporalHit {
+        const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
+        assert(src_id < level_end);
+        assert(self.run.env.frozen);
+        self.stutter_seen = false;
+        if (self.pending_error) |err| {
+            self.pending_error = null;
+            self.clear_pending_hit();
+            return err;
+        }
+        const target = self.pending_hit_state();
+        if (src_id < target) return null;
+        // Preserve the same-level precedence of the next parent's first ordinary
+        // check for a witness reached via an edge (including a partial Next).
+        if (self.pending_hit) |hit| {
+            if (hit.states.len > 1 and src_id == target and src_id + 1 < level_end) return null;
+            // Keep the first deadlock check on the next frontier ahead of an initial
+            // conditional safety obligation. The ordinary monitor has no such guard.
+            if (hit.states.len == 1 and src_id == target and src_id + 1 == level_end and
+                level_end < state_count and self.run.opts.check_deadlock and
+                self.run.env.check_deadlock and self.low.lw.guarded_safety.contains(hit.prop_idx))
+            {
+                return null;
+            }
+        }
+        const hit = self.take_raw_pending_hit() orelse return null;
+        return try self.convert_hit(hit);
     }
 
     fn convert_hit(
@@ -172,15 +232,6 @@ pub const LiveHooksCtx = struct {
             var hm = hit;
             hm.deinit(self.run.gpa);
         }
-    }
-
-    fn take_pending_hit(self: *LiveHooksCtx) OomError!?general_bfs.TemporalHit {
-        assert(self.run.env.frozen);
-        const hit = self.pending_hit orelse return null;
-        self.pending_hit = null;
-        self.pending_state = invalid;
-        assert(self.pending_hit == null);
-        return try self.convert_hit(hit);
     }
 
     fn is_immediate_init_viol_group(norm: *const liveness.Normalized, grp_idx: usize) bool {
@@ -261,6 +312,9 @@ pub const LiveHooksCtx = struct {
             const hit = mon.on_init(state_id, ev) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 const msg = try pipe_live_report.format_eval_err(self.run.gpa, err_text.items);
+                if (self.run.env.pool.fault_origin == .runtime) {
+                    return .{ .runtime_exception = msg };
+                }
                 return .{ .eval_error = msg };
             };
             if (hit) |h| self.record_hit(h, state_id);
@@ -337,8 +391,10 @@ pub const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(self.run.env.frozen);
         assert(dst_row.len == n);
-        if (self.pending_hit != null and src_id > self.pending_state) {
-            return try self.take_pending_hit();
+        if (self.pending_error != null) return null;
+        if (src_id == dst_id) {
+            if (self.stutter_seen) return null;
+            self.stutter_seen = true;
         }
         var err_text: std.ArrayList(u8) = .empty;
         defer err_text.deinit(self.run.gpa);
@@ -347,7 +403,11 @@ pub const LiveHooksCtx = struct {
         const hit = self.low.safety_mon.?.on_step(src_id, dst_id, act, ev) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             const msg = try pipe_live_report.format_eval_err(self.run.gpa, err_text.items);
-            return .{ .eval_error = msg };
+            self.pending_error = if (self.run.env.pool.fault_origin == .runtime)
+                .{ .runtime_exception = msg }
+            else
+                .{ .eval_error = msg };
+            return null;
         };
         if (hit) |h| self.record_hit(h, dst_id);
         return null;
@@ -359,7 +419,11 @@ pub const LiveHooksCtx = struct {
     ) OomError!general_bfs.LevelCommitOutcome {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(self.run.env.frozen);
-        return self.par_safety.?.on_level_commit(view);
+        assert(self.par_safety != null);
+        return self.par_safety.?.on_level_commit(view, .{
+            .ctx = self,
+            .on_source_done_fn = on_source_done,
+        });
     }
 
     fn periodic_live(
@@ -371,21 +435,6 @@ pub const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(result.status == .ok);
         assert(self.run.env.frozen);
-        const ps = self.pending_hit_state();
-        if (ps != invalid and @as(u64, ps) + 1 < result.completed_expands) {
-            if (self.take_raw_pending_hit()) |hit| {
-                try report_safety_hit(
-                    self.run,
-                    all_rows,
-                    null,
-                    self.run.env.var_count(),
-                    hit,
-                    result,
-                    true,
-                );
-                return result.status != .ok;
-            }
-        }
         const skip_safety = self.par_safety != null and !self.par_safety.?.fallback;
         try check_temporal_graph_ext(
             self.run,
@@ -408,21 +457,6 @@ pub const LiveHooksCtx = struct {
         const self: *LiveHooksCtx = @ptrCast(@alignCast(raw));
         assert(result.status == .ok);
         assert(packed_graph.active());
-        const ps = self.pending_hit_state();
-        if (ps != invalid and @as(u64, ps) + 1 < result.completed_expands) {
-            if (self.take_raw_pending_hit()) |hit| {
-                try report_safety_hit(
-                    self.run,
-                    &.{},
-                    packed_graph,
-                    self.run.env.var_count(),
-                    hit,
-                    result,
-                    true,
-                );
-                return result.status != .ok;
-            }
-        }
         const skip_safety = self.par_safety != null and !self.par_safety.?.fallback;
         try check_temporal_graph_ext(
             self.run,

@@ -305,8 +305,10 @@ fn setup_failure(
         error.ParseFailed => .{ .parse_error, "Semantic analysis of the modules failed." },
         error.ConfigFailed => .{ .config_error, "The model could not be set up from the " ++
             "configuration (ModelEnv setup failed)." },
-        error.EvalFailed => .{ .runtime_error, "Evaluating the constants or definitions " ++
-            "of the model failed during setup." },
+        error.PropertyDomainFailed, error.EvalFailed => .{
+            .runtime_error,
+            "Evaluating the constants or definitions of the model failed during setup.",
+        },
     };
     var r = try failure(gpa, status, "{s}", .{if (text.len > 0) text else fallback});
     if (err == error.EvalFailed and !keep_eval_255(text)) r.eval_code = types.eval_code_spec;

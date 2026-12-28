@@ -118,10 +118,10 @@ fn init_trace_env(gpa: Allocator, io: std.Io, m: *TraceModel) Error!?TraceResult
         const code: u8 = switch (err) {
             error.ParseFailed => exit_spec_error,
             error.ConfigFailed => exit_cfg_error,
-            error.EvalFailed => exit_runtime_error,
+            error.EvalFailed, error.PropertyDomainFailed => exit_runtime_error,
             error.OutOfMemory => unreachable,
         };
-        const st: TraceStatus = if (err == error.EvalFailed) .runtime_error else .spec_error;
+        const st: TraceStatus = if (code == exit_runtime_error) .runtime_error else .spec_error;
         const msg = if (err_buf.items.len > 0) err_buf.items else @errorName(err);
         return try make_error(gpa, st, code, 0, "{s}", .{msg});
     };

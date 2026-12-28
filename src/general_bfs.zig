@@ -38,15 +38,18 @@ pub const TemporalHit = union(enum) {
         actions: []i32,
     },
     eval_error: []const u8,
+    runtime_exception: []const u8,
 
     pub fn deinit(self: TemporalHit, gpa: std.mem.Allocator) void {
         switch (self) {
             .violated => |v| {
+                assert(v.states.len > 0);
+                assert(v.states.len == v.actions.len);
                 gpa.free(v.prop_name);
                 gpa.free(v.states);
                 gpa.free(v.actions);
             },
-            .eval_error => |m| gpa.free(m),
+            .eval_error, .runtime_exception => |m| gpa.free(m),
         }
     }
 };
@@ -132,6 +135,13 @@ pub const TemporalHooks = struct {
         act: i32,
         all_rows: []const ValueId,
         n: u32,
+    ) BfsError!?TemporalHit = null,
+    on_init_done_fn: ?*const fn (hooks: *TemporalHooks) void = null,
+    on_source_done_fn: ?*const fn (
+        ctx: *anyopaque,
+        src_id: u32,
+        level_end: u32,
+        state_count: u32,
     ) BfsError!?TemporalHit = null,
     on_level_commit_fn: ?*const fn (
         ctx: *anyopaque,

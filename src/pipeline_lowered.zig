@@ -523,7 +523,11 @@ fn lower_all(
     lw.in_fairness = true;
     for (lw.env.fairness.items) |p| try fair.append(lw.gpa, try lw.lower(p));
     lw.in_fairness = false;
-    for (lw.env.live_props.items) |p| try props.append(lw.gpa, try lw.lower(p));
+    for (lw.env.live_props.items) |p| {
+        lw.prop_idx = @intCast(props.items.len);
+        lw.split_safety = fair.items.len == 0 and !Lowered.prop_has_liveness(lw.env, p.node);
+        try props.append(lw.gpa, try lw.lower(p));
+    }
     assert(props.items.len == lw.env.live_props.items.len);
 }
 
@@ -539,7 +543,8 @@ fn lower_failure(
         error.Unsupported => return unsupported_failure(run, lw, r),
         else => |e| e,
     };
-    return live_failure(run.gpa, live_err, lw.err_text.items, r);
+    try live_failure(run.gpa, live_err, lw.err_text.items, r);
+    if (lw.module_fault) r.eval_code = 0;
 }
 
 fn unsupported_failure(run: Run, lw: *const Lowerer, r: *types.CheckResult) OomError!void {

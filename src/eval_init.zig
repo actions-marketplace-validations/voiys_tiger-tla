@@ -458,6 +458,17 @@ pub fn fail(self: *ModelEnv, comptime fmt: []const u8, args: anytype) Error {
     return self.pool.fail(fmt, args);
 }
 
+pub fn undefined_case(self: *ModelEnv) Error {
+    assert(self.pool.consistent());
+    const err = self.fail(
+        "Attempted to evaluate a CASE expression in which none of the conditions were true.",
+        .{},
+    );
+    assert(err == error.EvalFailed or err == error.OutOfMemory);
+    self.pool.fault_origin = .runtime;
+    return err;
+}
+
 pub fn config_fail(self: *ModelEnv, comptime fmt: []const u8, args: anytype) SetupError {
     assert(fmt.len <= std.math.maxInt(u32));
     assert(fmt.len > 0);

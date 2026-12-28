@@ -61,7 +61,7 @@ pub fn let(self: *Parser, input: Let) !void {
             defer frame.defs.deinit(self.scratch);
             defer frame.insts.deinit(self.scratch);
             defer frame.recursive.deinit(self.scratch);
-            self.mark_recursive(frame.defs.items, frame.recursive.items);
+            try self.mark_recursive(frame.defs.items, frame.recursive.items);
             self.result = .{ .node = try self.node(frame.start, .{ .let_in = .{
                 .defs = try self.slice(ast.DefId, &self.store.def_ids, frame.defs.items),
                 .insts = try self.slice(ast.InstId, &self.store.inst_ids, frame.insts.items),
@@ -294,12 +294,15 @@ pub fn looks_like_definition(self: *const Parser) bool {
         self.peek(2).is("==");
 }
 
-pub fn declarations(self: *Parser, into: *std.ArrayList(ast.StrId)) !void {
+pub fn declarations(self: *Parser, into: *std.ArrayList(parser_types.RecursiveDecl)) !void {
     assert(self.pos < self.tokens.len);
     assert(!self.pool.read_only);
     while (true) {
-        const param = try self.parameter(true);
-        try into.append(self.scratch, param.name);
+        const token = self.peek(0);
+        try into.append(self.scratch, .{
+            .param = try self.parameter(true),
+            .pos = (@as(u64, token.line) << 32) | token.col,
+        });
         if (!self.eat(",")) break;
     }
 }
@@ -347,12 +350,26 @@ pub fn add_unit(
     }
 }
 
-pub fn mark_recursive(self: *Parser, defs: []const ast.DefId, recursive: []const ast.StrId) void {
+pub fn mark_recursive(
+    self: *Parser,
+    defs: []const ast.DefId,
+    recursive: []const parser_types.RecursiveDecl,
+) !void {
     assert(defs.len <= self.store.defs.items.len);
     assert(recursive.len <= self.tokens.len);
     if (recursive.len == 0) return;
     for (defs) |id| {
         const def = &self.store.defs.items[id];
-        def.is_recursive = std.mem.indexOfScalar(ast.StrId, recursive, def.name) != null;
+        for (recursive) |decl| {
+            if (decl.param.name != def.name) continue;
+            const start = (@as(u64, def.loc.line_start) << 32) | def.loc.col_start;
+            const function = def.body != none and self.store.node(def.body) == .fcn_def;
+            if (decl.pos >= start or (!function and decl.param.arity != def.params.len)) {
+                return error.InvalidRecursiveDeclaration;
+            }
+            def.is_recursive = true;
+            def.recursive_pos = decl.pos;
+            break;
+        }
     }
 }

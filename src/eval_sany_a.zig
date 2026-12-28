@@ -250,6 +250,15 @@ pub fn validate_expr(
         if (visits > 1 << 20) break;
         try self.validate_expr_step(it, m, params, &binds, &work);
     }
+    const env = if (m == self.root_module) self.root_env() else invalid;
+    const info = try eval_levels.eval_level_impl(self, root, env, m, params, .check_caps);
+    if (info.violation != invalid) {
+        const loc = self.store.loc_of(info.violation);
+        return self.parse_fail(
+            "Level error: argument exceeds action level at line {d}, column {d}.",
+            .{ loc.line_start, loc.col_start },
+        );
+    }
 }
 
 pub fn validate_expr_step(
@@ -430,6 +439,7 @@ pub fn validate_let_node(
         }
     }
     const defs = AstStore.get_slice(DefId, &self.store.def_ids, l.defs);
+    const rec_start = binds.items.len;
     for (defs) |d| {
         const def = self.def_of(d);
         if (!def.is_recursive) continue;
@@ -438,8 +448,10 @@ pub fn validate_let_node(
             .name = def.name,
             .next = lb,
             .node = d,
+            .mod = m,
         });
     }
+    for (binds.items[rec_start..]) |*b| b.lbind = lb;
     for (defs) |d| {
         const def = self.def_of(d);
         if (def.inst_id != invalid) {
@@ -460,6 +472,8 @@ pub fn validate_let_node(
                 .name = def.name,
                 .next = lb,
                 .node = d,
+                .mod = m,
+                .lbind = lb,
             });
         }
     }

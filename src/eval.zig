@@ -61,7 +61,13 @@ pub const ValueId = value.ValueId;
 pub const ValuePool = value.ValuePool;
 pub const Error = value.Error;
 
-pub const SetupError = error{ ConfigFailed, EvalFailed, OutOfMemory, ParseFailed };
+pub const SetupError = error{
+    ConfigFailed,
+    EvalFailed,
+    OutOfMemory,
+    ParseFailed,
+    PropertyDomainFailed,
+};
 
 const StrId = intern.StrId;
 const NodeId = ast.NodeId;
@@ -247,8 +253,6 @@ pub const ModelEnv = struct {
     /// Optional Snowcat variable type hints (null when untyped or typecheck had errors).
     var_type_hints: ?typecheck.TypedHints = null,
 
-    const LvlBind = eval_levels.LvlBind;
-    const lvl_lookup = eval_levels.lvl_lookup;
     const builtin_index = eval_levels.builtin_index;
 
     /// Whether the module of instance `inst` exports a definition named `name`.
@@ -376,42 +380,7 @@ pub const ModelEnv = struct {
         }
     }
 
-    pub fn validate_alias_use(
-        self: *ModelEnv,
-        name: StrId,
-        alias: StrId,
-        it: SemItem,
-        m: ModuleId,
-        binds: *const std.ArrayList(LvlBind),
-    ) SetupError!void {
-        assert(alias != invalid);
-        assert(m < self.mod_syms.items.len);
-        const text = self.name_text(alias);
-        const head_txt = if (std.mem.indexOfScalar(u8, text, '!')) |i| text[0..i] else text;
-        const hid = self.strings.lookup(head_txt) orelse return self.parse_fail(
-            "Unknown operator or module alias {s}.",
-            .{head_txt},
-        );
-        if (lvl_lookup(binds.items, it.lbind, hid) != null) return;
-        if (self.lookup_sym_with_parent(m, hid) != null) {
-            if (self.alias_module(alias, m)) |tmod| {
-                if (self.mod_syms.items[tmod].get(name)) |ts| {
-                    if (!ts.hidden and !ts.local) return;
-                }
-                const tn = self.mod_name(tmod);
-                if (stdlib.is_std_module(tn) or stdlib.is_community_module(tn)) return;
-                if (self.is_module_builtin(tmod, name)) return;
-                return self.parse_fail(
-                    "Unknown operator {s}!{s}.",
-                    .{ text, self.name_text(name) },
-                );
-            }
-            return;
-        }
-        if (stdlib.is_std_module(head_txt) or stdlib.is_community_module(head_txt)) return;
-        return self.parse_fail("Unknown module or instance alias {s}.", .{head_txt});
-    }
-
+    pub const validate_alias_use = m_sany_b.validate_alias_use;
     pub const validate_inst_call_levels = m_sany_b.validate_inst_call_levels;
 
     pub fn resolve_cfg_target(self: *ModelEnv, c: ast.CfgConst) SetupError!?Sym {
@@ -495,6 +464,7 @@ pub const ModelEnv = struct {
     pub const def_params = m_init.def_params;
     pub const bound_at = m_init.bound_at;
     pub const fail = m_init.fail;
+    pub const undefined_case = m_init.undefined_case;
     pub const config_fail = m_init.config_fail;
     pub const undefined_ident = m_init.undefined_ident;
     pub const not_bool = m_init.not_bool;

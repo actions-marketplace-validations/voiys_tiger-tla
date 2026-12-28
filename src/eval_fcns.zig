@@ -133,10 +133,7 @@ pub fn ev_case(self: *ModelEnv, f: Frame, arms_r: RangeSlice, other: NodeId) Err
         self.top().step = f.step + 1;
         return self.push_eval(arms[f.step].guard, f.env, f.lazy);
     }
-    if (other == invalid) return self.fail(
-        "Attempted to evaluate a CASE expression in which none of the conditions were true.",
-        .{},
-    );
+    if (other == invalid) return self.undefined_case();
     self.top().step = 1000;
     try self.push_eval(other, f.env, f.lazy);
 }

@@ -34,10 +34,7 @@ pub fn drv_case(self: *ModelEnv, di: u32, g: Goal, arms_r: RangeSlice, k: u32) E
         return self.push_eval(arms[k].guard, g.env, false);
     }
     const other = self.node(g.node).case_expr.other;
-    if (other == invalid) return self.fail(
-        "Attempted to evaluate a CASE expression in which none of the conditions were true.",
-        .{},
-    );
+    if (other == invalid) return self.undefined_case();
     assert(other != invalid);
     try self.drv_prepend(di, .expr, other, g.env);
 }

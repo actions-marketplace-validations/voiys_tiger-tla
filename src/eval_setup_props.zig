@@ -218,8 +218,10 @@ pub fn unroll_prop_forall(
     }
     var envs: std.ArrayList(u32) = .empty;
     defer envs.deinit(self.gpa);
+    self.pool.fault_origin = .ordinary;
     self.all_bindings(q.bounds, env, &envs) catch |err| switch (err) {
         error.EvalFailed => {
+            if (self.pool.fault_origin == .module) return error.PropertyDomainFailed;
             self.abort();
             return false;
         },

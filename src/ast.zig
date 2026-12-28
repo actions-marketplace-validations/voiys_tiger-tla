@@ -221,6 +221,7 @@ pub const DefNode = struct {
     body: NodeId,
     is_local: bool,
     is_recursive: bool,
+    recursive_pos: u64 = 0,
     is_statement: bool = false,
     is_theorem: bool = false,
     is_sequent: bool = false,

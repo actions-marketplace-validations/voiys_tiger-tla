@@ -51,8 +51,10 @@ pub fn temporal_hit_failure(
     is_init: bool,
 ) BfsError!Failure {
     assert(extra_row.len == 0 or extra_row.len == self.n);
+    assert(self.env.frozen);
     switch (hit) {
         .eval_error => |msg| return temporal_eval_err_failure(msg),
+        .runtime_exception => |msg| return .{ .status = .runtime_error, .message = msg },
         .violated => |v| {
             var name_transferred = false;
             defer if (!name_transferred) self.gpa.free(v.prop_name);
@@ -199,7 +201,10 @@ pub fn expand(self: *Checker, sid: u32, lvl: u32, level_end: u32) BfsError!?Fail
     self.stream_emitted = 0;
     self.fail_sid_passed_step = false;
     self.fail_sid_passed_edges = 0;
-    if (self.por_plan.active()) return self.expand_por(sid, lvl, level_end);
+    if (self.por_plan.active()) {
+        if (try self.expand_por(sid, lvl, level_end)) |f| return f;
+        return complete_source(self, sid, level_end);
+    }
     value.truncate_list(&self.rows, 0);
     value.truncate_list(&self.acts, 0);
     const cur = try self.prepare_expand_cur(sid);
@@ -244,6 +249,29 @@ pub fn expand(self: *Checker, sid: u32, lvl: u32, level_end: u32) BfsError!?Fail
     }
     try self.record_outdegree(fresh);
     assert(self.outdeg_count == self.head);
+    return complete_source(self, sid, level_end);
+}
+
+fn complete_source(self: *Checker, sid: u32, level_end: u32) BfsError!?Failure {
+    assert(sid < level_end);
+    assert(level_end <= self.count());
+    const hooks = self.hooks orelse return null;
+    const step = hooks.on_step_fn orelse return null;
+    const done = hooks.on_source_done_fn orelse return null;
+    // The temporal graph includes the implicit stutter even if Next has no successors.
+    // It does not contribute to generated or distinct state counts.
+    if (try step(hooks.ctx, sid, sid, self.row(sid), -1, self.states.items, self.n)) |hit| {
+        if (!self.opts.continue_on_error) {
+            return try self.temporal_hit_failure(hit, &.{}, -1, false);
+        }
+        hit.deinit(self.gpa);
+    }
+    if (try done(hooks.ctx, sid, level_end, self.count())) |hit| {
+        if (!self.opts.continue_on_error) {
+            return try self.temporal_hit_failure(hit, &.{}, -1, false);
+        }
+        hit.deinit(self.gpa);
+    }
     return null;
 }
 
@@ -589,7 +617,7 @@ pub fn successor_checks(
 pub fn check_step_hooks(self: *Checker, x: Succ, id: u32) BfsError!?Failure {
     assert(x.sid < self.count());
     assert(id == no_parent or id < self.count());
-    if (self.skip_step_hooks) return null;
+    if (self.skip_step_hooks or id == no_parent) return null;
     self.fail_sid_passed_step = true;
     if (self.record and x.sid < self.edge_deg.items.len) {
         self.fail_sid_passed_edges = self.edge_deg.items[x.sid];

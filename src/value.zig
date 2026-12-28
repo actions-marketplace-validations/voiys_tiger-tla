@@ -289,6 +289,8 @@ pub const ValuePool = struct {
     empty_tuple: ValueId,
     empty_set: ValueId,
     err_msg: std.ArrayList(u8),
+    // A module EvalException escapes SpecProcessor's speculative context construction.
+    fault_origin: enum { ordinary, module, runtime } = .ordinary,
     cmp_stack: std.ArrayList(u32),
     eq_stack: std.ArrayList(u32),
     mem_stack: std.ArrayList(u32),

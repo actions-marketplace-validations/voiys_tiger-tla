@@ -606,6 +606,9 @@ pub fn run_initial_phase(self: *Checker) BfsError!?Failure {
                 if (try self.initial()) |f| return f;
                 if (self.env.init_preds.items.len == 0) return try self.finish_ok();
                 if (self.frontier) |*front| front.end = self.count();
+                if (self.hooks) |*hooks| {
+                    if (hooks.on_init_done_fn) |cb| cb(hooks);
+                }
                 try self.try_init_packed();
                 if (self.packed_active and self.frontier == null) {
                     gb_compact_rec.release_scratch_arena(self);

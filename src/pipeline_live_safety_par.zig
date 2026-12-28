@@ -48,6 +48,8 @@ const HitKey = struct {
     tr_idx: u32 = invalid,
 
     fn lt(a: HitKey, b: HitKey) bool {
+        assert((a.dst == invalid) == (a.tr_idx == invalid));
+        assert((b.dst == invalid) == (b.tr_idx == invalid));
         const ka = [5]u32{ a.src, a.edge_ord, a.prop_idx, a.dst, a.src_part };
         const kb = [5]u32{ b.src, b.edge_ord, b.prop_idx, b.dst, b.src_part };
         for (ka, kb) |x, y| if (x != y) return x < y;
@@ -66,11 +68,14 @@ const BitEvalCtx = struct {
     atom_bits: []const std.ArrayList(u64),
 
     fn ev(self: *const BitEvalCtx) liveness.SafetyEval {
+        assert(self.atom_bits.len <= self.atom_slot.len);
+        assert(self.atom_slot.len <= invalid);
         return .{ .ctx = self, .eval_atom_fn = eval_atom };
     }
 
     fn eval_atom(raw: *const anyopaque, s: u32, aid: u32) liveness.EvalError!bool {
         const self: *const BitEvalCtx = @ptrCast(@alignCast(raw));
+        assert(aid < self.atom_slot.len);
         const slot = self.atom_slot[aid];
         assert(slot != invalid);
         return (self.atom_bits[slot].items[s >> 6] & (@as(u64, 1) << @intCast(s & 63))) != 0;
@@ -94,6 +99,8 @@ fn tab_particle_holds(
     s: u32,
     ev: liveness.SafetyEval,
 ) liveness.Error!bool {
+    assert(p < tab.particles.items.len);
+    assert(s != invalid);
     for (tab.preds_of(p)) |pred| {
         if (!try liveness.eval_state_temp(pool, pred, s, ev)) return false;
     }
@@ -123,15 +130,18 @@ fn expand_wave_item(
     best: *HitKey,
 ) liveness.Error!void {
     assert(item.state < job.view.lvl_end);
+    assert(item.tr_idx < job.mon.trackers.len);
     const mon = job.mon;
     const tr = &mon.trackers[item.tr_idx];
     const es = mon.edge_offsets.items[item.state];
     const ee = mon.edge_offsets.items[item.state + 1];
     const succs = tr.tab.succ_of(item.part);
-    var e: u32 = es;
-    while (e < ee) : (e += 1) {
-        const dst = job.view.edge_to[e];
-        const act = job.view.edge_act[e];
+    var stutter = false;
+    for (es..@as(usize, ee) + 1) |e| {
+        if (e == ee and stutter) break;
+        const dst = if (e == ee) item.state else job.view.edge_to[e];
+        const act = if (e == ee) -1 else job.view.edge_act[e];
+        if (dst == item.state) stutter = true;
         for (succs) |q| {
             if (tr.parents.contains(pair_key(dst, q))) continue;
             if (!try tab_particle_holds(&mon.low.pool, tr.tab, q, dst, job.bit_ev)) continue;
@@ -140,7 +150,7 @@ fn expand_wave_item(
                     .dst = dst,
                     .prop_idx = tr.prop_idx,
                     .src = item.state,
-                    .edge_ord = e - es,
+                    .edge_ord = @intCast(e - es),
                     .src_part = item.part,
                     .act = act,
                     .tr_idx = item.tr_idx,
@@ -161,6 +171,8 @@ fn expand_wave_item(
 fn wave_worker_cb(ctx_ptr: *anyopaque, tid: u32) void {
     const job: *WaveJob = @ptrCast(@alignCast(ctx_ptr));
     if (tid >= job.n_threads or job.aborted.load(.acquire)) return;
+    assert(tid < job.worker_disc.len);
+    assert(tid < job.worker_hits.len);
     const disc = &job.worker_disc[tid];
     const best = &job.worker_hits[tid];
     const wave = job.mon.curr_wave.items;
@@ -211,6 +223,8 @@ pub const ParSafetyMonitor = struct {
     fallback: bool = false,
 
     pub fn init(run: Run, low: *Lowered) OomError!?ParSafetyMonitor {
+        assert(run.env.frozen);
+        assert(run.opts.workers > 0);
         if (!can_use(run, low)) return null;
         const gpa = run.gpa;
         const mon = &low.safety_mon.?;
@@ -253,6 +267,8 @@ pub const ParSafetyMonitor = struct {
     }
 
     pub fn deinit(self: *ParSafetyMonitor) void {
+        assert(self.trackers.len > 0);
+        assert(self.atom_bits.len == self.atom_ids.len);
         if (self.pending_hit) |*h| h.deinit(self.gpa);
         self.pending_hit = null;
         if (self.pool) |*p| p.deinit();
@@ -269,6 +285,8 @@ pub const ParSafetyMonitor = struct {
     }
 
     pub fn reset(self: *ParSafetyMonitor) void {
+        assert(self.trackers.len > 0);
+        assert(self.atom_bits.len == self.atom_ids.len);
         if (self.pending_hit) |*h| h.deinit(self.gpa);
         self.pending_hit = null;
         self.pending_state = invalid;
@@ -302,61 +320,63 @@ pub const ParSafetyMonitor = struct {
     }
 
     pub fn take_pending_raw(self: *ParSafetyMonitor) ?liveness.SafetyHit {
+        assert(self.trackers.len > 0);
+        assert((self.pending_hit == null) == (self.pending_state == invalid));
         const hit = self.pending_hit orelse return null;
         self.pending_hit = null;
         self.pending_state = invalid;
         return hit;
     }
 
-    fn flush_pending_if_ready(
+    pub fn on_level_commit(
         self: *ParSafetyMonitor,
         view: LevelView,
-    ) OomError!?general_bfs.TemporalHit {
-        if (self.pending_hit == null) return null;
-        const final_lvl = view.lvl_end == view.state_count;
-        if (!final_lvl and @as(u64, view.lvl_end) <= @as(u64, self.pending_state) + 1) {
-            return null;
-        }
-        const hit = self.take_pending_raw().?;
-        const nm = self.run.env.name_text(self.run.env.live_props.items[hit.prop_idx].name);
-        const pname = self.gpa.dupe(u8, nm) catch |err| {
-            var hm = hit;
-            hm.deinit(self.gpa);
-            return err;
-        };
-        return .{ .violated = .{
-            .prop_name = pname,
-            .states = hit.states,
-            .actions = hit.actions,
-        } };
-    }
-
-    pub fn on_level_commit(self: *ParSafetyMonitor, view: LevelView) OomError!LevelCommitOutcome {
+        hooks: general_bfs.TemporalHooks,
+    ) OomError!LevelCommitOutcome {
+        assert(view.lvl_start < view.lvl_end);
+        assert(hooks.on_source_done_fn != null);
         if (self.fallback) return .fallback;
         if (view.lvl == 1 and view.lvl_start == 0 and self.prev_lvl_end != 0) self.reset();
         if (view.lvl == 1) self.init_count = view.lvl_end;
-        if (try self.flush_pending_if_ready(view)) |th| return .{ .hit = th };
-        if (self.pending_hit != null) return .ok;
         const eval_res = try self.eval_level_atoms(view);
         try self.extend_edge_offsets(view);
         switch (eval_res) {
             .ok => {},
             .pool_failed => return self.mark_fallback(),
-            .eval_failed => return try self.replay_prefix_eval_error(view),
+            .eval_failed => {
+                const outcome = try self.replay_prefix_eval_error(view);
+                if (outcome != .ok) return outcome;
+                return self.complete_sources(view, hooks);
+            },
         }
         if (self.cur_dist == 0) {
             const sr = try self.seed_inits(view);
             if (sr != .ok) return if (sr == .fallback) self.mark_fallback() else sr;
         }
         const final_lvl = view.lvl_end == view.state_count;
-        while (self.pending_hit == null and self.curr_wave.items.len > 0 and
+        while (self.curr_wave.items.len > 0 and
             (final_lvl or self.cur_dist <= view.lvl))
         {
             const wr = try self.step_wave(view);
             if (wr != .ok) return if (wr == .fallback) self.mark_fallback() else wr;
         }
-        if (try self.flush_pending_if_ready(view)) |th| return .{ .hit = th };
         if (final_lvl and self.pending_hit == null) self.done = true;
+        return self.complete_sources(view, hooks);
+    }
+
+    fn complete_sources(
+        self: *ParSafetyMonitor,
+        view: LevelView,
+        hooks: general_bfs.TemporalHooks,
+    ) OomError!LevelCommitOutcome {
+        assert(view.lvl_end <= view.state_count);
+        assert(self.prev_lvl_end == view.lvl_end);
+        const done = hooks.on_source_done_fn.?;
+        for (view.lvl_start..view.lvl_end) |src| {
+            if (try done(hooks.ctx, @intCast(src), view.lvl_end, view.state_count)) |hit| {
+                return .{ .hit = hit };
+            }
+        }
         return .ok;
     }
 
@@ -364,6 +384,8 @@ pub const ParSafetyMonitor = struct {
         self: *ParSafetyMonitor,
         view: LevelView,
     ) OomError!LevelCommitOutcome {
+        assert(view.lvl_end <= view.state_count);
+        assert(self.init_count > 0);
         switch (try pipe_live_report.replay_safety_prefix_eval_err(
             self.run,
             self.low,
@@ -371,10 +393,17 @@ pub const ParSafetyMonitor = struct {
             self.edge_offsets.items,
             self.init_count,
         )) {
-            .eval_error => |msg| return .{ .hit = .{ .eval_error = msg } },
+            .eval_error => |msg| {
+                if (self.pending_hit) |*h| h.deinit(self.gpa);
+                self.pending_hit = null;
+                self.pending_state = invalid;
+                if (self.run.env.pool.fault_origin == .runtime) {
+                    return .{ .hit = .{ .runtime_exception = msg } };
+                }
+                return .{ .hit = .{ .eval_error = msg } };
+            },
             .violated => |hit| {
                 self.record_pending(hit, hit.states[hit.states.len - 1]);
-                if (try self.flush_pending_if_ready(view)) |th| return .{ .hit = th };
                 return .ok;
             },
             .none => {
@@ -385,6 +414,8 @@ pub const ParSafetyMonitor = struct {
     }
 
     fn mark_fallback(self: *ParSafetyMonitor) LevelCommitOutcome {
+        assert(!self.fallback);
+        assert(self.trackers.len > 0);
         self.fallback = true;
         return .fallback;
     }
@@ -397,6 +428,8 @@ pub const ParSafetyMonitor = struct {
         link: ParentLink,
         out: *std.ArrayList(WaveItem),
     ) OomError!void {
+        assert(ti < self.trackers.len);
+        assert(q < self.trackers[ti].tab.particles.items.len);
         const gop = try self.trackers[ti].parents.getOrPut(self.gpa, pair_key(dst, q));
         if (!gop.found_existing) {
             gop.value_ptr.* = link;
@@ -408,6 +441,8 @@ pub const ParSafetyMonitor = struct {
         self: *ParSafetyMonitor,
         view: LevelView,
     ) OomError!pipe_live_morsels.FillSafetyOutcome {
+        assert(view.lvl_end <= view.state_count);
+        assert(self.atom_ids.len == self.atom_bits.len);
         if (view.state_count <= self.prev_states or self.atom_ids.len == 0) {
             self.prev_states = view.state_count;
             return .ok;
@@ -443,6 +478,7 @@ pub const ParSafetyMonitor = struct {
     }
 
     fn extend_edge_offsets(self: *ParSafetyMonitor, view: LevelView) OomError!void {
+        assert(view.lvl_end <= view.state_count);
         if (view.lvl_end <= self.prev_lvl_end) return;
         try self.edge_offsets.resize(self.gpa, @as(usize, view.lvl_end) + 1);
         if (self.prev_lvl_end == 0) self.edge_offsets.items[0] = 0;
@@ -456,6 +492,8 @@ pub const ParSafetyMonitor = struct {
     }
 
     fn seed_inits(self: *ParSafetyMonitor, view: LevelView) OomError!LevelCommitOutcome {
+        assert(self.cur_dist == 0);
+        assert(view.lvl_end <= view.state_count);
         const bctx: BitEvalCtx = .{ .atom_slot = self.atom_slot, .atom_bits = self.atom_bits };
         const ev = bctx.ev();
         const root_link: ParentLink = .{ .prev_state = invalid, .prev_part = invalid, .act = -1 };
@@ -471,7 +509,7 @@ pub const ParSafetyMonitor = struct {
                         const ti_u: u32 = @intCast(ti);
                         const hk: HitKey = .{ .dst = s, .prop_idx = tr.prop_idx, .tr_idx = ti_u };
                         self.record_pending(try self.reconstruct_hit(hk), s);
-                        return .ok;
+                        continue;
                     }
                     try self.push_pair(@intCast(ti), s, p, root_link, &self.curr_wave);
                 }
@@ -482,6 +520,8 @@ pub const ParSafetyMonitor = struct {
     }
 
     fn step_wave(self: *ParSafetyMonitor, view: LevelView) OomError!LevelCommitOutcome {
+        assert(self.curr_wave.items.len > 0);
+        assert(self.cur_dist > 0);
         const n_items: u32 = @intCast(self.curr_wave.items.len);
         const want_nt: u32 = @intCast(@min(self.run.opts.workers, max_w));
         const io = self.run.env.ctx.io;
@@ -526,7 +566,6 @@ pub const ParSafetyMonitor = struct {
         };
         if (win.dst != invalid) {
             self.record_pending(try self.reconstruct_hit(win), win.dst);
-            return .ok;
         }
         self.next_wave.clearRetainingCapacity();
         for (cmeta) |cm| for (wdisc[cm.wid].items[cm.start..cm.end]) |d| {
@@ -539,6 +578,8 @@ pub const ParSafetyMonitor = struct {
     }
 
     fn reconstruct_hit(self: *const ParSafetyMonitor, win: HitKey) OomError!liveness.SafetyHit {
+        assert(win.tr_idx < self.trackers.len);
+        assert(win.dst != invalid);
         const tr = &self.trackers[win.tr_idx];
         var states: std.ArrayList(u32) = .empty;
         errdefer states.deinit(self.gpa);

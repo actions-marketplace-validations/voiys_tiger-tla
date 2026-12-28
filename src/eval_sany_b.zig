@@ -129,6 +129,59 @@ pub fn is_module_community_op(self: *const ModelEnv, m: ModuleId, name: StrId) b
     return false;
 }
 
+// Lexical binders (including recursive function names) are resolved before this check.
+// EXTENDS and INSTANCE exports have their own source coordinate systems.
+fn check_def_visibility(self: *ModelEnv, m: ModuleId, use: NodeId, d: ast.DefId) SetupError!void {
+    assert(m < self.mod_syms.items.len);
+    assert(d < self.def_module.items.len);
+    if (self.def_module.items[d] != m) return;
+    // Elaborated modules carry algorithm locations, not TLA+ declaration positions.
+    if (self.store.modules.items[m].start_pos == 0) return;
+    const def = self.def_of(d);
+    const pos = loc_pos(self.store.loc_of(use));
+    const end = (@as(u64, def.loc.line_end) << 32) | def.loc.col_end;
+    if (pos == 0 or end == 0 or pos > end) return;
+    if (def.is_recursive and def.recursive_pos < pos) return;
+    return self.parse_fail("Unknown operator {s}.", .{self.name_text(def.name)});
+}
+
+pub fn validate_alias_use(
+    self: *ModelEnv,
+    name: StrId,
+    alias: StrId,
+    it: SemItem,
+    m: ModuleId,
+    binds: *const std.ArrayList(LvlBind),
+) SetupError!void {
+    assert(alias != invalid);
+    assert(m < self.mod_syms.items.len);
+    const text = self.name_text(alias);
+    const head_txt = if (std.mem.indexOfScalar(u8, text, '!')) |i| text[0..i] else text;
+    const hid = self.strings.lookup(head_txt) orelse return self.parse_fail(
+        "Unknown operator or module alias {s}.",
+        .{head_txt},
+    );
+    if (lvl_lookup(binds.items, it.lbind, hid) != null) return;
+    if (self.lookup_sym_with_parent(m, hid)) |sym| {
+        if (sym.kind == .def) try check_def_visibility(self, m, it.node, sym.id);
+        if (self.alias_module(alias, m)) |tmod| {
+            if (self.module_sym(tmod, name)) |ts| {
+                if (!ts.hidden and !ts.local) return;
+            }
+            const tn = self.mod_name(tmod);
+            if (stdlib.is_std_module(tn) or stdlib.is_community_module(tn)) return;
+            if (self.is_module_builtin(tmod, name)) return;
+            return self.parse_fail(
+                "Unknown operator {s}!{s}.",
+                .{ text, self.name_text(name) },
+            );
+        }
+        return;
+    }
+    if (stdlib.is_std_module(head_txt) or stdlib.is_community_module(head_txt)) return;
+    return self.parse_fail("Unknown module or instance alias {s}.", .{head_txt});
+}
+
 pub fn validate_ident_use(
     self: *ModelEnv,
     name: StrId,
@@ -143,6 +196,7 @@ pub fn validate_ident_use(
     if (alias != invalid) return self.validate_alias_use(name, alias, it, m, binds);
     if (lvl_lookup(binds.items, it.lbind, name) != null) return;
     if (self.lookup_sym_with_parent(m, name)) |s| {
+        if (s.kind == .def) try check_def_visibility(self, m, it.node, s.id);
         const is_inst_sym = s.kind == .inst or
             (s.kind == .def and self.def_of(s.id).inst_id != invalid);
         if (is_inst_sym) {

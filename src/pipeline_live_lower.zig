@@ -118,9 +118,13 @@ pub const Lowerer = struct {
     err_text: std.ArrayList(u8) = .empty,
     name: StrId = invalid,
     in_fairness: bool = false,
+    split_safety: bool = false,
+    guarded_safety: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    prop_idx: u32 = invalid,
     property_cells: u32 = 0,
     why: []const u8 = "",
     why_node: NodeId = invalid,
+    module_fault: bool = false,
 
     pub fn deinit(self: *Lowerer) void {
         assert(self.atoms.items.len < invalid);
@@ -151,6 +155,7 @@ pub const Lowerer = struct {
     /// Keeps the evaluator's error text for the report and drops its scratch state.
     fn eval_failed(self: *Lowerer, err: eval.Error) LowerError {
         assert(self.env.frozen);
+        self.module_fault = self.env.pool.fault_origin == .module;
         const res = record_eval_error(self.gpa, self.env, &self.err_text, err);
         // Only the persistent bindings made before the failure are left.
         assert(self.env.cells.items.len == self.env.cells_frozen);
@@ -229,6 +234,9 @@ pub const Lowerer = struct {
                 if (try self.level(item.node, item.env) < liveness.level_temporal) {
                     return self.enter_atom(item);
                 }
+                if (kind == .imp and self.split_safety) {
+                    try self.guarded_safety.put(self.gpa, self.prop_idx, {});
+                }
                 return self.descend(item, args);
             },
             else => return self.enter_atom(item),
@@ -275,21 +283,7 @@ pub const Lowerer = struct {
         assert(!item.exit);
         const env = item.env;
         switch (self.node(item.node)) {
-            .if_expr => |i| {
-                if (try self.level(i.cond, env) == liveness.level_constant) {
-                    const yes = self.const_bool(i.cond, env) catch |e| switch (e) {
-                        error.EvalFailed => {
-                            self.err_text.clearRetainingCapacity();
-                            self.env.ctx.assert_failed = false;
-                            self.env.pool.msg_reset();
-                            return self.enter_atom(item);
-                        },
-                        else => return e,
-                    };
-                    return self.push_item(if (yes) i.then_br else i.else_br, env, item.depth);
-                }
-                return self.enter_atom(item);
-            },
+            .if_expr => |i| return self.enter_if(item, i.cond, i.then_br, i.else_br),
             .let_in => |l| {
                 const inner = self.env.bind_let_defs(env, l.defs, l.insts) catch |e|
                     return self.eval_failed(e);
@@ -355,38 +349,36 @@ pub const Lowerer = struct {
         assert(cond != invalid);
         assert(then_br != invalid);
         const env = item.env;
-        const clvl = try self.level(cond, env);
-        if (clvl == liveness.level_constant) {
-            const yes = self.const_bool(cond, env) catch |e| switch (e) {
-                error.EvalFailed => {
-                    self.err_text.clearRetainingCapacity();
-                    self.env.ctx.assert_failed = false;
-                    self.env.pool.err_msg.clearRetainingCapacity();
-                    return self.descend(item, &.{ cond, then_br, else_br });
-                },
-                else => return e,
-            };
+        // A state-level guard can still reduce in the empty state by short circuit.
+        // Keep translation of the selected branch outside the speculative evaluation.
+        const pred: eval.Pred = .{ .name = self.name, .node = cond, .env = env };
+        const choice: ?bool = self.env.eval_pred(pred, null, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.EvalFailed => null,
+        };
+        self.env.reset_scratch();
+        if (choice) |yes| {
             return self.push_item(if (yes) then_br else else_br, env, item.depth);
         }
-        if (clvl == liveness.level_state) {
-            return self.descend(item, &.{ cond, then_br, else_br });
+        self.env.ctx.assert_failed = false;
+        self.env.pool.msg_reset();
+        // A guarded safety obligation is evaluated only once its antecedent activates
+        // the monitor. Keep its state predicate lazy until then.
+        if (self.split_safety and try self.level(item.node, env) < liveness.level_temporal) {
+            var guarded = false;
+            for (self.stack.items, 0..) |parent, i| {
+                if (!parent.exit) continue;
+                const e = self.node(parent.node);
+                if (e != .op) continue;
+                if (e.op.kind == .imp) {
+                    // While translating the antecedent the consequent is still queued.
+                    const rhs = self.args_of(e.op.args)[1];
+                    guarded = i + 1 == self.stack.items.len or
+                        self.stack.items[i + 1].node != rhs or self.stack.items[i + 1].exit;
+                } else if (guarded and e.op.kind == .always) return self.enter_atom(item);
+            }
         }
-        const why = "an action/temporal IF condition around a temporal formula";
-        return self.unsupported(cond, why);
-    }
-
-    /// The value of the constant-level condition `n` in `env`.
-    fn const_bool(self: *Lowerer, n: NodeId, env: u32) LowerError!bool {
-        assert(n < self.env.store.nodes.items.len);
-        assert(env < self.env.cells.items.len);
-        if (try self.level(n, env) > liveness.level_constant) {
-            const why = "a non-constant IF condition around a temporal formula";
-            return self.unsupported(n, why);
-        }
-        const p: eval.Pred = .{ .name = self.name, .node = n, .env = env };
-        const yes = self.env.eval_pred(p, null, null) catch |e| return self.eval_failed(e);
-        self.env.reset_scratch();
-        return yes;
+        try self.descend(item, &.{ cond, then_br, else_br });
     }
 
     /// `\A` / `\E` over constant sets: the body once per binding, joined when they are lowered.
@@ -697,6 +689,14 @@ pub const Lowerer = struct {
         };
         assert(self.results.items.len >= count);
         const start = self.results.items.len - count;
+        // TLC translates all three operands before collapsing a non-temporal IF
+        // back into one atom. Only the selected branch runs at each state.
+        if (self.node(item.node) == .if_expr and
+            try self.level(item.node, item.env) < liveness.level_temporal)
+        {
+            self.results.shrinkRetainingCapacity(start);
+            return self.enter_atom(.{ .node = item.node, .env = item.env, .exit = false });
+        }
         const kids = self.results.items[start..];
         const t: TempId = switch (self.node(item.node)) {
             .op => |o| try self.combine_op(o.kind, kids),

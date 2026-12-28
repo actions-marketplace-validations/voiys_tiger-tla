@@ -164,7 +164,10 @@ pub fn call_builtin(self: *ModelEnv, id: stdlib.Fn, args: []const ValueId) Error
     if (is_impure(id)) self.impure_calls +%= 1;
     self.ctx.assert_failed = false;
     self.ctx.prime_depth = self.prime_depth;
-    const v = try stdlib.call(&self.ctx, id, copy[0..args.len]);
+    const v = stdlib.call(&self.ctx, id, copy[0..args.len]) catch |err| {
+        if (err == error.EvalFailed) self.pool.fault_origin = .module;
+        return err;
+    };
     assert(v != none);
     return v;
 }
@@ -553,6 +556,11 @@ pub fn op_values(self: *ModelEnv, kind: ast.OpKind, xs: []const ValueId) Error!V
     const p = &self.pool;
     assert(p.consistent());
     assert(xs.len > 0 or kind == .set_enum or kind == .tuple);
+    errdefer {
+        if (@import("eval_setup.zig").op_required_std_mask(kind) != 0) {
+            p.fault_origin = .module;
+        }
+    }
     return switch (kind) {
         .add => stdlib.arith(p, .plus, xs[0], xs[1]),
         .sub => stdlib.arith(p, .minus, xs[0], xs[1]),

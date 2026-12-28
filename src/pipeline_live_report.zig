@@ -154,55 +154,50 @@ pub const SafetyProbe = union(enum) {
     err: types.CheckResult,
 };
 
-fn earlier_safety_hit(cand: liveness.SafetyHit, best: liveness.SafetyHit) bool {
-    if (cand.states.len != best.states.len) return cand.states.len < best.states.len;
-    return cand.states[cand.states.len - 1] < best.states[best.states.len - 1];
+fn remember_first(gpa: Allocator, first: *?liveness.SafetyHit, hit: ?liveness.SafetyHit) void {
+    var candidate = hit orelse return;
+    assert(candidate.states.len != 0);
+    assert(candidate.states.len == candidate.actions.len);
+    if (first.* == null) {
+        first.* = candidate;
+    } else candidate.deinit(gpa);
 }
 
+// Reproduce the online monitor's source order after speculative parallel evaluation
+// fails. An error on an inactive particle or beyond a committed hit is irrelevant.
 fn scan_prefix_trackers(
     gpa: Allocator,
     mon: *liveness.SafetyMonitor,
     prefix: *const types.CsrGraph,
+    completed: u32,
     ev: liveness.SafetyEval,
-    err_text: *const std.ArrayList(u8),
-) OomError!PrefixReplay {
+) liveness.Error!?liveness.SafetyHit {
+    assert(completed <= prefix.state_count);
+    assert(prefix.offsets.len == prefix.state_count + 1);
     mon.reset();
     const prev_skip = mon.skip_atom_cache;
     mon.skip_atom_cache = false;
     defer mon.skip_atom_cache = prev_skip;
-    var best: ?liveness.SafetyHit = null;
-    errdefer if (best) |*b| b.deinit(gpa);
-    for (mon.trackers.items) |*tr| {
-        const hit_opt = mon.check_tracker_graph(tr, prefix, ev) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.EvalFailed => {
-                if (best) |*b| b.deinit(gpa);
-                return .{ .eval_error = try format_eval_err(gpa, err_text.items) };
-            },
-            else => {
-                if (best) |*b| b.deinit(gpa);
-                return .none;
-            },
-        };
-        if (hit_opt) |h| {
-            if (best) |*b| {
-                if (earlier_safety_hit(h, b.*)) {
-                    b.deinit(gpa);
-                    best = h;
-                } else {
-                    var hm = h;
-                    hm.deinit(gpa);
-                }
-            } else best = h;
+    var first: ?liveness.SafetyHit = null;
+    errdefer if (first) |*hit| hit.deinit(gpa);
+    for (prefix.init_indices) |id| remember_first(gpa, &first, try mon.on_init(id, ev));
+    for (0..completed) |i| {
+        const src: u32 = @intCast(i);
+        var stutter = false;
+        for (prefix.offsets[i]..prefix.offsets[i + 1]) |e| {
+            const dst = prefix.edges[e];
+            if (dst == src and stutter) continue;
+            stutter = stutter or dst == src;
+            const hit = try mon.on_step(src, dst, prefix.edge_acts[e], ev);
+            remember_first(gpa, &first, hit);
         }
+        if (!stutter) remember_first(gpa, &first, try mon.on_step(src, src, -1, ev));
+        if (first) |hit| if (src >= hit.states[hit.states.len - 1]) break;
     }
-    if (best) |b| return .{ .violated = b };
-    return .none;
+    return first;
 }
 
-/// Cold-path serial replay over a committed BFS prefix after `fill_safety_atom_bits` hit
-/// `EvalFailed`: scans every tracker so a reachable `EvalFailed` always beats an earlier
-/// violation, and otherwise retains the earliest violation on the prefix.
+/// Cold-path serial replay of the committed BFS prefix after an atom evaluation fault.
 pub fn replay_safety_prefix_eval_err(
     run: Run,
     low: *Lowered,
@@ -211,6 +206,7 @@ pub fn replay_safety_prefix_eval_err(
     init_count: u32,
 ) OomError!PrefixReplay {
     assert(low.safety_mon != null);
+    assert(init_count <= view.lvl_end);
     const offsets = try run.gpa.alloc(u32, @as(usize, view.state_count) + 1);
     defer run.gpa.free(offsets);
     const off_copy = @as(usize, view.lvl_end) + 1;
@@ -247,13 +243,18 @@ pub fn replay_safety_prefix_eval_err(
         .packed_graph = view.packed_graph,
         .graph = &prefix,
     };
-    return scan_prefix_trackers(
+    const hit = scan_prefix_trackers(
         run.gpa,
         &low.safety_mon.?,
         &prefix,
+        view.lvl_end,
         actx.safety_eval(),
-        &err_text,
-    );
+    ) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.EvalFailed => return .{ .eval_error = try format_eval_err(run.gpa, err_text.items) },
+        else => return .none,
+    };
+    return if (hit) |h| .{ .violated = h } else .none;
 }
 
 fn temp_expr_atoms_pure(run: Run, low: *const Lowered, root: liveness.TempId) bool {

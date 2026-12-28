@@ -411,14 +411,21 @@ fn finish_general_temporal(
     pg_opt: ?*const general_bfs.PackedGraph,
     r: *types.CheckResult,
 ) OomError!void {
+    assert(run.env.frozen);
+    assert(!r.hit_state_limit);
+    assert(!r.cancelled);
     const pending_st = hooks_ctx.pending_hit_state();
-    if (!run.opts.continue_on_error and safety_dst_flushed(r, pending_st)) {
+    // Only a partial source can leave an already completed back-edge witness
+    // competing with a later ordinary check. Completed sources flush in the hook.
+    if (!run.opts.continue_on_error and r.status != .ok and
+        hooks_ctx.pending_error == null and safety_dst_flushed(r, pending_st))
+    {
         if (hooks_ctx.take_raw_pending_hit()) |hit| {
-            if (r.status != .ok) reset_err_for_safety_hit(run.gpa, r);
+            reset_err_for_safety_hit(run.gpa, r);
             try report_safety_hit(run, rows, pg_opt, run.env.var_count(), hit, r, true);
         }
     }
-    const safety_done = hooks_ctx.safety_mon_done();
+    const safety_done = hooks_ctx.ordered or hooks_ctx.safety_mon_done();
     const lp = low_ptr orelse return;
     if (is_mid_bfs_error(r.status) and !r.safety_temporal and !r.initial_violation) {
         if (!run.opts.continue_on_error and lp.safety_mon != null and
