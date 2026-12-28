@@ -31,8 +31,6 @@ const max_sym_blocks = gb_sym_util.max_sym_blocks;
 const sat_factorial = gb_sym_util.sat_factorial;
 const sym_order_weight = gb_sym_util.sym_order_weight;
 
-const compose_perm = Checker.compose_perm;
-const load_perm = Checker.load_perm;
 const StateKey = Checker.StateKey;
 const StateStoreError = Checker.StateStoreError;
 const max_packed_restarts = Checker.max_packed_restarts;
@@ -162,7 +160,7 @@ pub fn load_symmetry(self: *Checker) value.Error!void {
     }
     var k: u32 = 0;
     while (k < env.pool.elem_count(c)) : (k += 1) {
-        const m = try load_perm(self.gpa, env, env.pool.elem_at(c, k));
+        const m = try Checker.load_perm(self.gpa, env, env.pool.elem_at(c, k));
         try self.add_unique_perm(&seen, m);
     }
     if (self.perms.items.len > 0 and try self.try_init_direct_from_gens()) {
@@ -175,7 +173,7 @@ pub fn load_symmetry(self: *Checker) value.Error!void {
     var i: usize = 0;
     while (i < self.perms.items.len and self.perms.items.len < sym_group_max) : (i += 1) {
         for (0..gen_count) |j| {
-            const comp = try compose_perm(
+            const comp = try Checker.compose_perm(
                 self.gpa,
                 &self.perms.items[i],
                 &self.perms.items[j],
@@ -459,7 +457,20 @@ pub fn run(self: *Checker) BfsError!Failure {
     assert(self.metadata_valid());
     assert(!self.need_restart_unpacked);
     while (true) {
-        const f = try self.run_once();
+        var f = try self.run_once();
+        // Validate packed frontier traces while an ambiguous target can still trigger retry.
+        if (self.packed_active and self.frontier != null and f.trace_to != no_parent and
+            f.custom_trace == null and f.periodic_result == null)
+        {
+            assert(self.trace_log == null);
+            const free_failure = @import("general_bfs_ck_relaxed_ce.zig").free_failure;
+            errdefer free_failure(self.gpa, &f);
+            f.custom_trace = self.trace_text(f) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => unreachable,
+            };
+            if (self.need_restart_unpacked) free_failure(self.gpa, &f);
+        }
         if (!self.need_restart_unpacked) return f;
         assert(f.message == null);
         assert(f.periodic_result == null);

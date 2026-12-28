@@ -59,7 +59,6 @@ pub fn commit_serial_packed_fast(
                 t_slots,
                 c.acc,
                 ai,
-                @intCast(c.k + range.ord_off),
             );
             if ((c.changed_mask & inv_mask) != 0) {
                 if (try self.check_serial_packed_preds(
@@ -209,8 +208,7 @@ pub fn commit_batch_packed(
             const psid = self.batch_sids[c.parent_idx];
             const t_slots = self.packed_rows.items[c.k * stride ..][0..stride];
             const ai: i32 = @intCast(self.acts.items[c.k]);
-            const ord: u32 = @intCast(c.k - self.batch_succ_start[c.parent_idx]);
-            _ = try self.store_serial_packed_state(psid, lvl, t_slots, c.acc, ai, ord);
+            _ = try self.store_serial_packed_state(psid, lvl, t_slots, c.acc, ai);
             if ((c.changed_mask & inv_mask) != 0) {
                 const f_opt = try self.check_batch_cand_preds(
                     front_first,
@@ -295,7 +293,6 @@ pub inline fn record_batch_slot(
     assert(sid < self.total_distinct);
     self.batch_sids[idx] = sid;
     self.batch_accs[idx] = if (self.packed_sym.active) .zero else self.state_acc(sid);
-    self.batch_succ_start[idx] = s_start;
     self.batch_succ_end[idx] = s_end;
     self.batch_fresh[idx] = 0;
     self.batch_stutters[idx] = stutters;
@@ -585,8 +582,7 @@ pub fn commit_serial_packed_dense(
             if ((w.* & bit) != 0) continue;
             w.* |= bit;
             fresh.* += 1;
-            const ord: u32 = @intCast(c.k + range.ord_off);
-            _ = try self.store_serial_packed_state(sid, lvl, t_slots, .zero, ai, ord);
+            _ = try self.store_serial_packed_state(sid, lvl, t_slots, .zero, ai);
             if (try self.check_dense_cand_preds(
                 sid,
                 lvl,
@@ -612,7 +608,6 @@ pub fn process_serial_packed_dense_one(
     cur_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
     ai: i32,
-    ordinal: u32,
     fresh: *u32,
 ) BfsError!?Failure {
     assert(self.dense_active);
@@ -642,7 +637,7 @@ pub fn process_serial_packed_dense_one(
     if ((w.* & bit) != 0) return null;
     w.* |= bit;
     fresh.* += 1;
-    _ = try self.store_serial_packed_state(sid, lvl, t_slots, .zero, ai, ordinal);
+    _ = try self.store_serial_packed_state(sid, lvl, t_slots, .zero, ai);
     if ((cm & self.packed_inv_read_mask) == 0) return null;
     return self.check_serial_packed_preds(sid, lvl, cur_slots, t_slots, cm, ai, true, true);
 }

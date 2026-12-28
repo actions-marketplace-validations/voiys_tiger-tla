@@ -423,7 +423,8 @@ pub inline fn commit_one_packed_succ(
     }
     if (!self.packed_sym.active) front.next_accs.appendAssumeCapacity(ps.acc);
     self.parent.appendAssumeCapacity(sid);
-    self.step.appendAssumeCapacity(ps.ordinal);
+    const dst = front.next_packed.items[front.next_packed.items.len - stride ..];
+    self.step.appendAssumeCapacity(gb_checker.Checker.packed_trace_tag(dst));
     self.total_distinct += 1;
     self.depth = @max(self.depth, lvl + 1);
     return true;

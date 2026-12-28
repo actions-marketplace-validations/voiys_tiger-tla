@@ -350,7 +350,6 @@ pub fn expand_packed(
     );
     const range: SuccRange = .{
         .first = sctx.committed,
-        .ord_off = sctx.emitted,
         .fresh = sctx.fresh,
     };
     if (try packed_exp_early_out(self, sid, lvl, cur_slots, exp_res, range)) |res| return res;

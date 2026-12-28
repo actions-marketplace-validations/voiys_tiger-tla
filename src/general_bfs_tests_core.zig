@@ -661,3 +661,63 @@ test "pcal elaborate matches parse(translate) BFS state counts and verdicts" {
         try testing.expectEqual(r1.depth, r2.depth);
     }
 }
+
+test "packed replay: dense hits before two actions reaching the same target" {
+    const source =
+        \\---- MODULE DenseReplay ----
+        \\EXTENDS Naturals
+        \\VARIABLE f
+        \\TypeOK == f \in [1..5 -> 0..7]
+        \\Init == f \in [1..5 -> 0..7] /\ f[5] = 0
+        \\Seen == f' = [f EXCEPT ![1] = (@ + 1) % 8]
+        \\Step == f' = [f EXCEPT ![5] = @ + 1]
+        \\Also == f' = [f EXCEPT ![5] = @ + 1]
+        \\Next == Seen \/ Step \/ Also
+        \\Safe == f[5] < 3
+        \\====
+    ;
+    var model: th.Model = undefined;
+    try th.open_model(&model, source, "INIT Init\nNEXT Next\nINVARIANTS TypeOK Safe\n");
+    defer model.deinit();
+    var ck = try th.init_checker(&model, .{ .workers = 1 });
+    defer ck.deinit();
+    var res = try ck.result(try ck.run());
+    defer res.deinit(testing.allocator);
+    try testing.expect(ck.dense_active);
+    try testing.expect(ck.dense_flat_table.len > 0);
+    try testing.expectEqual(types.CheckStatus.invariant, res.status);
+    try testing.expectEqual(@as(u32, 4), res.depth);
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, res.trace_text.?, "<Step "));
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, res.trace_text.?, "<Seen "));
+}
+
+test "packed replay: distinct targets with the same tag retry unpacked" {
+    // Init interns the integers in order. These two pairs collide under the packed trace
+    // hash on little-endian hosts. Only the second row has an edge to the violation.
+    const tag = general_bfs.Checker.packed_trace_tag;
+    const collision = tag(&.{ 5, 309 }) == tag(&.{ 50, 60 });
+    const source =
+        \\---- MODULE Ambiguous ----
+        \\EXTENDS Naturals
+        \\VARIABLES x, y
+        \\Init == x \in 0..512 /\ y = 0
+        \\First == x = 0 /\ y = 0 /\ x' = 5 /\ y' = 309
+        \\Second == x = 0 /\ y = 0 /\ x' = 50 /\ y' = 60
+        \\Finish == x = 50 /\ y = 60 /\ x' = 777 /\ y' = y
+        \\Next == First \/ Second \/ Finish
+        \\Safe == x < 777
+        \\====
+    ;
+    var model: th.Model = undefined;
+    try th.open_model(&model, source, "INIT Init\nNEXT Next\nINVARIANT Safe\n");
+    defer model.deinit();
+    var ck = try th.init_checker(&model, .{ .check_deadlock = false });
+    defer ck.deinit();
+    var res = try ck.result(try ck.run());
+    defer res.deinit(testing.allocator);
+    try testing.expectEqual(collision, ck.packed_disabled);
+    try testing.expectEqual(types.CheckStatus.invariant, res.status);
+    try testing.expectEqual(@as(u32, 3), res.depth);
+    try testing.expect(std.mem.indexOf(u8, res.trace_text.?, "State 2: <Second ") != null);
+    try testing.expect(std.mem.indexOf(u8, res.trace_text.?, "State 3: <Finish ") != null);
+}

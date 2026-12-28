@@ -407,3 +407,54 @@ test "pipeline: a model without variables only checks its assumptions (TLC: 0 st
     try testing.expectEqualStrings(want, vars.message.?);
     try expect_text_exit(head ++ "Inv == TRUE\n====\n", "INVARIANT Inv\n", .{}, null, 151);
 }
+
+test "pipeline: packed replay preserves Step across self-loops and repeated successors" {
+    const cases = [_]struct { guard: []const u8, high: u32, limit: u32 }{
+        .{ .guard = "", .high = 1000, .limit = 8 },
+        .{ .guard = "x /= 1000 /\\ ", .high = 1000, .limit = 8 },
+        .{ .guard = "", .high = 3000, .limit = 4 },
+    };
+    for (cases) |case| {
+        var buf: [512]u8 = undefined;
+        const tla = try std.fmt.bufPrint(&buf,
+            \\---- MODULE Replay ----
+            \\EXTENDS Naturals
+            \\VARIABLES x, y
+            \\Set == {s}\E v \in 0..{d} : x' = v /\ y' = y
+            \\Step == y < {d} /\ y' = y + 1 /\ x' = x
+            \\Init == x = 0 /\ y = 0
+            \\Next == Set \/ Step
+            \\Spec == Init /\ [][Next]_<<x, y>>
+            \\Safe == y < {d}
+            \\Yes == TRUE
+            \\====
+        , .{ case.guard, case.high, case.limit, case.limit });
+        for ([_]u32{ 1, 4 }) |workers| {
+            const tier: types.TierMode = if (case.high == 3000) .compare_tiers else .force_general;
+            var res = check_text(tla, "SPECIFICATION Spec\nINVARIANT Safe\n", .{
+                .tier_mode = tier,
+                .workers = workers,
+            });
+            defer res.deinit(testing.allocator);
+            try testing.expectEqual(types.CheckStatus.invariant, res.status);
+            try testing.expectEqualStrings("Safe", res.violated_name.?);
+            try expect_step_trace(res.trace_text.?, case.limit);
+        }
+    }
+}
+
+fn expect_step_trace(trace: []const u8, limit: u32) !void {
+    assert(trace.len > 0);
+    assert(limit > 0);
+    var lines = std.mem.tokenizeScalar(u8, trace, '\n');
+    for (0..limit + 1) |y| {
+        var buf: [64]u8 = undefined;
+        const action = if (y == 0) "<Initial predicate>" else "<Step ";
+        const header = try std.fmt.bufPrint(&buf, "State {d}: {s}", .{ y + 1, action });
+        try testing.expect(std.mem.startsWith(u8, lines.next().?, header));
+        try testing.expectEqualStrings("/\\ x = 0", lines.next().?);
+        const value = try std.fmt.bufPrint(&buf, "/\\ y = {d}", .{y});
+        try testing.expectEqualStrings(value, lines.next().?);
+    }
+    try testing.expect(lines.next() == null);
+}

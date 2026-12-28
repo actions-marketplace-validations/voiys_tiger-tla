@@ -604,7 +604,6 @@ fn finish_serial_overflow(
             t_slots,
             cur_acc,
             ai,
-            @intCast(k),
             fresh,
         )) |f| {
             ck.head = sid + 1;

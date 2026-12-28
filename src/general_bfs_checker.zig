@@ -68,6 +68,7 @@ pub const Checker = struct {
     parent: std.ArrayList(u32),
     level: std.ArrayList(u32),
     act: std.ArrayList(i32),
+    /// Packed frontiers store a target tag here. Unpacked and disk traces use ordinals.
     step: std.ArrayList(u32),
     step_act: std.ArrayList(u16) = .empty,
     frontier: ?Frontier,
@@ -191,7 +192,6 @@ pub const Checker = struct {
     dense_cands: [32]DenseCand = undefined,
     batch_sids: [16]u32 = @splat(0),
     batch_accs: [16]value.Fp128 = @splat(value.Fp128.zero),
-    batch_succ_start: [16]u32 = @splat(0),
     batch_succ_end: [16]u32 = @splat(0),
     batch_fresh: [16]u32 = @splat(0),
     batch_stutters: [16]u32 = @splat(0),
@@ -331,10 +331,8 @@ pub const Checker = struct {
         stream_fail: Failure,
         defer_single,
     };
-    /// Which batched successors (`acts[first..]`) a commit still has to process, the ordinal
-    /// offset of the streamed successors that came before them, and the fresh states those
-    /// streamed successors already counted.
-    pub const SuccRange = struct { first: usize = 0, ord_off: u64 = 0, fresh: u32 = 0 };
+    /// Remaining batched successors and fresh states already counted by streaming.
+    pub const SuccRange = struct { first: usize = 0, fresh: u32 = 0 };
     pub const BatchStepOut = struct { n_states: usize, keep_going: bool };
     pub const PorC3Result = union(enum) { pass, fail_c3, failure: Failure };
 
@@ -349,7 +347,7 @@ pub const Checker = struct {
 
     pub const TraceStep = struct {
         sid: u32,
-        ordinal: u32,
+        target_or_ordinal: u32,
         step_act: u16,
     };
 
@@ -594,12 +592,15 @@ pub const Checker = struct {
     pub const outdegree = gb_ck_expand.outdegree;
     pub const result = gb_ck_expand.result;
     pub const collect_perf_stats = gb_ck_trace.collect_perf_stats;
+    pub const collect_prefix = gb_ck_trace.collect_prefix;
     pub const trace_text = gb_ck_trace.trace_text;
     pub const trace_packed_recorded = gb_ck_trace.trace_packed_recorded;
     pub const verify_retained_por_trace = gb_ck_trace.verify_retained_por_trace;
     pub const trace_replay = gb_ck_trace.trace_replay;
     pub const emit_replayed_trace = gb_ck_trace.emit_replayed_trace;
     pub const expand_replay_action = gb_ck_trace.expand_replay_action;
+    pub const packed_trace_tag = gb_ck_trace.packed_trace_tag;
+    pub const pack_replay_row = gb_ck_trace.pack_replay_row;
     pub const trace_replay_steps = gb_ck_trace.trace_replay_steps;
     pub const trace_state = gb_ck_trace.trace_state;
     pub const emit_trace_var_line = gb_ck_trace.emit_trace_var_line;

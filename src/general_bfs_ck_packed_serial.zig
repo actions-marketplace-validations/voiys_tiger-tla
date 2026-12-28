@@ -81,7 +81,6 @@ pub fn commit_serial_packed_succs(
             t_slots,
             cur_acc,
             ai,
-            @intCast(k + range.ord_off),
             &fresh,
         )) |f| return .{ .failure = f };
         if (self.need_restart_unpacked) return .fallback_unpacked;
@@ -151,7 +150,6 @@ pub fn store_serial_packed_state(
     t_slots: []const packed_row.LeafId,
     acc: value.Fp128,
     ai: i32,
-    ordinal: u32,
 ) BfsError!u32 {
     assert(self.packed_active);
     assert(t_slots.len == self.packed_schema.total_slots);
@@ -165,7 +163,7 @@ pub fn store_serial_packed_state(
         front.next_packed.appendSliceAssumeCapacity(t_slots);
         if (need_acc) front.next_accs.appendAssumeCapacity(acc);
         self.parent.appendAssumeCapacity(sid);
-        self.step.appendAssumeCapacity(ordinal);
+        self.step.appendAssumeCapacity(Checker.packed_trace_tag(t_slots));
     } else {
         try self.record_next_accs.ensureUnusedCapacity(self.gpa, 1);
         try self.parent.ensureUnusedCapacity(self.gpa, 1);
@@ -287,7 +285,6 @@ pub fn process_serial_packed_one(
     candidate: []const packed_row.LeafId,
     cur_acc: value.Fp128,
     ai: i32,
-    ordinal: u32,
     fresh: *u32,
 ) BfsError!?Failure {
     assert(self.packed_active);
@@ -332,7 +329,7 @@ pub fn process_serial_packed_one(
         return null;
     }
     const key = try self.serial_packed_fp(sid, s_slots, t_slots, cur_acc, &changed_mask);
-    const unseen = try admit_successor(self, key, sid, lvl, t_slots, ai, ordinal, fresh);
+    const unseen = try admit_successor(self, key, sid, lvl, t_slots, ai, fresh);
     return self.check_serial_packed_preds(
         sid,
         lvl,
@@ -352,7 +349,6 @@ fn admit_successor(
     lvl: u32,
     t_slots: []const packed_row.LeafId,
     ai: i32,
-    ordinal: u32,
     fresh: *u32,
 ) BfsError!bool {
     assert(self.packed_active);
@@ -364,7 +360,7 @@ fn admit_successor(
     if (recent) self.recent_fp_insert(key.fp);
     const dst_id = hit_id orelse blk: {
         fresh.* += 1;
-        break :blk try self.store_serial_packed_state(sid, lvl, t_slots, key.acc, ai, ordinal);
+        break :blk try self.store_serial_packed_state(sid, lvl, t_slots, key.acc, ai);
     };
     if (self.record) _ = try self.append_edge_meta(sid, dst_id, ai);
     return hit_id == null;
@@ -717,10 +713,9 @@ fn stream_one_packed(sctx: *PackedStreamCtx, row: []const ValueId, ai: u32) BfsE
     const t_slots = t_buf[0..ck.packed_schema.total_slots];
     const pr = try SharedEval.pack_row_core(ck, ck, sctx.sid, row, t_slots, sctx.interner);
     if (!stream_pack_ok(sctx, pr)) return false;
-    const ord = sctx.committed + sctx.emitted;
     ck.generated += 1;
     sctx.emitted += 1;
-    return process_packed_succ(sctx, t_slots, @intCast(ai), ord);
+    return process_packed_succ(sctx, t_slots, @intCast(ai));
 }
 
 /// Packs the interpreted action's batched rows so far, then checks `acts[committed..]`.
@@ -748,7 +743,7 @@ fn flush_packed_pending(sctx: *PackedStreamCtx) BfsError!bool {
         const t_slots = ck.packed_rows.items[k * stride ..][0..stride];
         ck.generated += 1;
         const ai: i32 = @intCast(ck.acts.items[k]);
-        if (!try process_packed_succ(sctx, t_slots, ai, k + sctx.emitted)) return false;
+        if (!try process_packed_succ(sctx, t_slots, ai)) return false;
     }
     return true;
 }
@@ -770,12 +765,10 @@ fn process_packed_succ(
     sctx: *PackedStreamCtx,
     t_slots: []const packed_row.LeafId,
     ai: i32,
-    ord: u64,
 ) BfsError!bool {
     const ck = sctx.ck;
     assert(t_slots.len == ck.packed_schema.total_slots);
     assert(sctx.fail == null);
-    const ordinal: u32 = @intCast(ord);
     const res = if (ck.dense_active)
         try gb_ck_packed_batch.process_serial_packed_dense_one(
             ck,
@@ -784,7 +777,6 @@ fn process_packed_succ(
             sctx.cur_slots,
             t_slots,
             ai,
-            ordinal,
             &sctx.fresh,
         )
     else
@@ -795,7 +787,6 @@ fn process_packed_succ(
             t_slots,
             sctx.cur_acc,
             ai,
-            ordinal,
             &sctx.fresh,
         );
     if (res) |f| {

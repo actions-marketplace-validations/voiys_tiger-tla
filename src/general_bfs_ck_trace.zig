@@ -86,21 +86,29 @@ pub fn collect_perf_stats(self: *const Checker) types.PerfStats {
     };
 }
 
-pub fn trace_text(self: *Checker, f: Failure) disk_store.StoreError![]const u8 {
+pub fn collect_prefix(self: *Checker, sid: u32) disk_store.StoreError!std.ArrayList(TraceStep) {
     assert(self.metadata_valid());
+    assert(sid == no_parent or sid < self.count());
     var steps: std.ArrayList(TraceStep) = .empty;
-    defer steps.deinit(self.gpa);
-    var i = f.trace_to;
+    errdefer steps.deinit(self.gpa);
+    var i = sid;
     while (i != no_parent) {
         const rec = try self.get_trace_rec(i);
         try steps.append(self.gpa, .{
             .sid = i,
-            .ordinal = rec.ordinal,
+            .target_or_ordinal = rec.ordinal,
             .step_act = rec.step_act,
         });
         i = rec.parent;
     }
     std.mem.reverse(TraceStep, steps.items);
+    return steps;
+}
+
+pub fn trace_text(self: *Checker, f: Failure) disk_store.StoreError![]const u8 {
+    assert(self.metadata_valid());
+    var steps = try collect_prefix(self, f.trace_to);
+    defer steps.deinit(self.gpa);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(self.gpa);
     const total = steps.items.len + @intFromBool(f.extra_row != null);
@@ -254,7 +262,10 @@ pub fn trace_replay(
             Frontier.release_arena(&replay_arena, env.gpa);
         }
         env.reset_scratch();
-        try self.trace_replay_steps(steps, &path, &actions);
+        if (!try self.trace_replay_steps(steps, &path, &actions)) {
+            self.need_restart_unpacked = true;
+            return;
+        }
     }
     try self.emit_replayed_trace(out, steps.len, path.items, actions.items, f);
     if (want_verify) {
@@ -305,12 +316,72 @@ pub inline fn expand_replay_action(
     return SharedEval.expand_action_into(self, ai, cur, rows, acts, false);
 }
 
+/// The packed JIT can omit self-loops and dense hits anywhere in a batch. Keep the
+/// existing four-byte trace budget and hash the committed row after worker remapping.
+/// This includes variables hidden by VIEW and the actual representative under symmetry.
+pub inline fn packed_trace_tag(slots: []const packed_row.LeafId) u32 {
+    assert(slots.len > 0);
+    assert(slots.len <= packed_row.max_flat_slots);
+    return @truncate(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(slots)));
+}
+
+pub fn pack_replay_row(
+    self: *Checker,
+    row: []const ValueId,
+    slots: []packed_row.LeafId,
+) BfsError!bool {
+    const schema = &self.packed_schema;
+    assert(row.len == self.n);
+    assert(slots.len == schema.total_slots);
+    for (row, 0..) |v, vi| {
+        const start = schema.var_slot_start[vi];
+        packed_row.pack_node_master(
+            schema,
+            &self.packed_leaves,
+            self.gpa,
+            &self.env.pool,
+            schema.var_roots[vi],
+            v,
+            slots[start..][0..schema.var_slot_count[vi]],
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+    }
+    return true;
+}
+
+/// A tag identifies a successor only within this parent's complete expansion. Check all
+/// matches for exact equality. Equal rows keep the first action in source order. A collision
+/// between different rows or a missing target requires a fresh, unpacked search.
+fn packed_replay_index(self: *Checker, rows: []const ValueId, tag: u32) BfsError!?usize {
+    assert(self.packed_active);
+    assert(self.n > 0);
+    const stride = self.packed_schema.total_slots;
+    var candidate: [packed_row.max_flat_slots]packed_row.LeafId = undefined;
+    var matched: [packed_row.max_flat_slots]packed_row.LeafId = undefined;
+    const slots = candidate[0..stride];
+    var index: ?usize = null;
+    for (0..@divExact(rows.len, self.n)) |i| {
+        const row = rows[i * self.n ..][0..self.n];
+        if (!try pack_replay_row(self, row, slots)) return null;
+        if (packed_trace_tag(slots) != tag) continue;
+        if (index == null) {
+            @memcpy(matched[0..stride], slots);
+            index = i;
+        } else if (!std.mem.eql(packed_row.LeafId, matched[0..stride], slots)) {
+            return null;
+        }
+    }
+    return index;
+}
+
 pub fn trace_replay_steps(
     self: *Checker,
     steps: []const TraceStep,
     path: *std.ArrayList(ValueId),
     actions: *std.ArrayList(i32),
-) BfsError!void {
+) BfsError!bool {
     assert(steps.len > 0);
     assert(path.items.len == self.n);
     const env = self.env;
@@ -322,30 +393,37 @@ pub fn trace_replay_steps(
         const cur = path.items[k * self.n ..][0..self.n];
         rows.clearRetainingCapacity();
         acts.clearRetainingCapacity();
-        if (self.por_plan.active()) {
-            self.expand_replay_action(st.step_act, cur, &rows, &acts) catch |err| switch (err) {
+        const reduced = self.por_plan.active();
+        const first: usize = if (reduced) st.step_act else 0;
+        const end = if (reduced) first + 1 else env.actions.items.len;
+        assert(end <= env.actions.items.len);
+        for (first..end) |ai| {
+            const idx: u32 = @intCast(ai);
+            self.expand_replay_action(idx, cur, &rows, &acts) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.EvalFailed => @panic("Next failed while replaying a counterexample"),
+                error.EvalFailed => if (self.packed_active)
+                    return false
+                else
+                    @panic("Next failed while replaying a counterexample"),
             };
-        } else {
-            for (0..env.actions.items.len) |ai| {
-                const idx: u32 = @intCast(ai);
-                self.expand_replay_action(idx, cur, &rows, &acts) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    error.EvalFailed => @panic("Next failed while replaying a counterexample"),
-                };
-            }
         }
-        const ordinal = st.ordinal;
-        if (ordinal >= acts.items.len) @panic("Missing successor while replaying a trace");
-        const next = rows.items[@as(usize, ordinal) * self.n ..][0..self.n];
+        assert(rows.items.len == acts.items.len * self.n);
+        const index = if (self.packed_active)
+            try packed_replay_index(self, rows.items, st.target_or_ordinal) orelse return false
+        else if (st.target_or_ordinal < acts.items.len)
+            st.target_or_ordinal
+        else
+            @panic("Invalid unpacked trace ordinal");
+        assert(index < acts.items.len);
+        const next = rows.items[index * self.n ..][0..self.n];
         for (next) |v| path.appendAssumeCapacity(env.pool.promote(v) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EvalFailed => @panic("Could not store a replayed counterexample state"),
         });
-        actions.appendAssumeCapacity(@intCast(acts.items[ordinal]));
+        actions.appendAssumeCapacity(@intCast(acts.items[index]));
         env.reset_scratch();
     }
+    return true;
 }
 
 pub fn trace_state(

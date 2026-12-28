@@ -3,6 +3,14 @@
   "workers": 1,
   "cases": [
     {
+      "name": "BoundedRelay",
+      "spec": "BoundedRelay.tla",
+      "config": "BoundedRelay.cfg",
+      "expect": "ok",
+      "min_distinct": 1600,
+      "max_distinct": 1600
+    },
+    {
       "name": "LeaseRaftCas",
       "spec": "LeaseRaftCas.tla",
       "config": "LeaseRaftCas.cfg",

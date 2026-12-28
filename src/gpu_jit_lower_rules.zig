@@ -507,8 +507,9 @@ pub fn compile_delta_rule(self: anytype, dr: gpu_ir.GpuDeltaRule) Error!u32 {
         try skips.append(self.gpa, try M.jz_far(&self.a, false, M.R.acc));
     }
     try emit_write_base_os(C, self, dr.rule.write_keep, dr.rule.write_set);
-    for (prog.rule_updates[dr.update_start..][0..dr.update_len]) |u| {
-        try emit_rule_update(C, self, u, &bails);
+    const updates = prog.rule_updates[dr.update_start..][0..dr.update_len];
+    for (updates, dr.update_start..) |u, i| {
+        try emit_rule_update(C, self, u, @intCast(i), &bails);
     }
     try emit_call_cand_rule(C, self, dr.rule.action_id, dr.rule.check_inv_mask);
     const j_ret = try M.jump_fwd(&self.a, null);
@@ -531,6 +532,7 @@ fn emit_rule_update(
     C: type,
     self: *C,
     u: gpu_ir.GpuRuleUpdate,
+    index: u32,
     bails: *std.ArrayList(u32),
 ) Error!void {
     const M = C.mac;
@@ -551,9 +553,34 @@ fn emit_rule_update(
             }
         },
         .conditional => |cw| try emit_cond_write(C, self, cw, bails),
-        .sequence => return error.Unsupported,
+        .sequence => |su| {
+            const count = self.prog.sequences.len;
+            if (su.write.from.layout >= count or su.write.to >= count) return error.Unsupported;
+            if (su.operation == .append_head and su.operation.append_head >= count)
+                return error.Unsupported;
+            try M.mov64(&self.a, M.R.arg[0], M.R.ctx);
+            try M.movi32(&self.a, M.R.arg[1], index);
+            try M.call_abs(&self.a, @intFromPtr(&apply_sequence));
+            try bails.append(self.gpa, try M.jnz_far(&self.a, false, M.R.acc));
+        },
     }
     assert(self.a.pos() > 0);
+}
+
+// Folded rules write directly to os, without the assignment mask used by action tapes.
+// Read only the live lanes of the current state, including for the last row in a batch.
+fn apply_sequence(ctx: *@import("gpu_jit_rt.zig").ExecCtx, index: u32) callconv(.c) c_int {
+    const prog = ctx.jp.prog;
+    const lanes = ctx.jp.lanes;
+    assert(index < prog.rule_updates.len);
+    assert(prog.rule_updates[index] == .sequence);
+    assert(lanes >= 1);
+    assert(lanes <= 8);
+    var state = gpu_ir.word_zero;
+    @memcpy(state[0..lanes], ctx.cur[0..lanes]);
+    const su = prog.rule_updates[index].sequence;
+    ctx.os = @import("gpu_sim_seq.zig").apply_seq_update(prog, state, ctx.os, su) catch return 1;
+    return 0;
 }
 
 fn emit_cond_write(

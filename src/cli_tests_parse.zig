@@ -45,12 +45,55 @@ test "cli: TLC flags as the bench harness passes them" {
     try testing.expectEqualStrings("M.tla", opts.spec.?);
     try testing.expectEqualStrings("M.cfg", opts.config.?);
     try testing.expectEqualStrings("/tmp/meta", opts.metadir.?);
+    try testing.expect(opts.check_options().checkpoint_dir == null);
+    try testing.expect(tiger_tla.aot.options_decline(opts.check_options()) == null);
     try testing.expectEqual(@as(u32, 1), opts.workers);
     try testing.expect(opts.cleanup);
     try testing.expect(opts.no_generate_spec_te);
     try testing.expect(opts.check_deadlock);
     try testing.expect(!opts.json);
     try testing.expect(!opts.java_shim);
+}
+
+test "cli: metadir alone admits pure JIT for folded sequence updates" {
+    if (comptime !(tiger_tla.gpu_jit_a64.supported or tiger_tla.gpu_jit_x64.supported)) {
+        return error.SkipZigTest;
+    }
+    const spec = "bench/holdout/BoundedRelay.tla";
+    const gpa = testing.allocator;
+    const check = tiger_tla.pipeline.check_file;
+    var ref = check(gpa, testing.io, spec, null, .{ .tier_mode = .force_general });
+    defer ref.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.ok, ref.status);
+    for ([_][]const u8{ "1", "4" }) |workers| {
+        const opts = try parse_ok(&.{ "-metadir", "meta", "-workers", workers, spec });
+        var res = check(gpa, testing.io, spec, null, opts.check_options());
+        defer res.deinit(gpa);
+        try testing.expectEqual(types.SubTier.jit_pure, res.perf.subtier);
+        try testing.expectEqual(ref.status, res.status);
+        try testing.expectEqual(ref.generated, res.generated);
+        try testing.expectEqual(ref.distinct, res.distinct);
+        try testing.expectEqual(ref.depth, res.depth);
+    }
+}
+
+test "cli: checkpoint, store and recovery keep their metadata directories" {
+    const cases = [_]struct { flag: []const u8, value: []const u8, dir: []const u8 }{
+        .{ .flag = "-checkpoint", .value = "1", .dir = "meta" },
+        .{ .flag = "--checkpoint-levels", .value = "2", .dir = "meta" },
+        .{ .flag = "-store", .value = "store", .dir = "store" },
+        .{ .flag = "-recover", .value = "saved", .dir = "meta" },
+    };
+    for (cases) |c| {
+        const opts = try parse_ok(&.{ "-metadir", "meta", c.flag, c.value, "M" });
+        const check = opts.check_options();
+        try testing.expectEqualStrings(c.dir, check.checkpoint_dir.?);
+        try testing.expect(tiger_tla.aot.options_decline(check) != null);
+    }
+    const zero = try parse_ok(&.{ "-checkpoint", "0", "-metadir", "meta", "M" });
+    try testing.expect(zero.check_options().checkpoint_dir == null);
+    const defaults = try parse_ok(&.{ "-checkpoint", "1", "M" });
+    try testing.expectEqualStrings("states", defaults.check_options().checkpoint_dir.?);
 }
 
 test "cli: -workers auto, -deadlock, -json, -tool, -terse, -nowarning and --tier" {

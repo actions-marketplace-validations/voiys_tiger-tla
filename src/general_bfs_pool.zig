@@ -338,7 +338,7 @@ pub const GeneralWorkerPool = struct {
                 );
                 if (save_accs) self.commit_next_accs[out_idx] = ps.acc;
                 self.commit_parent[out_idx] = pp.sid;
-                self.commit_step[out_idx] = ps.ordinal;
+                self.commit_step[out_idx] = Checker.packed_trace_tag(dst);
                 out_idx += 1;
             }
         }
