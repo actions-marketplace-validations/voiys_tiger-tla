@@ -243,7 +243,8 @@ pub const Projection = struct {
             self.entries = try gpa.alloc(Entry, capacity);
             @memset(self.entries, .{});
         }
-        const e = &self.entries[h >> (comptime 32 - std.math.log2_int(usize, capacity))];
+        const shift: u5 = @intCast(32 - @as(u6, std.math.log2_int(u32, capacity)));
+        const e = &self.entries[h >> shift];
         if (e.atom == id and std.mem.eql(u32, e.slots[0..len], p.key.slots[0..len])) {
             p.hit = e.answer;
         } else p.slot = e;

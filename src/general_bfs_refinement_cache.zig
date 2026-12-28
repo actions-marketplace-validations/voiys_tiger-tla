@@ -310,7 +310,7 @@ pub const AstCache = struct {
         assert(k.def != invalid);
         assert(k.env != invalid);
         const h = std.hash.Wyhash.hash(k.def ^ k.env, std.mem.asBytes(&k.words));
-        return &self.entries[h & 1023];
+        return &self.entries[@intCast(h & 1023)];
     }
 
     pub fn begin(self: *AstCache, env: *eval.ModelEnv, f: Frame, d: u32, denv: u32) !bool {
