@@ -211,7 +211,7 @@ pub fn process_one_batch_succ(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     ls: *AtomicLevelSet,
     sid: u32,
     cur_slots: []const packed_row.LeafId,
@@ -338,7 +338,7 @@ fn process_constrained_sym(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     sid: u32,
     cur: []const packed_row.LeafId,
 ) value.Error!bool {
@@ -379,7 +379,7 @@ pub fn process_parent_packed_batch(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     ls: *AtomicLevelSet,
     sid: u32,
     cur_slots: []const packed_row.LeafId,
@@ -442,27 +442,17 @@ pub fn process_parent_packed_batch(
     return true;
 }
 
-fn record_uncommitted_fast_fps(self: *GeneralWorker, succ_start: u32) BfsError!void {
-    assert(succ_start <= self.packed_succs.items.len);
-    for (self.packed_succs.items[succ_start..]) |ps| {
-        if (ps.fp_slot == gb_common.fast_fp_won) {
-            try self.failed_inserted_fps.append(self.gpa, ps.fp);
-        }
-    }
-}
-
 pub fn process_parent_packed(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     ls: *AtomicLevelSet,
     sid: u32,
     deadlock: bool,
 ) value.Error!bool {
     assert(ck.packed_active);
     assert(sid < ck.count());
-    self.hit_level_fail = false;
     self.leaf_buf.next_parent();
     var clean_ok = false;
     defer {
@@ -477,13 +467,9 @@ pub fn process_parent_packed(
     self.stutter_count = 0;
     const exp_ok = self.expand_actions_packed(ck, cur_slots) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.EvalFailed => {
-            self.hit_level_fail = true;
-            return false;
-        },
+        error.EvalFailed => return false,
     };
     if (!exp_ok or (self.acts.items.len + self.stutter_count == 0 and deadlock)) {
-        self.hit_level_fail = true;
         return false;
     }
     const succ_start: u32 = @intCast(self.packed_succs.items.len);
@@ -500,10 +486,7 @@ pub fn process_parent_packed(
         succ_start,
         old_start,
     );
-    if (!batch_ok) {
-        if (afps_fast != null) try record_uncommitted_fast_fps(self, succ_start);
-        return false;
-    }
+    if (!batch_ok) return false;
     const slen: u32 = @as(u32, @intCast(self.packed_succs.items.len)) - succ_start;
     const olen: u32 = @as(u32, @intCast(self.packed_old_edges.items.len)) - old_start;
     if (olen > 64 or slen > 64) self.had_high_deg = true;
@@ -587,7 +570,8 @@ pub inline fn finish_atomic_succ_packed(
         self.worker_count,
         &self.local_atomic_ins,
     );
-    const unseen = res == .inserted or res == .table_full;
+    const unseen = res == .inserted or res == .table_full or
+        (res == .cur_level and res.cur_level.need_stage);
     if (res == .table_full) self.had_table_full = true;
     if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, unseen)) {
         return false;
@@ -688,7 +672,7 @@ pub fn process_succ_packed_record(
     }
     const lh = ls.lookup(key.fp, sid);
     if (lh.hit) {
-        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, false)) {
+        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, lh.need_stage)) {
             return false;
         }
         if (!lh.need_stage) {

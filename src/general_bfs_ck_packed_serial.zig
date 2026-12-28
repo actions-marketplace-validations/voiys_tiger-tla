@@ -58,7 +58,7 @@ pub fn commit_serial_packed_succs(
         if (!self.skip_step_hooks) try self.record_outdegree(fresh);
         return .ok;
     }
-    if (!self.record and self.replay_uncommitted_fps == null and
+    if (!self.record and
         env.constraints.items.len == 0 and env.action_constraints.items.len == 0 and
         env.implied_actions.items.len == 0)
     {
@@ -238,9 +238,6 @@ pub fn sync_packed_one_leaves(self: *Checker, t_slots: []const packed_row.LeafId
 }
 
 fn put_serial_packed_fp(self: *Checker, fp: value.Fp128) BfsError!?u32 {
-    if (self.replay_uncommitted_fps) |u| {
-        if (u.fetchRemove(fp) != null) return null;
-    }
     if (self.fast_fps_active) {
         return if (try self.fast_fps.put(self.gpa, fp)) 0 else null;
     }
@@ -353,7 +350,7 @@ fn admit_successor(
 ) BfsError!bool {
     assert(self.packed_active);
     assert(t_slots.len == self.packed_schema.total_slots);
-    const recent = !self.record and self.replay_uncommitted_fps == null;
+    const recent = !self.record;
     if (!self.record) try self.ensure_recent_fps();
     if (recent and self.recent_fp_hit(key.fp)) return false;
     const hit_id = try put_serial_packed_fp(self, key.fp);
@@ -679,7 +676,6 @@ pub fn setup_pool_batch(
     pool.deadlock = deadlock;
     pool.next_chunk.store(0, .monotonic);
     pool.min_fail_parent.store(no_parent, .monotonic);
-    pool.min_level_fail_parent.store(no_parent, .monotonic);
     pool.need_serial_flag.store(false, .monotonic);
     if (packed_mode) {
         pool.shape_mismatch_flag.store(false, .monotonic);

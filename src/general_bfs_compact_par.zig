@@ -424,7 +424,7 @@ pub const CompactParRunner = struct {
             self.overflow_flag.store(true, .release);
             return false;
         }
-        const unseen = res == .inserted;
+        const unseen = res == .inserted or (res == .cur_level and res.cur_level.need_stage);
         var dmask = packed_row.slot_mask_empty;
         if ((unseen and self.has_invs) or self.has_imp) {
             const cm = gb_compact_par_commit.diff_masks(self.ck, s_slots, t_slots, &dmask);

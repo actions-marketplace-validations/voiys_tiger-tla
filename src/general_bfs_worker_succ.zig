@@ -376,7 +376,7 @@ pub fn process_succ_atomic_fp(
     switch (afps.atomic_lookup(key.fp, sid)) {
         .old_level => return self.check_succ_preds(s, t, ai, false),
         .cur_level => |cl| {
-            if (!try self.check_succ_preds(s, t, ai, false)) return false;
+            if (!try self.check_succ_preds(s, t, ai, cl.need_stage)) return false;
             if (!cl.need_stage) return true;
             return self.stage_pending_succ(ck, t, ai, ordinal, no_parent, cl.slot, key);
         },
@@ -418,7 +418,7 @@ pub fn process_succ_level_set(
     assert(self.env.view == null);
     const lh = ls.lookup(key.fp, sid);
     if (lh.hit) {
-        if (!try self.check_succ_preds(s, t, ai, false)) return false;
+        if (!try self.check_succ_preds(s, t, ai, lh.need_stage)) return false;
         if (!lh.need_stage) {
             try self.note_seen_succ(ck, key, ai, ordinal, succ_start);
             return true;

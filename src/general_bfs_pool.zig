@@ -37,7 +37,7 @@ pub const GeneralWorkerPool = struct {
     task: PoolTask = .expand,
     checker: *const Checker = undefined,
     atomic_fps: ?*FpSet128 = null,
-    atomic_fast_fps: ?*FastFpSet128 = null,
+    fast_fps: ?*FastFpSet128 = null,
     packed_mode: bool = false,
     shape_mismatch_flag: std.atomic.Value(bool) align(64) = .init(false),
     mismatch_var_lo: std.atomic.Value(u32) = .init(0),
@@ -48,18 +48,15 @@ pub const GeneralWorkerPool = struct {
     chunk_size: u32 = 32,
     num_chunks: u32 = 0,
     deadlock: bool = false,
-    fast_fps_reordered: bool = false,
     packed_growth: struct {
         end: u32 = 0,
         parents: u32 = 0,
         fresh: u32 = 0,
-        full: bool = false,
     } = .{},
     chunks: std.ArrayList(ChunkMeta) = .empty,
     level_set: AtomicLevelSet = .{},
     next_chunk: std.atomic.Value(u32) align(64) = .init(0),
     min_fail_parent: std.atomic.Value(u32) align(64) = .init(no_parent),
-    min_level_fail_parent: std.atomic.Value(u32) align(64) = .init(no_parent),
     need_serial_flag: std.atomic.Value(bool) align(64) = .init(false),
     leaf_grow_flag: std.atomic.Value(bool) align(64) = .init(false),
     oom_flag: std.atomic.Value(bool) align(64) = .init(false),
@@ -277,7 +274,36 @@ pub const GeneralWorkerPool = struct {
     }
 
     pub fn run_commit_count_packed(self: *GeneralWorkerPool, id: u32) void {
-        self.run_commit_count_mode(id, false);
+        assert(id < self.workers.len);
+        if (self.fast_fps == null) return self.run_commit_count_mode(id, false);
+        assert(self.level_set.active);
+        const rng = self.commit_chunk_range(id);
+        const mine = &self.workers[id];
+        for (self.chunks.items[rng.s..rng.e]) |*cm| {
+            const w = &self.workers[cm.worker_id];
+            var won: u32 = 0;
+            var gen: u64 = 0;
+            for (w.parents.items[cm.parent_start..][0..cm.parent_count]) |pp| {
+                gen += pp.gen_count;
+                var fresh: u32 = 0;
+                for (w.packed_succs.items[pp.succ_start..][0..pp.succ_len]) |*ps| {
+                    const owner = self.level_set.slots[ps.fp_slot].min_sid.raw;
+                    assert(owner <= pp.sid);
+                    if (owner == pp.sid) {
+                        fresh += 1;
+                    } else {
+                        ps.fp_slot = no_parent;
+                    }
+                }
+                won += fresh;
+                mine.record_outdeg_local(fresh) catch {
+                    self.oom_flag.store(true, .release);
+                    return;
+                };
+            }
+            cm.won_count = won;
+            cm.gen_count = gen;
+        }
     }
 
     pub inline fn copy_remapped_packed(
@@ -325,8 +351,15 @@ pub const GeneralWorkerPool = struct {
         var out_idx: usize = cm.dst_offset;
         for (ps_slice) |pp| {
             const ss = w.packed_succs.items[pp.succ_start..][0..pp.succ_len];
-            for (ss) |ps| {
+            for (ss, 0..) |ps, si| {
                 if (ps.fp_slot == no_parent) continue;
+                if (self.fast_fps) |fps| {
+                    const ahead = pp.succ_start + si + 16;
+                    if (ahead < w.packed_succs.items.len) {
+                        fps.prefetch(w.packed_succs.items[ahead].fp);
+                    }
+                    fps.place_winner(ps.fp);
+                }
                 const src = w.staged_packed.items[ps.row_start..][0..stride];
                 const dst = self.commit_next_packed[out_idx * stride ..][0..stride];
                 copy_remapped_packed(
@@ -432,13 +465,6 @@ pub const GeneralWorkerPool = struct {
         }
     }
 
-    fn worker_stop_sid(self: *const GeneralWorkerPool, stop_lvl_only: bool) u32 {
-        if (!self.packed_mode) return self.min_fail_parent.load(.acquire);
-        const lvl_stop = self.min_level_fail_parent.load(.acquire);
-        if (stop_lvl_only) return lvl_stop;
-        return @min(lvl_stop, self.min_fail_parent.load(.acquire));
-    }
-
     pub fn run_worker_chunk(
         self: *GeneralWorkerPool,
         w: *GeneralWorker,
@@ -448,15 +474,14 @@ pub const GeneralWorkerPool = struct {
     ) bool {
         assert(p_start <= p_end);
         assert(w.initialized);
-        const stop_lvl_only = self.packed_mode and (self.deadlock or self.fast_fps_reordered);
         var sid = p_start;
         while (sid < p_end) : (sid += 1) {
-            if (sid >= self.worker_stop_sid(stop_lvl_only)) break;
+            if (sid >= self.min_fail_parent.load(.acquire)) break;
             const ok = (if (self.packed_mode)
                 w.process_parent_packed(
                     ck,
                     self.atomic_fps,
-                    self.atomic_fast_fps,
+                    self.fast_fps,
                     &self.level_set,
                     sid,
                     self.deadlock,
@@ -490,13 +515,8 @@ pub const GeneralWorkerPool = struct {
                 return false;
             }
             if (!ok) {
-                if (self.packed_mode and w.hit_level_fail) {
-                    w.hit_level_fail = false;
-                    _ = self.min_level_fail_parent.fetchMin(sid, .acq_rel);
-                    break;
-                }
                 _ = self.min_fail_parent.fetchMin(sid, .acq_rel);
-                if (!stop_lvl_only) break;
+                break;
             }
         }
         return true;
@@ -507,13 +527,8 @@ pub const GeneralWorkerPool = struct {
             self.checker.packed_leaves.flush_worker_leaf_ins(&w.local_leaf_ins);
         }
         if (w.local_atomic_ins == 0) return;
-        const target: ?*std.atomic.Value(u32) = if (self.atomic_fast_fps) |ffps|
-            &ffps.atomic_size
-        else if (self.atomic_fps) |afps|
-            &afps.atomic_size
-        else
-            null;
-        if (target) |sz| {
+        if (self.atomic_fps) |afps| {
+            const sz = &afps.atomic_size;
             dst_yield.yield_point(.pool_before_final_flush);
             const old_sz = sz.fetchAdd(w.local_atomic_ins, .monotonic);
             dst_yield.record_u32(&sz.raw, old_sz +% w.local_atomic_ins);
@@ -528,7 +543,6 @@ pub const GeneralWorkerPool = struct {
         defer w.env.reset_scratch();
         defer self.flush_worker_atomic_ins(w);
         const ck = self.checker;
-        const stop_lvl_only = self.packed_mode and (self.deadlock or self.fast_fps_reordered);
         while (true) {
             if (self.oom_flag.load(.acquire) or self.need_serial_flag.load(.acquire) or
                 self.shape_mismatch_flag.load(.acquire) or
@@ -538,7 +552,7 @@ pub const GeneralWorkerPool = struct {
             if (cid >= self.num_chunks) break;
             const p_start = self.level_start + cid * self.chunk_size;
             const p_end = @min(self.level_end, p_start + self.chunk_size);
-            if (p_start >= self.worker_stop_sid(stop_lvl_only)) break;
+            if (p_start >= self.min_fail_parent.load(.acquire)) break;
             const parent_start: u32 = @intCast(w.parents.items.len);
             if (!self.run_worker_chunk(w, ck, p_start, p_end)) return;
             const p_count: u32 = @as(u32, @intCast(w.parents.items.len)) - parent_start;

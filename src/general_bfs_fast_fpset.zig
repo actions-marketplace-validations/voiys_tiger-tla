@@ -354,6 +354,28 @@ pub const FastFpSet128 = struct {
         }
     }
 
+    /// Scatter only. Winners have disjoint keys and reserved capacity. No worker
+    /// reads a high word until the join, so a single CAS can claim the low word.
+    pub inline fn place_winner(self: *FastFpSet128, fp: value.Fp128) void {
+        if (comptime !can_atomic64) unreachable;
+        assert(fp.lo > slot_claiming);
+        assert(self.size <= self.max_load());
+        var b: usize = @intCast(fp.lo & self.mask);
+        for (1..self.buckets.len + 1) |step| {
+            const bucket = &self.buckets[b];
+            inline for (&bucket.fps) |*lane| {
+                if (load_u64_mono(&lane.lo) == slot_empty and
+                    @cmpxchgStrong(u64, &lane.lo, slot_empty, fp.lo, .acq_rel, .acquire) == null)
+                {
+                    lane.hi = fp.hi;
+                    return;
+                }
+            }
+            b = (b + step) & self.mask;
+        }
+        unreachable;
+    }
+
     pub fn atomic_lookup(self: *const FastFpSet128, fp: value.Fp128) AtomicLookupResult {
         assert(self.buckets.len == 0 or self.buckets.len == self.mask + 1);
         if (fp.lo <= 1) return self.atomic_lookup_special(fp);

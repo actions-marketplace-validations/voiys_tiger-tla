@@ -75,7 +75,6 @@ pub fn commit_one_packed_succ_record(
 pub fn commit_chunks_packed_record(
     self: *Checker,
     pool: *GeneralWorkerPool,
-    fail_sid: u32,
     lvl: u32,
 ) BfsError!void {
     assert(self.packed_active);
@@ -100,7 +99,6 @@ pub fn commit_chunks_packed_record(
             try self.edge_deg.appendNTimes(self.gpa, 0, want_deg - self.edge_deg.items.len);
         }
         for (ps_slice) |pp| {
-            if (pp.sid >= fail_sid) return;
             assert(pp.sid == self.head);
             self.head += 1;
             self.generated += pp.gen_count;
@@ -178,6 +176,7 @@ pub fn run_parallel_level(
         (!self.has_symmetry() or (self.direct_sym.active() and !self.record)) and
         !self.exact_keys_active() and !self.por_plan.active();
     try pool.level_set.prepare(self.gpa, batch_len, use_lset);
+    pool.fast_fps = null;
     pool.atomic_fps = if (use_atomic_fp) &self.fps else null;
     try self.setup_unpacked_pool(pool, wcount, batch_len, batch_end, level_end, deadlock);
     try pool.ensure_threads();
@@ -185,7 +184,7 @@ pub fn run_parallel_level(
     self.fold_worker_interp_steps(pool);
     if (pool.oom_flag.load(.acquire)) return error.OutOfMemory;
     if (pool.need_serial_flag.load(.acquire)) {
-        if (use_atomic_fp) try self.fps.strip_uncommitted(self.gpa);
+        try discard_batch(self, pool);
         self.parallel_disabled = true;
         return null;
     }
@@ -195,7 +194,6 @@ pub fn run_parallel_level(
 pub fn dedup_parallel_batch_on_disk(
     self: *Checker,
     pool: *GeneralWorkerPool,
-    fail_sid: u32,
 ) disk_store.StoreError!void {
     assert(self.has_spilled_fps());
     assert(pool.num_chunks == pool.chunks.items.len);
@@ -207,7 +205,6 @@ pub fn dedup_parallel_batch_on_disk(
         const w = &pool.workers[cm.worker_id];
         const ps_slice = w.parents.items[cm.parent_start..][0..cm.parent_count];
         for (ps_slice) |pp| {
-            if (pp.sid >= fail_sid) break;
             var si: u32 = 0;
             while (si < pp.succ_len) : (si += 1) {
                 const sidx = pp.succ_start + si;
@@ -257,17 +254,15 @@ pub fn commit_parallel_level(
     assert(batch_end > self.head);
     assert(batch_end <= level_end);
     assert(pool.num_chunks == pool.chunks.items.len);
-    const fail_sid = pool.min_fail_parent.load(.acquire);
+    if (pool.min_fail_parent.load(.acquire) != no_parent) {
+        return replay_batch(self, pool, batch_end, level_end, lvl, deadlock);
+    }
     if (self.has_spilled_fps()) {
-        self.dedup_parallel_batch_on_disk(pool, fail_sid) catch |err| {
+        self.dedup_parallel_batch_on_disk(pool) catch |err| {
             return try self.store_failure("Disk fingerprint read failed", err);
         };
     }
-    if (try self.commit_parallel_chunks_phase(pool, fail_sid, lvl)) |f| return f;
-    if (fail_sid != no_parent) {
-        if (pool.atomic_fps != null) try self.fps.strip_uncommitted(self.gpa);
-        return self.finish_parallel_fail_sid(fail_sid, level_end, lvl, deadlock);
-    }
+    if (try self.commit_parallel_chunks_phase(pool, lvl)) |f| return f;
     assert(self.head == batch_end);
     return self.finish_parallel_batch_end(level_end);
 }
@@ -275,7 +270,6 @@ pub fn commit_parallel_level(
 pub fn commit_parallel_chunks_phase(
     self: *Checker,
     pool: *GeneralWorkerPool,
-    fail_sid: u32,
     lvl: u32,
 ) BfsError!?Failure {
     assert(pool.num_chunks == pool.chunks.items.len);
@@ -289,7 +283,7 @@ pub fn commit_parallel_chunks_phase(
             front.temp_remap.clear();
         }
         try self.bulk_merge_worker_arenas(front, pool, entry_bases);
-        self.commit_chunks(pool, fail_sid, lvl, entry_bases) catch |err| {
+        self.commit_chunks(pool, lvl, entry_bases) catch |err| {
             return try self.store_failure("Disk store write failed", err);
         };
     } else {
@@ -305,7 +299,7 @@ pub fn commit_parallel_chunks_phase(
             }
             self.env.pool.pro_map.clear();
         }
-        self.commit_chunks(pool, fail_sid, lvl, null) catch |err| {
+        self.commit_chunks(pool, lvl, null) catch |err| {
             return try self.store_failure("Disk store write failed", err);
         };
     }
@@ -313,32 +307,38 @@ pub fn commit_parallel_chunks_phase(
     return null;
 }
 
-pub fn finish_parallel_fail_sid(
+// Until commit the coordinator has not moved the head, counts, graph or frontier.
+// Strip provisional membership and forget worker caches before the first serial
+// lookup. A losing representative may have failed, so replay the entire batch.
+pub fn replay_batch(
     self: *Checker,
-    fail_sid: u32,
+    pool: *GeneralWorkerPool,
+    batch_end: u32,
     level_end: u32,
     lvl: u32,
     deadlock: bool,
 ) BfsError!?Failure {
-    assert(self.head == fail_sid);
-    assert(fail_sid < level_end);
-    self.head += 1;
-    self.sync_stats(lvl);
-    if (try self.expand(fail_sid, lvl, level_end)) |f| return f;
-    if (self.acts.items.len == 0 and deadlock) {
-        return .{
-            .status = .deadlock,
-            .message = try self.gpa.dupe(u8, "Deadlock reached."),
-            .trace_to = fail_sid,
-        };
+    assert(self.head == pool.level_start);
+    assert(batch_end <= level_end);
+    assert(pool.min_fail_parent.load(.acquire) < batch_end);
+    try discard_batch(self, pool);
+    self.direct_sym.orbit_parent_sid = no_parent;
+    while (self.head < batch_end) {
+        if (try self.step_serial_state(lvl, level_end, deadlock)) |f| return f;
+        if (self.need_restart_unpacked) return null;
     }
-    self.perm_memo.clear();
-    if (self.frontier) |*front| {
-        front.reset_expansion(self.env);
-        return self.advance_or_flush_frontier(front, level_end, front.end, true);
-    }
-    self.env.reset_scratch();
     return null;
+}
+
+fn discard_batch(self: *Checker, pool: *GeneralWorkerPool) BfsError!void {
+    assert(self.head == pool.level_start);
+    assert(pool.workers.len > 0);
+    if (pool.atomic_fps != null) try self.fps.strip_uncommitted(self.gpa);
+    pool.level_set.active = false;
+    for (pool.workers) |*w| {
+        w.reset_level();
+        w.invalidate_seen_cache();
+    }
 }
 
 pub fn advance_or_flush_frontier(
@@ -448,7 +448,6 @@ pub fn rebase_merged_entries(next: *ValueArena, eb: u32, kb: u32) void {
 pub fn commit_chunks(
     self: *Checker,
     pool: *GeneralWorkerPool,
-    fail_sid: u32,
     lvl: u32,
     bulk_bases: ?[]const u32,
 ) disk_store.StoreError!void {
@@ -475,7 +474,6 @@ pub fn commit_chunks(
         const chunk_succs = end_s - first_s;
         if (chunk_succs > 0) try self.reserve_chunk_storage(chunk_succs);
         for (ps_slice) |pp| {
-            if (pp.sid >= fail_sid) return;
             assert(pp.sid == self.head);
             self.head += 1;
             self.generated += pp.gen_count;
@@ -615,148 +613,37 @@ pub fn commit_one_succ(
     if (self.record) try self.add_edge_from_worker(sid, id, ps.ai, w, ps.row_start);
 }
 
-pub fn migrate_fast_excluding(
-    self: *Checker,
-    excluded: *const std.AutoHashMapUnmanaged(value.Fp128, void),
-) BfsError!void {
-    assert(self.fast_fps_active);
-    var keep: std.ArrayList(value.Fp128) = .empty;
-    defer keep.deinit(self.gpa);
-    for (self.fast_fps.special) |*sl| {
-        const fp: value.Fp128 = .{ .lo = sl.tag.raw -| 2, .hi = sl.hi };
-        if (sl.tag.raw >= 2 and !excluded.contains(fp)) try keep.append(self.gpa, fp);
-    }
-    for (self.fast_fps.buckets) |*bkt| {
-        for (bkt.fps) |fp| {
-            if (fp.lo >= 2 and !excluded.contains(fp)) try keep.append(self.gpa, fp);
-        }
-    }
-    var cap: u64 = @max(@as(u64, self.fast_fps.buckets.len) * 4, 8192);
-    while ((cap / 4) * 3 <= keep.items.len + 16) {
-        if (cap > std.math.maxInt(u64) / 2) return error.OutOfMemory;
-        cap *= 2;
-    }
-    var next = try fpset_mod.FpSet128.init_mode(self.gpa, cap, false);
-    errdefer next.deinit(self.gpa);
-    for (keep.items) |fp| next.place_empty(fp, 0);
-    next.table_grows = self.fps.table_grows + self.fast_fps.table_grows;
-    self.fast_fps.deinit(self.gpa);
-    self.fps = next;
-    self.fast_fps_active = false;
-}
-
-pub fn collect_uncommitted_fast_fps(
-    gpa: std.mem.Allocator,
-    pool: *const GeneralWorkerPool,
-    commit_stop: u32,
-    out: *std.AutoHashMapUnmanaged(value.Fp128, void),
-) error{OutOfMemory}!void {
-    assert(commit_stop != no_parent);
-    for (pool.workers) |*w| {
-        for (w.parents.items) |pp| {
-            if (pp.sid < commit_stop) continue;
-            for (w.packed_succs.items[pp.succ_start..][0..pp.succ_len]) |ps| {
-                if (ps.fp_slot == gb_common.fast_fp_won) try out.put(gpa, ps.fp, {});
-            }
-        }
-        for (w.failed_inserted_fps.items) |fp| try out.put(gpa, fp, {});
-    }
-}
-
 pub fn handle_leaf_grow_retry(
     self: *Checker,
     pool: *GeneralWorkerPool,
     wcount: u32,
 ) BfsError!bool {
+    assert(self.packed_active);
+    assert(pool.leaf_grow_flag.load(.acquire));
     self.packed_leaves.promote_new_shard_leaves(self.gpa, &self.env.pool) catch |err| {
         return if (err == error.OutOfMemory) error.OutOfMemory else false;
     };
-    if (self.fast_fps_active) {
-        var excl: std.AutoHashMapUnmanaged(value.Fp128, void) = .empty;
-        defer excl.deinit(self.gpa);
-        try collect_uncommitted_fast_fps(self.gpa, pool, 0, &excl);
-        try migrate_fast_excluding(self, &excl);
-    } else if (pool.atomic_fps != null) {
-        try self.fps.strip_uncommitted(self.gpa);
-    }
-    for (pool.workers) |*w| {
-        w.reset_level();
-        w.invalidate_seen_cache();
-    }
+    try discard_batch(self, pool);
     return try self.packed_leaves.grow_sharded_index(self.gpa, wcount);
-}
-
-pub fn finish_parallel_level_fail_packed(
-    self: *Checker,
-    pool: *GeneralWorkerPool,
-    level_fail_sid: u32,
-    lvl: u32,
-    deadlock: bool,
-) BfsError!?Failure {
-    assert(self.packed_active);
-    assert(level_fail_sid != no_parent);
-    var uncommitted_fps: std.AutoHashMapUnmanaged(value.Fp128, void) = .empty;
-    defer uncommitted_fps.deinit(self.gpa);
-    if (self.fast_fps_active) {
-        try collect_uncommitted_fast_fps(self.gpa, pool, 0, &uncommitted_fps);
-    }
-    for (pool.workers) |*w| {
-        w.reset_level();
-        w.invalidate_seen_cache();
-    }
-    if (pool.atomic_fps != null) try self.fps.strip_uncommitted(self.gpa);
-    defer self.env.reset_scratch();
-    if (self.fast_fps_active) self.replay_uncommitted_fps = &uncommitted_fps;
-    defer self.replay_uncommitted_fps = null;
-    self.direct_sym.orbit_parent_sid = no_parent;
-    if (self.record or self.hooks != null) {
-        while (self.head <= level_fail_sid) {
-            const sid = self.head;
-            self.head += 1;
-            self.sync_stats(lvl);
-            switch (try self.expand_packed(sid, lvl, deadlock)) {
-                .ok => {},
-                .failure => |f| return f,
-                .fallback_unpacked => {
-                    self.need_restart_unpacked = true;
-                    return null;
-                },
-            }
-        }
-        self.need_restart_unpacked = true;
-        return null;
-    }
-    self.head = level_fail_sid + 1;
-    self.sync_stats(lvl);
-    return switch (try self.expand_packed(level_fail_sid, lvl, deadlock)) {
-        .failure => |f| f,
-        .fallback_unpacked, .ok => blk: {
-            self.need_restart_unpacked = true;
-            break :blk null;
-        },
-    };
 }
 
 pub fn commit_parallel_packed_chunks(
     self: *Checker,
     pool: *GeneralWorkerPool,
-    commit_stop: u32,
     lvl: u32,
 ) BfsError!void {
+    assert(pool.min_fail_parent.load(.acquire) == no_parent);
+    assert(pool.level_start == self.head);
     if (self.record) {
-        if (commit_stop == no_parent and pool.workers.len > 1 and
-            self.can_parallel_commit_packed_record(pool))
-        {
+        if (pool.workers.len > 1 and self.can_parallel_commit_packed_record(pool)) {
             try self.commit_chunks_packed_record_parallel(pool, lvl);
         } else {
             if (pool.atomic_fps != null) try self.fps.strip_uncommitted(self.gpa);
-            try self.commit_chunks_packed_record(pool, commit_stop, lvl);
+            try self.commit_chunks_packed_record(pool, lvl);
         }
-    } else if (commit_stop == no_parent and pool.workers.len > 1 and
-        self.can_parallel_commit_packed(pool))
-    {
+    } else if (pool.workers.len > 1 and self.can_parallel_commit_packed(pool)) {
         try self.commit_chunks_packed_parallel(pool, lvl);
     } else {
-        try self.commit_chunks_packed(pool, commit_stop, lvl);
+        try self.commit_chunks_packed(pool, lvl);
     }
 }

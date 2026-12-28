@@ -112,8 +112,6 @@ pub fn reset_level(self: *GeneralWorker) void {
     self.packed_mismatch_mask = 0;
     self.had_table_full = false;
     self.had_high_deg = false;
-    self.hit_level_fail = false;
-    value.truncate_list(&self.failed_inserted_fps, 0);
     self.has_shallow = false;
     self.local_atomic_ins = 0;
     self.local_leaf_ins = 0;

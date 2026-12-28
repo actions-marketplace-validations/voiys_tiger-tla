@@ -610,3 +610,27 @@ test "relaxed BFS: multi-level nested set leaves promote and free shard arenas p
     try testing.expectEqual(r1.generated, r2.generated);
     try testing.expectEqual(r1.depth, r2.depth);
 }
+
+test "default narrow search preserves FIFO priority after crossing relaxed thresholds" {
+    const spec =
+        \\---- MODULE Corridor ----
+        \\EXTENDS Naturals
+        \\VARIABLE x
+        \\Init == x \in 0..63
+        \\Next == x # 1343 /\ x' = x + 64
+        \\Inv == x < 1344
+        \\====
+    ;
+    var m: th.Model = undefined;
+    try th.open_model(&m, spec, "INIT Init\nNEXT Next\nINVARIANT Inv\n");
+    defer m.deinit();
+    var serial = try m.check(.{ .workers = 1 });
+    defer serial.deinit(testing.allocator);
+    try testing.expectEqual(types.CheckStatus.invariant, serial.status);
+    try testing.expectEqual(22, serial.depth);
+    for ([_]u32{ 4, 8 }) |workers| {
+        var result = try m.check(.{ .workers = workers });
+        defer result.deinit(testing.allocator);
+        try th.expect_results_exact(&serial, &result);
+    }
+}

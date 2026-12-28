@@ -9,7 +9,6 @@ const PackedFpKey = dispatch_mod.PackedFpKey;
 const LeafPredCache = dispatch_mod.LeafPredCache;
 
 const gb_checker = @import("general_bfs_checker.zig");
-const gb_common = @import("general_bfs_common.zig");
 const gb_worker = @import("general_bfs_worker.zig");
 const gb_worker_succ = @import("general_bfs_worker_succ.zig");
 const general_bfs = @import("general_bfs.zig");
@@ -107,45 +106,6 @@ pub fn check_constraints_packed(
     );
 }
 
-pub fn try_lookup_seen_before_constraints(
-    self: *GeneralWorker,
-    ck: *const Checker,
-    afps: *FpSet128,
-    sid: u32,
-    t_slots: []const packed_row.LeafId,
-    key: PackedFpKey,
-    dmask: packed_row.SlotMask,
-    ai: i32,
-    ordinal: u32,
-) value.Error!?bool {
-    assert(ck.pure_state_constraints_only);
-    assert(t_slots.len == ck.packed_schema.total_slots);
-    return switch (afps.atomic_lookup(key.fp, sid)) {
-        .old_level => blk: {
-            self.seen_cache_put(key.fp);
-            break :blk true;
-        },
-        .cur_level => |cl| blk: {
-            if (!cl.need_stage) {
-                self.seen_cache_put(key.fp);
-                break :blk true;
-            }
-            const ok = try self.stage_packed_succ(
-                ck,
-                t_slots,
-                dmask,
-                ai,
-                ordinal,
-                cl.slot,
-                key,
-            );
-            if (ok) self.seen_cache_put(key.fp);
-            break :blk ok;
-        },
-        .miss => null,
-    };
-}
-
 pub inline fn check_fast_constraints(
     ck: *const Checker,
     t_slots: []const packed_row.LeafId,
@@ -169,7 +129,8 @@ pub inline fn check_fast_constraints(
 fn finish_fast_succ_packed(
     self: *GeneralWorker,
     ck: *const Checker,
-    ffps: *FastFpSet128,
+    ffps: *const FastFpSet128,
+    sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
     key: PackedFpKey,
@@ -178,46 +139,33 @@ fn finish_fast_succ_packed(
     ai: i32,
     ordinal: u32,
 ) value.Error!bool {
-    const res = ffps.atomic_insert(key.fp, self.worker_count, &self.local_atomic_ins);
-    const unseen = res == .inserted or res == .table_full;
-    if (res == .table_full) self.had_table_full = true;
-    if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, unseen)) {
-        if (res == .inserted) try self.failed_inserted_fps.append(self.gpa, key.fp);
-        return false;
+    assert(!ck.record);
+    assert(ck.fast_fps_active);
+    if (ffps.contains(key.fp)) {
+        if (ck.pure_state_constraints_only) self.seen_cache_put(key.fp);
+        if (self.env.implied_actions.items.len == 0) return true;
+        return self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, false);
     }
-    if (res != .table_full and ck.pure_state_constraints_only) self.seen_cache_put(key.fp);
-    return switch (res) {
-        .hit => true,
-        .inserted => blk: {
-            const ok = try self.stage_packed_succ(
-                ck,
-                t_slots,
-                dmask,
-                ai,
-                ordinal,
-                gb_common.fast_fp_won,
-                key,
-            );
-            if (!ok) try self.failed_inserted_fps.append(self.gpa, key.fp);
-            break :blk ok;
-        },
-        .table_full => self.stage_packed_succ(
-            ck,
-            t_slots,
-            dmask,
-            ai,
-            ordinal,
-            no_parent,
-            key,
-        ),
-    };
+    // Each worker fetches increasing chunks, so its cache can only suppress
+    // occurrences later than one it already processed in this batch.
+    const claim = ck.worker_pool.?.level_set.reserve(key.fp, sid);
+    if (claim.need_stage or self.env.implied_actions.items.len != 0) {
+        if (!try self.check_succ_preds_packed(ck, s_slots, t_slots, cm, dmask, claim.need_stage)) {
+            return false;
+        }
+    }
+    if (ck.pure_state_constraints_only) self.seen_cache_put(key.fp);
+    if (!claim.need_stage) return true;
+    const slot = claim.slot;
+    if (slot == no_parent or key.fp.lo <= 1) self.had_table_full = true;
+    return self.stage_packed_succ(ck, t_slots, dmask, ai, ordinal, slot, key);
 }
 
 pub fn process_succ_packed(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
@@ -236,20 +184,11 @@ pub fn process_succ_packed(
         !ck.fast_constraints_only)
     {
         if (afps_fast) |ff| {
-            if (ff.atomic_lookup(key.fp) == .hit) {
+            if (ff.contains(key.fp)) {
                 self.seen_cache_put(key.fp);
                 return true;
             }
-        } else if (try self.try_lookup_seen_before_constraints(
-            ck,
-            afps.?,
-            sid,
-            t_slots,
-            key,
-            dmask,
-            ai,
-            ordinal,
-        )) |done| return done;
+        }
     }
     const in_model: bool = if (ck.fast_constraints_only)
         check_fast_constraints(ck, t_slots, dmask) orelse
@@ -279,7 +218,7 @@ pub inline fn finish_admitted(
     self: *GeneralWorker,
     ck: *const Checker,
     afps: ?*FpSet128,
-    afps_fast: ?*FastFpSet128,
+    afps_fast: ?*const FastFpSet128,
     sid: u32,
     s_slots: []const packed_row.LeafId,
     t_slots: []const packed_row.LeafId,
@@ -292,7 +231,19 @@ pub inline fn finish_admitted(
     assert(!ck.record);
     assert((afps != null) != (afps_fast != null));
     if (afps_fast) |ff| {
-        return finish_fast_succ_packed(self, ck, ff, s_slots, t_slots, key, cm, dmask, ai, ordinal);
+        return finish_fast_succ_packed(
+            self,
+            ck,
+            ff,
+            sid,
+            s_slots,
+            t_slots,
+            key,
+            cm,
+            dmask,
+            ai,
+            ordinal,
+        );
     }
     return self.finish_atomic_succ_packed(
         ck,
