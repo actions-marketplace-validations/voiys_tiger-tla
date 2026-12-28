@@ -137,6 +137,14 @@ fn emit_gpu_check_result(
     return result.exit_code();
 }
 
+fn gpu_options_supported(opts: *const CliOptions) bool {
+    assert(opts.gpu or opts.gpu_sim);
+    assert(opts.workers > 0);
+    if (tiger_tla.aot.options_decline(opts.check_options()) != null) return false;
+    return !opts.exact_keys and opts.fp_mem_mib == 0 and !opts.unicode and !opts.auto_cfg and
+        opts.dump_mermaid == null and opts.dump_svg == null and opts.dump_itf == null;
+}
+
 pub fn run_gpu_cli(
     gpa: std.mem.Allocator,
     env: RunEnv,
@@ -148,6 +156,9 @@ pub fn run_gpu_cli(
 ) !u8 {
     assert(opts.gpu or opts.gpu_sim);
     assert(paths.spec_path.len > 0);
+    if (!gpu_options_supported(opts)) {
+        return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
+    }
     if (!opts.gpu_sim and !tiger_tla.gpu_metal.is_available()) {
         if (!opts.json and !opts.terse) {
             try w.writeAll("GPU (--gpu): Metal unavailable on this host; falling back to CPU.\n");
@@ -179,14 +190,10 @@ pub fn run_gpu_cli(
         &diag,
     ) catch |err| switch (err) {
         error.GpuUnsupported => {
-            if (!opts.gpu_sim) {
-                if (!opts.json and !opts.terse) {
-                    try w.print("GPU (--gpu): falling back to CPU ({s}).\n", .{diag.reason});
-                }
-                return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
+            if (!opts.json and !opts.terse) {
+                try w.print("GPU lowering declined ({s}). Using CPU.\n", .{diag.reason});
             }
-            try w.print("Error: --gpu-sim lowering declined: {s}\n", .{diag.reason});
-            return types.CheckStatus.runtime_error.exit_code();
+            return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
         },
         error.OutOfMemory => return error.OutOfMemory,
     };
@@ -241,6 +248,17 @@ fn execute_gpu_prog(
             );
         }
         return run_gpu_cpu_fallback(gpa, env, opts, paths, library_dirs, runner, w);
+    }
+    switch (gpu_res.status) {
+        .invariant, .deadlock, .action_property => {
+            var replay = opts.*;
+            replay.workers = 1;
+            replay.auto_workers = false;
+            replay.tier_mode = .force_general;
+            const report = cli_check.run_checked;
+            return report(gpa, env, &replay, paths, library_dirs, runner, w, gpu_res.status);
+        },
+        else => {},
     }
     var result = try gpu_res.to_check_result(gpa);
     defer if (!env.skip_teardown) result.deinit(gpa);

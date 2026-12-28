@@ -162,6 +162,15 @@ pub const CheckOptions = struct {
     /// Optional atomic cancellation flag polled cooperatively during search.
     cancel_flag: ?*const std.atomic.Value(bool) = null,
 
+    /// Revisit earlier levels for standalone iterative deepening. Disk and checkpoint
+    /// runs use the depth as a pause boundary for the resumable FIFO frontier.
+    pub fn iterate_depths(self: CheckOptions) bool {
+        assert(self.workers > 0);
+        assert(self.dump_traces.len <= 64);
+        return self.dfid_depth > 2 and self.recover_dir == null and self.store_dir == null and
+            self.checkpoint_dir == null and !self.record_graph;
+    }
+
     pub fn wants_exact_graph(self: CheckOptions) bool {
         assert(self.workers >= 1);
         assert(self.capture_graph_max < std.math.maxInt(u32));

@@ -519,39 +519,60 @@ pub fn invariant_failure(
 
 pub fn initial(self: *Checker) BfsError!?Failure {
     assert(self.metadata_valid());
-    self.rows.clearRetainingCapacity();
+    assert(self.head == 0);
+    const env = self.env;
     if (self.seed_rows) |sr| {
         assert(sr.len % @max(self.n, 1) == 0);
-        try self.rows.appendSlice(self.gpa, sr);
-    } else {
-        self.env.eval_init(&self.rows) catch |err| {
-            var f = try self.spec_eval_failure(err, "", no_parent, null, -1);
-            if (f.status == .runtime_error and
-                std.mem.startsWith(u8, self.env.error_text(), "Stack overflow"))
-            {
-                f.eval_code = types.eval_code_spec;
-            }
-            return f;
-        };
+        const total = if (self.n == 0) 0 else sr.len / self.n;
+        if (gb_ck_par_init.can_parallel_init(self, total)) {
+            self.rows.clearRetainingCapacity();
+            try self.rows.appendSlice(env.gpa, sr);
+            return gb_ck_par_init.parallel_initial(self, total);
+        }
+        for (0..total) |k| {
+            if (try accept_initial(self, sr[k * self.n ..][0..self.n])) |f| return f;
+        }
+    } else if (env.init_preds.items.len != 0) {
+        try self.rows.resize(env.gpa, self.n);
+        env.start_init() catch |err| return try init_failure(self, err);
+        // Keep the row in checker storage for failure.extra_row even after abort.
+        defer if (env.drivers.items.len != 0) env.abort();
+        while (env.next_init(self.rows.items) catch |err| return try init_failure(self, err)) {
+            if (self.n == 0) continue;
+            if (try accept_initial(self, self.rows.items)) |f| return f;
+            if (env.ctx.stop_requested) break;
+            // A choice point can recycle scratch IDs on the next step.
+            if (self.has_symmetry()) self.perm_memo.clear();
+        }
     }
-    const n = self.n;
-    assert(self.rows.items.len % @max(n, 1) == 0);
-    const total = if (n == 0) 0 else self.rows.items.len / n;
-    if (gb_ck_par_init.can_parallel_init(self, total)) {
-        return gb_ck_par_init.parallel_initial(self, total);
-    }
-    var k: usize = 0;
-    while (k < total) : (k += 1) {
-        const r = self.rows.items[k * n .. (k + 1) * n];
-        self.generated += 1;
-        self.init_generated += 1;
-        if (self.depth == 0) self.depth = 1;
-        self.sync_stats(1);
-        if (try self.initial_one(r)) |f| return f;
+    if (env.view != null and env.lazy_fns.items.len > env.lazy_frozen) {
+        env.end_persistent() catch |err| return try init_failure(self, err);
     }
     self.perm_memo.clear();
     self.env.reset_scratch();
     return null;
+}
+
+pub fn init_failure(self: *Checker, err: value.Error) BfsError!Failure {
+    assert(self.head == 0);
+    assert(self.env.frozen);
+    var f = try self.spec_eval_failure(err, "", no_parent, null, -1);
+    if (f.status == .runtime_error and
+        std.mem.startsWith(u8, self.env.error_text(), "Stack overflow"))
+    {
+        f.eval_code = types.eval_code_spec;
+    }
+    return f;
+}
+
+fn accept_initial(self: *Checker, row: []const ValueId) BfsError!?Failure {
+    assert(row.len == self.n);
+    assert(self.head == 0);
+    self.generated += 1;
+    self.init_generated += 1;
+    self.depth = 1;
+    self.sync_stats(1);
+    return self.initial_one(row);
 }
 
 pub fn initial_one(self: *Checker, r: []const ValueId) BfsError!?Failure {

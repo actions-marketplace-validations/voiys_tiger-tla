@@ -207,6 +207,7 @@ pub const ModelEnv = struct {
     /// Optional `-loadTrace` state rows (flattened `loaded_trace_len * var_count()`).
     loaded_trace_rows: std.ArrayList(ValueId) = .empty,
     loaded_trace_len: u32 = 0,
+    loaded_trace_lasso: u32 = 0,
 
     cells_frozen: u32 = 0,
     scopes_frozen: u32 = 0,
@@ -932,6 +933,9 @@ pub const ModelEnv = struct {
     pub const load_state = m_entry.load_state;
     pub const begin_eval = m_entry.begin_eval;
     pub const eval_init = m_entry.eval_init;
+    pub const start_init = m_entry.start_init;
+    pub const next_init = m_entry.next_init;
+    pub const init_probe_safe = m_entry.init_probe_safe;
     pub const eval_init_limit = m_entry.eval_init_limit;
     pub const eval_next = m_entry.eval_next;
     pub const eval_next_one = m_entry.eval_next_one;

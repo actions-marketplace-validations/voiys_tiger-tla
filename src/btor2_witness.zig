@@ -149,7 +149,10 @@ fn finalize_parsed_witness(
         std.math.maxInt(u64)
     else
         (@as(u64, 1) << @intCast(bad_count)) - 1;
-    if (out.whole_unsat or (bad_count > 0 and (out.unsat_mask & need_mask) == need_mask)) {
+    // An unlabeled verdict cannot establish coverage of multiple properties.
+    if ((out.whole_unsat and bad_count == 1) or
+        (bad_count > 0 and (out.unsat_mask & need_mask) == need_mask))
+    {
         out.verdict = .unsat;
     }
 }

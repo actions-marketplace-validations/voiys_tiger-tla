@@ -348,12 +348,13 @@ export fn wasm_model_run_v1(
 }
 
 /// Frees a prepared model handle returned by `wasm_prepare_v1` (`0` is a no-op).
-export fn wasm_model_free_v1(handle_u32: u32) void {
+export fn wasm_model_free_v1(handle_u32: u32) i32 {
     assert(api.abi_version == 1);
-    if (handle_u32 == 0) return;
+    if (handle_u32 == 0) return rc_ok;
     const model: *api.Model = @ptrFromInt(@as(usize, handle_u32));
-    model.deinit();
     assert(handle_u32 != 0);
+    model.tryDeinit() catch |err| return map_err(err);
+    return rc_ok;
 }
 
 /// Compiles a prepared model's `gpu_ir` to a dynamic WebAssembly module.
@@ -601,6 +602,7 @@ test "wasm_core: run_request handles multi-module check and trace via json_v1" {
 }
 
 test "wasm_core: online session helpers parse options, step, diverge, finish, and reset" {
+    try testing.expectEqual(rc_ok, wasm_model_free_v1(0));
     wasm_session_free_v1(0);
     try testing.expectEqual(rc_invalid, wasm_session_reset_v1(0));
     const opt_json = "{\"version\":1,\"max_hidden_steps\":1,\"require_all_actions\":true}";
@@ -648,6 +650,8 @@ test "wasm_core: online session helpers parse options, step, diverge, finish, an
     try testing.expect(std.mem.indexOf(u8, p2, "\"hidden_steps_used\":1") != null);
 
     const fin = try session_finish_json(sess);
+    try testing.expectError(error.Busy, model.tryDeinit());
+    try testing.expectEqual(rc_busy, map_err(error.Busy));
     defer allocator.free(fin);
     try testing.expect(std.mem.indexOf(u8, fin, "\"status\":\"coverage_failed\"") != null);
 

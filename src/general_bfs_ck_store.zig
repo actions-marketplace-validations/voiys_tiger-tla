@@ -252,11 +252,32 @@ pub inline fn fingerprint_full(
     r: []const ValueId,
     seed_perm: u32,
 ) value.Error!StateKey {
-    return SharedEval.fingerprint_full_with(self, self, r, seed_perm);
+    const key = try SharedEval.fingerprint_full_with(self, self, r, seed_perm);
+    return if (self.env.loaded_trace_len > 0) trace_key(self, key, 1) else key;
 }
 
 pub inline fn fingerprint_succ(self: *Checker, x: Succ) value.Error!StateKey {
-    return SharedEval.fingerprint_succ_with(self, self, x.sid, x.s, x.t);
+    const key = try SharedEval.fingerprint_succ_with(self, self, x.sid, x.s, x.t);
+    return if (self.env.loaded_trace_len > 0) trace_key(self, key, x.lvl + 1) else key;
+}
+
+fn trace_view(env: *const eval.ModelEnv, level: u32) u32 {
+    assert(level > 0);
+    assert(env.loaded_trace_lasso <= env.loaded_trace_len);
+    return if (level <= env.loaded_trace_len) level else env.loaded_trace_lasso;
+}
+
+// Keep the incremental state accumulator independent of the observation level.
+fn trace_key(self: *Checker, raw: StateKey, level: u32) StateKey {
+    assert(self.env.loaded_trace_len != 0);
+    assert(level > 0);
+    var key = raw;
+    key.trace_level = trace_view(self.env, level);
+    if (!self.opts.force_zero_fp) {
+        key.fp.lo = value.ValuePool.mix_add(key.fp.lo, key.trace_level);
+        key.fp.hi = value.ValuePool.mix_add2(key.fp.hi, key.trace_level);
+    }
+    return key;
 }
 
 pub fn rows_equal(
@@ -281,6 +302,8 @@ pub fn key_matches_stored(
 ) value.Error!bool {
     assert(stored_id < self.count());
     assert(self.exact_keys_active());
+    if (self.env.loaded_trace_len > 0 and
+        trace_view(self.env, self.level.items[stored_id]) != key.trace_level) return false;
     if (self.env.view != null) {
         assert(stored_id < self.view_keys.items.len);
         return self.env.pool.value_eq(key.view_val, self.view_keys.items[stored_id]);
@@ -449,7 +472,11 @@ pub fn store_permanent_row(self: *Checker, r: []const ValueId) value.Error!void 
         self.states.appendAssumeCapacity(p);
     }
     if (allow_lazy and self.env.lazy_fns.items.len > self.env.lazy_frozen) {
-        try self.env.end_persistent();
+        // VIEW can hide an infinite function. Pin its captured environment until
+        // the Init driver unwinds, then freeze all retained closures together.
+        if (self.env.init_mode) {
+            for (self.env.eval_marks.items) |*mark| mark.pinned = true;
+        } else try self.env.end_persistent();
     }
 }
 

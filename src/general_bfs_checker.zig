@@ -297,6 +297,7 @@ pub const Checker = struct {
         fp: value.Fp128,
         acc: value.Fp128 = .zero,
         best_perm: u32 = 0,
+        trace_level: u32 = 0,
         view_val: ValueId = none,
         canon_row: []const ValueId = &.{},
     };

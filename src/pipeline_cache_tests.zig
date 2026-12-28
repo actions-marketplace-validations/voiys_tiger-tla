@@ -137,7 +137,9 @@ test "pipeline: --cache bypasses loadTrace, recover, checkpoint, and dumps" {
     try tio.tmp.dir.createDirPath(io, "c_ft");
     try tio.tmp.dir.createDirPath(io, "c_inv");
     try tio.tmp.dir.createDirPath(io, "ckpt");
-    try tio.write_file("trace.json", "{\"state\":[{\"x\":0}]}");
+    try tio.write_file("prefix.json", "{\"state\":[{\"x\":0}]}");
+    // A second, unreachable row actually constrains the search after Init.
+    try tio.write_file("trace.json", "{\"state\":[{\"x\":0},{\"x\":0}]}");
 
     const c_main = try tio.join(gpa, "c_main");
     defer gpa.free(c_main);
@@ -189,6 +191,19 @@ test "pipeline: --cache bypasses loadTrace, recover, checkpoint, and dumps" {
     });
     defer bad_lt.deinit(gpa);
     try testing.expectEqual(types.CheckStatus.config_error, bad_lt.status);
+
+    // A one-state prefix permits unrestricted continuation even with caching enabled.
+    const prefix_path = try tio.join(gpa, "prefix.json");
+    defer gpa.free(prefix_path);
+    var prefix = check_buffers(gpa, io, tla, cfg_one, .{
+        .use_cache = true,
+        .cache_dir = c_tf,
+        .load_trace_format = .json,
+        .load_trace_path = prefix_path,
+    });
+    defer prefix.deinit(gpa);
+    try testing.expectEqual(types.CheckStatus.invariant, prefix.status);
+    try testing.expectEqual(@as(u64, 3), prefix.distinct);
 
     // Trace-constrained vs full search in both orders (never collide via Stage 1 or Stage 2).
     var tf_trace = check_buffers(gpa, io, tla, cfg_one, .{

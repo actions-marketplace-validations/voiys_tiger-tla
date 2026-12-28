@@ -135,7 +135,7 @@ fn run_ic3_with_solver(
         if (exp_opts.check_deadlock and !exported.deadlock_encoded) {
             return ic3_incomplete(gpa, deadlock_unencoded_reason);
         }
-        return .{ .status = .ok, .symbolic_active = true, .symbolic_proved = true };
+        return ic3_incomplete(gpa, "no encoded bad properties");
     }
     return invoke_ic3_solver(gpa, io, env, &exported, solver, opts);
 }
@@ -236,6 +236,14 @@ fn ic3_incomplete(gpa: Allocator, why: []const u8) BtorError!types.CheckResult {
 
 fn btor2_temp_path(gpa: Allocator, tag_u64: u64) Allocator.Error![]u8 {
     assert(builtin.target.os.tag != .freestanding);
+    if (comptime builtin.link_libc and builtin.target.os.tag != .windows) {
+        if (std.c.getenv("TMPDIR")) |dir| {
+            const path = std.mem.span(dir);
+            if (std.fs.path.isAbsolute(path)) {
+                return std.fmt.allocPrint(gpa, "{s}/ttla_btor2_{x}.btor2", .{ path, tag_u64 });
+            }
+        }
+    }
     const prefix = if (comptime builtin.target.os.tag == .windows)
         "ttla_btor2_"
     else
@@ -348,6 +356,10 @@ fn run_and_interpret_argv(
         };
     };
     defer parsed.deinit(gpa);
+    // SAT still requires independent replay. Only normal successful exits can attest UNSAT.
+    if (parsed.verdict == .unsat and (run.term != .exited or run.term.exited != 0)) {
+        return ic3_incomplete(gpa, "solver terminated unsuccessfully after reporting UNSAT");
+    }
     return interpret_solver_verdict(gpa, env, exported, &parsed, solver_path, opts);
 }
 
@@ -411,15 +423,8 @@ fn interpret_solver_verdict(
             };
         },
         .unsat => {
-            if (!exported.exact_domains) {
-                return .{
-                    .status = .runtime_error,
-                    .message = try gpa.dupe(
-                        u8,
-                        "BTOR2 solver reported UNSAT on heuristic bounds; add TypeOK for " ++
-                            "sound unbounded proof.",
-                    ),
-                };
+            if (!exported.proof_certified or !exported.exact_domains) {
+                return ic3_incomplete(gpa, "UNSAT on uncertified domains or arithmetic widths");
             }
             if (opts.check_deadlock and env.check_deadlock and !exported.deadlock_encoded) {
                 return .{
@@ -447,4 +452,39 @@ fn interpret_solver_verdict(
             ),
         },
     }
+}
+
+test "BTOR2 denies UNSAT for narrowed updates, choices, Init and intermediate overflow" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const cases = [_][]const u8{
+        "TypeOK == x \\in 0..1\nInit == x = 0\nNext == x' = x + 1\nInv == x < 2",
+        "TypeOK == x \\in 0..1\nInit == x = 0\nNext == x' \\in 0..2\nInv == x < 2",
+        "TypeOK == x \\in 0..1\nInit == x \\in 0..2\nNext == x' = x\nInv == x < 2",
+        "TypeOK == x \\in 0..256\nInit == x = 0\nNext == x' = 256\nInv == x * x = 0",
+    };
+    const cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+    var parsed = try parse_witness(gpa, "unsat\n", 1);
+    defer parsed.deinit(gpa);
+    try testing.expectEqual(btor2_witness.WitnessVerdict.unsat, parsed.verdict);
+    for (cases) |body| {
+        const tla = try std.fmt.allocPrint(
+            gpa,
+            "---- MODULE Uncertified ----\nEXTENDS Integers\nVARIABLE x\n{s}\n====\n",
+            .{body},
+        );
+        defer gpa.free(tla);
+        var tm = try simulate.TestModel.create(gpa, tla, cfg);
+        defer tm.destroy(gpa);
+        var exp = try export_model(gpa, &tm.env, .{});
+        defer exp.deinit(gpa);
+        try testing.expect(!exp.proof_certified);
+        var res = try interpret_solver_verdict(gpa, &tm.env, &exp, &parsed, "mock", .{});
+        defer res.deinit(gpa);
+        try testing.expectEqual(types.CheckStatus.runtime_error, res.status);
+        try testing.expect(!res.symbolic_proved);
+    }
+    var bare = try parse_witness(gpa, "unsat\n", 2);
+    defer bare.deinit(gpa);
+    try testing.expectEqual(btor2_witness.WitnessVerdict.unknown, bare.verdict);
 }

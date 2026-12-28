@@ -476,6 +476,7 @@ pub fn restore_reuse_snapshot(self: *ModelEnv, snap: *const ReuseSnapshot) void 
     self.ce_acts.clearRetainingCapacity();
     self.loaded_trace_rows.clearRetainingCapacity();
     self.loaded_trace_len = 0;
+    self.loaded_trace_lasso = 0;
     value.truncate_list(&self.goals, 0);
     value.truncate_list(&self.scratch_list, 0);
     self.ctx.reset_for_reuse(snap.ctx_rng, snap.ctx_config);

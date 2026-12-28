@@ -386,13 +386,12 @@ pub fn loaded_trace_matches(
 ) value.Error!bool {
     assert(level >= 1);
     assert(row.len == self.var_count());
-    if (self.loaded_trace_len == 0) return true;
-    if (level > self.loaded_trace_len) return false;
+    if (level > self.loaded_trace_len) return true;
     const n = self.var_count();
     const off = @as(usize, level - 1) * n;
     const expected = self.loaded_trace_rows.items[off .. off + n];
     for (row, expected) |actual, exp| {
-        if (!try self.pool.value_eq(actual, exp)) return false;
+        if (exp != none and !try self.pool.value_eq(actual, exp)) return false;
     }
     return true;
 }

@@ -304,6 +304,34 @@ pub fn eval_init_limit(
     assert(self.frozen);
     assert(self.frames.items.len == 0);
     if (self.init_preds.items.len == 0) return false;
+    try start_init(self);
+    errdefer self.abort();
+    const exceeded = try collect_init_limited(self, 0, rows, max_states);
+    if (exceeded) {
+        self.abort();
+        return true;
+    }
+    self.init_mode = false;
+    assert(self.frames.items.len == 0);
+    return false;
+}
+
+/// A speculative pass must not consume RNG, print, or observe counters before BFS.
+pub fn init_probe_safe(self: *ModelEnv) Error!bool {
+    assert(self.frozen);
+    assert(self.frames.items.len == 0);
+    for (self.init_preds.items) |p| {
+        const mod = self.scopes.items[self.scope_of(p.env)].module;
+        const info = try self.eval_level(p.node, p.env, mod, &.{});
+        if (info.impure) return false;
+    }
+    return true;
+}
+
+/// Start the shared driver. The caller must exhaust it or abort on early exit.
+pub fn start_init(self: *ModelEnv) Error!void {
+    assert(self.frozen);
+    assert(self.init_preds.items.len > 0);
     self.begin_eval(null, null);
     self.init_mode = true;
     errdefer self.abort();
@@ -316,13 +344,20 @@ pub fn eval_init_limit(
         goals = try self.cons_goal(.expr, p.node, p.env, goals);
     }
     try self.start_driver_goals(.init, goals, goals_base, invalid);
-    const exceeded = try collect_init_limited(self, 0, rows, max_states);
-    if (exceeded) {
-        self.abort();
+}
+
+/// Copy out of state_mem before reentrant predicate evaluation can move it. The
+/// values are borrowed until the next driver step. BFS promotes retained rows.
+pub fn next_init(self: *ModelEnv, row: []ValueId) Error!bool {
+    assert(self.init_mode);
+    assert(row.len == self.var_count());
+    if (try self.run(0) == .solution) {
+        @memcpy(row, self.state_mem.items[0..row.len]);
         return true;
     }
+    _ = self.vstack.pop();
+    assert(self.vstack.items.len == 0);
     self.init_mode = false;
-    assert(self.frames.items.len == 0);
     return false;
 }
 

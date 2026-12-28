@@ -59,6 +59,9 @@ pub fn run_once(self: *Checker) BfsError!Failure {
     if (self.env.possible.items.len > 0) try self.publish_possible();
     if (try prepare_symmetry(self)) |f| return f;
     if (try self.run_initial_phase()) |r| return r;
+    if (!self.record and self.hooks == null and self.opts.iterate_depths()) {
+        return run_depth_iterations(self);
+    }
     if (self.live_obs) |obs| {
         if (obs.disabled and obs.promoted_declined == null) {
             self.live_obs = null;
@@ -107,6 +110,37 @@ pub fn run_once(self: *Checker) BfsError!Failure {
         }
     }
     if (self.packed_active) self.env.reset_scratch();
+    self.sync_stats(self.depth);
+    return self.finish_ok();
+}
+
+// The FP set and generated count span iterations. Re-expand retained rows, including
+// the initial states, once per increasing bound. Within a level take the last child
+// first, preserving the original state IDs and predecessor chains for replay.
+fn run_depth_iterations(self: *Checker) BfsError!Failure {
+    assert(self.frontier == null);
+    assert(!self.packed_active);
+    assert(!self.por_plan.active());
+    const deadlock = self.effective_deadlock_check();
+    var bound: u32 = 2;
+    while (true) : (bound += 1) {
+        self.head = 0;
+        self.outdeg.clearRetainingCapacity();
+        self.outdeg_count = 0;
+        self.outdeg_sum = 0;
+        while (self.head < self.count()) {
+            const lvl = self.level.items[self.head];
+            if (lvl >= bound) break;
+            const end = self.current_level_end(lvl);
+            var sid = end;
+            while (self.head < end) {
+                if (self.should_stop_search()) return self.finish_ok();
+                sid -= 1;
+                if (try step_serial_at(self, sid, lvl, end, deadlock)) |f| return f;
+            }
+        }
+        if (bound == self.opts.dfid_depth or self.head == self.count()) break;
+    }
     self.sync_stats(self.depth);
     return self.finish_ok();
 }
@@ -281,7 +315,18 @@ pub fn step_serial_state(
 ) BfsError!?Failure {
     assert(self.head < level_end);
     assert(self.metadata_valid());
-    const sid = self.head;
+    return step_serial_at(self, self.head, lvl, level_end, deadlock);
+}
+
+fn step_serial_at(
+    self: *Checker,
+    sid: u32,
+    lvl: u32,
+    level_end: u32,
+    deadlock: bool,
+) BfsError!?Failure {
+    assert(sid < level_end);
+    assert(self.head < level_end);
     self.head += 1;
     self.sync_stats(lvl);
     const obs_vm0 = self.vm.interp_steps;

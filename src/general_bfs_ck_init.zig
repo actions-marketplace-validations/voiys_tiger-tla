@@ -124,7 +124,8 @@ pub fn init_in_place(
     errdefer por_plan.deinit(gpa);
     const exact = opts.exact_keys;
     const save_ids = record or exact or hooks != null or por_plan.active();
-    const retain_rows = record or keep_rows or exact or hooks != null or
+    const iterate = !record and hooks == null and opts.iterate_depths();
+    const retain_rows = record or keep_rows or exact or hooks != null or iterate or
         needs_retained_trace(env);
     var fp_cfg = try init_fp_cfg(gpa, env, opts, retain_rows, save_ids);
     errdefer if (fp_cfg.trace_log) |*tl| tl.deinit(gpa);

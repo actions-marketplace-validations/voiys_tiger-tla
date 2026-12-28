@@ -290,6 +290,7 @@ test "api: TraceSession incremental push, hidden bridge, lease Busy, terminal fa
         .require_all_actions = true,
     });
     // Exclusive lease rejects concurrent calls on parent model.
+    try testing.expectError(error.Busy, model.tryDeinit());
     try testing.expectError(error.Busy, model.check(.{}));
     try testing.expectError(error.Busy, model.validateTrace("{\"x\":0}\n", .{}));
     try testing.expectError(error.Busy, model.startTraceSession(.{}));

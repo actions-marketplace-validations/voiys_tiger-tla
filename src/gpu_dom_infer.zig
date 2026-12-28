@@ -119,6 +119,7 @@ pub fn infer_domains_mode(
 
     var raw_init_rows: std.ArrayList(Id) = .empty;
     defer raw_init_rows.deinit(env.gpa);
+    if (!(env.init_probe_safe() catch |err| return lower.map_eval_err(err))) return error.Bail;
     env.eval_init(&raw_init_rows) catch |err| return lower.map_eval_err(err);
     const nvars = vars.len;
     if (raw_init_rows.items.len == 0 or raw_init_rows.items.len % nvars != 0) return error.Bail;

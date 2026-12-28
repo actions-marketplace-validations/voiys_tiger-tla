@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { loadTigerTla } from "./tiger-tla-core.mjs";
+import { loadTigerTla, TraceSession } from "./tiger-tla-core.mjs";
 
 const wasmPath = new URL("./tiger-tla-core.wasm", import.meta.url);
 const mod = new WebAssembly.Module(fs.readFileSync(wasmPath));
@@ -60,6 +60,8 @@ assert.equal(viol.trace_itf.states.length, 3);
 assert.deepEqual(viol.trace_itf.states[2].x, { "#bigint": "2" });
 
 const sess = model.startTraceSession({ maxBytes: 8 * 1024 * 1024 });
+assert.throws(() => model.close(), { code: -4, message: /busy/ });
+assert.equal(model.closed, false);
 assert.equal(sess.push({ x: 0 }).status, "ok");
 assert.equal(sess.push({ x: 1 }).status, "ok");
 const bad = sess.push({ x: 99 });
@@ -71,6 +73,50 @@ const fin = sess.finish();
 assert.equal(fin.status, "ok");
 assert.equal(fin.states_matched, 2);
 
+assert.throws(() => model.close(), { code: -4 });
 sess.close();
+sess.close();
+const next = model.startTraceSession();
+assert.throws(() => model.close(), { code: -4 });
+next.close();
 model.close();
+model.close();
+assert.equal(model.closed, true);
+
+// Raw ABI callers must get the same protection even without the JS lease.
+const raw = new WebAssembly.Instance(mod).exports;
+const request = new TextEncoder().encode(JSON.stringify({
+  root: {
+    name: "Lease",
+    source: "---- MODULE Lease ----\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x\n====",
+  },
+  config: "INIT Init\nNEXT Next\n",
+}));
+const ptr = raw.wasm_alloc(request.length) >>> 0;
+const out = raw.wasm_alloc(4) >>> 0;
+new Uint8Array(raw.memory.buffer, ptr, request.length).set(request);
+assert.equal(raw.wasm_prepare_v1(ptr, request.length, out, 0), 0);
+const parent = new Uint32Array(raw.memory.buffer, out, 1)[0];
+assert.equal(raw.wasm_session_create_v1(parent, 0, 0, out), 0);
+const child = new Uint32Array(raw.memory.buffer, out, 1)[0];
+assert.equal(raw.wasm_model_free_v1(parent), -4);
+assert.equal(raw.wasm_session_reset_v1(child), 0);
+raw.wasm_session_free_v1(child);
+assert.equal(raw.wasm_model_free_v1(parent), 0);
+raw.wasm_free(out, 4);
+raw.wasm_free(ptr, request.length);
+
+// A wasm32 i32 result can have its high bit set. No 2 GiB allocation is required.
+const high = new TraceSession({
+  wasm_alloc: () => -16,
+  wasm_session_finish_v1: (_, desc) => {
+    assert.equal(desc, 0xfffffff0);
+    return -2;
+  },
+  wasm_free: (desc) => assert.equal(desc, 0xfffffff0),
+  wasm_session_free_v1: () => {},
+}, 1);
+assert.throws(() => high.finish(), { code: -2 });
+high.close();
+
 console.log("tiger-tla-core smoke_test.mjs PASSED (0 host imports, check + online TraceSession OK)");

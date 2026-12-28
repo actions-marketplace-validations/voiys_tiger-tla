@@ -40,7 +40,8 @@ pub fn record_eval_error(
     if (err == error.OutOfMemory) return error.OutOfMemory;
     err_text.clearRetainingCapacity();
     err_text.appendSlice(gpa, env.error_text()) catch return error.OutOfMemory;
-    env.reset_scratch();
+    // Reentrant Init/Next predicates borrow a suspended driver and its scratch.
+    if (env.drivers.items.len == 0) env.reset_scratch();
     return error.EvalFailed;
 }
 

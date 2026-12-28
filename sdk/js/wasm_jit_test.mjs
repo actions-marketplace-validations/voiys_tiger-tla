@@ -687,6 +687,8 @@ log("\n=== 7. Regression tests (HostInv, SymBasic, TraceSession busy/isolation, 
     assert.equal(rA1.used_bitpack, true);
 
     sess = mA.startTraceSession();
+    assert.throws(() => mA.close(), { code: -4 });
+    assert.equal(mA.closed, false);
     assert.throws(
       () => mA.check({ checkDeadlock: false }),
       (err) => err && err.code === -4,
